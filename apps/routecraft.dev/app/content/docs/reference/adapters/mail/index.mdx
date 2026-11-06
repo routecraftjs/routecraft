@@ -193,6 +193,21 @@ When multiple accounts are configured, select one per adapter call with the `acc
 .to(mail({ account: 'notifications' }))
 ```
 
+**Sign in with an access token:** \{#sign-in-with-an-access-token}
+
+A password is the right credential for a system mailbox. For a person's mailbox, or a Workspace that has app passwords switched off, give an OAuth 2.0 access token instead. It works for reading and for sending:
+
+```ts skip="fragment: tokens stands for your own token store"
+imap: {
+  host: 'imap.gmail.com',
+  auth: { user: 'me@example.com', accessToken: () => tokens.current() },
+},
+```
+
+`accessToken` is a string or a function. A token lives about an hour, so use a function for anything that runs longer: it is called for every new connection and should return a token that is still valid. When the function fails, a source retries as it does for an unreachable server; when the server rejects the token, the route stops as it does for a wrong password. Set `pass` or `accessToken`, never both.
+
+Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP. The narrower scopes (`gmail.readonly`, `gmail.send`) work with Google's REST API alone, so a read-only mail credential does not exist here.
+
 **Server options (`MailServerOptions`):**
 
 | Option | Type | Default | Description |
@@ -200,9 +215,10 @@ When multiple accounts are configured, select one per adapter call with the `acc
 | `host` | `string` | | IMAP host (e.g. `'imap.gmail.com'`) |
 | `port` | `number` | `993` | IMAP port |
 | `secure` | `boolean` | `true` | Use TLS |
-| `auth` | `MailAuth` | | `{ user, pass }` credentials |
+| `auth` | `MailAuth` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
 | `folder` | `string` | | IMAP mailbox folder. Required in the object-form fetch destination, where it is the fetch/send discriminator; passed positionally in the source form |
 | `markSeen` | `boolean` | `true` | Mark fetched messages as seen |
+| `readOnly` | `boolean` | `false` | Open the folder read-only (IMAP `EXAMINE`), so the server refuses any change on this connection. Nothing is marked seen, so it cannot be combined with `markSeen: true`, and a source needs `pollInterval`. It limits this call, not what the credential may do elsewhere |
 | `since` | `Date` | | Only fetch messages since this date |
 | `unseen` | `boolean` | `true` | Only fetch unseen messages |
 | `from` | `string \| string[]` | | Filter by sender (IMAP FROM search). Array = OR |
@@ -225,8 +241,9 @@ When multiple accounts are configured, select one per adapter call with the `acc
 |--------|------|---------|-------------|
 | `host` | `string` | | SMTP host (e.g. `'smtp.gmail.com'`) |
 | `port` | `number` | `465` | SMTP port |
-| `secure` | `boolean` | `true` | Use TLS |
-| `auth` | `MailAuth` | | `{ user, pass }` credentials |
+| `secure` | `boolean` | `true` | Use TLS from the first byte. `false` starts in clear text and upgrades with STARTTLS when the server offers it |
+| `requireTLS` | `boolean` | `false` | With `secure: false`, refuse to log in or send unless the connection was upgraded. Set it on port 587: without it, somebody on the network path can hide the server's offer and read the password |
+| `auth` | `MailAuth` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
 | `from` | `string` | | Default sender address |
 | `replyTo` | `string` | | Default reply-to address |
 | `cc` | `string \| string[]` | | Default CC recipients |

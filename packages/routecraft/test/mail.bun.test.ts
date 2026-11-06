@@ -27,6 +27,7 @@ import { EXCHANGE_INTERNALS } from "../src/exchange.ts";
 import {
   buildSearchCriteriaSets,
   fetchMessages,
+  isMailAuthError,
   isMailConfigError,
 } from "../src/adapters/mail/shared.ts";
 import { isMissingOptionalPeer } from "../src/adapters/shared/optional-peer.ts";
@@ -37,7 +38,12 @@ import {
   extractAnalysisHeaders,
   parseAuthResults,
 } from "../src/adapters/mail/analysis.ts";
-import type { MailServerOptions } from "../src/adapters/mail/types.ts";
+import type {
+  MailAuth,
+  MailClientOptions,
+  MailContextConfig,
+  MailServerOptions,
+} from "../src/adapters/mail/types.ts";
 import { MailEnricherAdapter } from "../src/adapters/mail/enricher.ts";
 import { MailSourceAdapter } from "../src/adapters/mail/source.ts";
 import { MailSendDestinationAdapter } from "../src/adapters/mail/send-destination.ts";
@@ -921,6 +927,25 @@ describe("Mail Adapter", () => {
   });
 
   describe("Named accounts", () => {
+    /** Send one message, with the account config and the inline options given. */
+    async function sendOnce(
+      config: MailContextConfig | undefined,
+      options?: MailClientOptions,
+    ): Promise<void> {
+      mockSendMail.mockResolvedValue({ messageId: "<1>" });
+      t = await testContext()
+        .with(config === undefined ? {} : { mail: config })
+        .routes(
+          craft()
+            .id("send")
+            .from(simple({ to: "to@test.com", subject: "s", text: "t" }))
+            .to(mail(options)),
+        )
+        .build();
+      await t.test();
+      await t.stop();
+    }
+
     /**
      * @case Named account IMAP config resolves correctly
      * @preconditions Mail config with named account set on context
@@ -1125,6 +1150,219 @@ describe("Mail Adapter", () => {
           replyTo: "support@co.com",
           cc: "audit@co.com",
         }),
+      );
+    });
+
+    /**
+     * @case requireTLS reaches the transport from an account and from inline options
+     * @preconditions An account with secure: false and requireTLS: true; the same as mail() options; an account that sets neither
+     * @expectedResult nodemailer gets requireTLS: true in the first two, and no requireTLS key in the third, so nothing changes for whoever does not ask
+     */
+    test("passes requireTLS to nodemailer on both paths", async () => {
+      const nodemailer = await import("nodemailer");
+      const auth = { user: "me@co.com", pass: "p" };
+      await sendOnce({
+        accounts: {
+          default: {
+            smtp: { host: "a.test", secure: false, requireTLS: true, auth },
+          },
+        },
+      });
+      await sendOnce(undefined, {
+        host: "b.test",
+        secure: false,
+        requireTLS: true,
+        auth,
+      });
+      await sendOnce({
+        accounts: { default: { smtp: { host: "c.test", auth } } },
+      });
+
+      const calls = (
+        nodemailer.createTransport as unknown as ReturnType<typeof mock>
+      ).mock.calls.map(([options]) => options as Record<string, unknown>);
+      expect(calls).toHaveLength(3);
+      expect(calls[0]).toMatchObject({ host: "a.test", requireTLS: true });
+      expect(calls[1]).toMatchObject({ host: "b.test", requireTLS: true });
+      expect(calls[2]).not.toHaveProperty("requireTLS");
+    });
+
+    /**
+     * @case An access token logs in to SMTP, a function being asked every time
+     * @preconditions An account whose accessToken is a string; one whose accessToken is a counting function, its callback invoked twice as nodemailer does per connection
+     * @expectedResult OAUTH2 credentials with the string; for the function a new token per call, each handed over as already expired so nodemailer asks again
+     */
+    test("sends with an access token", async () => {
+      const nodemailer = await import("nodemailer");
+      const lastAuth = () =>
+        (
+          (nodemailer.createTransport as unknown as ReturnType<typeof mock>)
+            .mock.lastCall![0] as { auth: Record<string, unknown> }
+        ).auth;
+      const user = "me@co.com";
+      await sendOnce({
+        accounts: {
+          default: {
+            smtp: { host: "a.test", auth: { user, accessToken: "t" } },
+          },
+        },
+      });
+      expect(lastAuth()).toEqual({ type: "OAUTH2", user, accessToken: "t" });
+
+      let asked = 0;
+      await sendOnce({
+        accounts: {
+          default: {
+            smtp: {
+              host: "a.test",
+              auth: { user, accessToken: async () => `t${String(++asked)}` },
+            },
+          },
+        },
+      });
+      const provision = lastAuth()["provisionCallback"] as (
+        user: string,
+        renew: boolean,
+        done: (error: unknown, token?: string, expires?: number) => void,
+      ) => void;
+      const ask = () =>
+        new Promise<{ token?: string; expires?: number }>((done, fail) =>
+          provision(user, false, (error, token, expires) =>
+            error ? fail(error) : done({ token: token!, expires: expires! }),
+          ),
+        );
+      const [first, second] = [await ask(), await ask()];
+      expect([first.token, second.token]).toEqual(["t1", "t2"]);
+      expect(first.expires).toBeLessThan(Date.now());
+      expect(first.expires).toBeGreaterThan(0);
+    });
+
+    /**
+     * @case An access token logs in to IMAP, read again for every connection
+     * @preconditions One pooled account with a counting token function and a pool of two, both connections taken at once
+     * @expectedResult Each ImapFlow client is built with its own token and no password
+     */
+    test("reads mail with an access token", async () => {
+      let asked = 0;
+      const pool = new ImapPool({
+        host: "imap.test",
+        poolSize: 2,
+        auth: { user: "me", accessToken: () => `t${String(++asked)}` },
+      });
+      await Promise.all([pool.acquire(), pool.acquire()]);
+      expect(
+        mockImapFlowConstructor.mock.calls.map(
+          ([config]) => (config as { auth: unknown }).auth,
+        ),
+      ).toEqual([
+        { user: "me", accessToken: "t1" },
+        { user: "me", accessToken: "t2" },
+      ]);
+      await pool.drain();
+    });
+
+    /**
+     * @case Credentials that carry both or neither are a config error, and a failing token provider is not
+     * @preconditions auth with pass and accessToken, auth with neither (a missing environment variable), and a provider that throws a message containing "oauth"
+     * @expectedResult RC5003 naming the user for the first two; RC5010, which a source retries, for the third, never read as rejected credentials
+     */
+    test("refuses ambiguous credentials and retries a failing provider", async () => {
+      const connect = (auth: unknown) =>
+        new ImapPool({ host: "imap.test", auth: auth as MailAuth })
+          .acquire()
+          .then(
+            () => undefined,
+            (error: unknown) => error as Error & { rc?: string },
+          );
+      const both = await connect({ user: "me", pass: "p", accessToken: "t" });
+      expect(both?.rc).toBe("RC5003");
+      expect(both?.message).toMatch(/"me" has both/);
+      const neither = await connect({ user: "me", pass: undefined });
+      expect(neither?.rc).toBe("RC5003");
+      expect(neither?.message).toMatch(/neither/);
+
+      const down = await connect({
+        user: "me",
+        accessToken: () => Promise.reject(new Error("oauth endpoint 503")),
+      });
+      expect(down?.rc).toBe("RC5010");
+      expect(isMailAuthError(down)).toBe(false);
+    });
+
+    /**
+     * @case A read-only fetch opens the folder with EXAMINE and flags nothing
+     * @preconditions mail('INBOX', { readOnly: true }) fetching one message; the same without readOnly
+     * @expectedResult mailboxOpen gets readOnly: true and no message is marked seen; without it the call is unchanged and the message is marked
+     */
+    test("readOnly opens the folder read-only and marks nothing", async () => {
+      mockFetch.mockImplementation(() => ({
+        async *[Symbol.asyncIterator]() {
+          yield { uid: 1, envelope: {}, source: Buffer.from("x") };
+        },
+      }));
+      const fetchWith = async (options: MailServerOptions) => {
+        t = await testContext()
+          .with({
+            mail: {
+              accounts: {
+                default: {
+                  imap: { host: "i.test", auth: { user: "me", pass: "p" } },
+                },
+              },
+            },
+          })
+          .routes(
+            craft()
+              .id("read")
+              .from(simple("go"))
+              .enrich(mail("INBOX", options))
+              .to(spy()),
+          )
+          .build();
+        await t.test();
+        await t.stop();
+      };
+      await fetchWith({ readOnly: true });
+      expect(mockMailboxOpen).toHaveBeenLastCalledWith("INBOX", {
+        readOnly: true,
+      });
+      expect(mockMessageFlagsAdd).not.toHaveBeenCalled();
+
+      await fetchWith({});
+      expect(mockMailboxOpen).toHaveBeenLastCalledWith("INBOX");
+      expect(mockMessageFlagsAdd).toHaveBeenCalled();
+    });
+
+    /**
+     * @case Options a read-only folder cannot honour are refused
+     * @preconditions readOnly with markSeen: true; a readOnly source without pollInterval
+     * @expectedResult RC5003 for both: at construction for the first, when the source subscribes for the second, naming readOnly
+     */
+    test("refuses readOnly with markSeen, and readOnly over IDLE", async () => {
+      expect(() => mail("INBOX", { readOnly: true, markSeen: true })).toThrow(
+        /readOnly: true and markSeen: true/,
+      );
+      t = await testContext()
+        .routes(
+          craft()
+            .id("read")
+            .from(
+              mail("INBOX", {
+                host: "i.test",
+                auth: { user: "me", pass: "p" },
+                readOnly: true,
+              }),
+            )
+            .to(spy()),
+        )
+        .build();
+      const failed: Error[] = [];
+      t.ctx.on("context:error", ({ details }) => {
+        failed.push(details.error as Error);
+      });
+      await t.ctx.start();
+      expect(failed[0]?.message).toMatch(
+        /readOnly: true requires pollInterval/,
       );
     });
 

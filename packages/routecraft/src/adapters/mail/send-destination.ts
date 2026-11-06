@@ -40,7 +40,7 @@ export class MailSendDestinationAdapter implements Destination<MailSendPayload> 
   readonly adapterId = "routecraft.adapter.mail";
   private readonly adapterOptions: MailClientOptions;
   private cachedTransporter?: Awaited<ReturnType<typeof createSmtpTransport>>;
-  private cachedTransporterKey?: string;
+  private cachedTransporterKey?: readonly unknown[];
 
   constructor(options?: MailClientOptions) {
     this.adapterOptions = options ?? {};
@@ -64,14 +64,26 @@ export class MailSendDestinationAdapter implements Destination<MailSendPayload> 
       this.adapterOptions.host !== undefined ||
       this.adapterOptions.port !== undefined ||
       this.adapterOptions.secure !== undefined ||
+      this.adapterOptions.requireTLS !== undefined ||
       this.adapterOptions.auth !== undefined;
     const usePool = !!manager && !hasConnectionOverride;
 
     if (usePool) {
       transporter = await manager!.getSmtp(account);
     } else {
-      const key = `${resolved.host}:${resolved.port}:${resolved.auth?.user}:${resolved.auth?.pass}`;
-      if (!this.cachedTransporter || this.cachedTransporterKey !== key) {
+      const key = [
+        resolved.host,
+        resolved.port,
+        resolved.secure,
+        resolved.requireTLS,
+        resolved.auth?.user,
+        resolved.auth?.pass,
+        resolved.auth?.accessToken,
+      ];
+      if (
+        !this.cachedTransporter ||
+        !key.every((part, i) => part === this.cachedTransporterKey?.[i])
+      ) {
         this.cachedTransporter = await createSmtpTransport(resolved);
         this.cachedTransporterKey = key;
       }

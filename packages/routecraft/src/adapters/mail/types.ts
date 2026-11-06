@@ -12,13 +12,26 @@ import type { MailSender } from "./analysis.ts";
 import type { OnParseError } from "../shared/parse.ts";
 
 /**
- * Authentication credentials for mail servers.
- * Supports app passwords and standard user/pass authentication.
+ * Credentials for a mail server: a password (an app password included), or an
+ * OAuth 2.0 access token, sent as XOAUTH2. Exactly one of the two.
+ *
+ * An access token lives about an hour, so give a function for anything that
+ * runs longer: it is called for every new connection, and the token it returns
+ * is not kept.
+ *
+ * @example
+ * ```typescript
+ * { user: "me@co.com", pass: process.env.MAIL_APP_PASSWORD! }
+ * { user: "me@co.com", accessToken: () => tokens.current() }
+ * ```
  */
-export interface MailAuth {
-  user: string;
-  pass: string;
-}
+export type MailAuth =
+  | { user: string; pass: string; accessToken?: never }
+  | {
+      user: string;
+      accessToken: string | (() => string | Promise<string>);
+      pass?: never;
+    };
 
 // ---------------------------------------------------------------------------
 // Context-level configuration (named accounts)
@@ -48,8 +61,14 @@ export interface MailAccountSmtpConfig {
   host?: string;
   /** SMTP port (default 465) */
   port?: number;
-  /** Use TLS (default true) */
+  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS when the server offers it. */
   secure?: boolean;
+  /**
+   * With `secure: false`, refuse to log in or send unless the connection was
+   * upgraded with STARTTLS. Without it, somebody on the network path can hide
+   * the server's offer and read the password. No effect with `secure: true`.
+   */
+  requireTLS?: boolean;
   /** Authentication credentials */
   auth?: MailAuth;
   /** Default sender address */
@@ -166,6 +185,13 @@ export interface MailServerOptions {
   folder?: string;
   /** Mark fetched messages as seen (default true) */
   markSeen?: boolean;
+  /**
+   * Open the folder read-only (IMAP `EXAMINE`), so the server refuses any
+   * change on this connection. Messages are then not marked seen, and a source
+   * needs `pollInterval` as it does with `markSeen: false`. It limits this
+   * call, not what the credential may do elsewhere.
+   */
+  readOnly?: boolean;
   /** Only fetch messages since this date */
   since?: Date;
   /** Only fetch unseen messages (default true) */
@@ -320,8 +346,14 @@ export interface MailClientOptions {
   host?: string;
   /** SMTP port (default 465) */
   port?: number;
-  /** Use TLS (default true) */
+  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS when the server offers it. */
   secure?: boolean;
+  /**
+   * With `secure: false`, refuse to log in or send unless the connection was
+   * upgraded with STARTTLS. Without it, somebody on the network path can hide
+   * the server's offer and read the password. No effect with `secure: true`.
+   */
+  requireTLS?: boolean;
   /** Authentication credentials */
   auth?: MailAuth;
   /** Default sender address */

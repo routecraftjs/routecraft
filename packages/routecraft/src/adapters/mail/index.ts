@@ -158,6 +158,17 @@ export function mail(
 
   const args = factoryArgs(folderOrOptions, options);
 
+  for (const candidate of [folderOrOptions, options]) {
+    if (typeof candidate !== "object") continue;
+    const { readOnly, markSeen } = candidate as MailServerOptions;
+    if (readOnly === true && markSeen === true) {
+      throw rcError("RC5003", undefined, {
+        message:
+          "mail() has both readOnly: true and markSeen: true. A folder opened read-only cannot mark messages seen; drop one of them.",
+      });
+    }
+  }
+
   // A folder string names a folder to READ; whether that read streams
   // (`.from()`) or batches (`.enrich()`) is the keyword's call, not the
   // argument count's. Options configure the read, they do not select it.
@@ -230,6 +241,7 @@ type ServerOnlyKey = Exclude<keyof MailServerOptions, keyof MailClientOptions>;
 const SERVER_ONLY_KEYS: Record<ServerOnlyKey, true> = {
   folder: true,
   markSeen: true,
+  readOnly: true,
   since: true,
   unseen: true,
   to: true,

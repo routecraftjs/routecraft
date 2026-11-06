@@ -1,6 +1,6 @@
 import { isRoutecraftError } from "../../brand";
 import { rcError, type RCCode, type RoutecraftError } from "../../error";
-import { declaredLengthOver } from "./max-body-size.ts";
+import { concatBytes, declaredLengthOver } from "./max-body-size.ts";
 import type { RefusalStatus } from "./response.ts";
 import {
   verifyWebhookSignature,
@@ -91,12 +91,39 @@ export const METHODS_WITHOUT_BODY: ReadonlySet<string> = new Set([
 const EMPTY_BODY = new Uint8Array(0);
 
 /**
+ * Read the body, giving up on it the moment it passes `max`.
+ *
+ * @throws HttpBodyError RC5018 tagged with `httpStatus` 413 past the cap.
+ */
+async function readCapped(
+  req: Request,
+  max: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (req.body === null) return EMPTY_BODY;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return concatBytes(chunks, total);
+    total += value.byteLength;
+    if (total > max) {
+      // Not awaited: the caller may never stop sending.
+      void reader.cancel().catch(() => {});
+      throw bodyError(
+        413,
+        `request body of at least ${total} bytes exceeds maxBodySize ${max}`,
+      );
+    }
+    chunks.push(value);
+  }
+}
+
+/**
  * Read and parse the request body using a `Content-Type`-driven strategy.
  *
- * Buffers the full body in memory before parsing so we can enforce
- * `maxBodySize` deterministically, which means a chunked request over the cap
- * is held before it is refused. The `http()` client counts while it streams
- * instead; bringing that here is a follow-up.
+ * The body is counted while it arrives, so a request that does not declare its
+ * length is refused at `maxBodySize` instead of after it was held whole.
  *
  * Methods listed in {@link METHODS_WITHOUT_BODY} produce
  * `{ body: undefined, rawBytes: <empty> }` without touching the request
@@ -119,8 +146,7 @@ export async function parseRequestBody(
     return { body: undefined, rawBytes: EMPTY_BODY };
   }
 
-  // Guard against oversized requests before buffering when the client
-  // declares Content-Length.
+  // A declared length over the cap is refused before anything is read.
   const declaredLength = declaredLengthOver(
     req.headers.get("content-length"),
     opts.maxBodySize,
@@ -132,20 +158,7 @@ export async function parseRequestBody(
     );
   }
 
-  // arrayBuffer() buffers the full body, so a chunked request over the cap is
-  // held in memory before the post-buffer check below rejects it. The http()
-  // client streams and counts instead (see its readBody); adopting that here
-  // is a follow-up, and the reason this side still buffers is history rather
-  // than a missing mechanism.
-  const buffer = await req.arrayBuffer();
-  if (buffer.byteLength > opts.maxBodySize) {
-    throw bodyError(
-      413,
-      `request body of ${buffer.byteLength} bytes exceeds maxBodySize ${opts.maxBodySize}`,
-    );
-  }
-
-  const bytes = new Uint8Array(buffer);
+  const bytes = await readCapped(req, opts.maxBodySize);
 
   // Verify the signature before the zero-length shortcut and before any
   // content-type parsing: a signature-gated route must reject an empty or
@@ -164,7 +177,7 @@ export async function parseRequestBody(
     }
   }
 
-  if (buffer.byteLength === 0) {
+  if (bytes.byteLength === 0) {
     return { body: undefined, rawBytes: bytes };
   }
 
@@ -194,7 +207,7 @@ export async function parseRequestBody(
     const replay = new Request("http://internal.multipart.parser/", {
       method: "POST",
       headers: { "content-type": req.headers.get("content-type") ?? "" },
-      body: buffer,
+      body: bytes,
     });
     try {
       const formData = await replay.formData();

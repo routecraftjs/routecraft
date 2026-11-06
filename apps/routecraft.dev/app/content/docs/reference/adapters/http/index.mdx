@@ -130,7 +130,7 @@ export const account = craft()
 - `multipart/form-data` -> Web `FormData` (with `File` entries for uploads).
 - anything else -> `Uint8Array`.
 
-Cap controlled by `http: { maxBodySize?: number }` (default 10 MB). Larger requests return `413 Content Too Large` with `{ "error": "content too large" }`.
+Cap controlled by `http: { maxBodySize?: number }` (default 10 MB), and per mount by `mounts.<name>.maxBodySize`, which wins for that mount alone. Larger requests return `413 Content Too Large` with `{ "error": "content too large" }`. A request that does not declare its length is refused when it passes the cap, not after it arrived whole.
 
 ### Response convention (deterministic, override via exchange headers)
 
