@@ -18,7 +18,7 @@
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
-    "@inquirer/prompts": "^8.8.0"
+    "@inquirer/prompts": "^8.8.1"
   },
   "devDependencies": {
     "@routecraft/testing": "workspace:*"
