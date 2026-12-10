@@ -731,7 +731,8 @@ Agents emit on three distinct channels with different shapes and use cases:
 | `route:agent:tool:invoked` | `session?`, `toolCallId`, `toolName`, `_snapshot?.input` | Agent decided to call a tool. |
 | `route:agent:tool:result` | `session?`, `toolCallId`, `toolName`, `_snapshot?.output`, `duration` | Tool handler returned successfully. |
 | `route:agent:tool:error` | `session?`, `toolCallId`, `toolName`, `errorName`, `_snapshot?.error`, `duration` | Tool handler / guard / input validation threw. |
-| `route:agent:finished` | `agentName?`, `model`, `finishReason`, `inputTokens?`, `outputTokens?`, `totalTokens?` | Agent dispatch returned a consolidated result. |
+| `route:agent:finished` | `agentName?`, `model`, `finishReason`, `inputTokens?`, `outputTokens?`, `totalTokens?` | Agent dispatch returned a consolidated result. Token fields cover the whole run, retries and pre-deferral spend included. |
+| `route:agent:usage` | `agentName?`, `model`, `inputTokens?`, `outputTokens?`, `totalTokens?`, `cacheReadTokens?`, `cacheWriteTokens?` | Fires with `route:agent:finished`: the same run-wide usage, with cache fields when the provider reports them. |
 | `route:agent:error` | `agentName?`, `model`, `error` | Provider / transport error during dispatch. |
 
 All events also carry `routeId`, `exchangeId`, `correlationId`. Narrow to one route with `forRoute(routeId, handler)` or any payload predicate.

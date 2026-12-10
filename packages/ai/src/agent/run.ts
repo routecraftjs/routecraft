@@ -789,7 +789,24 @@ export class AgentRun<T = unknown> {
         totalTokens: usage.totalTokens,
       }),
     });
-    ctx.emit("route:agent:usage", { ...identity, ...usage });
+    ctx.emit("route:agent:usage", {
+      ...identity,
+      ...(usage?.inputTokens !== undefined && {
+        inputTokens: usage.inputTokens,
+      }),
+      ...(usage?.outputTokens !== undefined && {
+        outputTokens: usage.outputTokens,
+      }),
+      ...(usage?.totalTokens !== undefined && {
+        totalTokens: usage.totalTokens,
+      }),
+      ...(usage?.cacheReadTokens !== undefined && {
+        cacheReadTokens: usage.cacheReadTokens,
+      }),
+      ...(usage?.cacheWriteTokens !== undefined && {
+        cacheWriteTokens: usage.cacheWriteTokens,
+      }),
+    });
   }
 
   /**
@@ -1014,8 +1031,8 @@ function buildRetryPrompt(
 }
 
 /**
- * What one dispatch cost: every step of its tool loop. A result without
- * `totalUsage` came from a single call, where the last step is the whole.
+ * What one model call cost: every step of its tool loop. A result without
+ * `totalUsage` reported a single step, which is then the whole.
  *
  * @internal
  */

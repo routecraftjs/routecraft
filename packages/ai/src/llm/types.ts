@@ -372,14 +372,14 @@ export interface LlmResult {
    */
   reasoning?: string;
   /**
-   * Token usage of the last model call only, as the AI SDK's `usage`. Its
+   * Token usage of the last step only, as the AI SDK's `usage`. Its
    * `inputTokens` is the size of the prompt the model last saw. For what
    * the whole call cost, read {@link LlmResult.totalUsage}.
    */
   usage?: LlmUsage;
   /**
-   * Token usage summed over every model call of this dispatch, as the AI
-   * SDK's `totalUsage`. Differs from `usage` once tools make the SDK loop
+   * Token usage summed over every step of this call, as the AI SDK's
+   * `totalUsage`. Differs from `usage` once tools make the SDK loop
    * through more than one step.
    */
   totalUsage?: LlmUsage;

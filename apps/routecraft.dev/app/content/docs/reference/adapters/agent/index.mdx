@@ -109,7 +109,7 @@ The id is the record key in `agentPlugin({ agents: { [id]: {...} } })`.
 |-------|------|-------------|
 | `text` | `string` | Generated text from the model |
 | `output` | `T` | Parsed structured output (only when an `output` schema was supplied) |
-| `usage.inputTokens` | `number` | Input tokens of the whole run, every model call of the tool loop and any `validate` retry (when reported) |
+| `usage.inputTokens` | `number` | Input tokens of the whole run: every model call of the tool loop, any `validate` retry, and what a resumed run spent before it deferred (when reported) |
 | `usage.outputTokens` | `number` | Output tokens of the whole run (when reported) |
 | `usage.totalTokens` | `number` | Total tokens of the whole run (when reported) |
 | `finishReason` | `string` | Why the model's last step ended (when reported). `length` beside a non-empty `text` means the answer was cut short at the output cap |

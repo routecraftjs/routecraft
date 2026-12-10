@@ -235,9 +235,9 @@ declare module "@routecraft/routecraft" {
     /**
      * Emitted after every successful agent dispatch alongside
      * `route:agent:finished`. Carries the full token breakdown for the
-     * dispatch, summed over every model call of its tool loop and its
-     * validate retries, so consumers can compute cost without subscribing
-     * to the broader lifecycle event.
+     * run: every model call of its tool loop and its validate retries, plus
+     * what a resumed run spent before it deferred, so consumers can compute
+     * cost without subscribing to the broader lifecycle event.
      *
      * Cache fields are present only when the provider reports them (e.g.
      * Anthropic with prompt caching enabled).
