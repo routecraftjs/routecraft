@@ -186,6 +186,52 @@ describe("agent durable deferral (ctx.defer)", () => {
   });
 
   /**
+   * @case A resumed run reports the whole run's usage once, pre-deferral spend included
+   * @preconditions Turn one reports 10 tokens and defers; the resumed turn reports 5 tokens and answers
+   * @expectedResult The final AgentResult carries 15 total tokens, and route:agent:usage and route:agent:finished each fire once, after the resume, with 15
+   */
+  test("a resumed run reports the whole run's usage once", async () => {
+    const sink = spy();
+    llm.script.push({
+      toolCalls: [{ toolName: "ask", input: { question: "pay acme?" } }],
+      usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10 },
+    });
+
+    t = await testContext()
+      .with({ deferral: {}, plugins: plugins({ ask: askFn }) })
+      .routes(assistantRoutes(sink))
+      .build();
+    const usage: Record<string, unknown>[] = [];
+    const finished: Record<string, unknown>[] = [];
+    t.ctx.on("route:agent:usage" as never, ({ details }) => {
+      usage.push(details as Record<string, unknown>);
+    });
+    t.ctx.on("route:agent:finished" as never, ({ details }) => {
+      finished.push(details as Record<string, unknown>);
+    });
+    await t.startAndWaitReady();
+
+    const deferred = asDeferred(await t.client.sendDirect("assistant", "go"));
+    expect(usage).toHaveLength(0);
+    llm.script.push({
+      text: "done",
+      usage: { inputTokens: 4, outputTokens: 1, totalTokens: 5 },
+    });
+    await t.client.sendDirect("answers", {
+      token: deferred.token,
+      input: { approved: true },
+    });
+
+    const total = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+    expect((sink.received[0]!.body as AgentResult).usage).toEqual(total);
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject(total);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject(total);
+    expect(t.errors).toHaveLength(0);
+  });
+
+  /**
    * @case A revived agent run defers AGAIN later in the same continuation, minting a fresh deferral
    * @preconditions Deferral one is resumed; the resumed model asks the "ask" tool a second question; a second resume answers it
    * @expectedResult The second deferral is a new record under a new id and token (never a re-serialization of the first stepState), the first resume's outcome reports "deferred" with no body, and the second resume completes the run with both answers in the final model call's thread

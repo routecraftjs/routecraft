@@ -77,6 +77,7 @@ Model ID format: `"provider:model-name"` (e.g., `"ollama:llama3.2"`, `"anthropic
 | `usage.inputTokens` | `number` | Input token count |
 | `usage.outputTokens` | `number` | Output token count |
 | `usage.totalTokens` | `number` | Total token count |
+| `totalUsage` | `LlmUsage` | Usage summed over every step of the call. `llm()` runs one step, so it equals `usage` |
 | `finishReason` | `string` | Why the model stopped (when reported). `length` beside a non-empty `text` means the answer was cut short at the output cap |
 
 Provider credentials are configured once in `llmPlugin()` and shared across all `llm()` calls. See [Plugins reference](/docs/reference/plugins).

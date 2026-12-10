@@ -502,7 +502,7 @@ export class AgentRun<T = unknown> {
         this.thread = historyMessages(currentUser, result);
         this.inFlight.clear();
         turnsUsed += result.stepsCount ?? 1;
-        accumulatedUsage = addUsage(accumulatedUsage, result.usage);
+        accumulatedUsage = addUsage(accumulatedUsage, dispatchUsage(result));
         if (result.toolCalls && result.toolCalls.length > 0) {
           accumulatedToolCalls.push(...result.toolCalls);
         }
@@ -517,25 +517,28 @@ export class AgentRun<T = unknown> {
         }
         assertNotCutOffEmpty(result, this.input.model);
         if (!validate) {
-          this.emitFinished(result);
+          this.emitFinished(result, accumulatedUsage);
           return this.sayFinalText(
             onDelta,
             spoke,
-            toAgentResult(result, accumulatedToolCalls),
+            toAgentResult(result, accumulatedToolCalls, accumulatedUsage),
           );
         }
         const verdict = await Promise.resolve(
-          validate(toAgentResult(result, accumulatedToolCalls), {
-            exchange,
-            turnsUsed,
-          }),
+          validate(
+            toAgentResult(result, accumulatedToolCalls, accumulatedUsage),
+            {
+              exchange,
+              turnsUsed,
+            },
+          ),
         );
         if (verdict === undefined || verdict === null) {
-          this.emitFinished(result);
+          this.emitFinished(result, accumulatedUsage);
           return this.sayFinalText(
             onDelta,
             spoke,
-            toAgentResult(result, accumulatedToolCalls),
+            toAgentResult(result, accumulatedToolCalls, accumulatedUsage),
           );
         }
         if (typeof verdict !== "string" || verdict.trim() === "") {
@@ -746,13 +749,14 @@ export class AgentRun<T = unknown> {
   /**
    * Emit `route:agent:finished` on the context bus once the
    * dispatch returns a consolidated result. Carries the agent identity,
-   * model, finish reason and total token usage so observability
-   * consumers can wire dashboards / metrics / billing without
-   * subscribing to per-token deltas.
+   * model, finish reason and the run's token usage: every step of every
+   * model call, validate retries included, plus what a resumed run spent
+   * before it deferred. Observability consumers can wire dashboards,
+   * metrics and billing without subscribing to per-token deltas.
    *
    * @internal
    */
-  private emitFinished(result: LlmResult): void {
+  private emitFinished(result: LlmResult, usage: LlmUsage | undefined): void {
     const id = this.input.dispatchIdentity;
     const ctx = this.input.context;
     if (!id) return;
@@ -775,32 +779,32 @@ export class AgentRun<T = unknown> {
     ctx.emit("route:agent:finished", {
       ...identity,
       finishReason,
-      ...(result.usage?.inputTokens !== undefined && {
-        inputTokens: result.usage.inputTokens,
+      ...(usage?.inputTokens !== undefined && {
+        inputTokens: usage.inputTokens,
       }),
-      ...(result.usage?.outputTokens !== undefined && {
-        outputTokens: result.usage.outputTokens,
+      ...(usage?.outputTokens !== undefined && {
+        outputTokens: usage.outputTokens,
       }),
-      ...(result.usage?.totalTokens !== undefined && {
-        totalTokens: result.usage.totalTokens,
+      ...(usage?.totalTokens !== undefined && {
+        totalTokens: usage.totalTokens,
       }),
     });
     ctx.emit("route:agent:usage", {
       ...identity,
-      ...(result.usage?.inputTokens !== undefined && {
-        inputTokens: result.usage.inputTokens,
+      ...(usage?.inputTokens !== undefined && {
+        inputTokens: usage.inputTokens,
       }),
-      ...(result.usage?.outputTokens !== undefined && {
-        outputTokens: result.usage.outputTokens,
+      ...(usage?.outputTokens !== undefined && {
+        outputTokens: usage.outputTokens,
       }),
-      ...(result.usage?.totalTokens !== undefined && {
-        totalTokens: result.usage.totalTokens,
+      ...(usage?.totalTokens !== undefined && {
+        totalTokens: usage.totalTokens,
       }),
-      ...(result.usage?.cacheReadTokens !== undefined && {
-        cacheReadTokens: result.usage.cacheReadTokens,
+      ...(usage?.cacheReadTokens !== undefined && {
+        cacheReadTokens: usage.cacheReadTokens,
       }),
-      ...(result.usage?.cacheWriteTokens !== undefined && {
-        cacheWriteTokens: result.usage.cacheWriteTokens,
+      ...(usage?.cacheWriteTokens !== undefined && {
+        cacheWriteTokens: usage.cacheWriteTokens,
       }),
     });
   }
@@ -1026,14 +1030,25 @@ function buildRetryPrompt(
   ];
 }
 
+/**
+ * What one model call cost: every step of its tool loop. A result without
+ * `totalUsage` reported a single step, which is then the whole.
+ *
+ * @internal
+ */
+function dispatchUsage(result: LlmResult): LlmUsage | undefined {
+  return result.totalUsage ?? result.usage;
+}
+
 function toAgentResult(
   result: LlmResult,
   accumulatedToolCalls: LlmToolCallSummary[],
+  usage: LlmUsage | undefined,
 ): AgentResult {
   const out: AgentResult = { text: result.text };
   if (result.output !== undefined) out.output = result.output;
   if (result.reasoning !== undefined) out.reasoning = result.reasoning;
-  if (result.usage) out.usage = result.usage;
+  if (usage) out.usage = { ...usage };
   if (result.finishReason !== undefined) out.finishReason = result.finishReason;
   // Cumulative across all validate retries so post-dispatch assertions
   // like "must have called X" see the agent's full tool history rather

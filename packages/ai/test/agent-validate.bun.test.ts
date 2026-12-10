@@ -172,6 +172,122 @@ describe("agent.validate: pre-finish hook with corrective retry", () => {
   });
 
   /**
+   * @case Usage on the result and on the usage events covers every step of every attempt
+   * @preconditions Two queued responses, each a multi-step tool loop whose last step (`usage`) is smaller than its total (`totalUsage`); validate rejects the first and accepts the second
+   * @expectedResult AgentResult.usage, route:agent:finished and route:agent:usage all carry the sum of both totals, not the last step of the last attempt
+   */
+  test("usage sums every step of every attempt", async () => {
+    queueResponses(
+      {
+        text: "first",
+        finishReason: "stop",
+        stepsCount: 3,
+        usage: { inputTokens: 30, outputTokens: 2, totalTokens: 32 },
+        totalUsage: { inputTokens: 60, outputTokens: 6, totalTokens: 66 },
+      },
+      {
+        text: "second",
+        finishReason: "stop",
+        stepsCount: 2,
+        usage: { inputTokens: 80, outputTokens: 3, totalTokens: 83 },
+        totalUsage: { inputTokens: 150, outputTokens: 5, totalTokens: 155 },
+      },
+    );
+    let attempts = 0;
+    const validate = mock(() => (++attempts === 1 ? "try again" : undefined));
+    const sink = spy();
+    t = await testContext()
+      .with({
+        plugins: [
+          agentPlugin(),
+          llmPlugin({ providers: { anthropic: { apiKey: "sk-test" } } }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("v-usage")
+          .from(simple("hi"))
+          .to(
+            agent({
+              system: "x",
+              model: "anthropic:claude-opus-4-7",
+              validate,
+            }),
+          )
+          .to(sink),
+      )
+      .build();
+    const finished: Record<string, unknown>[] = [];
+    const usage: Record<string, unknown>[] = [];
+    t.ctx.on("route:agent:finished" as never, ({ details }) => {
+      finished.push(details as Record<string, unknown>);
+    });
+    t.ctx.on("route:agent:usage" as never, ({ details }) => {
+      usage.push(details as Record<string, unknown>);
+    });
+    await t.test();
+
+    const total = { inputTokens: 210, outputTokens: 11, totalTokens: 221 };
+    expect((sink.received[0]!.body as AgentResult).usage).toEqual(total);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject(total);
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject(total);
+  });
+
+  /**
+   * @case A validator that mutates the usage it was shown cannot change what the run reports
+   * @preconditions Two queued responses of 10 and 5 total tokens; validate zeroes result.usage.totalTokens and rejects the first, accepts the second
+   * @expectedResult The final AgentResult.usage.totalTokens is 15
+   */
+  test("validate cannot rewrite the run's usage", async () => {
+    queueResponses(
+      {
+        text: "first",
+        finishReason: "stop",
+        stepsCount: 1,
+        usage: { totalTokens: 10 },
+      },
+      {
+        text: "second",
+        finishReason: "stop",
+        stepsCount: 1,
+        usage: { totalTokens: 5 },
+      },
+    );
+    let attempts = 0;
+    const validate = mock((result: AgentResult) => {
+      if (result.usage) result.usage.totalTokens = 0;
+      return ++attempts === 1 ? "try again" : undefined;
+    });
+    const sink = spy();
+    t = await testContext()
+      .with({
+        plugins: [
+          agentPlugin(),
+          llmPlugin({ providers: { anthropic: { apiKey: "sk-test" } } }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("v-usage-copy")
+          .from(simple("hi"))
+          .to(
+            agent({
+              system: "x",
+              model: "anthropic:claude-opus-4-7",
+              validate,
+            }),
+          )
+          .to(sink),
+      )
+      .build();
+    await t.test();
+
+    expect((sink.received[0]!.body as AgentResult).usage?.totalTokens).toBe(15);
+  });
+
+  /**
    * @case validate exhausts maxTurns; dispatch fails with RC5003 carrying the last validator message
    * @preconditions maxTurns=2 with 2 queued responses; validate always rejects
    * @expectedResult Promise rejects with RC5003; message mentions maxTurns and the last validator message

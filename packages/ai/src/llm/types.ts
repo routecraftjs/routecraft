@@ -371,8 +371,18 @@ export interface LlmResult {
    * useful for debugging, audit trails, and chain-of-thought displays.
    */
   reasoning?: string;
-  /** Token usage for the last step. Same shape as AI SDK usage. */
+  /**
+   * Token usage of the last step only, as the AI SDK's `usage`. Its
+   * `inputTokens` is the size of the prompt the model last saw. For what
+   * the whole call cost, read {@link LlmResult.totalUsage}.
+   */
   usage?: LlmUsage;
+  /**
+   * Token usage summed over every step of this call, as the AI SDK's
+   * `totalUsage`. Differs from `usage` once tools make the SDK loop
+   * through more than one step.
+   */
+  totalUsage?: LlmUsage;
   /**
    * Reason the model loop terminated (`"stop"`, `"length"`, `"tool-calls"`,
    * etc.). Populated by both the sync (`generateText`) and streaming

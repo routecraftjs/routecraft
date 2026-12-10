@@ -60,6 +60,7 @@ async function runGenerate(input: SdkParamsInput): Promise<LlmResult> {
   ).catch(rethrowContextOverflow);
   const out: LlmResult = { text: result.text ?? "", raw: result };
   if (result.usage) out.usage = toLlmUsage(result.usage);
+  if (result.totalUsage) out.totalUsage = toLlmUsage(result.totalUsage);
   const parsed = getStructuredOutput(result as { output?: unknown });
   if (parsed !== undefined) out.output = parsed;
   const reasoning = readReasoning(result);
