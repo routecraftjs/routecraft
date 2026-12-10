@@ -237,7 +237,9 @@ async function listClient(
     }
     const once = new MemoryCredentialStore();
     await request.signIn(
-      connectLogin(id, client.url, client.auth, { allowHttp: client.allowHttp }),
+      connectLogin(id, client.url, client.auth, {
+        allowHttp: client.allowHttp,
+      }),
       once,
     );
     authProviders.set(

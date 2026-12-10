@@ -176,7 +176,8 @@ export async function disconnectCommand(
     if (client === undefined) {
       return {
         code: 1,
-        error: "Name a client to disconnect, or pass --subject <sub> --all to remove one caller's grants everywhere.",
+        error:
+          "Name a client to disconnect, or pass --subject <sub> --all to remove one caller's grants everywhere.",
       };
     }
     const login = session.logins.find((each) => each.id === client);
@@ -220,7 +221,10 @@ async function disconnectCallers(
   if (options.allCallers && client === undefined) {
     return { code: 1, error: "Name the client whose callers to disconnect." };
   }
-  if (options.subject !== undefined && (client === undefined) !== (options.all === true)) {
+  if (
+    options.subject !== undefined &&
+    (client === undefined) !== (options.all === true)
+  ) {
     return {
       code: 1,
       error: "Name a client, or pass --all for every client, with --subject.",
@@ -354,7 +358,9 @@ async function list(session: Session): Promise<CommandResult> {
     if (login.callers) {
       const grants = stored.flatMap((held) => {
         const parsed = parseCallerCredentialOwner(held.owner);
-        return parsed?.base === login.owner ? [{ held, chain: parsed.chain }] : [];
+        return parsed?.base === login.owner
+          ? [{ held, chain: parsed.chain }]
+          : [];
       });
       lines.push(
         `${login.id}  ${login.description}  per caller, ${grants.length} signed in`,
@@ -393,7 +399,9 @@ async function list(session: Session): Promise<CommandResult> {
  * A caller's grant as a listing shows it: the subject and its issuer, and
  * each actor it was made through.
  */
-function describeChain(chain: ReadonlyArray<readonly [string, string]>): string {
+function describeChain(
+  chain: ReadonlyArray<readonly [string, string]>,
+): string {
   const [first, ...actors] = chain;
   const who = first === undefined ? "?" : `${first[1]} (${first[0]})`;
   return actors.length === 0

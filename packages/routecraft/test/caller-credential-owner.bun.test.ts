@@ -16,7 +16,10 @@ describe("callerCredentialOwner", () => {
    * @expectedResult The key parses back to the base and the chain, outermost first
    */
   test("keys on the base and the whole actor chain", () => {
-    const caller = { ...person("alice"), actor: person("agent-1") } as Principal;
+    const caller = {
+      ...person("alice"),
+      actor: person("agent-1"),
+    } as Principal;
     const owner = callerCredentialOwner("mcp:drive", caller);
     expect(parseCallerCredentialOwner(owner)).toEqual({
       base: "mcp:drive",
@@ -35,7 +38,10 @@ describe("callerCredentialOwner", () => {
   test("never collides across issuers or actors", () => {
     const keys = new Set([
       callerCredentialOwner("mcp:drive", person("alice")),
-      callerCredentialOwner("mcp:drive", person("alice", "https://other.example")),
+      callerCredentialOwner(
+        "mcp:drive",
+        person("alice", "https://other.example"),
+      ),
       callerCredentialOwner("mcp:drive", {
         ...person("alice"),
         actor: person("agent-1"),

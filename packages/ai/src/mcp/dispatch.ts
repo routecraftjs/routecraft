@@ -345,7 +345,10 @@ export async function dispatchMcpCallRaw(
   }
 
   const { http, connections } = resolveHttpConfig(service, serverId);
-  const auth = isConnectAuth(http.auth) && callsAsCaller(http.auth) ? http.auth : undefined;
+  const auth =
+    isConnectAuth(http.auth) && callsAsCaller(http.auth)
+      ? http.auth
+      : undefined;
   let owner: string | undefined;
   if (auth !== undefined) {
     const grants = service!.grants;
@@ -357,10 +360,22 @@ export async function dispatchMcpCallRaw(
     owner = await grants.ownerFor(serverId, auth, caller);
   }
   try {
-    return await connections.callTool(serverId, http, toolName, args, meta, owner);
+    return await connections.callTool(
+      serverId,
+      http,
+      toolName,
+      args,
+      meta,
+      owner,
+    );
   } catch (cause) {
     if (auth !== undefined && owner !== undefined) {
-      const signIn = await service!.grants!.lostDuring(serverId, auth, caller, owner);
+      const signIn = await service!.grants!.lostDuring(
+        serverId,
+        auth,
+        caller,
+        owner,
+      );
       if (signIn !== undefined) throw signIn;
     }
     throw transportFailure(

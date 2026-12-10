@@ -370,7 +370,9 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       isStdioConfig(client) ||
       !isConnectAuth(client.auth)
     ) {
-      throw new Error(`MCP client "${serverId}" does not log in with connect()`);
+      throw new Error(
+        `MCP client "${serverId}" does not log in with connect()`,
+      );
     }
     return coalescedAuthProvider(
       new StoreOAuthProvider({

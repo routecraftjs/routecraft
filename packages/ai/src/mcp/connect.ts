@@ -98,9 +98,7 @@ export interface McpConnectOptions {
 
 /** Whose credential a {@link connect} client calls with: see {@link McpConnectOptions.owner}. */
 export type McpConnectOwner =
-  | "client"
-  | "caller"
-  | ((caller: Principal) => Principal);
+  "client" | "caller" | ((caller: Principal) => Principal);
 
 /**
  * The vendor account behind a grant that was just issued, before it is
@@ -355,7 +353,9 @@ export interface ConnectCredential {
  *
  * @internal
  */
-export function asConnectCredential(value: unknown): ConnectCredential | undefined {
+export function asConnectCredential(
+  value: unknown,
+): ConnectCredential | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const tokens = (value as { tokens?: unknown }).tokens;
   if (typeof tokens !== "object" || tokens === null) return undefined;

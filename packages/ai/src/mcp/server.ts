@@ -1128,21 +1128,21 @@ export class McpServer {
         ._meta;
       const { advertisedOutputSchema, signIn, ...result } =
         await this.handleToolCall(
-        request.params.name,
-        request.params.arguments ?? {},
-        principal,
-        mount,
-        adoptTraceContext(
-          {
-            traceparent: stringOrUndefined(meta?.["traceparent"]),
-            tracestate: stringOrUndefined(meta?.["tracestate"]),
-          },
-          {
-            mode: this.options.traceContext,
-            authenticated: principal !== undefined,
-          },
-        ),
-      );
+          request.params.name,
+          request.params.arguments ?? {},
+          principal,
+          mount,
+          adoptTraceContext(
+            {
+              traceparent: stringOrUndefined(meta?.["traceparent"]),
+              tracestate: stringOrUndefined(meta?.["tracestate"]),
+            },
+            {
+              mode: this.options.traceContext,
+              authenticated: principal !== undefined,
+            },
+          ),
+        );
       if (
         signIn !== undefined &&
         server.getClientCapabilities()?.elicitation?.url !== undefined
@@ -1537,10 +1537,7 @@ export class McpServer {
             "Rename the client, or give the server another name; the server name and every client id become one path segment each under the MCP path.",
         });
       }
-      if (
-        mount.segment === "connect" &&
-        this.service.grants !== undefined
-      ) {
+      if (mount.segment === "connect" && this.service.grants !== undefined) {
         throw rcError("RC5003", undefined, {
           message: `mcpPlugin: the sign-in page for per-caller credentials is served at the MCP path's /connect, where the mount "connect" would be`,
           suggestion: "Rename the client, or give the server another name.",
@@ -2110,7 +2107,11 @@ export class McpServer {
           ? { url: consent.url, elicitationId: consent.flowId }
           : undefined;
       const level =
-        refusal !== undefined ? "debug" : signIn !== undefined ? "info" : "error";
+        refusal !== undefined
+          ? "debug"
+          : signIn !== undefined
+            ? "info"
+            : "error";
       this.host.logger[level]({ tool: toolName, err: error }, logMsg);
       this.host.emit(`plugin:mcp:tool:failed`, {
         ...provenance,

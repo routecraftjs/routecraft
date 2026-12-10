@@ -232,7 +232,10 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
       }
       const auth: unknown = (config as { auth?: unknown } | undefined)?.auth;
       if (isConnectAuth(auth) && callsAsCaller(auth)) {
-        if (options.transport !== "http" || options.resource?.url === undefined) {
+        if (
+          options.transport !== "http" ||
+          options.resource?.url === undefined
+        ) {
           throw invalidOption(
             `mcpPlugin: client "${name}" calls with each caller's own credential, which a caller obtains by signing in on a page this server serves, so the plugin needs transport: "http" and resource.url, the public URL the sign-in link points at.`,
             'Set transport: "http" and resource: { url: "https://<public host>/mcp" }, or declare the client owner: "client" for one shared account.',
@@ -241,12 +244,12 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
         if (pins === undefined) {
           throw invalidOption(
             `mcpPlugin: client "${name}" calls with each caller's own credential, so no credential lists its tools at start: they come from the lockfile, which pins provides.`,
-            'Set pins on the client (pins: {} holds anything the lockfile does not vouch for) and run craft mcp pin to write its tools.',
+            "Set pins on the client (pins: {} holds anything the lockfile does not vouch for) and run craft mcp pin to write its tools.",
           );
         }
         if (name === "connect") {
           throw invalidOption(
-            'mcpPlugin: no client may be named "connect" while a client calls with its callers\' credentials: the sign-in page is served at {path}/connect, where that client\'s mount would be.',
+            "mcpPlugin: no client may be named \"connect\" while a client calls with its callers' credentials: the sign-in page is served at {path}/connect, where that client's mount would be.",
             "Rename the client.",
           );
         }

@@ -36,7 +36,11 @@ describe("connect(): MCP clients behind an OAuth login", () => {
   /** Log `mail` in through the fake browser, as `craft connect mail` does. */
   async function login(
     store: CredentialStore,
-    auth = connect({ clientId: "app-1", scopes: ["mail.read"], owner: "client" }),
+    auth = connect({
+      clientId: "app-1",
+      scopes: ["mail.read"],
+      owner: "client",
+    }),
   ): Promise<URL> {
     let seen: URL | undefined;
     let back: URLSearchParams | undefined;
@@ -61,7 +65,11 @@ describe("connect(): MCP clients behind an OAuth login", () => {
             clients: {
               mail: {
                 url: URL_,
-                auth: connect({ clientId: "app-1", scopes: ["mail.read"], owner: "client" }),
+                auth: connect({
+                  clientId: "app-1",
+                  scopes: ["mail.read"],
+                  owner: "client",
+                }),
               },
             },
             toolRefreshInterval: 0,
@@ -113,10 +121,11 @@ describe("connect(): MCP clients behind an OAuth login", () => {
       waitForCallback: async () => back!,
     };
     await expect(
-      connectLogin("mail", URL_, connect({ clientId: "app-1", owner: "client" })).login(
-        store,
-        io,
-      ),
+      connectLogin(
+        "mail",
+        URL_,
+        connect({ clientId: "app-1", owner: "client" }),
+      ).login(store, io),
     ).rejects.toMatchObject({ rc: "RC5003" });
     expect(await store.get("mcp:mail")).toBeUndefined();
   });

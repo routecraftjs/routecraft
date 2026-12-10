@@ -115,7 +115,11 @@ export function consentOf(error: unknown): ConsentBinding | undefined {
 export function callerIdentity(principal: Principal | undefined): string {
   const chain: Array<[string | null, string]> = [];
   const seen = new Set<Principal>();
-  for (let hop = principal; hop !== undefined && !seen.has(hop); hop = hop.actor) {
+  for (
+    let hop = principal;
+    hop !== undefined && !seen.has(hop);
+    hop = hop.actor
+  ) {
     seen.add(hop);
     chain.push([hop.issuer ?? null, hop.subject]);
   }
@@ -601,7 +605,8 @@ export class CallerGrants {
     }
     this.#host.evict(flow.owner);
     this.#emit("plugin:mcp:grant:stored", flow.serverId, flow.owner);
-    if (back !== undefined) return redirectTo(`${back}&done=${encodeURIComponent(flow.serverId)}`);
+    if (back !== undefined)
+      return redirectTo(`${back}&done=${encodeURIComponent(flow.serverId)}`);
     return noticePage(
       200,
       "Signed in",
@@ -706,7 +711,12 @@ export class CallerGrants {
         { err: error, serverId },
         "Could not read a caller's MCP connection",
       );
-      return { serverId, holder: undefined, owner: undefined, connected: undefined };
+      return {
+        serverId,
+        holder: undefined,
+        owner: undefined,
+        connected: undefined,
+      };
     }
   }
 
@@ -755,7 +765,8 @@ export class CallerGrants {
 
   #drop(flow: Flow): void {
     this.#flows.delete(flow.id);
-    if (this.#byOwner.get(flow.owner) === flow.id) this.#byOwner.delete(flow.owner);
+    if (this.#byOwner.get(flow.owner) === flow.id)
+      this.#byOwner.delete(flow.owner);
     if (flow.started !== undefined) this.#byState.delete(flow.started.state);
   }
 
@@ -804,7 +815,9 @@ function upstreamAccount(
     claims: idTokenClaims(credential.tokens.id_token, clientId, issuer),
     async json(target) {
       const url = new URL(target);
-      const plain = url.protocol === "http:" && (allowHttp || isLoopbackHostname(url.hostname));
+      const plain =
+        url.protocol === "http:" &&
+        (allowHttp || isLoopbackHostname(url.hostname));
       if (url.protocol !== "https:" && !plain) {
         throw rcError("RC5003", undefined, {
           message: `The account rule asked for "${url.origin}", and the new access token is sent only to an https URL.`,

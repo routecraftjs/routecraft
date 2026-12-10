@@ -799,7 +799,7 @@ registerErrorCodes(
       category: "Adapter",
       message: "MCP client has no credential for this caller",
       suggestion:
-        "The client is declared with connect() and calls with each caller's own credential (owner: \"caller\" or a function), and this caller has not signed in at the vendor yet, or their grant was refused or removed. Over MCP, the caller is handed a sign-in link, as a URL elicitation where their client supports one; consentUrlOf(error) returns it in a route's .error(). The call is not retried: it runs again once they signed in. A call with no admitted caller cannot sign in at all: run it with a caller, or declare the client owner: \"client\" for a shared account.",
+        'The client is declared with connect() and calls with each caller\'s own credential (owner: "caller" or a function), and this caller has not signed in at the vendor yet, or their grant was refused or removed. Over MCP, the caller is handed a sign-in link, as a URL elicitation where their client supports one; consentUrlOf(error) returns it in a route\'s .error(). The call is not retried: it runs again once they signed in. A call with no admitted caller cannot sign in at all: run it with a caller, or declare the client owner: "client" for a shared account.',
       docs: `${DOCS_BASE}#ai-2005`,
       retryable: false,
     },

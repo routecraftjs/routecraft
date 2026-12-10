@@ -125,10 +125,11 @@ export function callerCredentialOwner(
  * The base owner and caller chain of an owner key
  * {@link callerCredentialOwner} built, or `undefined` for any other owner.
  */
-export function parseCallerCredentialOwner(
-  owner: string,
-):
-  | { readonly base: string; readonly chain: ReadonlyArray<readonly [string, string]> }
+export function parseCallerCredentialOwner(owner: string):
+  | {
+      readonly base: string;
+      readonly chain: ReadonlyArray<readonly [string, string]>;
+    }
   | undefined {
   if (!owner.startsWith(CALLER_OWNER_PREFIX)) return undefined;
   let parsed: unknown;

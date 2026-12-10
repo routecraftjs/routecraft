@@ -16,11 +16,7 @@ import {
   type CredentialStore,
   type Principal,
 } from "@routecraft/routecraft";
-import {
-  bootServer,
-  testContext,
-  type TestContext,
-} from "@routecraft/testing";
+import { bootServer, testContext, type TestContext } from "@routecraft/testing";
 import {
   connect,
   consentUrlOf,
@@ -52,7 +48,13 @@ writeFileSync(
     clients: {
       drive: {
         tools: lockTools(
-          [{ name: "echo", description: "Echo", inputSchema: { type: "object" } }],
+          [
+            {
+              name: "echo",
+              description: "Echo",
+              inputSchema: { type: "object" },
+            },
+          ],
           undefined,
         ),
       },
@@ -93,7 +95,11 @@ describe("connect(): per-caller credentials", () => {
             clients: {
               drive: {
                 url: URL_,
-                auth: connect({ clientId: "app-1", scopes: ["drive"], ...options }),
+                auth: connect({
+                  clientId: "app-1",
+                  scopes: ["drive"],
+                  ...options,
+                }),
                 pins: {},
               },
             },
@@ -109,7 +115,10 @@ describe("connect(): per-caller credentials", () => {
       "plugin:mcp:grant:lost",
     ] as const) {
       t.ctx.on(event, (payload) => {
-        events.push({ event, details: payload.details as Record<string, unknown> });
+        events.push({
+          event,
+          details: payload.details as Record<string, unknown>,
+        });
       });
     }
     await t.startAndWaitReady();
@@ -161,7 +170,10 @@ describe("connect(): per-caller credentials", () => {
     const page = await grants.handle(new Request(link));
     expect(page?.status).toBe(200);
     const started = await grants.handle(
-      new Request(link, { method: "POST", headers: { origin: "https://gw.test" } }),
+      new Request(link, {
+        method: "POST",
+        headers: { origin: "https://gw.test" },
+      }),
     );
     expect(started?.status).toBe(303);
     const cookie = started!.headers.get("set-cookie")!.split(";")[0]!;
@@ -218,7 +230,9 @@ describe("connect(): per-caller credentials", () => {
     expect(server.accountOf(server.bearers.at(-1)!)).toEqual({
       email: "alice@acme.test",
     });
-    expect(events.map((each) => each.event)).toContain("plugin:mcp:grant:stored");
+    expect(events.map((each) => each.event)).toContain(
+      "plugin:mcp:grant:stored",
+    );
   });
 
   /**
@@ -257,7 +271,9 @@ describe("connect(): per-caller credentials", () => {
       undefined,
       { kind: "user", subject: "alice", issuer: IDP } as Principal,
     ]) {
-      const error = await call(service, principal).catch((thrown: unknown) => thrown);
+      const error = await call(service, principal).catch(
+        (thrown: unknown) => thrown,
+      );
       expect(error).toMatchObject({ rc: "AI2005" });
       expect(consentUrlOf(error)).toBeUndefined();
     }
@@ -392,7 +408,10 @@ describe("connect(): per-caller credentials", () => {
     const service = await start(new MemoryCredentialStore());
     const link = await signInLink(service, person("alice", "alice@acme.test"));
     const refused = await service.grants!.handle(
-      new Request(link, { method: "POST", headers: { origin: "https://evil.test" } }),
+      new Request(link, {
+        method: "POST",
+        headers: { origin: "https://evil.test" },
+      }),
     );
     expect(refused?.status).toBe(403);
     expect((await service.grants!.handle(new Request(link)))?.status).toBe(200);
@@ -406,7 +425,11 @@ describe("connect(): per-caller credentials", () => {
   test("an owner function can pick the person an agent acts for", async () => {
     server = oauthRemote(URL_);
     const service = await start(new MemoryCredentialStore(), {
-      owner: (caller) => ({ ...caller, actor: undefined }),
+      owner: (caller) => {
+        const { actor, ...alone } = caller;
+        void actor;
+        return alone;
+      },
     });
     const alice = person("alice", "alice@acme.test");
     await signIn(service, await signInLink(service, alice), {
@@ -434,7 +457,9 @@ describe("connect(): per-caller credentials", () => {
     });
     const agent = person("agent-1", "agent-1@agents.acme.test");
     const delegated = authorityOf(t!.ctx).brand({ ...alice, actor: agent });
-    await expect(call(service, delegated)).rejects.toMatchObject({ rc: "AI2005" });
+    await expect(call(service, delegated)).rejects.toMatchObject({
+      rc: "AI2005",
+    });
   });
 
   /**
@@ -480,7 +505,10 @@ describe("connect() options for per-caller credentials", () => {
    * @expectedResult "caller", with sameEmail as the account rule and openid email added to the scopes
    */
   test("defaults to the caller, with the email rule", () => {
-    const auth = connect({ clientId: "a", scopes: ["drive"] }) as McpConnectAuth;
+    const auth = connect({
+      clientId: "a",
+      scopes: ["drive"],
+    }) as McpConnectAuth;
     expect(auth.options.owner).toBe("caller");
     expect(typeof auth.options.account).toBe("function");
     expect(auth.options.scopes).toEqual(["drive", "openid", "email"]);
@@ -513,13 +541,19 @@ describe("connect() options for per-caller credentials", () => {
     expect(await sameEmail()(caller("bob@acme.test"), upstream)).toBe(false);
     expect(await sameEmail()(caller(undefined), upstream)).toBe(false);
     expect(
-      await sameEmail()(caller("alice@acme.test", { email_verified: false }), upstream),
+      await sameEmail()(
+        caller("alice@acme.test", { email_verified: false }),
+        upstream,
+      ),
     ).toBe(false);
-    expect(await sameEmail({ strict: true })(caller("alice@acme.test"), upstream)).toBe(
-      false,
-    );
     expect(
-      await sameEmail()(caller("alice@acme.test"), { ...upstream, claims: undefined }),
+      await sameEmail({ strict: true })(caller("alice@acme.test"), upstream),
+    ).toBe(false);
+    expect(
+      await sameEmail()(caller("alice@acme.test"), {
+        ...upstream,
+        claims: undefined,
+      }),
     ).toBe(false);
   });
 
@@ -560,7 +594,11 @@ describe("connect() options for per-caller credentials", () => {
       ],
     });
     expect(tooling?.logins).toEqual([
-      expect.objectContaining({ id: "drive", owner: "mcp:drive", callers: true }),
+      expect.objectContaining({
+        id: "drive",
+        owner: "mcp:drive",
+        callers: true,
+      }),
     ]);
   });
 });
@@ -650,13 +688,19 @@ describe("per-caller credentials over the MCP door", () => {
           arguments: {},
           _meta: {
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+            "io.modelcontextprotocol/clientInfo": {
+              name: "test",
+              version: "1",
+            },
             "io.modelcontextprotocol/clientCapabilities": capabilities,
           },
         },
       }),
     });
-    return JSON.parse(rpcBody(await response.text())) as Record<string, unknown>;
+    return JSON.parse(rpcBody(await response.text())) as Record<
+      string,
+      unknown
+    >;
   }
 
   /**
@@ -699,13 +743,15 @@ describe("per-caller credentials over the MCP door", () => {
       content: Array<{ text: string }>;
     };
     expect(failed.isError).toBe(true);
-    const link = /(http:\/\/\S+\/connect\?flow=\S+)/.exec(
-      failed.content[0]!.text,
-    )![1]!.replace(/[.,]$/, "");
+    const link = /(http:\/\/\S+\/connect\?flow=\S+)/
+      .exec(failed.content[0]!.text)![1]!
+      .replace(/[.,]$/, "");
 
     const grants = service.grants!;
     expect((await grants.handle(new Request(link)))?.status).toBe(200);
-    const started = (await grants.handle(new Request(link, { method: "POST" })))!;
+    const started = (await grants.handle(
+      new Request(link, { method: "POST" }),
+    ))!;
     const authorize = new URL(started.headers.get("location")!);
     const back = server.consent(authorize, { email: "alice@acme.test" });
     const callback = new URL(authorize.searchParams.get("redirect_uri")!);
@@ -729,10 +775,12 @@ describe("per-caller credentials over the MCP door", () => {
     bearer: string,
   ): Promise<{ text: string; link: string }> {
     const answer = await callTool(port, bearer, {}, "connections");
-    const text = (
-      answer["result"] as { content: Array<{ text: string }> }
-    ).content[0]!.text;
-    return { text, link: /(http:\/\/\S+\/connect\?session=\S+)/.exec(text)![1]! };
+    const text = (answer["result"] as { content: Array<{ text: string }> })
+      .content[0]!.text;
+    return {
+      text,
+      link: /(http:\/\/\S+\/connect\?session=\S+)/.exec(text)![1]!,
+    };
   }
 
   /**
@@ -774,12 +822,17 @@ describe("per-caller credentials over the MCP door", () => {
     const after = await (await grants.handle(new Request(overview)))!.text();
     expect(after).toContain("Your account at drive is connected.");
     expect(after).toContain("Sign out");
-    expect((await connections(port, bearer)).text).toContain("- drive: signed in");
+    expect((await connections(port, bearer)).text).toContain(
+      "- drive: signed in",
+    );
     expect(
-      ((await callTool(port, bearer))["result"] as { isError?: boolean }).isError,
+      ((await callTool(port, bearer))["result"] as { isError?: boolean })
+        .isError,
     ).not.toBe(true);
 
-    const signOut = /action="([^"]+)"/.exec(after)![1]!.replaceAll("&amp;", "&");
+    const signOut = /action="([^"]+)"/
+      .exec(after)![1]!
+      .replaceAll("&amp;", "&");
     expect(signOut).toContain("/connect/disconnect?");
     const out = (await grants.handle(
       new Request(new URL(signOut, before.link), { method: "POST" }),
@@ -814,7 +867,10 @@ describe("per-caller credentials over the MCP door", () => {
         params: {
           _meta: {
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+            "io.modelcontextprotocol/clientInfo": {
+              name: "test",
+              version: "1",
+            },
             "io.modelcontextprotocol/clientCapabilities": {},
           },
         },
