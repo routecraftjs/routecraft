@@ -92,7 +92,17 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in once with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server. Whose login a call uses is the `owner` option:
+
+| `owner` | Whose credential a call uses | Who logs in, and where |
+|---|---|---|
+| `'caller'` (default) | The caller's own. Each person, and each agent with an account of its own, holds a separate credential | The caller, in a browser, from the gateway's [connections page](#each-caller-their-own-account) |
+| `'client'` | One credential for the client, whoever calls | An operator, once, with `craft connect <client>` |
+| `(caller) => principal` | The credential of the identity the function returns, such as the person an agent acts for | That identity, as for `'caller'` |
+
+### One shared account
+
+With `owner: 'client'` the application holds one credential and every caller a route admits acts with it:
 
 ```ts
 // craft.config.ts
@@ -107,6 +117,7 @@ export default defineProject({
         auth: connect({
           clientId: process.env.MAIL_CLIENT_ID!,
           scopes: ['mail.read'],
+          owner: 'client',
         }),
       },
     },
@@ -139,13 +150,88 @@ The machine you exported from still holds the same refresh token. Most authoriza
 
 With the key set, the store also seals every credential at rest. A credential written before the key was set stays plain until it is next written, by a refresh or a login; run `craft connect <client>` to seal it now. Without the key the store is a plain file readable by its owner only (mode 0600), and `--export` refuses. The key must be random, at least 32 characters, such as `openssl rand -base64 32` prints: it is used as given, not stretched like a password.
 
+### Each caller their own account \{#each-caller-their-own-account}
+
+Without `owner`, a client calls with the credential of whoever made the call. Nobody logs in ahead of time and there is no shared account: two colleagues calling the same tool each reach their own mailbox.
+
+```ts
+// craft.config.ts
+import { defineProject, jwks } from '@routecraft/routecraft'
+import { connect } from '@routecraft/ai'
+
+export default defineProject({
+  mcp: {
+    transport: 'http',
+    auth: jwks({ jwksUrl: process.env.IDP_JWKS_URL!, issuer: process.env.IDP_ISSUER!, audience: 'https://gateway.example.com/mcp' }),
+    resource: { url: 'https://gateway.example.com/mcp' },
+    clients: {
+      mail: {
+        url: process.env.MAIL_MCP_URL!,
+        auth: connect({ clientId: process.env.MAIL_CLIENT_ID!, scopes: ['mail.read'] }),
+        pins: {},
+      },
+    },
+  },
+})
+```
+
+The first time a caller reaches a tool of `mail`, the call does not run. The caller is asked to sign in at the vendor once:
+
+- An MCP client that supports URL elicitation shows its own prompt with the link.
+- Any other client gets a tool error whose text carries the link, which the model passes on.
+- A route reads the link with `consentUrlOf(error)` in its `.error()` handler. The error is `AI2005`, and the link is never in its message.
+
+The link opens a page on the gateway that names who the account is being connected for, then sends the browser to the vendor. After the login the gateway checks the account, seals the credential in the credential store under the caller's identity, and the call works when it runs again. From then on the gateway refreshes that caller's token on its own. A caller whose refresh the vendor refuses is asked to sign in again; nobody else is affected and the client stays enabled.
+
+The server also adds a tool named `connections`. It lists every per-caller client with the caller's state for each, and gives a personal link to the connections page: one page with a sign-in or sign-out button per client, so a caller can connect everything before first use. An agent with accounts of its own uses the same page: a person opens the agent's link and signs in as the agent. Links work for ten minutes.
+
+A call is never served on another credential. A call with no admitted caller (a timer, a `direct()` route nobody authenticated into) is refused with `AI2005` and no link, and the caller's inbound token is never sent to the vendor.
+
+What this needs:
+
+- `transport: 'http'` and `resource.url`, since the pages are served beside the MCP endpoint at `{resource.url}/connect`. Register `{resource.url}/connect/callback` as the redirect URI of the OAuth client.
+- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing.
+- A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
+- One instance. A sign-in in progress lives in the memory of the instance that started it.
+
+#### Which account is accepted
+
+`account` decides whether the vendor account a caller signed in with is theirs. A refused account is not stored.
+
+```ts skip="fragment: three alternative connect() calls, with clientId and githubLoginOf left to the reader"
+import { connect, sameEmail } from '@routecraft/ai'
+
+// Default: the vendor's ID token must carry the caller's verified email.
+connect({ clientId, account: sameEmail() })
+
+// A vendor whose accounts are unrelated to your logins: keep whichever account they chose.
+connect({ clientId, account: false })
+
+// Your own rule. `upstream.json()` calls the vendor with the new token.
+connect({
+  clientId,
+  account: async (caller, upstream) => {
+    const me = (await upstream.json('https://api.github.com/user')) as { login?: string }
+    return me.login === githubLoginOf(caller)
+  },
+})
+```
+
+The default asks for the `openid` and `email` scopes on top of yours. With `account: false`, whoever completes a sign-in link connects their account for the identity the page names, so the page says so in plain words; keep the default wherever the vendor shares your identity provider.
+
+#### Operating it
+
+`craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.
+
 ### Options
 
 | Option | What it does |
 |---|---|
+| `owner` | `'caller'` (default), `'client'`, or a function from the caller to the identity whose credential to use. See the table above. |
+| `account` | Per-caller owners only: the rule a new sign-in's vendor account must pass, or `false` for none. Default `sameEmail()`. |
 | `clientId` | The OAuth client id registered with the authorization server. Required: dynamic client registration is not used. |
 | `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
-| `scopes` | Scopes to request. Ask for the narrowest the server allows: every caller a route admits acts with this credential. |
+| `scopes` | Scopes to request. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. |
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |
 | `resourceIndicator` | `false` drops the RFC 8707 `resource` parameter, for an authorization server that rejects it. Default `true`. |
 | `authorizationParams` | Extra query parameters on the authorization request, for a server that issues a refresh token only when asked in its own terms, such as `{ access_type: 'offline', prompt: 'consent' }`. |

@@ -122,6 +122,8 @@ Surfaces that answer outside callers without running a route follow rule 1 on th
 
 One route door carries a named exception of its own: a route proxying a remote MCP server (`mcp({ proxy })`) runs a route like any other, and the MCP server relays the remote's own error text (`AI2003`) when that route's hop to the tool the caller named raised it, since that text is the remote's answer to that caller, not ours; the binding is by origin, the route id the enricher recorded at the hop, so the same code from any other hop of that route, from a nested route, or from an ordinary `.from(mcp())` route answers with the code alone, and neither the remote's text nor a configured upstream URL is in the error's message to begin with: the text rides beside the `AI2003`, read by the relay and by `remoteErrorTextOf`, so it reaches no log line and no event.
 
+A second named exception on the MCP door: a call refused with `AI2005` because its caller holds no credential for a per-caller MCP client answers with a sign-in link, as a URL elicitation where the client declared one and in the `isError` text otherwise. The link is what the caller acts on, and it crosses only when the admitted caller is the one the link was made for; from a nested route or for another identity the answer is the code alone. The link never enters the error's message, so it reaches no log and no event.
+
 A new door reuses the shared classification (`callerRefusalOf`) rather than re-deriving it, so the same refusal cannot be a 403 on one door and a 500 on another. The security side of these rules (why identity refusals map only for the admitted principal) is in [security.md](./security.md) § Doors map refusals by origin.
 
 ---

@@ -189,8 +189,11 @@ agent runtime does NOT forward `FnHandlerContext.principal` (or the bearer it
 came from) to the MCP server. The MCP server is reached using the credential
 registered on `defineProject({ mcp: { clients: { name: { auth } } } })`: a static
 token or header, or an OAuth login declared with `connect()`, whose tokens
-`craft connect` obtains once and the `CREDENTIALS` store keeps and refreshes.
-Either way the credential belongs to the deployment, never to the caller.
+the `CREDENTIALS` store keeps and refreshes. A `connect()` login belongs to
+whoever its `owner` names: the caller (the default), so each person and
+each agent holds their own, or the deployment (`owner: 'client'`), obtained
+once with `craft connect`. A static credential always belongs to the
+deployment.
 
 This is intentional. Two trust boundaries:
 
@@ -199,9 +202,40 @@ This is intentional. Two trust boundaries:
   guards, and downstream `directTool` dispatches that stay inside the
   in-process trust zone.
 - **MCP `auth` authenticates the Routecraft -> MCP hop.** It identifies the
-  Routecraft instance to the remote MCP server. The MCP server has its own
-  authorisation model; mixing the routecraft principal into the MCP credential
-  conflates two policies.
+  Routecraft instance, or with a per-caller `connect()` the caller's own
+  account at that vendor, to the remote MCP server. The MCP server has its
+  own authorisation model; the principal selects which stored credential the
+  hop uses and is never itself the credential.
+
+Per-caller credentials hold these rules, and a change that weakens one is a
+§ 9 change:
+
+- **The inbound token is never forwarded.** The caller signs in at the
+  vendor separately; the gateway is the OAuth client and stores what the
+  vendor issued to it.
+- **No fallback.** A call whose caller holds no credential fails with
+  `AI2005`. It is never served on another caller's credential or a shared
+  one, and a call with no authentic principal gets no sign-in link.
+- **The owner key is the whole identity.** It is built from issuer and
+  subject of the principal and of every actor in its chain
+  (`callerCredentialOwner`), so a subject from another issuer, or an agent
+  acting for a person, never reads the person's own credential unless the
+  client's `owner` function says so.
+- **A sign-in link is a capability.** It is random, lives ten minutes, is
+  shown only to the caller it was made for (a tool error carries it only
+  when the admitted caller is the one the link is bound to), stays out of
+  error messages, logs and events, and a sign-in completes only in the
+  browser that started it.
+- **The vendor account is checked before it is stored.** The client's
+  `account` rule runs on every new sign-in; the default requires the
+  vendor's verified email to be the caller's. `account: false` is the
+  developer's explicit choice, and the sign-in page then names who the
+  account is connected for, since whoever completes the link lends that
+  identity their account.
+- **The sign-in pages answer without the door's `auth`** because a browser
+  following a link has no bearer. They are the only unauthenticated paths
+  the plugin adds, they act only on a live link, and they refuse a form
+  post from another origin.
 
 If an agent needs to thread user-specific data into an MCP tool call (e.g.
 "only fetch documents for tenant X"), do it as a regular tool argument: the

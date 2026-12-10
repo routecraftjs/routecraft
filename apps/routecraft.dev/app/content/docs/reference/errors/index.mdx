@@ -1413,11 +1413,11 @@ Over MCP the caller is handed a sign-in link: as a URL elicitation when their cl
 A call with no admitted caller (a timer, a route started by hand, a caller this application did not authenticate) is also `AI2005`, without a link, because there is no one to sign in.
 
 **Suggestion**  
-- Open the link the call returned, sign in at the vendor with the account that belongs to you, and run the call again.
+- Open the link the call returned, sign in at the vendor with the account that belongs to you, and run the call again. The `connections` tool lists every per-caller client and gives one page to sign in to all of them.
 - For a call with no caller, run it with one, or declare the client `owner: "client"` for one shared account.
-- When the sign-in was refused, the page says so: the vendor account did not match the account rule (by default, the vendor's verified email must be the caller's).
+- When the sign-in was refused, the page says so: the vendor account did not match the account rule (by default, the vendor's verified email must be the caller's; `account: false` on the client accepts any account).
 
-See [per-caller credentials](/docs/reference/plugins/mcpplugin#per-caller-credentials).
+See [each caller their own account](/docs/advanced/call-an-mcp#each-caller-their-own-account).
 
 ## OS1001
 Isolation tier unavailable
