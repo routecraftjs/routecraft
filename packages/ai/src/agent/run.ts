@@ -1048,7 +1048,7 @@ function toAgentResult(
   const out: AgentResult = { text: result.text };
   if (result.output !== undefined) out.output = result.output;
   if (result.reasoning !== undefined) out.reasoning = result.reasoning;
-  if (usage) out.usage = usage;
+  if (usage) out.usage = { ...usage };
   if (result.finishReason !== undefined) out.finishReason = result.finishReason;
   // Cumulative across all validate retries so post-dispatch assertions
   // like "must have called X" see the agent's full tool history rather
