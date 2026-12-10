@@ -3,4 +3,12 @@
 # the decision is taken afresh rather than forgotten. Add an entry only with a
 # reason, an expiry of 30 days or less, and the package it applies to (so
 # the same advisory in another package still fails); see .standards/security.md.
-vulnerabilities: []
+vulnerabilities:
+  # glibc OUTPUT_CHARSET (GLIBC-SA-2026-0033): fixed only in trixie-security
+  # 2.41-12+deb13u6; trixie itself and every oven/bun distroless tag still
+  # ship an older libc6, so neither the site nor the starter image can take
+  # the fix from this repository.
+  - id: CVE-2026-136270
+    statement: libc6 fix is only in Debian trixie-security; no oven/bun distroless base image ships it yet
+    purls: ["pkg:deb/debian/libc6"]
+    expired_at: 2027-01-09
