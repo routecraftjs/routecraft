@@ -109,9 +109,9 @@ The id is the record key in `agentPlugin({ agents: { [id]: {...} } })`.
 |-------|------|-------------|
 | `text` | `string` | Generated text from the model |
 | `output` | `T` | Parsed structured output (only when an `output` schema was supplied) |
-| `usage.inputTokens` | `number` | Input token count (when reported) |
-| `usage.outputTokens` | `number` | Output token count (when reported) |
-| `usage.totalTokens` | `number` | Total token count (when reported) |
+| `usage.inputTokens` | `number` | Input tokens of the whole run, every model call of the tool loop and any `validate` retry (when reported) |
+| `usage.outputTokens` | `number` | Output tokens of the whole run (when reported) |
+| `usage.totalTokens` | `number` | Total tokens of the whole run (when reported) |
 | `finishReason` | `string` | Why the model's last step ended (when reported). `length` beside a non-empty `text` means the answer was cut short at the output cap |
 | `session` | `{ agent, id, status, queued }` | Present only when the dispatch carried `session`. `status` is `replied` (`text` is this message's reply), `queued` (a turn was running; `text` is empty and the reply belongs to the turn that consumes the inbox), `interrupted` (this call's own turn was cancelled by a later message) or `idle` (only on a revived continuation whose inbox another turn consumed first; `text` is empty and no model call was made). `queued` is the inbox depth afterwards |
 

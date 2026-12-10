@@ -14,6 +14,8 @@ import {
 import { rethrowContextOverflow } from "../context-overflow.ts";
 import { resolveLanguageModel } from "./resolve.ts";
 
+type SdkUsage = Parameters<typeof toLlmUsage>[0];
+
 /**
  * Streaming counterpart to `callLlm`. Resolves the language model
  * for the configured provider, calls Vercel's `streamText`, forwards
@@ -114,12 +116,10 @@ export async function runStreamGenerate(
   if (streamError !== undefined) rethrowContextOverflow(streamError);
 
   const out: LlmResult = { text: text ?? "", raw: result };
-  const usage = await safeAwait<{
-    inputTokens?: number | undefined;
-    outputTokens?: number | undefined;
-    totalTokens?: number | undefined;
-  }>(result.usage);
+  const usage = await safeAwait<SdkUsage>(result.usage);
   if (usage) out.usage = toLlmUsage(usage);
+  const totalUsage = await safeAwait<SdkUsage>(result.totalUsage);
+  if (totalUsage) out.totalUsage = toLlmUsage(totalUsage);
   const reasoning = await safeAwait<string | undefined>(
     (result as { reasoningText?: PromiseLike<string | undefined> })
       .reasoningText,

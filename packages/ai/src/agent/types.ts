@@ -536,7 +536,9 @@ export interface AgentResult {
    */
   reasoning?: string;
   /**
-   * Token usage when reported by the provider. Most providers fill
+   * Token usage of the whole run when reported by the provider: every
+   * model call of the tool loop and of any validate retry, plus what a
+   * resumed run spent before it deferred. Most providers fill
    * `inputTokens` + `outputTokens`; some also fill `totalTokens`.
    */
   usage?: LlmUsage;
