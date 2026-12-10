@@ -1,14 +1,18 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
-  isLoopbackHostname,
+  isRoutecraftError,
   MemoryCredentialStore,
   parseCallerCredentialOwner,
   rcError,
+  timingSafeStringEqual,
   type Authority,
   type CredentialStore,
+  type EventDetailsMap,
   type Logger,
+  type PathClaim,
   type Principal,
 } from "@routecraft/routecraft";
+import { principalIdentity } from "@routecraft/routecraft/internal";
 import "../errors.ts";
 import type { McpGrantEvent } from "../errors.ts";
 import {
@@ -29,13 +33,20 @@ import {
   type ConnectionRow,
 } from "./consent-pages.ts";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
+import type { McpCallerGrants } from "./port.ts";
 import type { McpClientHttpConfig } from "./types.ts";
+
+const CALLBACK = "/callback";
+const DISCONNECT = "/disconnect";
 
 /** How long a sign-in link stays usable. */
 const FLOW_TTL_MS = 10 * 60_000;
 
 /** The most sign-ins pending at once; the oldest is dropped past it. */
 const MAX_FLOWS = 1_000;
+
+/** The most connections pages open at once; the oldest is dropped past it. */
+const MAX_SESSIONS = 1_000;
 
 /** How long the account rule's `json()` waits for the vendor. */
 const ACCOUNT_LOOKUP_TIMEOUT_MS = 10_000;
@@ -46,21 +57,19 @@ const ACCOUNT_LOOKUP_MAX_BYTES = 1_000_000;
 /**
  * The caller of a call to a per-caller client: who they are, and the
  * authority that admitted them, which alone can say they are live.
- *
- * @internal
  */
 export interface McpCaller {
   readonly principal: Principal | undefined;
   readonly authority: Authority;
+  /** The correlation id of the call, carried onto the grant events it causes. */
+  readonly correlationId?: string | undefined;
 }
 
 /** What a sign-in link is bound to on the AI2005 it rides on. */
 interface ConsentBinding {
   readonly url: string;
-  readonly flowId: string;
   /** Who the call was made for, so only that caller is shown the link. */
   readonly caller: string;
-  readonly serverId: string;
 }
 
 /** The sign-in link of each AI2005, beside the error and never in its message. */
@@ -107,29 +116,37 @@ export function consentOf(error: unknown): ConsentBinding | undefined {
 }
 
 /**
- * A stable identity for a principal and its actor chain, for telling
- * whether the caller of a tool call is the one a link was made for.
+ * The binding on `error`, only when its link was made for `caller`: a
+ * route that called on someone else's behalf must not hand that person's
+ * sign-in to this caller.
  *
  * @internal
  */
-export function callerIdentity(principal: Principal | undefined): string {
-  const chain: Array<[string | null, string]> = [];
-  const seen = new Set<Principal>();
-  for (
-    let hop = principal;
-    hop !== undefined && !seen.has(hop);
-    hop = hop.actor
-  ) {
-    seen.add(hop);
-    chain.push([hop.issuer ?? null, hop.subject]);
-  }
-  return JSON.stringify(chain);
+export function consentFor(
+  error: unknown,
+  caller: Principal | undefined,
+): ConsentBinding | undefined {
+  const consent = consentOf(error);
+  return consent !== undefined && consent.caller === callerIdentity(caller)
+    ? consent
+    : undefined;
 }
+
+function callerIdentity(principal: Principal | undefined): string {
+  return JSON.stringify(principalIdentity(principal));
+}
+
+/** The grant events the sign-in emits. */
+type GrantEvent =
+  | "plugin:mcp:grant:required"
+  | "plugin:mcp:grant:stored"
+  | "plugin:mcp:grant:refused"
+  | "plugin:mcp:grant:lost";
 
 /** What the grants need from the plugin that owns them. */
 export interface CallerGrantsHost {
   readonly logger: Pick<Logger, "info" | "warn">;
-  emit(event: string, details: Record<string, unknown>): void;
+  emit<K extends GrantEvent>(event: K, details: EventDetailsMap[K]): void;
   /** The credential store, or `undefined` when none is installed. */
   store(): CredentialStore | undefined;
   /** A configured HTTP client declared with `connect()`, by id. */
@@ -197,7 +214,7 @@ interface Flow {
  *
  * @internal
  */
-export class CallerGrants {
+export class CallerGrants implements McpCallerGrants {
   readonly #host: CallerGrantsHost;
   readonly #base: URL;
   readonly #flows = new Map<string, Flow>();
@@ -217,12 +234,22 @@ export class CallerGrants {
 
   /** Where the vendor redirects once the caller signed in. */
   get redirectUrl(): string {
-    return `${this.#base.href}/callback`;
+    return `${this.#base.href}${CALLBACK}`;
   }
 
-  /** The path of the sign-in page on the gateway. */
-  get pagePath(): string {
-    return this.#base.pathname;
+  /** The origin the sign-in pages post their own forms from. */
+  get origin(): string {
+    return this.#base.origin;
+  }
+
+  /** The paths and methods {@link handle} answers, for the ingress to route. */
+  get claims(): readonly PathClaim[] {
+    const base = this.#base.pathname;
+    return [
+      { kind: "exact", path: base, methods: ["GET", "POST"] },
+      { kind: "exact", path: `${base}${CALLBACK}`, methods: ["GET"] },
+      { kind: "exact", path: `${base}${DISCONNECT}`, methods: ["POST"] },
+    ];
   }
 
   /**
@@ -248,7 +275,13 @@ export class CallerGrants {
     const owner = callerOwner(serverId, holder);
     const store = this.#requireStore(serverId);
     if ((await store.get(owner)) !== undefined) return owner;
-    throw this.signInRequired(serverId, owner, holder, principal);
+    throw this.signInRequired(
+      serverId,
+      owner,
+      holder,
+      principal,
+      caller!.correlationId,
+    );
   }
 
   /**
@@ -263,20 +296,22 @@ export class CallerGrants {
     owner: string,
     holder: Principal,
     caller: Principal,
+    correlationId?: string,
   ): Error {
     this.#host.evict(owner);
     const flow = this.#pendingFlow(serverId, owner, holder);
     const url = new URL(this.#base.href);
     url.searchParams.set("flow", flow.id);
-    this.#emit("plugin:mcp:grant:required", serverId, owner);
+    this.#host.emit("plugin:mcp:grant:required", {
+      ...grantOf(serverId, owner),
+      ...(correlationId !== undefined ? { correlationId } : {}),
+    });
     const error = rcError("AI2005", undefined, {
       message: `MCP client "${serverId}" holds no credential for this caller; they are handed a link to sign in at the vendor.`,
     });
     CONSENT.set(error, {
       url: url.href,
-      flowId: flow.id,
       caller: callerIdentity(caller),
-      serverId,
     });
     return error;
   }
@@ -307,6 +342,7 @@ export class CallerGrants {
       owner,
       chooseCaller(serverId, auth, principal),
       principal,
+      caller!.correlationId,
     );
   }
 
@@ -317,7 +353,10 @@ export class CallerGrants {
       { serverId, reason },
       "MCP caller credential is no longer usable; the caller signs in again on their next call",
     );
-    this.#emit("plugin:mcp:grant:lost", serverId, owner, { reason });
+    this.#host.emit("plugin:mcp:grant:lost", {
+      ...grantOf(serverId, owner),
+      reason,
+    });
   }
 
   /**
@@ -381,11 +420,11 @@ export class CallerGrants {
       flow.session = session.id;
       return this.#start(flow);
     }
-    if (url.pathname === `${base}/callback`) {
+    if (url.pathname === `${base}${CALLBACK}`) {
       if (request.method !== "GET") return notAllowed();
       return this.#callback(request, url);
     }
-    if (url.pathname === `${base}/disconnect`) {
+    if (url.pathname === `${base}${DISCONNECT}`) {
       if (request.method !== "POST") return notAllowed();
       if (!this.#sameOrigin(request)) return foreign();
       const session = this.#liveSession(url.searchParams.get("session"));
@@ -425,7 +464,7 @@ export class CallerGrants {
       serverId: row.serverId,
       who: row.holder === undefined ? "" : describe(row.holder),
       connected: row.connected,
-      action: link(row.connected === true ? "/disconnect" : "", row.serverId),
+      action: link(row.connected === true ? DISCONNECT : "", row.serverId),
     }));
     const known = done !== null && rows.some((row) => row.serverId === done);
     return connectionsPage({
@@ -444,7 +483,8 @@ export class CallerGrants {
       { serverId: row.serverId },
       "MCP caller signed out of a client",
     );
-    this.#emit("plugin:mcp:grant:lost", row.serverId, row.owner, {
+    this.#host.emit("plugin:mcp:grant:lost", {
+      ...grantOf(row.serverId, row.owner),
       reason: "signed-out",
     });
     return redirectTo(this.#sessionPath(session.id));
@@ -484,12 +524,12 @@ export class CallerGrants {
       this.#byState.set(state, flow.id);
       return redirectTo(
         redirect.href,
-        `${this.#cookieName}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`,
+        `${this.#cookieName(flow)}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`,
       );
     } catch (error) {
       this.#host.logger.warn(
-        { err: error, serverId: flow.serverId },
-        "Could not start an MCP caller sign-in",
+        { err: error, serverId: flow.serverId, phase: "start" },
+        reasonOf(error),
       );
       this.#drop(flow);
       return noticePage(
@@ -506,7 +546,11 @@ export class CallerGrants {
     const flow = this.#live(id ?? null);
     const started = flow?.started;
     if (flow === undefined || started === undefined) return expired();
-    if (!sameSecret(cookieOf(request, this.#cookieName), started.cookie)) {
+    const presented = cookieOf(request, this.#cookieName(flow));
+    if (
+      presented === undefined ||
+      !timingSafeStringEqual(presented, started.cookie)
+    ) {
       return noticePage(
         403,
         "Refused",
@@ -518,7 +562,8 @@ export class CallerGrants {
     const back = this.#backOf(flow);
     const refused = url.searchParams.get("error");
     if (refused !== null) {
-      this.#emit("plugin:mcp:grant:refused", flow.serverId, flow.owner, {
+      this.#host.emit("plugin:mcp:grant:refused", {
+        ...grantOf(flow.serverId, flow.owner),
         reason: "denied",
       });
       return noticePage(
@@ -547,10 +592,11 @@ export class CallerGrants {
       if (credential === undefined) throw new Error("no tokens came back");
     } catch (error) {
       this.#host.logger.warn(
-        { err: error, serverId: flow.serverId },
-        "MCP caller sign-in failed at the code exchange",
+        { err: error, serverId: flow.serverId, phase: "exchange" },
+        reasonOf(error),
       );
-      this.#emit("plugin:mcp:grant:refused", flow.serverId, flow.owner, {
+      this.#host.emit("plugin:mcp:grant:refused", {
+        ...grantOf(flow.serverId, flow.owner),
         reason: "exchange",
       });
       return noticePage(
@@ -574,12 +620,19 @@ export class CallerGrants {
         (rule !== undefined && (await rule(flow.holder, upstream)) === true);
     } catch (error) {
       this.#host.logger.warn(
-        { err: error, serverId: flow.serverId },
-        "MCP account rule threw; the grant is refused",
+        { err: error, serverId: flow.serverId, phase: "account-rule" },
+        reasonOf(error),
       );
     }
     if (!accepted) {
-      this.#emit("plugin:mcp:grant:refused", flow.serverId, flow.owner, {
+      if (upstream.claims === undefined) {
+        this.#host.logger.warn(
+          { serverId: flow.serverId, phase: "account-rule" },
+          "The vendor returned no usable ID token, so an account rule that reads its claims refuses every sign-in; ask for the openid and email scopes, or set connect({ account })",
+        );
+      }
+      this.#host.emit("plugin:mcp:grant:refused", {
+        ...grantOf(flow.serverId, flow.owner),
         reason: "account",
       });
       return noticePage(
@@ -593,8 +646,8 @@ export class CallerGrants {
       await this.#store(flow, credential);
     } catch (error) {
       this.#host.logger.warn(
-        { err: error, serverId: flow.serverId },
-        "Could not store an MCP caller credential",
+        { err: error, serverId: flow.serverId, phase: "store" },
+        reasonOf(error),
       );
       return noticePage(
         500,
@@ -604,7 +657,10 @@ export class CallerGrants {
       );
     }
     this.#host.evict(flow.owner);
-    this.#emit("plugin:mcp:grant:stored", flow.serverId, flow.owner);
+    this.#host.emit(
+      "plugin:mcp:grant:stored",
+      grantOf(flow.serverId, flow.owner),
+    );
     if (back !== undefined)
       return redirectTo(`${back}&done=${encodeURIComponent(flow.serverId)}`);
     return noticePage(
@@ -644,8 +700,14 @@ export class CallerGrants {
     this.#sweep();
     const identity = callerIdentity(caller);
     const existing = this.#liveSession(this.#byCaller.get(identity) ?? null);
-    if (existing !== undefined) return existing;
-    while (this.#sessions.size >= MAX_FLOWS) {
+    // A page handed out now must stay open long enough to be used.
+    if (
+      existing !== undefined &&
+      existing.expires - Date.now() > FLOW_TTL_MS / 2
+    ) {
+      return existing;
+    }
+    while (this.#sessions.size >= MAX_SESSIONS) {
       const oldest = this.#sessions.values().next().value;
       if (oldest === undefined) break;
       this.#dropSession(oldest);
@@ -708,8 +770,8 @@ export class CallerGrants {
       return { serverId, holder, owner, connected: held !== undefined };
     } catch (error) {
       this.#host.logger.warn(
-        { err: error, serverId },
-        "Could not read a caller's MCP connection",
+        { err: error, serverId, phase: "read" },
+        reasonOf(error),
       );
       return {
         serverId,
@@ -780,24 +842,21 @@ export class CallerGrants {
     return store;
   }
 
-  #emit(
-    event: string,
-    serverId: string,
-    owner: string,
-    extra: Record<string, unknown> = {},
-  ): void {
-    const holder = parseCallerCredentialOwner(owner)?.chain ?? [];
-    const details: McpGrantEvent = { serverId, holder };
-    this.#host.emit(event, { ...details, ...extra });
-  }
-
   get #secure(): boolean {
     return this.#base.protocol === "https:";
   }
 
-  /** `__Host-` binds the cookie to this origin, and needs https to be set at all. */
-  get #cookieName(): string {
-    return this.#secure ? "__Host-rc-connect" : "rc-connect";
+  /**
+   * One cookie per sign-in, so two sign-ins open in one browser do not
+   * overwrite each other. `__Host-` binds it to this origin, and needs
+   * https to be set at all.
+   */
+  #cookieName(flow: Flow): string {
+    const tag = createHash("sha256")
+      .update(flow.id)
+      .digest("base64url")
+      .slice(0, 16);
+    return `${this.#secure ? "__Host-" : ""}rc-connect-${tag}`;
   }
 }
 
@@ -814,15 +873,11 @@ function upstreamAccount(
   return {
     claims: idTokenClaims(credential.tokens.id_token, clientId, issuer),
     async json(target) {
-      const url = new URL(target);
-      const plain =
-        url.protocol === "http:" &&
-        (allowHttp || isLoopbackHostname(url.hostname));
-      if (url.protocol !== "https:" && !plain) {
-        throw rcError("RC5003", undefined, {
-          message: `The account rule asked for "${url.origin}", and the new access token is sent only to an https URL.`,
-        });
-      }
+      const url = assertRemoteUrl(
+        target,
+        allowHttp,
+        "connect({ account }): the URL given to upstream.json()",
+      );
       const response = await fetch(url, {
         headers: {
           accept: "application/json",
@@ -837,13 +892,21 @@ function upstreamAccount(
           message: `The account rule's lookup at "${url.origin}" answered ${response.status}.`,
         });
       }
-      const text = await response.text();
-      if (text.length > ACCOUNT_LOOKUP_MAX_BYTES) {
-        throw rcError("RC5003", undefined, {
-          message: `The account rule's lookup at "${url.origin}" answered more than the rule reads.`,
-        });
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const reader = response.body?.getReader();
+      for (;;) {
+        const { done, value: chunk } = (await reader?.read()) ?? { done: true };
+        if (done || chunk === undefined) break;
+        size += chunk.byteLength;
+        if (size > ACCOUNT_LOOKUP_MAX_BYTES) {
+          throw rcError("RC5003", undefined, {
+            message: `The account rule's lookup at "${url.origin}" answered more than the rule reads.`,
+          });
+        }
+        chunks.push(chunk);
       }
-      return JSON.parse(text) as unknown;
+      return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     },
   };
 }
@@ -879,6 +942,10 @@ function idTokenClaims(
   return Object.freeze({ ...record });
 }
 
+function grantOf(serverId: string, owner: string): McpGrantEvent {
+  return { serverId, holder: parseCallerCredentialOwner(owner)?.chain ?? [] };
+}
+
 function cookieOf(request: Request, name: string): string | undefined {
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
     const [key, ...value] = part.trim().split("=");
@@ -887,17 +954,24 @@ function cookieOf(request: Request, name: string): string | undefined {
   return undefined;
 }
 
-function sameSecret(a: string | undefined, b: string): boolean {
-  if (a === undefined) return false;
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
+/** What went wrong, as the boundary's log line. */
+function reasonOf(error: unknown): string {
+  if (isRoutecraftError(error)) return error.meta.message;
+  return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Who a page is for. The email alone can be a claim the issuer never
+ * checked, so the subject and issuer that key the credential stand beside it.
+ */
 function describe(principal: Principal): string {
+  const id =
+    principal.issuer === undefined
+      ? principal.subject
+      : `${principal.subject} at ${principal.issuer}`;
   return typeof principal.email === "string" && principal.email !== ""
-    ? principal.email
-    : principal.subject;
+    ? `${principal.email} (${id})`
+    : id;
 }
 
 function expired(): Response {

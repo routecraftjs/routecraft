@@ -32,7 +32,6 @@ import type {
   ReadResourceResult,
   ResourceNotFoundError,
   Server as SdkServer,
-  UrlElicitationRequiredError,
   inputRequired as sdkInputRequired,
 } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
@@ -67,7 +66,7 @@ import {
 } from "./cors.ts";
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
-import { callerIdentity, consentOf } from "./consent.ts";
+import { consentFor } from "./consent.ts";
 import { openHopResult, unalteredHopResult } from "./dispatch.ts";
 import {
   loadUiHtml,
@@ -144,7 +143,7 @@ type McpToolCallResult = {
    * The sign-in the call needs, when it failed for want of the caller's own
    * credential: raised as a URL elicitation to a client that declared it.
    */
-  signIn?: { readonly url: string; readonly elicitationId: string };
+  signIn?: { readonly url: string };
 };
 
 /**
@@ -159,7 +158,6 @@ function toolErrorLogMessage(error: unknown): string {
       : String(error);
 }
 
-/** The wire result for a tool call that did not answer, a decline or a failure. */
 /**
  * The tool a server with per-caller clients adds: a caller's connections
  * and the link to the page that manages them. A route or proxied tool of
@@ -174,6 +172,7 @@ const CONNECTIONS_TOOL: McpTool = Object.freeze({
   annotations: { readOnlyHint: true },
 });
 
+/** The wire result for a tool call that did not answer, a decline or a failure. */
 function toolErrorResult(text: string): McpToolCallResult {
   return { content: [{ type: "text", text: `Error: ${text}` }], isError: true };
 }
@@ -310,7 +309,6 @@ export class McpServer {
    */
   private sdkServerCtor: typeof SdkServer | null = null;
   private resourceNotFound: typeof ResourceNotFoundError | null = null;
-  private urlElicitationError: typeof UrlElicitationRequiredError | undefined;
   private inputRequired: typeof sdkInputRequired | undefined;
   private serverInfo: SdkServerInfo | null = null;
   private serverOptions: SdkServerOptions | null = null;
@@ -662,29 +660,21 @@ export class McpServer {
     );
     const grants = this.service.grants;
     if (grants !== undefined) {
-      claims.push(
-        { kind: "exact", path: grants.pagePath, methods: ["GET", "POST"] },
-        {
-          kind: "exact",
-          path: `${grants.pagePath}/callback`,
-          methods: ["GET"],
-        },
-        {
-          kind: "exact",
-          path: `${grants.pagePath}/disconnect`,
-          methods: ["POST"],
-        },
-      );
+      claims.push(...grants.claims);
     }
+    // The sign-in pages post their own forms, so their origin is a browser
+    // origin of this mount or the ingress refuses every button on them.
+    const browserOrigins = [
+      ...(this.options.browserOrigins ?? []),
+      ...(grants !== undefined ? [grants.origin] : []),
+    ];
     this.unmountHttp = ingress.mountHttp({
       id: "mcp",
       requestValidation: {
         ...(this.options.resource?.url !== undefined
           ? { allowedHostnames: [new URL(this.options.resource.url).hostname] }
           : {}),
-        ...(this.options.browserOrigins !== undefined
-          ? { browserOrigins: this.options.browserOrigins }
-          : {}),
+        ...(browserOrigins.length > 0 ? { browserOrigins } : {}),
       },
       // Streamable HTTP holds the GET channel open and legitimately quiet;
       // without the exemption Bun's idle reaper would cut it at 255s.
@@ -1065,13 +1055,8 @@ export class McpServer {
    * the axis this transport is meant to scale along.
    */
   private async prepareServerFactory(): Promise<void> {
-    const {
-      Server,
-      ResourceNotFoundError,
-      UrlElicitationRequiredError,
-      inputRequired,
-    } = await loadMcpServerSdk("mcp");
-    this.urlElicitationError = UrlElicitationRequiredError;
+    const { Server, ResourceNotFoundError, inputRequired } =
+      await loadMcpServerSdk("mcp");
     this.inputRequired = inputRequired;
     this.sdkServerCtor = Server;
     this.resourceNotFound = ResourceNotFoundError;
@@ -1143,36 +1128,25 @@ export class McpServer {
             },
           ),
         );
+      // Only revision 2026-07-28 reaches here: it declares its capabilities
+      // on each request, and an earlier client's are lost with its session,
+      // which this stateless door does not keep. That client reads the link
+      // in the result's text.
       if (
         signIn !== undefined &&
-        server.getClientCapabilities()?.elicitation?.url !== undefined
+        this.inputRequired !== undefined &&
+        server.getClientCapabilities()?.elicitation?.url !== undefined &&
+        (server.getNegotiatedProtocolVersion() ?? "") >= "2026-07-28"
       ) {
-        const message =
-          "This tool calls a service with your own account there. Sign in once, then run the call again.";
-        // Revision 2026-07-28 carries a URL elicitation as a result; throwing the earlier error there answers -32603.
-        if (
-          (server.getNegotiatedProtocolVersion() ?? "") >= "2026-07-28" &&
-          this.inputRequired !== undefined
-        ) {
-          return this.inputRequired({
-            inputRequests: {
-              signIn: this.inputRequired.elicitUrl({
-                url: signIn.url,
-                message,
-              }),
-            },
-          });
-        }
-        if (this.urlElicitationError !== undefined) {
-          throw new this.urlElicitationError([
-            {
-              mode: "url",
+        return this.inputRequired({
+          inputRequests: {
+            signIn: this.inputRequired.elicitUrl({
               url: signIn.url,
-              elicitationId: signIn.elicitationId,
-              message,
-            },
-          ]);
-        }
+              message:
+                "This tool calls a service with your own account there. Sign in once, then run the call again.",
+            }),
+          },
+        });
       }
       return server.projectCallToolResult(
         {
@@ -1893,11 +1867,6 @@ export class McpServer {
   }
 
   /**
-   * Handle a tool call from MCP client. Resolves local route tools first
-   * (after the `tools` filter, so a filtered-out tool is not callable),
-   * then tools proxied from registered clients.
-   */
-  /**
    * The answer of the built-in connections tool: where the caller stands
    * with each per-caller client, and their personal link to the page that
    * signs them in and out. `undefined` when the server has no such client.
@@ -1932,6 +1901,11 @@ export class McpServer {
     };
   }
 
+  /**
+   * Handle a tool call from MCP client. Resolves local route tools first
+   * (after the `tools` filter, so a filtered-out tool is not callable),
+   * then tools proxied from registered clients.
+   */
   private async handleToolCall(
     toolName: string,
     args: Record<string, unknown>,
@@ -2101,11 +2075,8 @@ export class McpServer {
           : classified;
       // Only a link made for this caller: a route that called on someone
       // else's behalf must not hand that person's sign-in to this one.
-      const consent = consentOf(error);
-      const signIn =
-        consent !== undefined && consent.caller === callerIdentity(admitted)
-          ? { url: consent.url, elicitationId: consent.flowId }
-          : undefined;
+      const consent = consentFor(error, admitted);
+      const signIn = consent !== undefined ? { url: consent.url } : undefined;
       const level =
         refusal !== undefined
           ? "debug"

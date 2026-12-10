@@ -355,7 +355,7 @@ The seed's standard output is the seed alone, so `craft connect mail --export > 
 
 ### mcp pin
 
-Write the tools the configured MCP clients list now to the lockfile a [pinned client](/docs/advanced/call-an-mcp#pinning-a-servers-tools) is held to. Run it from the project directory, with the credentials the clients need: a static token from the environment, or a login stored by [`craft connect`](#connect).
+Write the tools the configured MCP clients list now to the lockfile a [pinned client](/docs/advanced/call-an-mcp#pinning-a-servers-tools) is held to. Run it from the project directory, with the credentials the clients need: a static token from the environment, or a login stored by [`craft connect`](#connect). A client that calls with [each caller's own account](/docs/advanced/call-an-mcp#each-caller-their-own-account) has no stored login to read, so the command opens the browser for you to sign in for this one listing and keeps nothing afterwards.
 
 ```bash
 craft mcp pin [client]

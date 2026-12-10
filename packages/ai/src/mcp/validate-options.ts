@@ -13,7 +13,7 @@ import {
   validateAgainst,
 } from "@routecraft/routecraft";
 import type { McpPluginOptions } from "./types.ts";
-import { callsAsCaller, isConnectAuth } from "./connect.ts";
+import { callsAsCaller } from "./connect.ts";
 import { isSplittableNameHead, TOOL_NAME_SEPARATOR } from "../tool-name.ts";
 
 /**
@@ -231,7 +231,7 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
         }
       }
       const auth: unknown = (config as { auth?: unknown } | undefined)?.auth;
-      if (isConnectAuth(auth) && callsAsCaller(auth)) {
+      if (callsAsCaller(auth)) {
         if (
           options.transport !== "http" ||
           options.resource?.url === undefined

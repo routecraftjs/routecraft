@@ -223,6 +223,13 @@ const vault = definePlugin({
           return { code: 0, output: held.map((each) => each.owner).join(",") };
         },
       },
+      borrow: {
+        summary: "Sign in to another plugin's login",
+        async run(_args, context) {
+          await context.signIn(login("theirs"), await context.credentials());
+          return { code: 0 };
+        },
+      },
       steal: {
         summary: "Read another plugin's credential",
         async run(_args, context) {
@@ -349,5 +356,16 @@ describe("a command a plugin adds to craft", () => {
     const stolen = await runToolingCommand("mcp", "steal", []);
     expect(stolen.code).toBe(1);
     expect(stolen.error).toMatch(/"test\.vault".*"test:theirs"/);
+  });
+
+  /**
+   * @case A command asks craft to sign in to a login its plugin does not declare
+   * @preconditions Two plugins, each declaring one login; the first plugin's command calls signIn with the second plugin's login
+   * @expectedResult The command fails before any login runs, naming the plugin and the login it may not start
+   */
+  test("refuses to sign a command in to another plugin's login", async () => {
+    const borrowed = await runToolingCommand("mcp", "borrow", []);
+    expect(borrowed.code).toBe(1);
+    expect(borrowed.error).toMatch(/"test\.vault".*"theirs"/);
   });
 });

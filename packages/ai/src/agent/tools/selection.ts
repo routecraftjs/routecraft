@@ -25,7 +25,7 @@ import {
   recordRemoteCall,
   remoteCall,
 } from "../../mcp/remote-call.ts";
-import { callerIdentity, consentOf } from "../../mcp/consent.ts";
+import { consentFor } from "../../mcp/consent.ts";
 import { MCP, type McpService } from "../../mcp/port.ts";
 import { coveringProxy, proxiedEntry } from "../../mcp/proxy.ts";
 import { mcpRuntime } from "../../mcp/runtime.ts";
@@ -1353,6 +1353,7 @@ function mcpEntryToResolvedTool(
             {
               principal: hctx.principal as Principal | undefined,
               authority: authorityOf(ctx),
+              correlationId,
             },
           ),
         directSettlement,
@@ -1563,14 +1564,8 @@ function withSignInLink(
   cause: unknown,
   caller: Principal | undefined,
 ): unknown {
-  const consent = consentOf(cause);
-  if (
-    !(error instanceof Error) ||
-    consent === undefined ||
-    consent.caller !== callerIdentity(caller)
-  ) {
-    return error;
-  }
+  const consent = consentFor(cause, caller);
+  if (!(error instanceof Error) || consent === undefined) return error;
   return rcError("AI2005", error, {
     message: `${error.message} Ask the person to open ${consent.url} and sign in, then call the tool again.`,
   });

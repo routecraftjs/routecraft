@@ -154,6 +154,7 @@ export class McpEnricherAdapter implements Enricher<unknown, unknown> {
           {
             principal: authorityOf(exchange).read(exchange),
             authority: authorityOf(exchange),
+            correlationId: exchange.headers[HeadersKeys.CORRELATION_ID],
           },
         );
       const where = `"${serverId}:${toolName}"`;

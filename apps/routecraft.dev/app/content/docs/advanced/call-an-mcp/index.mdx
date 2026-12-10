@@ -177,9 +177,10 @@ export default defineProject({
 
 The first time a caller reaches a tool of `mail`, the call does not run. The caller is asked to sign in at the vendor once:
 
-- An MCP client that supports URL elicitation shows its own prompt with the link.
+- An MCP client that declares URL elicitation on revision 2026-07-28 shows its own prompt with the link.
 - Any other client gets a tool error whose text carries the link, which the model passes on.
-- A route reads the link with `consentUrlOf(error)` in its `.error()` handler. The error is `AI2005`, and the link is never in its message.
+- An agent that calls the tool reads the link in the tool error, and passes it to the person it works for.
+- A route reads the link with `consentUrlOf(error)` in its `.error()` handler. The error is `AI2005`, and at the route the link is not in its message.
 
 The link opens a page on the gateway that names who the account is being connected for, then sends the browser to the vendor. After the login the gateway checks the account, seals the credential in the credential store under the caller's identity, and the call works when it runs again. From then on the gateway refreshes that caller's token on its own. A caller whose refresh the vendor refuses is asked to sign in again; nobody else is affected and the client stays enabled.
 
@@ -197,6 +198,8 @@ What this needs:
 #### Which account is accepted
 
 `account` decides whether the vendor account a caller signed in with is theirs. A refused account is not stored.
+
+The default, `sameEmail()`, reads the vendor's ID token, so the vendor must issue one: `connect()` adds `openid` and `email` to the `scopes` you set. When you set no `scopes`, the vendor's own defaults are asked for, and a vendor that then returns no ID token has every sign-in refused; set `scopes`, or choose another rule. The caller's own email is taken as your identity provider gave it. `sameEmail({ strict: true })` also requires the caller's token to say `email_verified: true`, which is safer and fails with a provider that never sends that claim.
 
 ```ts skip="fragment: three alternative connect() calls, with clientId and githubLoginOf left to the reader"
 import { connect, sameEmail } from '@routecraft/ai'

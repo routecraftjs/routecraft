@@ -32,6 +32,10 @@ import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { oauthRemote, type RemoteAccount } from "./helpers/oauth-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
 import { rpcBody } from "./fixtures/rpc-body.ts";
+import { agentHostOf } from "./helpers/hosts.ts";
+import { agentPlugin, tools } from "../src/index.ts";
+import { makeFnHandlerContext } from "../src/fn/handler-context.ts";
+import { pinMcpClients } from "../src/mcp/pin-command.ts";
 
 const URL_ = "https://remote.test/mcp";
 const GATEWAY = "https://gw.test/mcp";
@@ -88,6 +92,7 @@ describe("connect(): per-caller credentials", () => {
         servers: { default: { host: "127.0.0.1", port: 0 } },
         plugins: [
           credentialsPlugin({ store }),
+          agentPlugin(),
           mcpPlugin({
             transport: "http",
             resource: { url: GATEWAY },
@@ -418,6 +423,113 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
+   * @case Two sign-ins are open in one browser at once
+   * @preconditions Alice's and Bob's links are both started, so the browser holds both cookies; each callback carries both
+   * @expectedResult Both sign-ins complete: one does not overwrite the other's cookie
+   */
+  test("two sign-ins in one browser do not collide", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore());
+    const grants = service.grants!;
+    const begin = async (subject: string) => {
+      const email = `${subject}@acme.test`;
+      const link = await signInLink(service, person(subject, email));
+      const started = (await grants.handle(
+        new Request(link, { method: "POST" }),
+      ))!;
+      const authorize = new URL(started.headers.get("location")!);
+      const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+      callback.search = server!.consent(authorize, { email }).toString();
+      return {
+        callback,
+        cookie: started.headers.get("set-cookie")!.split(";")[0]!,
+      };
+    };
+    const alice = await begin("alice");
+    const bob = await begin("bob");
+    expect(alice.cookie.split("=")[0]).not.toBe(bob.cookie.split("=")[0]);
+    const jar = { cookie: `${alice.cookie}; ${bob.cookie}` };
+    for (const each of [alice, bob]) {
+      const done = await grants.handle(
+        new Request(each.callback, { headers: jar }),
+      );
+      expect(done?.status).toBe(200);
+    }
+  });
+
+  /**
+   * @case An agent's tool call reaches a per-caller client the caller never signed in to
+   * @preconditions An agent lists MCP(drive:echo); the call carries Alice, then carries no principal
+   * @expectedResult For Alice the error is AI2005 with her sign-in link in the text the model reads; with no caller it is AI2005 with no link
+   */
+  test("an agent is handed its caller's link, and no one else's", async () => {
+    server = oauthRemote(URL_);
+    await start(new MemoryCredentialStore());
+    const [tool] = tools(["MCP(drive:echo)"]).resolve(agentHostOf(t!.ctx));
+    const run = (principal: Principal | undefined) =>
+      Promise.resolve()
+        .then(() =>
+          tool!.handler(
+            {},
+            makeFnHandlerContext(
+              tool!.name,
+              new AbortController().signal,
+              principal,
+              undefined,
+              undefined,
+              "corr-1",
+              authorityOf(t!.ctx),
+            ),
+          ),
+        )
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error & { rc: string },
+        );
+    const mine = await run(person("alice", "alice@acme.test"));
+    expect(mine?.rc).toBe("AI2005");
+    expect(mine?.message).toContain(`${GATEWAY}/connect?flow=`);
+    expect(events[0]!.details).toMatchObject({ correlationId: "corr-1" });
+    const nobody = await run(undefined);
+    expect(nobody?.rc).toBe("AI2005");
+    expect(nobody?.message).not.toContain("/connect?flow=");
+  });
+
+  /**
+   * @case craft mcp pin lists a per-caller client
+   * @preconditions A per-caller client; pin runs with no way to sign in, then with a sign-in that records what it was given
+   * @expectedResult Without a sign-in the client is reported failed; with one, the login is marked per caller and is handed a throwaway store, never the application's
+   */
+  test("pin signs in for the listing into a store nothing keeps", async () => {
+    server = oauthRemote(URL_);
+    const config = {
+      lockfile: LOCKFILE,
+      clients: {
+        drive: {
+          url: URL_,
+          auth: connect({ clientId: "app-1", scopes: ["drive"] }),
+          pins: {},
+        },
+      },
+    };
+    const kept = new MemoryCredentialStore();
+    const credentials = async () => kept;
+    const blind = await pinMcpClients(config, { credentials });
+    expect(JSON.stringify(blind)).toContain("no browser is reachable");
+    const seen: Array<{ callers: unknown; store: CredentialStore }> = [];
+    await pinMcpClients(config, {
+      credentials,
+      signIn: async (login, store) => {
+        seen.push({ callers: login.callers, store });
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.callers).toBe(true);
+    expect(seen[0]!.store).not.toBe(kept);
+    expect(await kept.list()).toEqual([]);
+  });
+
+  /**
    * @case An agent acting for a person, with owner picking the person
    * @preconditions owner drops the actor; Alice signed in herself
    * @expectedResult The agent's call on Alice's behalf uses Alice's grant
@@ -729,6 +841,56 @@ describe("per-caller credentials over the MCP door", () => {
   });
 
   /**
+   * @case A client on an earlier revision that declared URL elicitation calls without a grant
+   * @preconditions A client initialises on revision 2025-11-25 with elicitation.url, then calls; the door keeps no session, so the declaration is gone by the call
+   * @expectedResult The call fails with the sign-in link in its text, never an input-required result the client could not read
+   */
+  test("an earlier revision reads the link in the text", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start();
+    const post = (body: unknown, session?: string) =>
+      fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token("alice", "alice@acme.test")}`,
+          "mcp-protocol-version": "2025-11-25",
+          ...(session !== undefined ? { "mcp-session-id": session } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const opened = await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: { elicitation: { url: {} } },
+        clientInfo: { name: "test", version: "1" },
+      },
+    });
+    const session = opened.headers.get("mcp-session-id") ?? undefined;
+    await opened.text();
+    const called = await post(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "drive_echo", arguments: {} },
+      },
+      session,
+    );
+    const result = (
+      JSON.parse(rpcBody(await called.text())) as {
+        result: { isError?: boolean; content: Array<{ text: string }> };
+      }
+    ).result;
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain(`${AUDIENCE}/connect?flow=`);
+  });
+
+  /**
    * @case A client without URL elicitation calls without a grant, signs in, and calls again
    * @preconditions No elicitation capability; Alice completes the sign-in from the link in the text
    * @expectedResult The first call fails with the link in its text; the second succeeds, and the remote only ever saw tokens it issued, never the gateway's inbound token
@@ -908,5 +1070,36 @@ describe("per-caller credentials over the MCP door", () => {
     const dead = new URL(link);
     dead.searchParams.set("session", "nope");
     expect((await grants.handle(new Request(dead)))?.status).toBe(410);
+  });
+
+  /**
+   * @case A person's browser presses the sign-in page's button on the running server
+   * @preconditions The link from a failed call; the page is fetched and its form posted over HTTP with the gateway's own Origin, then with a foreign one
+   * @expectedResult The page is served, the gateway's own post is redirected to the vendor, and the foreign post is refused before it starts anything
+   */
+  test("a browser can post the page's form through the server", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start();
+    const first = await callTool(port, token("alice", "alice@acme.test"));
+    const text = (first["result"] as { content: Array<{ text: string }> })
+      .content[0]!.text;
+    const link = new URL(
+      /(http:\/\/\S+\/connect\?flow=\S+)/.exec(text)![1]!.replace(/[.,]$/, ""),
+    );
+    const local = `http://127.0.0.1:${port}${link.pathname}${link.search}`;
+    expect((await fetch(local)).status).toBe(200);
+    const foreign = await fetch(local, {
+      method: "POST",
+      redirect: "manual",
+      headers: { origin: "https://evil.test" },
+    });
+    expect(foreign.status).toBe(403);
+    const own = await fetch(local, {
+      method: "POST",
+      redirect: "manual",
+      headers: { origin: link.origin },
+    });
+    expect(own.status).toBe(303);
+    expect(own.headers.get("location")).toStartWith("https://as.test/");
   });
 });

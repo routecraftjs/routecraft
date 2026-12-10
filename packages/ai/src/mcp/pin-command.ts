@@ -227,7 +227,7 @@ async function listClient(
   );
   const authProviders = new Map<string, AuthProvider>();
   let loginRequired: string | undefined;
-  if (isConnectAuth(client.auth) && callsAsCaller(client.auth)) {
+  if (callsAsCaller(client.auth)) {
     // Each caller holds their own credential, so the person pinning signs in
     // for this one listing, into a store nothing keeps.
     if (request.signIn === undefined) {

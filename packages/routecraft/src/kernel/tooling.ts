@@ -36,7 +36,9 @@ export interface CredentialLogin {
    */
   readonly callers?: true;
   /**
-   * Run the login and write the credential to `store`.
+   * Run the login and write the credential to `store`. With
+   * {@link CredentialLogin.callers}, the credential is one person's and
+   * belongs to no caller: run it only into a store nothing keeps.
    *
    * @throws when the person declines, the callback does not match the
    *   request, or the authorization server refuses the code

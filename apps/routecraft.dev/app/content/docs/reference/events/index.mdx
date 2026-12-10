@@ -566,7 +566,7 @@ A client that calls with [each caller's own account](/docs/advanced/call-an-mcp#
 
 | Event | When it fires | Details |
 | --- | --- | --- |
-| `plugin:mcp:grant:required` | A call found no credential for its caller, and the caller was handed a sign-in link | `{ serverId, holder }` |
+| `plugin:mcp:grant:required` | A call found no credential for its caller, and the caller was handed a sign-in link | `{ serverId, holder, correlationId? }` |
 | `plugin:mcp:grant:stored` | A caller signed in and the credential was stored | `{ serverId, holder }` |
 | `plugin:mcp:grant:refused` | A sign-in ended without a credential | `{ serverId, holder, reason }`: `denied` (the vendor or the person declined), `exchange` (the vendor did not complete it), `account` (the account rule refused the vendor account) |
 | `plugin:mcp:grant:lost` | A caller's credential is gone: the vendor refused its refresh, or the caller signed out on the connections page (`reason: 'signed-out'`) | `{ serverId, holder, reason }` |

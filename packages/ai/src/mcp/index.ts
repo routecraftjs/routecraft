@@ -22,7 +22,13 @@ export { mcpPlugin } from "./plugin.ts";
 export { remoteErrorTextOf } from "./dispatch.ts";
 export { McpServer } from "./server.ts";
 export { McpToolRegistry } from "./tool-registry.ts";
-export { MCP, type McpClientConfig, type McpService } from "./port.ts";
+export {
+  MCP,
+  type McpCallerGrants,
+  type McpClientConfig,
+  type McpService,
+} from "./port.ts";
+export type { McpCaller, McpConnection } from "./consent.ts";
 export {
   McpHeadersKeys,
   MCP_TOOL_NAME_PATTERN,

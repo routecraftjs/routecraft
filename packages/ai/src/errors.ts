@@ -114,6 +114,8 @@ export type McpGrantEvent = {
   serverId: string;
   /** `[issuer, subject]` of the caller and each actor hop, outermost first. */
   holder: ReadonlyArray<readonly [string, string]>;
+  /** The correlation id of the call that asked for the grant, when one did. */
+  correlationId?: string;
 };
 
 /**

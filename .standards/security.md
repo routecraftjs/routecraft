@@ -223,9 +223,18 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   client's `owner` function says so.
 - **A sign-in link is a capability.** It is random, lives ten minutes, is
   shown only to the caller it was made for (a tool error carries it only
-  when the admitted caller is the one the link is bound to), stays out of
-  error messages, logs and events, and a sign-in completes only in the
-  browser that started it.
+  when the admitted caller is the one the link is bound to), and a sign-in
+  completes only in the browser that started it. It stays out of the
+  `AI2005` message, logs and events at every door. The one place it is
+  written into an error's text is the tool error an agent's model reads,
+  because an agent cannot open a browser and must pass the link to its
+  person; that text is kept in the agent's thread like any tool output.
+- **The sign-in pages answer without the server's `auth`.** A browser
+  carries no bearer token, so the link is the credential. Each page forbids
+  framing, sends no referrer, is never cached, and loads nothing from
+  another origin; a form post is accepted only from the gateway's own
+  origin; the cookie that binds a sign-in to its browser is `HttpOnly`,
+  `SameSite=Lax`, and `Secure` with the `__Host-` prefix on https.
 - **The vendor account is checked before it is stored.** The client's
   `account` rule runs on every new sign-in; the default requires the
   vendor's verified email to be the caller's. `account: false` is the

@@ -558,8 +558,9 @@ withEnvironment(
 );
 
 /**
- * The 'disconnect' command removes a client's stored credential, so the
- * application disables the client on its next start.
+ * The 'disconnect' command removes a stored credential: a shared client's,
+ * so the application disables the client on its next start, or one
+ * caller's (`--subject`), so that caller signs in again on their next call.
  *
  * Example:
  * craft disconnect mail

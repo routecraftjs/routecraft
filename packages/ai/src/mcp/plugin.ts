@@ -8,6 +8,7 @@ import {
   type EventName,
   parseDuration,
   WEB_INGRESS,
+  CREDENTIALS_KEY_ENV,
 } from "@routecraft/routecraft";
 import { rejectStaleOptions } from "@routecraft/routecraft/internal";
 import { isMcpAdapter } from "../brand.ts";
@@ -24,7 +25,10 @@ import type {
   McpPluginOptions,
   McpTool,
 } from "./types.ts";
-import { validateMcpPluginOptions } from "./validate-options.ts";
+import {
+  normalizeMcpPath,
+  validateMcpPluginOptions,
+} from "./validate-options.ts";
 import { StdioClientManager } from "./stdio-client-manager.ts";
 import type { AuthProvider } from "@modelcontextprotocol/client";
 import {
@@ -38,7 +42,6 @@ import {
   type McpConnectAuth,
 } from "./connect.ts";
 import { CallerGrants } from "./consent.ts";
-import { normalizeMcpPath } from "./validate-options.ts";
 import { assertRemoteUrl } from "./sdk.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
@@ -115,7 +118,14 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         declaredProxies: declaredExactProxies(c),
         grants,
       });
-      if (grants !== undefined) c.onDispose(() => grants.clear());
+      if (grants !== undefined) {
+        c.onDispose(() => grants.clear());
+        if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
+          c.logger.warn(
+            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file.`,
+          );
+        }
+      }
       mcpRuntime.set(c.application, mcpRuntimeFor(c));
 
       // A client that logs in and has lost its credential is switched off
@@ -180,11 +190,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             `mcpPlugin: clients.${serverId}.url`,
           );
         }
-        if (
-          !isStdioConfig(config) &&
-          isConnectAuth(config.auth) &&
-          callsAsCaller(config.auth)
-        ) {
+        if (!isStdioConfig(config) && callsAsCaller(config.auth)) {
           if (c.lookup(CREDENTIALS) === undefined) {
             disable(serverId, "no credential store is installed");
             continue;
@@ -318,10 +324,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     service: () => McpService,
   ): CallerGrants | undefined {
     const perCaller = Object.values(options.clients ?? {}).some(
-      (client) =>
-        !isStdioConfig(client) &&
-        isConnectAuth(client.auth) &&
-        callsAsCaller(client.auth),
+      (client) => !isStdioConfig(client) && callsAsCaller(client.auth),
     );
     const resource = options.resource?.url;
     if (!perCaller || resource === undefined) return undefined;
@@ -332,7 +335,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     return new CallerGrants(
       {
         logger: c.logger,
-        emit: (event, details) => c.emit(event as EventName, details),
+        emit: (event, details) => c.emit(event, details),
         store: () => c.lookup(CREDENTIALS),
         client: (serverId) => {
           const client = service().clients.get(serverId);
@@ -346,7 +349,6 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           [...service().clients].flatMap(([serverId, client]) =>
             typeof client === "object" &&
             !isStdioConfig(client) &&
-            isConnectAuth(client.auth) &&
             callsAsCaller(client.auth)
               ? [serverId]
               : [],

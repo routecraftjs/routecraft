@@ -174,12 +174,21 @@ export interface McpConnectAuth {
  * Declare that a named MCP client logs in with OAuth (authorization code
  * with PKCE) and keeps its credential in the credential store.
  *
- * A person logs in once with `craft connect <client>`; the application
- * reads the stored credential, refreshes it when it expires, and writes the
- * refreshed one back. A server gets its credential from a seed the login
- * exported (`craft connect <client> --export`). A client with no stored
- * credential, or whose refresh is refused, is disabled with the reason, and
- * the rest of the application runs.
+ * By default each caller holds their own credential (`owner: "caller"`):
+ * a call runs on the credential of whoever made it, a caller with none is
+ * refused with `AI2005` and a sign-in link, and the vendor account they
+ * sign in with is checked by `account` before it is kept. This needs the
+ * HTTP transport, `resource.url` (the redirect URI is
+ * `{resource.url}/connect/callback`) and `pins` on the client.
+ *
+ * With `owner: "client"` the client has one shared credential: a person
+ * logs in once with `craft connect <client>`, and a server gets it from a
+ * seed the login exported (`craft connect <client> --export`). A shared
+ * client with no stored credential, or whose refresh is refused, is
+ * disabled with the reason, and the rest of the application runs.
+ *
+ * Either way the application refreshes a credential when it expires and
+ * writes the refreshed one back.
  *
  * Only on `mcpPlugin({ clients })`: an inline `mcp({ url })` has no name to
  * keep a credential under.
@@ -187,10 +196,20 @@ export interface McpConnectAuth {
  * @example
  * ```ts
  * mcpPlugin({
+ *   transport: "http",
+ *   resource: { url: "https://gateway.example.com/mcp" },
  *   clients: {
  *     mail: {
  *       url: env.MAIL_MCP_URL,
- *       auth: connect({ clientId: env.MAIL_CLIENT_ID, scopes: ["mail.read"] }),
+ *       auth: connect({
+ *         clientId: env.MAIL_CLIENT_ID,
+ *         scopes: ["mail.read", "openid", "email"],
+ *       }),
+ *       pins: {},
+ *     },
+ *     billing: {
+ *       url: env.BILLING_MCP_URL,
+ *       auth: connect({ clientId: env.BILLING_CLIENT_ID, owner: "client" }),
  *     },
  *   },
  * });
@@ -280,8 +299,8 @@ const RESERVED_AUTHORIZATION_PARAMS: ReadonlySet<string> = new Set([
  * Whether a {@link connect} client calls with each caller's own credential
  * rather than one shared credential.
  */
-export function callsAsCaller(auth: McpConnectAuth): boolean {
-  return auth.options.owner !== "client";
+export function callsAsCaller(auth: unknown): auth is McpConnectAuth {
+  return isConnectAuth(auth) && auth.options.owner !== "client";
 }
 
 /**

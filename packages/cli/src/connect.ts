@@ -402,11 +402,14 @@ async function list(session: Session): Promise<CommandResult> {
 function describeChain(
   chain: ReadonlyArray<readonly [string, string]>,
 ): string {
+  // A subject is the identity provider's text, printed on an operator's terminal.
+  const hop = ([issuer, subject]: readonly [string, string]): string =>
+    `${subject} (${issuer})`.replace(/\p{Cc}/gu, "?");
   const [first, ...actors] = chain;
-  const who = first === undefined ? "?" : `${first[1]} (${first[0]})`;
+  const who = first === undefined ? "?" : hop(first);
   return actors.length === 0
     ? who
-    : `${who} via ${actors.map(([issuer, subject]) => `${subject} (${issuer})`).join(" via ")}`;
+    : `${who} via ${actors.map(hop).join(" via ")}`;
 }
 
 /** Run one login against a loopback listener for the redirect. */

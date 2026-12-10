@@ -13,7 +13,7 @@ import { transportFailure } from "./transport-failure.ts";
 import type { McpPinRefusal } from "./pins.ts";
 import type { McpService } from "./port.ts";
 import type { McpHttpConnections } from "./http-connections.ts";
-import { callsAsCaller, isConnectAuth } from "./connect.ts";
+import { callsAsCaller } from "./connect.ts";
 import type { McpCaller } from "./consent.ts";
 import {
   type McpClientAuthOptions,
@@ -345,10 +345,7 @@ export async function dispatchMcpCallRaw(
   }
 
   const { http, connections } = resolveHttpConfig(service, serverId);
-  const auth =
-    isConnectAuth(http.auth) && callsAsCaller(http.auth)
-      ? http.auth
-      : undefined;
+  const auth = callsAsCaller(http.auth) ? http.auth : undefined;
   let owner: string | undefined;
   if (auth !== undefined) {
     const grants = service!.grants;
