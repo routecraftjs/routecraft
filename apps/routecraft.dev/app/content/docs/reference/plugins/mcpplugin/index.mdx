@@ -120,7 +120,7 @@ clients: {
 
 A disabled client opens no connection and lists no tools. An agent reference to it (`MCP(vendor)` or `MCP(vendor:search)`) is left out of the agent's tools with one warning naming the reason, a [proxy route](#proxying-client-tools) over it starts and serves nothing, and a call to it is refused with the reason. A client id that matches no configuration is still an error, because a typo must not drop a tool quietly.
 
-A client declared with [`auth: connect({ clientId, scopes })`](/docs/advanced/call-an-mcp#servers-behind-a-login) logs in with OAuth instead of a static token. It is disabled the same way when the credential store holds no credential for it at bind (the reason is `run craft connect <client>`), when no credential store is installed, when its stored credential is not one this build can read, or when the authorization server later refuses its refresh. A disabled client stays disabled until the application restarts. A store that cannot be read at bind, or an authorization server that does not answer, fails the calls it affects and leaves the client enabled.
+A client declared with [`auth: connect({ clientId, scopes })`](/docs/advanced/call-an-mcp#servers-behind-a-login) logs in with OAuth instead of a static token. By default each caller signs in with their own account ([per-caller credentials](#per-caller-credentials)); `owner: 'client'` keeps one shared login. A shared-login client is disabled the same way when the credential store holds no credential for it at bind (the reason is `run craft connect <client>`), when no credential store is installed, when its stored credential is not one this build can read, or when the authorization server later refuses its refresh. A disabled client stays disabled until the application restarts. A store that cannot be read at bind, or an authorization server that does not answer, fails the calls it affects and leaves the client enabled.
 
 **Logging when `transport` is `'stdio'`:**
 
@@ -376,6 +376,23 @@ An owner's `tools/list` shows every `vendor` tool except `search`, which is the 
 `resources/list` and `resources/read` follow the same rule for [MCP Apps views](/docs/reference/adapters/mcp#mcp-apps-views): a view of a tool the caller is not listed is not listed or served either.
 
 The listing is a view, never the gate. `tools/call` runs the route's own authorizers at their chain position as before, so a tool called by name without being listed meets the same check, and is refused unless the route's own `.error()` recovers the refusal. Routes without `.authorize()` list as before, and the `tools` filter still applies on top. The check is the same decision the gate makes (`authorizeAdmits`). A plugin that replaces the `ENFORCEMENT` port lists every tool, as before, unless its provider implements `admits`, because the server cannot guess what a replaced gate decides.
+
+## Per-caller credentials \{#per-caller-credentials}
+
+A client declared with `connect()` and no `owner: 'client'` calls its remote with the credential of whoever made the call. The server serves these for it, beside the MCP endpoint:
+
+| What | Where | For |
+|------|-------|-----|
+| Sign-in page | `GET`, `POST {path}/connect` | The page a sign-in link opens, and the caller's connections page |
+| Callback | `GET {path}/connect/callback` | Where the vendor redirects after the login. Register it, on `resource.url`, as the OAuth client's redirect URI |
+| Sign-out | `POST {path}/connect/disconnect` | The connections page's sign-out button |
+| `connections` tool | Every mount, for an authenticated caller | The caller's state per client and their personal link to the connections page |
+
+These paths answer without the server's `auth`: a browser following a link carries no bearer token. What they accept instead is a link the server made for one authenticated caller, random, valid for ten minutes, and for a single sign-in the browser that started it. Every page forbids framing and network loads, and a form post from another origin is refused.
+
+At bind the plugin refuses, with `RC5003`, a per-caller client without `transport: 'http'`, without `resource.url`, or without `pins`, a client named `connect`, and a mount segment named `connect`. A route or proxied tool named `connections` takes the place of the built-in tool. With no credential store installed the client is disabled.
+
+Usage, the account rule and the operator commands are in [each caller their own account](/docs/advanced/call-an-mcp#each-caller-their-own-account).
 
 ## Mounts
 

@@ -36,7 +36,11 @@ describe("connect(): MCP clients behind an OAuth login", () => {
   /** Log `mail` in through the fake browser, as `craft connect mail` does. */
   async function login(
     store: CredentialStore,
-    auth = connect({ clientId: "app-1", scopes: ["mail.read"] }),
+    auth = connect({
+      clientId: "app-1",
+      scopes: ["mail.read"],
+      owner: "client",
+    }),
   ): Promise<URL> {
     let seen: URL | undefined;
     let back: URLSearchParams | undefined;
@@ -61,7 +65,11 @@ describe("connect(): MCP clients behind an OAuth login", () => {
             clients: {
               mail: {
                 url: URL_,
-                auth: connect({ clientId: "app-1", scopes: ["mail.read"] }),
+                auth: connect({
+                  clientId: "app-1",
+                  scopes: ["mail.read"],
+                  owner: "client",
+                }),
               },
             },
             toolRefreshInterval: 0,
@@ -113,10 +121,11 @@ describe("connect(): MCP clients behind an OAuth login", () => {
       waitForCallback: async () => back!,
     };
     await expect(
-      connectLogin("mail", URL_, connect({ clientId: "app-1" })).login(
-        store,
-        io,
-      ),
+      connectLogin(
+        "mail",
+        URL_,
+        connect({ clientId: "app-1", owner: "client" }),
+      ).login(store, io),
     ).rejects.toMatchObject({ rc: "RC5003" });
     expect(await store.get("mcp:mail")).toBeUndefined();
   });
@@ -140,7 +149,7 @@ describe("connect(): MCP clients behind an OAuth login", () => {
       connectLogin(
         "mail",
         "http://mcp.example/mcp",
-        connect({ clientId: "app-1" }),
+        connect({ clientId: "app-1", owner: "client" }),
       ).login(store, io),
     ).rejects.toMatchObject({ rc: "RC5003" });
     expect(opened).toBe(false);
@@ -368,7 +377,7 @@ describe("connect(): MCP clients behind an OAuth login", () => {
    * @expectedResult Each configuration's plugin tooling declares its connect() clients under their names; the static one is not a login
    */
   test("the mcp plugin's tooling declares its logins in every config form", () => {
-    const auth = connect({ clientId: "app-1" });
+    const auth = connect({ clientId: "app-1", owner: "client" });
     const logins = (config: CraftConfig): string[] =>
       pluginTooling(config).flatMap((tooling) =>
         tooling.logins.map((login) => `${login.id}=${login.owner}`),

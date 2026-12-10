@@ -45,7 +45,8 @@
       "stdio": "ReadonlyMap<string, McpStdioToolCaller>",
       "clients": "ReadonlyMap<string, McpClientConfig>",
       "disabledClients": "ReadonlyMap<string, string>",
-      "http": "McpHttpConnections"
+      "http": "McpHttpConnections",
+      "grants?": "McpCallerGrants | undefined"
     }
   },
   "routecraft.ai.session-store@1": {

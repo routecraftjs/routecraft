@@ -251,6 +251,15 @@ export async function runToolingCommand(
           owner.plugin,
         );
       },
+      signIn: async (login, store) => {
+        if (!owner.logins.some((each) => each.id === login.id)) {
+          throw new Error(
+            `Plugin "${owner.plugin}" asked to sign in to "${login.id}", which none of its own logins declares.`,
+          );
+        }
+        const { runLogin } = await import("./connect.js");
+        await runLogin(store, login, {});
+      },
     });
   } catch (error: unknown) {
     return { code: 1, error: messageOf(error) };

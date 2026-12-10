@@ -17,6 +17,7 @@ const INTERNAL_NAMES = [
   "isDevelopmentRuntime",
   "isSourceFixture",
   "parseRuntimeVersion",
+  "principalIdentity",
   "rejectStaleOptions",
 ];
 

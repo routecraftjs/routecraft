@@ -97,7 +97,7 @@ A disabled route is registered and known to the context, not started, not intaki
 | `mail` | `MailContextConfig` | No | -- | Mail adapter accounts (IMAP/SMTP) keyed by name |
 | `telemetry` | `TelemetryOptions` | No | -- | Telemetry plugin configuration (SQLite, OpenTelemetry) |
 | `deferral` | `DeferralConfig` | Only when a route can reach `.defer()` or `.resume()` | -- | Where deferred exchanges are stored and how resume tokens are signed. A context with a deferrable route and no `deferral` block refuses to start with `RC5052`; the fields inside it are individually optional ([details](#deferral)) |
-| `credentials` | `CredentialsConfig` | No | `.routecraft/credentials.db` | Where the credentials `craft connect` obtains are kept and refreshed ([details](#credentials)) |
+| `credentials` | `CredentialsConfig` | No | `.routecraft/credentials.db` | Where the credentials of upstream servers are kept and refreshed: a shared one from `craft connect`, and one per caller for a per-caller MCP client ([details](#credentials)) |
 | `shutdown` | `{ timeout?: Duration }` | No | `{ timeout: 30000 }` | How long a graceful shutdown may drain before it is forced ([details](#shutdown)) |
 | `plugins` | `Plugin[]` | No | -- | Plugins to install, bound in dependency order before routes are registered ([details](/docs/reference/plugins)) |
 | `hooks` | `HooksConfig` | No | -- | The order of plugin hooks within a slot, and hooks switched off ([details](#hooks)) |
@@ -326,7 +326,7 @@ An explicit config value wins over the environment.
 
 ### credentials
 
-Where the credentials for upstream servers live: the tokens a [`craft connect`](/docs/reference/cli#connect) login obtains for a client declared with [`connect()`](/docs/advanced/call-an-mcp#servers-behind-a-login), refreshed in place by the application. Optional: without it the SQLite backend at `.routecraft/credentials.db` is used, opened the first time a client reads its credential, so an application with no such client and no `ROUTECRAFT_CREDENTIALS_SEED` never creates the file. `craft connect` opens the store from the same configuration, so a login writes where the application reads.
+Where the credentials for upstream servers live: the tokens a [`craft connect`](/docs/reference/cli#connect) login obtains for a client declared with [`connect()`](/docs/advanced/call-an-mcp#servers-behind-a-login), refreshed in place by the application. A client that calls with [each caller's own account](/docs/advanced/call-an-mcp#each-caller-their-own-account) keeps one credential per caller here, written when the caller signs in at the gateway; the `memory` store loses them on a restart, and every caller then signs in again. Optional: without it the SQLite backend at `.routecraft/credentials.db` is used, opened the first time a client reads its credential, so an application with no such client and no `ROUTECRAFT_CREDENTIALS_SEED` never creates the file. `craft connect` opens the store from the same configuration, so a login writes where the application reads.
 
 ```ts
 import { defineProject } from '@routecraft/routecraft'

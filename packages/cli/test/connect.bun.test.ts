@@ -277,3 +277,156 @@ describe("craft connect", () => {
     expect(result.error).toContain("Those that do: demo.");
   });
 });
+
+/** A project whose plugin declares one per-caller login, `team`. */
+const CALLERS_CONFIG = (dbPath: string) => `
+import { defineProject, definePlugin } from "@routecraft/routecraft";
+
+const logins = () => [
+  {
+    id: "team",
+    owner: "test:team",
+    description: "https://team.test/mcp",
+    callers: true,
+    async login() {
+      throw new Error("a per-caller login must never run from the CLI");
+    },
+  },
+];
+
+export default defineProject({
+  credentials: { store: ${JSON.stringify(dbPath)} },
+  plugins: [definePlugin({ id: "test.callers", tooling: { logins } })],
+});
+`;
+
+describe("craft connect: per-caller clients", () => {
+  const IDP = "https://idp.test";
+  let root: string;
+  let cwd: string;
+  let counter = 0;
+
+  beforeEach(async () => {
+    counter += 1;
+    root = join(import.meta.dir, `tmp-callers-${Date.now()}-${counter}`);
+    mkdirSync(root, { recursive: true });
+    writeFileSync(
+      join(root, "craft.config.ts"),
+      CALLERS_CONFIG(join(root, "creds.db")),
+    );
+    cwd = process.cwd();
+    process.chdir(root);
+    const store = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      for (const subject of ["alice", "bob"]) {
+        await store.put(
+          core.callerCredentialOwner("test:team", {
+            kind: "jwt",
+            scheme: "bearer",
+            subject,
+            issuer: IDP,
+          }),
+          { token: subject },
+          { ifVersion: null, issuedAt: Date.now() },
+        );
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
+  afterEach(() => {
+    process.chdir(cwd);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function owners(): Promise<string[]> {
+    const store = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      return (await store.list()).map((held) => held.owner);
+    } finally {
+      await store.close();
+    }
+  }
+
+  /**
+   * @case Listing a per-caller client
+   * @preconditions Alice and Bob each hold a grant for "team"
+   * @expectedResult One line for the client with the count, and one line per caller naming their subject
+   */
+  test("--list shows who signed in", async () => {
+    const result = await connectCommand(undefined, { list: true });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("per caller, 2 signed in");
+    expect(result.output).toContain("alice");
+    expect(result.output).toContain("bob");
+    expect(result.output).not.toContain("no longer declared");
+  });
+
+  /**
+   * @case Logging a per-caller client in from the CLI
+   * @preconditions The login "team" is marked callers
+   * @expectedResult Exit 1 explaining there is no shared login; the login never runs
+   */
+  test("refuses a shared login for a per-caller client", async () => {
+    const result = await connectCommand("team", { open: false, stderr: quiet });
+    expect(result.code).toBe(1);
+    expect(result.error).toContain("There is no shared login");
+  });
+
+  /**
+   * @case Offboarding one person from one client
+   * @preconditions Alice and Bob each hold a grant for "team"
+   * @expectedResult --subject alice removes Alice's grant and leaves Bob's
+   */
+  test("disconnect --subject removes one caller's grant", async () => {
+    const result = await disconnectCommand("team", { subject: "alice" });
+    expect(result.code).toBe(0);
+    const left = await owners();
+    expect(left.length).toBe(1);
+    expect(left[0]).toContain("bob");
+  });
+
+  /**
+   * @case Offboarding one person everywhere
+   * @preconditions Alice and Bob each hold a grant for "team"
+   * @expectedResult --subject bob --all removes Bob's grant with no client named
+   */
+  test("disconnect --subject --all removes a caller's grants for every client", async () => {
+    const result = await disconnectCommand(undefined, {
+      subject: "bob",
+      all: true,
+    });
+    expect(result.code).toBe(0);
+    const left = await owners();
+    expect(left.length).toBe(1);
+    expect(left[0]).toContain("alice");
+  });
+
+  /**
+   * @case Removing every caller's grant for a client
+   * @preconditions Alice and Bob each hold a grant for "team"
+   * @expectedResult --all-callers empties the store
+   */
+  test("disconnect --all-callers removes every grant", async () => {
+    const result = await disconnectCommand("team", { allCallers: true });
+    expect(result.code).toBe(0);
+    expect(await owners()).toEqual([]);
+  });
+
+  /**
+   * @case Disconnecting a per-caller client without saying whose grant
+   * @preconditions Alice and Bob each hold a grant for "team"
+   * @expectedResult Exit 1 naming --subject and --all-callers; nothing is removed
+   */
+  test("disconnect without a caller refuses", async () => {
+    const result = await disconnectCommand("team");
+    expect(result.code).toBe(1);
+    expect(result.error).toContain("--all-callers");
+    expect((await owners()).length).toBe(2);
+  });
+});

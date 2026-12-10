@@ -136,9 +136,32 @@ export async function connectCommand(
   }
 }
 
-/** Remove a client's stored credential, so the application disables it. */
+/** Options of `craft disconnect`. */
+export interface DisconnectOptions {
+  /** Remove the grants of the caller with this subject, at any issuer and on any hop. */
+  subject?: string;
+  /** With `subject`: across every client, not one. */
+  all?: boolean;
+  /** Remove the grants of every caller of the named client. */
+  allCallers?: boolean;
+}
+
+/**
+ * Remove stored credentials.
+ *
+ * - `craft disconnect <client>` removes a shared client's credential, so the
+ *   application disables the client.
+ * - `craft disconnect <client> --subject <sub>` removes one caller's grant
+ *   for a per-caller client; `--subject <sub> --all` removes their grants
+ *   for every client, which is what offboarding a person takes.
+ * - `craft disconnect <client> --all-callers` removes every caller's grant.
+ *
+ * A caller whose grant is gone is handed a new sign-in link on their next
+ * call.
+ */
 export async function disconnectCommand(
-  client: string,
+  client: string | undefined,
+  options: DisconnectOptions = {},
 ): Promise<CommandResult> {
   let session: Session;
   try {
@@ -147,10 +170,27 @@ export async function disconnectCommand(
     return { code: 1, error: messageOf(error) };
   }
   try {
+    if (options.subject !== undefined || options.allCallers) {
+      return await disconnectCallers(session, client, options);
+    }
+    if (client === undefined) {
+      return {
+        code: 1,
+        error:
+          "Name a client to disconnect, or pass --subject <sub> --all to remove one caller's grants everywhere.",
+      };
+    }
+    const login = session.logins.find((each) => each.id === client);
+    if (login?.callers) {
+      return {
+        code: 1,
+        error: `"${client}" holds one credential per caller. Remove one caller's with --subject <sub>, or every caller's with --all-callers.`,
+      };
+    }
     // A client removed from the config leaves its credential behind;
     // naming the stored owner, as --list shows it, still reaches it.
     const owner =
-      session.logins.find((each) => each.id === client)?.owner ??
+      login?.owner ??
       (await session.store.list()).find((each) => each.owner === client)?.owner;
     if (owner === undefined) {
       return { code: 1, error: unknownClient(session.logins, client) };
@@ -167,6 +207,68 @@ export async function disconnectCommand(
   } finally {
     await session.close();
   }
+}
+
+async function disconnectCallers(
+  session: Session,
+  client: string | undefined,
+  options: DisconnectOptions,
+): Promise<CommandResult> {
+  const { parseCallerCredentialOwner } = await import("@routecraft/routecraft");
+  if (options.subject !== undefined && options.allCallers) {
+    return { code: 1, error: "Pass --subject or --all-callers, not both." };
+  }
+  if (options.allCallers && client === undefined) {
+    return { code: 1, error: "Name the client whose callers to disconnect." };
+  }
+  if (
+    options.subject !== undefined &&
+    (client === undefined) !== (options.all === true)
+  ) {
+    return {
+      code: 1,
+      error: "Name a client, or pass --all for every client, with --subject.",
+    };
+  }
+  let base: string | undefined;
+  if (client !== undefined) {
+    const login = session.logins.find((each) => each.id === client);
+    if (login === undefined) {
+      return { code: 1, error: unknownClient(session.logins, client) };
+    }
+    if (!login.callers) {
+      return {
+        code: 1,
+        error: `"${client}" holds one shared credential, not one per caller; craft disconnect ${client} removes it.`,
+      };
+    }
+    base = login.owner;
+  }
+  let removed = 0;
+  for (const held of await session.store.list()) {
+    const parsed = parseCallerCredentialOwner(held.owner);
+    if (parsed === undefined) continue;
+    if (base !== undefined && parsed.base !== base) continue;
+    if (
+      options.subject !== undefined &&
+      !parsed.chain.some(([, subject]) => subject === options.subject)
+    ) {
+      continue;
+    }
+    if (await session.store.delete(held.owner)) removed++;
+  }
+  const scope = client === undefined ? "every client" : `"${client}"`;
+  const who =
+    options.subject === undefined
+      ? "every caller"
+      : `the caller "${options.subject}"`;
+  return {
+    code: 0,
+    output:
+      removed === 0
+        ? `No grant of ${who} for ${scope} was stored.`
+        : `Removed ${removed} grant${removed === 1 ? "" : "s"} of ${who} for ${scope}. Each is asked to sign in again on their next call.`,
+  };
 }
 
 interface Session {
@@ -222,12 +324,19 @@ function selectTargets(
   if (client !== undefined) {
     if (all) return "Name a client or pass --all, not both.";
     const login = logins.find((each) => each.id === client);
+    if (login?.callers === true) {
+      return `"${client}" calls with each caller's own credential: every caller signs in themselves, from the link their first call hands them or from the gateway's connections page. There is no shared login. craft connect --list shows who signed in.`;
+    }
     return login === undefined ? unknownClient(logins, client) : [login];
   }
   if (!all && !exporting) {
     return "Name a client to log in, or pass --all for every client that holds nothing.";
   }
-  return [...logins];
+  const shared = logins.filter((login) => login.callers !== true);
+  if (shared.length === 0) {
+    return "Every client that logs in signs in each caller for themselves; there is nothing to log in here.";
+  }
+  return shared;
 }
 
 function unknownClient(
@@ -239,8 +348,30 @@ function unknownClient(
 }
 
 async function list(session: Session): Promise<CommandResult> {
+  const { parseCallerCredentialOwner } = await import("@routecraft/routecraft");
   const lines: string[] = [];
+  const stored = await session.store.list();
+  const perCaller = new Set(
+    session.logins.filter((login) => login.callers).map((login) => login.owner),
+  );
   for (const login of session.logins) {
+    if (login.callers) {
+      const grants = stored.flatMap((held) => {
+        const parsed = parseCallerCredentialOwner(held.owner);
+        return parsed?.base === login.owner
+          ? [{ held, chain: parsed.chain }]
+          : [];
+      });
+      lines.push(
+        `${login.id}  ${login.description}  per caller, ${grants.length} signed in`,
+      );
+      for (const { held, chain } of grants) {
+        lines.push(
+          `  ${describeChain(chain)}  signed in ${new Date(held.issuedAt).toISOString()}, last refreshed ${new Date(held.updatedAt).toISOString()}`,
+        );
+      }
+      continue;
+    }
     const held = await session.store.get(login.owner);
     const state =
       held === undefined
@@ -250,8 +381,10 @@ async function list(session: Session): Promise<CommandResult> {
   }
   // Credentials no declared client claims any more, so they can be removed.
   const claimed = new Set(session.logins.map((login) => login.owner));
-  for (const held of await session.store.list()) {
+  for (const held of stored) {
     if (claimed.has(held.owner)) continue;
+    const base = parseCallerCredentialOwner(held.owner)?.base;
+    if (base !== undefined && perCaller.has(base)) continue;
     lines.push(
       `${held.owner}  no longer declared; remove with \`craft disconnect ${held.owner}\``,
     );
@@ -262,8 +395,25 @@ async function list(session: Session): Promise<CommandResult> {
   return { code: 0, output: lines.join("\n") };
 }
 
+/**
+ * A caller's grant as a listing shows it: the subject and its issuer, and
+ * each actor it was made through.
+ */
+function describeChain(
+  chain: ReadonlyArray<readonly [string, string]>,
+): string {
+  // A subject is the identity provider's text, printed on an operator's terminal.
+  const hop = ([issuer, subject]: readonly [string, string]): string =>
+    `${subject} (${issuer})`.replace(/\p{Cc}/gu, "?");
+  const [first, ...actors] = chain;
+  const who = first === undefined ? "?" : hop(first);
+  return actors.length === 0
+    ? who
+    : `${who} via ${actors.map(hop).join(" via ")}`;
+}
+
 /** Run one login against a loopback listener for the redirect. */
-async function runLogin(
+export async function runLogin(
   store: CredentialStore,
   login: CredentialLogin,
   options: ConnectOptions,

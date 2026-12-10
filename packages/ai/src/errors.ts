@@ -108,6 +108,17 @@ export type McpRemoteCallSettlement =
   | { outcome: "failed"; code?: string };
 
 /**
+ * Whose grant a `plugin:mcp:grant:*` event is about: never a token.
+ */
+export type McpGrantEvent = {
+  serverId: string;
+  /** `[issuer, subject]` of the caller and each actor hop, outermost first. */
+  holder: ReadonlyArray<readonly [string, string]>;
+  /** The correlation id of the call that asked for the grant, when one did. */
+  correlationId?: string;
+};
+
+/**
  * The mount a tool call arrived on, absent for the root: a client mount
  * names a tool by its remote name, so without the mount the name alone
  * does not say which server's tool was called.
@@ -455,6 +466,27 @@ declare module "@routecraft/routecraft" {
       approved: string;
     };
     /**
+     * A caller of a per-caller client has no credential, and was handed a
+     * sign-in link. `holder` is whose grant it would be: `[issuer, subject]`
+     * for the caller and each actor hop, outermost first.
+     */
+    "plugin:mcp:grant:required": McpGrantEvent;
+    /** A caller signed in at the vendor and their credential was stored. */
+    "plugin:mcp:grant:stored": McpGrantEvent;
+    /**
+     * A sign-in ended without storing a credential: the vendor or the
+     * person declined (`denied`), the code exchange failed (`exchange`), or
+     * the account rule refused the vendor account (`account`).
+     */
+    "plugin:mcp:grant:refused": McpGrantEvent & {
+      reason: "denied" | "exchange" | "account";
+    };
+    /**
+     * A caller's stored credential stopped working (refused or revoked), so
+     * they sign in again on their next call. Other callers are not affected.
+     */
+    "plugin:mcp:grant:lost": McpGrantEvent & { reason: string };
+    /**
      * A call toward a remote MCP server's tool is about to run, from any
      * caller: an MCP client at the door, an agent, or a route's own hop.
      * Carries no arguments.
@@ -563,6 +595,8 @@ declare module "@routecraft/routecraft" {
     AI2003: RCMeta;
     /** MCP tool withheld by pinning: the lockfile does not vouch for it */
     AI2004: RCMeta;
+    /** MCP client has no credential for this caller: they sign in first */
+    AI2005: RCMeta;
   }
 }
 
@@ -761,6 +795,14 @@ registerErrorCodes(
       suggestion:
         "The client sets pins, and the lockfile (mcp.lock) does not vouch for this tool as the server lists it now: the tool is new, its definition changed, the server no longer lists it, or the client's tools have not been listed yet. The message says which. Review what the server lists with craft mcp pin, which rewrites the lockfile, and commit it to approve; or set the client's pins to serve what it now holds.",
       docs: `${DOCS_BASE}#ai-2004`,
+      retryable: false,
+    },
+    AI2005: {
+      category: "Adapter",
+      message: "MCP client has no credential for this caller",
+      suggestion:
+        'The client is declared with connect() and calls with each caller\'s own credential (owner: "caller" or a function), and this caller has not signed in at the vendor yet, or their grant was refused or removed. Over MCP, the caller is handed a sign-in link, as a URL elicitation where their client supports one; consentUrlOf(error) returns it in a route\'s .error(). The call is not retried: it runs again once they signed in. A call with no admitted caller cannot sign in at all: run it with a caller, or declare the client owner: "client" for a shared account.',
+      docs: `${DOCS_BASE}#ai-2005`,
       retryable: false,
     },
   },

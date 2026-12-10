@@ -3,13 +3,20 @@ import { relative, sep } from "node:path";
 import type { AuthProvider } from "@modelcontextprotocol/client";
 import {
   evaluateEnablementOnce,
+  MemoryCredentialStore,
   rcError,
+  type CredentialLogin,
   type CredentialStore,
   type ToolingCommand,
   type ToolingContext,
   type ToolingResult,
 } from "@routecraft/routecraft";
-import { isConnectAuth, storedAuthProvider } from "./connect.ts";
+import {
+  callsAsCaller,
+  connectLogin,
+  isConnectAuth,
+  storedAuthProvider,
+} from "./connect.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import {
   lockfilePath,
@@ -41,6 +48,13 @@ export interface McpPinRequest {
   readonly client?: string | undefined;
   /** Opens the credential store, called only for a client that logs in with `connect()`. */
   readonly credentials: () => Promise<CredentialStore>;
+  /**
+   * Signs the person in for one listing of a per-caller client, which holds
+   * no credential of its own. Absent where no browser can be reached.
+   */
+  readonly signIn?:
+    | ((login: CredentialLogin, store: CredentialStore) => Promise<void>)
+    | undefined;
 }
 
 /**
@@ -213,7 +227,28 @@ async function listClient(
   );
   const authProviders = new Map<string, AuthProvider>();
   let loginRequired: string | undefined;
-  if (isConnectAuth(client.auth)) {
+  if (callsAsCaller(client.auth)) {
+    // Each caller holds their own credential, so the person pinning signs in
+    // for this one listing, into a store nothing keeps.
+    if (request.signIn === undefined) {
+      throw new Error(
+        "the client calls with each caller's own credential, and no browser is reachable to sign in for the listing",
+      );
+    }
+    const once = new MemoryCredentialStore();
+    await request.signIn(
+      connectLogin(id, client.url, client.auth, {
+        allowHttp: client.allowHttp,
+      }),
+      once,
+    );
+    authProviders.set(
+      id,
+      storedAuthProvider(id, client.auth, once, (why) => {
+        loginRequired = why;
+      }),
+    );
+  } else if (isConnectAuth(client.auth)) {
     authProviders.set(
       id,
       storedAuthProvider(
@@ -311,6 +346,7 @@ async function runPin(
   const result = await pinMcpClients(options, {
     client: args[0],
     credentials: () => io.credentials(),
+    signIn: io.signIn?.bind(io),
   });
   const lines: string[] = [];
   for (const each of result.clients) {

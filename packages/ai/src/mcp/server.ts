@@ -32,6 +32,7 @@ import type {
   ReadResourceResult,
   ResourceNotFoundError,
   Server as SdkServer,
+  inputRequired as sdkInputRequired,
 } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import type {
@@ -65,6 +66,7 @@ import {
 } from "./cors.ts";
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
+import { consentFor } from "./consent.ts";
 import { openHopResult, unalteredHopResult } from "./dispatch.ts";
 import {
   loadUiHtml,
@@ -137,6 +139,11 @@ type McpToolCallResult = {
   isError?: boolean;
   _meta?: Record<string, unknown>;
   advertisedOutputSchema?: Record<string, unknown>;
+  /**
+   * The sign-in the call needs, when it failed for want of the caller's own
+   * credential: raised as a URL elicitation to a client that declared it.
+   */
+  signIn?: { readonly url: string };
 };
 
 /**
@@ -150,6 +157,20 @@ function toolErrorLogMessage(error: unknown): string {
       ? error.message
       : String(error);
 }
+
+/**
+ * The tool a server with per-caller clients adds: a caller's connections
+ * and the link to the page that manages them. A route or proxied tool of
+ * the same name takes its place.
+ */
+const CONNECTIONS_TOOL: McpTool = Object.freeze({
+  name: "connections",
+  title: "Connections",
+  description:
+    "List the services this gateway calls with the caller's own account, whether the caller is signed in to each, and a personal link to a page where they sign in or out. Use it when a tool asks the caller to sign in, or to connect every service ahead of use.",
+  inputSchema: { type: "object" as const, properties: {} },
+  annotations: { readOnlyHint: true },
+});
 
 /** The wire result for a tool call that did not answer, a decline or a failure. */
 function toolErrorResult(text: string): McpToolCallResult {
@@ -288,6 +309,7 @@ export class McpServer {
    */
   private sdkServerCtor: typeof SdkServer | null = null;
   private resourceNotFound: typeof ResourceNotFoundError | null = null;
+  private inputRequired: typeof sdkInputRequired | undefined;
   private serverInfo: SdkServerInfo | null = null;
   private serverOptions: SdkServerOptions | null = null;
   private running = false;
@@ -636,15 +658,23 @@ export class McpServer {
         { kind: "exact", path: metadataPath, methods: ["GET", "OPTIONS"] },
       ],
     );
+    const grants = this.service.grants;
+    if (grants !== undefined) {
+      claims.push(...grants.claims);
+    }
+    // The sign-in pages post their own forms, so their origin is a browser
+    // origin of this mount or the ingress refuses every button on them.
+    const browserOrigins = [
+      ...(this.options.browserOrigins ?? []),
+      ...(grants !== undefined ? [grants.origin] : []),
+    ];
     this.unmountHttp = ingress.mountHttp({
       id: "mcp",
       requestValidation: {
         ...(this.options.resource?.url !== undefined
           ? { allowedHostnames: [new URL(this.options.resource.url).hostname] }
           : {}),
-        ...(this.options.browserOrigins !== undefined
-          ? { browserOrigins: this.options.browserOrigins }
-          : {}),
+        ...(browserOrigins.length > 0 ? { browserOrigins } : {}),
       },
       // Streamable HTTP holds the GET channel open and legitimately quiet;
       // without the exemption Bun's idle reaper would cut it at 255s.
@@ -652,6 +682,10 @@ export class McpServer {
       ...(mountAuth !== undefined ? { auth: mountAuth } : {}),
       claims: () => claims,
       handler: async (request, mountContext) => {
+        // A person's browser, not an MCP client: the flow id in the link is
+        // what admits it, so it is answered before any bearer check.
+        const signIn = await grants?.handle(request);
+        if (signIn !== undefined) return signIn;
         const pathname = new URL(request.url).pathname;
         const origin = request.headers.get("origin") ?? undefined;
         const corsHeaders = buildCorsHeaders(cors, origin, false);
@@ -1021,7 +1055,9 @@ export class McpServer {
    * the axis this transport is meant to scale along.
    */
   private async prepareServerFactory(): Promise<void> {
-    const { Server, ResourceNotFoundError } = await loadMcpServerSdk("mcp");
+    const { Server, ResourceNotFoundError, inputRequired } =
+      await loadMcpServerSdk("mcp");
+    this.inputRequired = inputRequired;
     this.sdkServerCtor = Server;
     this.resourceNotFound = ResourceNotFoundError;
     this.serverInfo = this.buildServerInfo();
@@ -1075,22 +1111,43 @@ export class McpServer {
     server.setRequestHandler("tools/call", async (request) => {
       const meta = (request.params as { _meta?: Record<string, unknown> })
         ._meta;
-      const { advertisedOutputSchema, ...result } = await this.handleToolCall(
-        request.params.name,
-        request.params.arguments ?? {},
-        principal,
-        mount,
-        adoptTraceContext(
-          {
-            traceparent: stringOrUndefined(meta?.["traceparent"]),
-            tracestate: stringOrUndefined(meta?.["tracestate"]),
+      const { advertisedOutputSchema, signIn, ...result } =
+        await this.handleToolCall(
+          request.params.name,
+          request.params.arguments ?? {},
+          principal,
+          mount,
+          adoptTraceContext(
+            {
+              traceparent: stringOrUndefined(meta?.["traceparent"]),
+              tracestate: stringOrUndefined(meta?.["tracestate"]),
+            },
+            {
+              mode: this.options.traceContext,
+              authenticated: principal !== undefined,
+            },
+          ),
+        );
+      // Only revision 2026-07-28 reaches here: it declares its capabilities
+      // on each request, and an earlier client's are lost with its session,
+      // which this stateless door does not keep. That client reads the link
+      // in the result's text.
+      if (
+        signIn !== undefined &&
+        this.inputRequired !== undefined &&
+        server.getClientCapabilities()?.elicitation?.url !== undefined &&
+        (server.getNegotiatedProtocolVersion() ?? "") >= "2026-07-28"
+      ) {
+        return this.inputRequired({
+          inputRequests: {
+            signIn: this.inputRequired.elicitUrl({
+              url: signIn.url,
+              message:
+                "This tool calls a service with your own account there. Sign in once, then run the call again.",
+            }),
           },
-          {
-            mode: this.options.traceContext,
-            authenticated: principal !== undefined,
-          },
-        ),
-      );
+        });
+      }
       return server.projectCallToolResult(
         {
           ...result,
@@ -1454,6 +1511,12 @@ export class McpServer {
             "Rename the client, or give the server another name; the server name and every client id become one path segment each under the MCP path.",
         });
       }
+      if (mount.segment === "connect" && this.service.grants !== undefined) {
+        throw rcError("RC5003", undefined, {
+          message: `mcpPlugin: the sign-in page for per-caller credentials is served at the MCP path's /connect, where the mount "connect" would be`,
+          suggestion: "Rename the client, or give the server another name.",
+        });
+      }
       if (!MOUNT_SEGMENT_PATTERN.test(mount.segment)) {
         throw rcError("RC5003", undefined, {
           message: `mcpPlugin: "${mount.segment}" cannot name a mount under the MCP path`,
@@ -1480,12 +1543,20 @@ export class McpServer {
     caller: { readonly principal: Principal | undefined } | undefined,
   ): McpTool[] {
     const tools: McpTool[] = [];
-    for (const { entry, proxied } of this.servedOn(mount).values()) {
+    const served = this.servedOn(mount);
+    for (const { entry, proxied } of served.values()) {
       const authorizers = proxied?.registration.authorize ?? entry.authorize;
       if (caller !== undefined && !this.admits(authorizers, caller.principal)) {
         continue;
       }
       tools.push(this.entryToMcpTool(entry));
+    }
+    if (
+      this.service.grants !== undefined &&
+      caller?.principal !== undefined &&
+      !served.has(CONNECTIONS_TOOL.name)
+    ) {
+      tools.push(CONNECTIONS_TOOL);
     }
     return tools;
   }
@@ -1796,6 +1867,41 @@ export class McpServer {
   }
 
   /**
+   * The answer of the built-in connections tool: where the caller stands
+   * with each per-caller client, and their personal link to the page that
+   * signs them in and out. `undefined` when the server has no such client.
+   */
+  private async connectionsResult(
+    principal: Principal | undefined,
+  ): Promise<McpToolCallResult | undefined> {
+    const grants = this.service.grants;
+    if (grants === undefined) return undefined;
+    const authority = this.host.authority;
+    const found = await grants.connections({
+      principal:
+        principal === undefined ? undefined : authority.brand(principal),
+      authority,
+    });
+    if (found === undefined) {
+      return toolErrorResult(
+        "Connections belong to a signed-in caller, and this call has none.",
+      );
+    }
+    const lines = found.clients.map(
+      ({ serverId, connected }) =>
+        `- ${serverId}: ${connected === undefined ? "not available" : connected ? "signed in" : "not signed in"}`,
+    );
+    return {
+      content: [
+        {
+          type: "text",
+          text: `${lines.join("\n")}\n\nTo sign in or out, the person opens this personal page, which works for ten minutes: ${found.url}`,
+        },
+      ],
+    };
+  }
+
+  /**
    * Handle a tool call from MCP client. Resolves local route tools first
    * (after the `tools` filter, so a filtered-out tool is not callable),
    * then tools proxied from registered clients.
@@ -1824,6 +1930,10 @@ export class McpServer {
       const body = normalizeToolArgs(args);
 
       const found = this.lookupTool(toolName, mount);
+      if (!found && toolName === CONNECTIONS_TOOL.name) {
+        const connections = await this.connectionsResult(principal);
+        if (connections !== undefined) return connections;
+      }
       if (!found) {
         const err = new Error(`Tool not found: ${toolName}`);
         this.host.emit(`plugin:mcp:tool:failed`, {
@@ -1963,7 +2073,16 @@ export class McpServer {
         classified?.kind === "input" && classified.in === "headers"
           ? undefined
           : classified;
-      const level = refusal === undefined ? "error" : "debug";
+      // Only a link made for this caller: a route that called on someone
+      // else's behalf must not hand that person's sign-in to this one.
+      const consent = consentFor(error, admitted);
+      const signIn = consent !== undefined ? { url: consent.url } : undefined;
+      const level =
+        refusal !== undefined
+          ? "debug"
+          : signIn !== undefined
+            ? "info"
+            : "error";
       this.host.logger[level]({ tool: toolName, err: error }, logMsg);
       this.host.emit(`plugin:mcp:tool:failed`, {
         ...provenance,
@@ -1971,6 +2090,14 @@ export class McpServer {
         error: logMsg,
       });
 
+      if (signIn !== undefined) {
+        return {
+          ...toolErrorResult(
+            `Tool "${toolName}" needs you to sign in once with your own account (AI2005). Open ${signIn.url} and sign in, then run the call again.`,
+          ),
+          signIn,
+        };
+      }
       return toolErrorResult(
         toolFailureText(toolName, error, refusal, origin.routeId),
       );

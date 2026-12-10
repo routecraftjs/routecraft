@@ -13,6 +13,7 @@ import {
   validateAgainst,
 } from "@routecraft/routecraft";
 import type { McpPluginOptions } from "./types.ts";
+import { callsAsCaller } from "./connect.ts";
 import { isSplittableNameHead, TOOL_NAME_SEPARATOR } from "../tool-name.ts";
 
 /**
@@ -226,6 +227,30 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
           throw invalidOption(
             `mcpPlugin: clients.${name}.pins must be an object with added ("serve" or "hold") and changed ("serve", "warn" or "hold"), each optional and "hold" when left out.`,
             'Set `pins` to an object such as { added: "hold", changed: "warn" }, or leave it out.',
+          );
+        }
+      }
+      const auth: unknown = (config as { auth?: unknown } | undefined)?.auth;
+      if (callsAsCaller(auth)) {
+        if (
+          options.transport !== "http" ||
+          options.resource?.url === undefined
+        ) {
+          throw invalidOption(
+            `mcpPlugin: client "${name}" calls with each caller's own credential, which a caller obtains by signing in on a page this server serves, so the plugin needs transport: "http" and resource.url, the public URL the sign-in link points at.`,
+            'Set transport: "http" and resource: { url: "https://<public host>/mcp" }, or declare the client owner: "client" for one shared account.',
+          );
+        }
+        if (pins === undefined) {
+          throw invalidOption(
+            `mcpPlugin: client "${name}" calls with each caller's own credential, so no credential lists its tools at start: they come from the lockfile, which pins provides.`,
+            "Set pins on the client (pins: {} holds anything the lockfile does not vouch for) and run craft mcp pin to write its tools.",
+          );
+        }
+        if (name === "connect") {
+          throw invalidOption(
+            "mcpPlugin: no client may be named \"connect\" while a client calls with its callers' credentials: the sign-in page is served at {path}/connect, where that client's mount would be.",
+            "Rename the client.",
           );
         }
       }

@@ -132,7 +132,7 @@ The checklists below apply to **packages that ship code**: anything under `packa
 > `restored.ts`), the principal type in
 > `packages/routecraft/src/principal.ts`, the authority port in
 > `packages/routecraft/src/kernel/authority.ts`, and the OAuth surface in
-> `packages/ai/src/mcp/` (`oauth.ts`, `userinfo.ts`).
+> `packages/ai/src/mcp/` (`oauth.ts`, `userinfo.ts`, `connect.ts`, `consent.ts`, `consent-pages.ts`).
 
 - [ ] Changes are reviewed against `.standards/security.md`. Any relaxation (algorithm allowlist, `iss` / `aud` requirement, `exp` requirement, `sub` invariant, HTTPS-in-production guard, fail-closed posture) includes the rationale, a bounding test, and a docs update -- see § 9 of the standard
 - [ ] Bearer tokens are not logged anywhere: not in pino bindings, not in event payloads, not in error causes, not as cache keys (hash with SHA-256 if you need a key)

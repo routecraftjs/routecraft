@@ -562,6 +562,17 @@ Emitted when a tool of a [pinned client](/docs/reference/plugins/mcpplugin#pinni
 
 A client disabled this way stays off until the application restarts.
 
+A client that calls with [each caller's own account](/docs/advanced/call-an-mcp#each-caller-their-own-account) is never disabled by one caller's credential. Its sign-ins are recorded per caller instead:
+
+| Event | When it fires | Details |
+| --- | --- | --- |
+| `plugin:mcp:grant:required` | A call found no credential for its caller, and the caller was handed a sign-in link | `{ serverId, holder, correlationId? }` |
+| `plugin:mcp:grant:stored` | A caller signed in and the credential was stored | `{ serverId, holder }` |
+| `plugin:mcp:grant:refused` | A sign-in ended without a credential | `{ serverId, holder, reason }`: `denied` (the vendor or the person declined), `exchange` (the vendor did not complete it), `account` (the account rule refused the vendor account) |
+| `plugin:mcp:grant:lost` | A caller's credential is gone: the vendor refused its refresh, or the caller signed out on the connections page (`reason: 'signed-out'`) | `{ serverId, holder, reason }` |
+
+`holder` is whose credential it is, as `[issuer, subject]` pairs: the caller first, then each actor it is acting through. No event carries a token, a link or an email.
+
 ### View events
 
 Fired by `resources/read` for an [MCP Apps view](/docs/reference/adapters/mcp#mcp-apps-views), not by a tool call. Together they give a view failure rate.

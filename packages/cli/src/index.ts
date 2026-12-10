@@ -558,25 +558,42 @@ withEnvironment(
 );
 
 /**
- * The 'disconnect' command removes a client's stored credential, so the
- * application disables the client on its next start.
+ * The 'disconnect' command removes a stored credential: a shared client's,
+ * so the application disables the client on its next start, or one
+ * caller's (`--subject`), so that caller signs in again on their next call.
  *
  * Example:
  * craft disconnect mail
+ * craft disconnect drive --subject user_01H
+ * craft disconnect --subject user_01H --all
+ * craft disconnect drive --all-callers
  */
 withEnvironment(
   program
     .command("disconnect")
-    .description("Remove the stored credential of a client")
+    .description(
+      "Remove the stored credential of a client, or the grants of its callers",
+    )
     .argument(
-      "<client>",
+      "[client]",
       "Client to disconnect, by its configured name or the stored owner --list shows",
-    ),
+    )
+    .option(
+      "--subject <subject>",
+      "Remove the grants of the caller with this subject, on a client that signs in each caller",
+    )
+    .option("--all", "With --subject: for every client")
+    .option("--all-callers", "Remove the grants of every caller of the client"),
   () => process.cwd(),
-).action(async (client: string) => {
-  const { disconnectCommand } = await import("./connect.js");
-  settle(await disconnectCommand(client));
-});
+).action(
+  async (
+    client: string | undefined,
+    options: { subject?: string; all?: boolean; allCallers?: boolean },
+  ) => {
+    const { disconnectCommand } = await import("./connect.js");
+    settle(await disconnectCommand(client, options));
+  },
+);
 
 /**
  * The 'mcp' verb is the MCP plugin's: every command under it comes from that
