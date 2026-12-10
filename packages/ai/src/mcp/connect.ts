@@ -81,7 +81,9 @@ export interface McpConnectOptions {
    * Whether the vendor account a caller signed in with is theirs, checked
    * once when the grant is stored. Refused, nothing is stored. Default
    * {@link sameEmail}: the ID token's verified email must be the caller's.
-   * Only with a per-caller `owner`.
+   * `false` keeps whichever account the caller signed in with, for a vendor
+   * whose accounts are unrelated to the gateway's logins. Only with a
+   * per-caller `owner`.
    *
    * @example GitHub issues no ID token, so the rule reads the account
    * ```ts
@@ -91,7 +93,7 @@ export interface McpConnectOptions {
    * }
    * ```
    */
-  account?: McpAccountRule;
+  account?: McpAccountRule | false;
 }
 
 /** Whose credential a {@link connect} client calls with: see {@link McpConnectOptions.owner}. */
@@ -225,16 +227,20 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
         'connect({ account }) checks each caller\'s own vendor account, and owner: "client" has one shared account; set owner to "caller" or leave account out.',
     });
   }
-  if (options.account !== undefined && typeof options.account !== "function") {
+  if (
+    options.account !== undefined &&
+    options.account !== false &&
+    typeof options.account !== "function"
+  ) {
     throw rcError("RC5003", undefined, {
       message:
-        "connect({ account }) must be a function (caller, upstream) => boolean.",
+        "connect({ account }) must be a function (caller, upstream) => boolean, or false to keep any account.",
     });
   }
   const account =
     owner === "client" ? undefined : (options.account ?? sameEmail());
   const scopes =
-    account !== undefined && SAME_EMAIL.has(account) && options.scopes
+    typeof account === "function" && SAME_EMAIL.has(account) && options.scopes
       ? withScopes(options.scopes, ["openid", "email"])
       : options.scopes;
   return Object.freeze({

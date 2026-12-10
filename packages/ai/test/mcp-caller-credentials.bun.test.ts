@@ -285,6 +285,24 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
+   * @case A client whose vendor accounts are unrelated to the gateway's logins turns the rule off
+   * @preconditions account: false; Alice's link is completed with a private vendor account
+   * @expectedResult The grant is stored and her calls use it
+   */
+  test("account: false keeps whichever account the caller signed in with", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store, { account: false });
+    const alice = person("alice", "alice@acme.test");
+    const done = await signIn(service, await signInLink(service, alice), {
+      email: "alice@home.test",
+    });
+    expect(done.status).toBe(200);
+    expect((await store.list()).length).toBe(1);
+    await call(service, alice);
+  });
+
+  /**
    * @case An unverified vendor email
    * @preconditions Alice's own email, but the ID token says email_verified false
    * @expectedResult 403 and nothing stored
@@ -611,6 +629,7 @@ describe("per-caller credentials over the MCP door", () => {
     port: number,
     bearer: string,
     capabilities: Record<string, unknown> = {},
+    name = "drive_echo",
   ): Promise<Record<string, unknown>> {
     const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
@@ -620,14 +639,14 @@ describe("per-caller credentials over the MCP door", () => {
         accept: "application/json, text/event-stream",
         authorization: `Bearer ${bearer}`,
         "mcp-method": "tools/call",
-        "mcp-name": "drive_echo",
+        "mcp-name": name,
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
         params: {
-          name: "drive_echo",
+          name,
           arguments: {},
           _meta: {
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -641,23 +660,28 @@ describe("per-caller credentials over the MCP door", () => {
   }
 
   /**
-   * @case A client that declared URL elicitation calls without a grant
-   * @preconditions The caller's token admits them; their client declares elicitation.url
-   * @expectedResult A -32042 URL elicitation error pointing at the gateway's sign-in page
+   * @case A client on revision 2026-07-28 that declared URL elicitation calls without a grant
+   * @preconditions The caller's token admits them; the request declares elicitation.url
+   * @expectedResult An input-required result whose URL elicitation points at the gateway's sign-in page
    */
-  test("raises a URL elicitation to a client that supports one", async () => {
+  test("asks a client that supports URL elicitation to open the sign-in page", async () => {
     server = oauthRemote(URL_);
     const { port } = await start();
     const answer = await callTool(port, token("alice", "alice@acme.test"), {
       elicitation: { url: {} },
     });
-    const error = answer["error"] as {
-      code: number;
-      data: { elicitations: Array<{ mode: string; url: string }> };
+    const result = answer["result"] as {
+      resultType: string;
+      inputRequests: Record<
+        string,
+        { method: string; params: { mode: string; url: string } }
+      >;
     };
-    expect(error).toMatchObject({ code: -32042 });
-    expect(error.data.elicitations[0]?.mode).toBe("url");
-    expect(error.data.elicitations[0]?.url).toStartWith(`${AUDIENCE}/connect?flow=`);
+    expect(result.resultType).toBe("input_required");
+    const request = result.inputRequests["signIn"];
+    expect(request?.method).toBe("elicitation/create");
+    expect(request?.params.mode).toBe("url");
+    expect(request?.params.url).toStartWith(`${AUDIENCE}/connect?flow=`);
   });
 
   /**
@@ -697,5 +721,136 @@ describe("per-caller credentials over the MCP door", () => {
     expect(server.bearers.length).toBeGreaterThan(0);
     expect(server.bearers).not.toContain(inbound);
     for (const bearer of server.bearers) expect(bearer).toStartWith("access-");
+  });
+
+  /** The text of the built-in connections tool for a caller, and the page link in it. */
+  async function connections(
+    port: number,
+    bearer: string,
+  ): Promise<{ text: string; link: string }> {
+    const answer = await callTool(port, bearer, {}, "connections");
+    const text = (
+      answer["result"] as { content: Array<{ text: string }> }
+    ).content[0]!.text;
+    return { text, link: /(http:\/\/\S+\/connect\?session=\S+)/.exec(text)![1]! };
+  }
+
+  /**
+   * @case A caller connects a service from the connections page, then signs out there
+   * @preconditions A per-caller client; Alice asks the built-in tool for her page
+   * @expectedResult The tool and the page show "not signed in"; signing in from the page returns to it and both show "signed in"; signing out returns to it and the tool shows "not signed in"
+   */
+  test("the connections page signs a caller in and out", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start();
+    const grants = service.grants!;
+    const bearer = token("alice", "alice@acme.test");
+    const before = await connections(port, bearer);
+    expect(before.text).toContain("- drive: not signed in");
+
+    const page = (await grants.handle(new Request(before.link)))!;
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("alice@acme.test");
+    expect(html).toContain("Not signed in");
+    const action = /action="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&");
+
+    const started = (await grants.handle(
+      new Request(new URL(action, before.link), { method: "POST" }),
+    ))!;
+    expect(started.status).toBe(303);
+    const authorize = new URL(started.headers.get("location")!);
+    const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+    callback.search = server
+      .consent(authorize, { email: "alice@acme.test" })
+      .toString();
+    const cookie = started.headers.get("set-cookie")!.split(";")[0]!;
+    const returned = (await grants.handle(
+      new Request(callback, { headers: { cookie } }),
+    ))!;
+    expect(returned.status).toBe(303);
+    const overview = new URL(returned.headers.get("location")!, before.link);
+    expect(overview.searchParams.get("done")).toBe("drive");
+    const after = await (await grants.handle(new Request(overview)))!.text();
+    expect(after).toContain("Your account at drive is connected.");
+    expect(after).toContain("Sign out");
+    expect((await connections(port, bearer)).text).toContain("- drive: signed in");
+    expect(
+      ((await callTool(port, bearer))["result"] as { isError?: boolean }).isError,
+    ).not.toBe(true);
+
+    const signOut = /action="([^"]+)"/.exec(after)![1]!.replaceAll("&amp;", "&");
+    expect(signOut).toContain("/connect/disconnect?");
+    const out = (await grants.handle(
+      new Request(new URL(signOut, before.link), { method: "POST" }),
+    ))!;
+    expect(out.status).toBe(303);
+    expect((await connections(port, bearer)).text).toContain(
+      "- drive: not signed in",
+    );
+  });
+
+  /**
+   * @case The connections tool is offered only where it has a caller to answer
+   * @preconditions A per-caller client; one listing with Alice's token
+   * @expectedResult tools/list carries the built-in "connections" tool beside the proxied one
+   */
+  test("lists the connections tool to an admitted caller", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start();
+    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token("alice", "alice@acme.test")}`,
+        "mcp-method": "tools/list",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+    const listed = JSON.parse(rpcBody(await response.text())) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    expect(listed.result.tools.map((tool) => tool.name).sort()).toEqual([
+      "connections",
+      "drive_echo",
+    ]);
+  });
+
+  /**
+   * @case The page's actions refuse a post from another site and a link that is not live
+   * @preconditions Alice's connections page is open
+   * @expectedResult A sign-out posted with a foreign Origin answers 403 and removes nothing; an unknown session answers 410
+   */
+  test("the connections page refuses a foreign post and a dead link", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start();
+    const grants = service.grants!;
+    const { link } = await connections(port, token("alice", "alice@acme.test"));
+    const disconnect = new URL(link);
+    disconnect.pathname += "/disconnect";
+    disconnect.searchParams.set("client", "drive");
+    const foreign = await grants.handle(
+      new Request(disconnect, {
+        method: "POST",
+        headers: { origin: "https://evil.test" },
+      }),
+    );
+    expect(foreign?.status).toBe(403);
+    const dead = new URL(link);
+    dead.searchParams.set("session", "nope");
+    expect((await grants.handle(new Request(dead)))?.status).toBe(410);
   });
 });

@@ -21,6 +21,13 @@ import {
   type McpConnectAuth,
   type McpUpstreamAccount,
 } from "./connect.ts";
+import {
+  connectionsPage,
+  noticePage,
+  redirectTo,
+  signInPage,
+  type ConnectionRow,
+} from "./consent-pages.ts";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
 import type { McpClientHttpConfig } from "./types.ts";
 
@@ -125,8 +132,30 @@ export interface CallerGrantsHost {
   client(
     serverId: string,
   ): (McpClientHttpConfig & { auth: McpConnectAuth }) | undefined;
+  /** The ids of the clients that call as their caller, in declaration order. */
+  callerClients(): readonly string[];
   /** Drop the connection a caller's grant is open on, so the next call reads the store again. */
   evict(owner: string): void;
+}
+
+/** One per-caller client as its caller sees it. */
+export interface McpConnection {
+  readonly serverId: string;
+  /** `undefined` when the gateway could not work out whose credential applies. */
+  readonly connected: boolean | undefined;
+}
+
+/** One client on a caller's connections page, with the store owner behind it. */
+interface ConnectionState extends McpConnection {
+  readonly holder: Principal | undefined;
+  readonly owner: string | undefined;
+}
+
+/** A caller's connections page: who it is for, open for ten minutes. */
+interface Session {
+  readonly id: string;
+  readonly caller: Principal;
+  readonly expires: number;
 }
 
 interface Flow {
@@ -136,6 +165,8 @@ interface Flow {
   /** Whose grant it is: the caller, or the hop the client's `owner` picked. */
   readonly holder: Principal;
   readonly expires: number;
+  /** The connections page the sign-in was started from, to return to. */
+  session?: string;
   started?: {
     readonly cookie: string;
     readonly state: string;
@@ -168,6 +199,8 @@ export class CallerGrants {
   readonly #flows = new Map<string, Flow>();
   readonly #byOwner = new Map<string, string>();
   readonly #byState = new Map<string, string>();
+  readonly #sessions = new Map<string, Session>();
+  readonly #byCaller = new Map<string, string>();
 
   /**
    * @param host - The plugin's side: events, the store, the clients
@@ -283,11 +316,36 @@ export class CallerGrants {
     this.#emit("plugin:mcp:grant:lost", serverId, owner, { reason });
   }
 
+  /**
+   * A caller's per-caller clients, whether they are signed in to each, and
+   * a personal link to the page where they sign in and out.
+   *
+   * @returns `undefined` when the call has no caller the application admitted
+   */
+  async connections(
+    caller: McpCaller | undefined,
+  ): Promise<{ url: string; clients: McpConnection[] } | undefined> {
+    const principal = caller?.principal;
+    if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
+      return undefined;
+    }
+    const session = this.#sessionFor(principal);
+    const url = new URL(this.#base.href);
+    url.searchParams.set("session", session.id);
+    const rows = await this.#rows(session);
+    return {
+      url: url.href,
+      clients: rows.map(({ serverId, connected }) => ({ serverId, connected })),
+    };
+  }
+
   /** Forget every pending sign-in. */
   clear(): void {
     this.#flows.clear();
     this.#byOwner.clear();
     this.#byState.clear();
+    this.#sessions.clear();
+    this.#byCaller.clear();
   }
 
   /**
@@ -296,41 +354,99 @@ export class CallerGrants {
    */
   async handle(request: Request): Promise<Response | undefined> {
     const url = new URL(request.url);
-    if (url.pathname === this.#base.pathname) {
-      if (request.method === "GET") return this.#page(url);
-      if (request.method === "POST") return this.#start(request, url);
-      return page(405, "Method not allowed", "Open the link you were given.");
-    }
-    if (url.pathname === `${this.#base.pathname}/callback`) {
-      if (request.method !== "GET") {
-        return page(405, "Method not allowed", "Open the link you were given.");
+    const base = this.#base.pathname;
+    if (url.pathname === base) {
+      const session = this.#liveSession(url.searchParams.get("session"));
+      if (request.method === "GET") {
+        if (url.searchParams.has("session")) {
+          return session === undefined
+            ? expired()
+            : this.#overview(session, url.searchParams.get("done"));
+        }
+        return this.#page(url);
       }
+      if (request.method !== "POST") return notAllowed();
+      if (!this.#sameOrigin(request)) return foreign();
+      if (!url.searchParams.has("session")) {
+        return this.#start(this.#live(url.searchParams.get("flow")));
+      }
+      if (session === undefined) return expired();
+      const row = await this.#row(session, url.searchParams.get("client"));
+      if (row?.owner === undefined) return expired();
+      const flow = this.#pendingFlow(row.serverId, row.owner, row.holder!);
+      flow.session = session.id;
+      return this.#start(flow);
+    }
+    if (url.pathname === `${base}/callback`) {
+      if (request.method !== "GET") return notAllowed();
       return this.#callback(request, url);
     }
+    if (url.pathname === `${base}/disconnect`) {
+      if (request.method !== "POST") return notAllowed();
+      if (!this.#sameOrigin(request)) return foreign();
+      const session = this.#liveSession(url.searchParams.get("session"));
+      if (session === undefined) return expired();
+      return this.#signOut(session, url.searchParams.get("client"));
+    }
     return undefined;
+  }
+
+  /** A form post names its origin; one from another site is not this page's. */
+  #sameOrigin(request: Request): boolean {
+    const origin = request.headers.get("origin");
+    return origin === null || origin === this.#base.origin;
   }
 
   #page(url: URL): Response {
     const flow = this.#live(url.searchParams.get("flow"));
     if (flow === undefined || flow.started !== undefined) return expired();
-    const who = describe(flow.holder);
     const action = new URL(this.#base.href);
     action.searchParams.set("flow", flow.id);
-    return html(
-      200,
-      `Sign in to ${flow.serverId}`,
-      `<p>Your calls to <strong>${escape(flow.serverId)}</strong> run with your own account there. Sign in once, as <strong>${escape(who)}</strong>, and the gateway keeps the credential for you.</p>
-<form method="post" action="${escape(action.pathname + action.search)}"><button type="submit">Continue to sign in</button></form>
-<p class="small">Only continue if you asked for this. The link works once and expires in ten minutes.</p>`,
-    );
+    return signInPage({
+      serverId: flow.serverId,
+      who: describe(flow.holder),
+      action: action.pathname + action.search,
+    });
   }
 
-  async #start(request: Request, url: URL): Promise<Response> {
-    const origin = request.headers.get("origin");
-    if (origin !== null && origin !== this.#base.origin) {
-      return page(403, "Refused", "This sign-in can only start from its own page.");
-    }
-    const flow = this.#live(url.searchParams.get("flow"));
+  async #overview(session: Session, done: string | null): Promise<Response> {
+    const rows = await this.#rows(session);
+    const link = (path: string, serverId: string): string => {
+      const action = new URL(`${this.#base.href}${path}`);
+      action.searchParams.set("session", session.id);
+      action.searchParams.set("client", serverId);
+      return action.pathname + action.search;
+    };
+    const view: ConnectionRow[] = rows.map((row) => ({
+      serverId: row.serverId,
+      who: row.holder === undefined ? "" : describe(row.holder),
+      connected: row.connected,
+      action: link(row.connected === true ? "/disconnect" : "", row.serverId),
+    }));
+    const known = done !== null && rows.some((row) => row.serverId === done);
+    return connectionsPage({
+      who: describe(session.caller),
+      rows: view,
+      ...(known ? { notice: `Your account at ${done} is connected.` } : {}),
+    });
+  }
+
+  async #signOut(session: Session, serverId: string | null): Promise<Response> {
+    const row = await this.#row(session, serverId);
+    if (row?.owner === undefined) return expired();
+    await this.#requireStore(row.serverId).delete(row.owner);
+    this.#host.evict(row.owner);
+    this.#host.logger.info(
+      { serverId: row.serverId },
+      "MCP caller signed out of a client",
+    );
+    this.#emit("plugin:mcp:grant:lost", row.serverId, row.owner, {
+      reason: "signed-out",
+    });
+    return redirectTo(this.#sessionPath(session.id));
+  }
+
+  async #start(flow: Flow | undefined): Promise<Response> {
     if (flow === undefined || flow.started !== undefined) return expired();
     const client = this.#host.client(flow.serverId);
     if (client === undefined) return expired();
@@ -362,24 +478,21 @@ export class CallerGrants {
       const cookie = randomBytes(32).toString("base64url");
       flow.started = { cookie, state, provider, memory, serverUrl };
       this.#byState.set(state, flow.id);
-      return new Response(null, {
-        status: 303,
-        headers: {
-          ...SECURITY_HEADERS,
-          location: redirect.href,
-          "set-cookie": `${this.#cookieName}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`,
-        },
-      });
+      return redirectTo(
+        redirect.href,
+        `${this.#cookieName}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`,
+      );
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: flow.serverId },
         "Could not start an MCP caller sign-in",
       );
       this.#drop(flow);
-      return page(
+      return noticePage(
         502,
         "Sign-in could not start",
-        "The vendor's sign-in could not be reached. Run your call again for a new link.",
+        "The vendor's sign-in could not be reached. Try again from a new link.",
+        this.#backOf(flow),
       );
     }
   }
@@ -390,7 +503,7 @@ export class CallerGrants {
     const started = flow?.started;
     if (flow === undefined || started === undefined) return expired();
     if (!sameSecret(cookieOf(request, this.#cookieName), started.cookie)) {
-      return page(
+      return noticePage(
         403,
         "Refused",
         "This sign-in was started in another browser. Open the link you were given in this one.",
@@ -398,15 +511,17 @@ export class CallerGrants {
     }
     // One use: whatever happens next, this flow is spent.
     this.#drop(flow);
+    const back = this.#backOf(flow);
     const refused = url.searchParams.get("error");
     if (refused !== null) {
       this.#emit("plugin:mcp:grant:refused", flow.serverId, flow.owner, {
         reason: "denied",
       });
-      return page(
+      return noticePage(
         400,
         "Sign-in declined",
-        "The vendor did not grant access. Run your call again for a new link.",
+        "The vendor did not grant access. Try again from a new link.",
+        back,
       );
     }
     const code = url.searchParams.get("code");
@@ -434,10 +549,11 @@ export class CallerGrants {
       this.#emit("plugin:mcp:grant:refused", flow.serverId, flow.owner, {
         reason: "exchange",
       });
-      return page(
+      return noticePage(
         502,
         "Sign-in failed",
-        "The vendor did not complete the sign-in. Run your call again for a new link.",
+        "The vendor did not complete the sign-in. Try again from a new link.",
+        back,
       );
     }
     const rule = client!.auth.options.account;
@@ -449,7 +565,9 @@ export class CallerGrants {
     );
     let accepted = false;
     try {
-      accepted = rule === undefined ? false : (await rule(flow.holder, upstream)) === true;
+      accepted =
+        rule === false ||
+        (rule !== undefined && (await rule(flow.holder, upstream)) === true);
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: flow.serverId },
@@ -460,10 +578,11 @@ export class CallerGrants {
       this.#emit("plugin:mcp:grant:refused", flow.serverId, flow.owner, {
         reason: "account",
       });
-      return page(
+      return noticePage(
         403,
         "Wrong account",
-        `The account you signed in with at ${flow.serverId} is not yours by this gateway's rule, so it was not kept. Sign out there, run your call again, and sign in with your own account.`,
+        `The account you signed in with at ${flow.serverId} is not yours by this gateway's rule, so it was not kept. Sign out there, then sign in again with your own account.`,
+        back,
       );
     }
     try {
@@ -473,18 +592,21 @@ export class CallerGrants {
         { err: error, serverId: flow.serverId },
         "Could not store an MCP caller credential",
       );
-      return page(
+      return noticePage(
         500,
         "Sign-in not saved",
-        "The credential could not be saved. Run your call again for a new link.",
+        "The credential could not be saved. Try again from a new link.",
+        back,
       );
     }
     this.#host.evict(flow.owner);
     this.#emit("plugin:mcp:grant:stored", flow.serverId, flow.owner);
-    return page(
+    if (back !== undefined) return redirectTo(`${back}&done=${encodeURIComponent(flow.serverId)}`);
+    return noticePage(
       200,
       "Signed in",
       `Your account at ${flow.serverId} is connected. Return to your client and run the call again.`,
+      back,
     );
   }
 
@@ -501,6 +623,91 @@ export class CallerGrants {
     throw rcError("RC5070", undefined, {
       message: `The credential of a caller of MCP client "${flow.serverId}" kept changing while it was stored.`,
     });
+  }
+
+  /** The connections page a sign-in returns to, while that page is still open. */
+  #backOf(flow: Flow): string | undefined {
+    const session = this.#liveSession(flow.session ?? null);
+    return session === undefined ? undefined : this.#sessionPath(session.id);
+  }
+
+  #sessionPath(id: string): string {
+    return `${this.#base.pathname}?session=${encodeURIComponent(id)}`;
+  }
+
+  #sessionFor(caller: Principal): Session {
+    this.#sweep();
+    const identity = callerIdentity(caller);
+    const existing = this.#liveSession(this.#byCaller.get(identity) ?? null);
+    if (existing !== undefined) return existing;
+    while (this.#sessions.size >= MAX_FLOWS) {
+      const oldest = this.#sessions.values().next().value;
+      if (oldest === undefined) break;
+      this.#dropSession(oldest);
+    }
+    const session: Session = {
+      id: randomBytes(32).toString("base64url"),
+      caller,
+      expires: Date.now() + FLOW_TTL_MS,
+    };
+    this.#sessions.set(session.id, session);
+    this.#byCaller.set(identity, session.id);
+    return session;
+  }
+
+  #liveSession(id: string | null): Session | undefined {
+    if (id === null) return undefined;
+    const session = this.#sessions.get(id);
+    if (session === undefined) return undefined;
+    if (session.expires > Date.now()) return session;
+    this.#dropSession(session);
+    return undefined;
+  }
+
+  #dropSession(session: Session): void {
+    this.#sessions.delete(session.id);
+    const identity = callerIdentity(session.caller);
+    if (this.#byCaller.get(identity) === session.id) {
+      this.#byCaller.delete(identity);
+    }
+  }
+
+  /** Every per-caller client as the session's caller stands with it. */
+  async #rows(session: Session): Promise<ConnectionState[]> {
+    const rows: ConnectionState[] = [];
+    for (const serverId of this.#host.callerClients()) {
+      const row = await this.#row(session, serverId);
+      if (row !== undefined) rows.push(row);
+    }
+    return rows;
+  }
+
+  /**
+   * One client for the session's caller. A client whose `owner` cannot be
+   * worked out for this caller, or a store that cannot be read, leaves the
+   * row without an owner: the page shows it and offers nothing.
+   */
+  async #row(
+    session: Session,
+    serverId: string | null,
+  ): Promise<ConnectionState | undefined> {
+    if (serverId === null || !this.#host.callerClients().includes(serverId)) {
+      return undefined;
+    }
+    const client = this.#host.client(serverId);
+    if (client === undefined) return undefined;
+    try {
+      const holder = chooseCaller(serverId, client.auth, session.caller);
+      const owner = callerOwner(serverId, holder);
+      const held = await this.#requireStore(serverId).get(owner);
+      return { serverId, holder, owner, connected: held !== undefined };
+    } catch (error) {
+      this.#host.logger.warn(
+        { err: error, serverId },
+        "Could not read a caller's MCP connection",
+      );
+      return { serverId, holder: undefined, owner: undefined, connected: undefined };
+    }
   }
 
   #pendingFlow(serverId: string, owner: string, holder: Principal): Flow {
@@ -540,6 +747,9 @@ export class CallerGrants {
     const now = Date.now();
     for (const flow of this.#flows.values()) {
       if (flow.expires <= now) this.#drop(flow);
+    }
+    for (const session of this.#sessions.values()) {
+      if (session.expires <= now) this.#dropSession(session);
     }
   }
 
@@ -677,43 +887,22 @@ function describe(principal: Principal): string {
     : principal.subject;
 }
 
-const SECURITY_HEADERS: Record<string, string> = {
-  "cache-control": "no-store",
-  "referrer-policy": "no-referrer",
-  "x-frame-options": "DENY",
-  "x-content-type-options": "nosniff",
-  "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:; frame-ancestors 'none'; base-uri 'none'",
-};
-
 function expired(): Response {
-  return page(
+  return noticePage(
     410,
     "Link expired",
-    "This sign-in link was used or has expired. Run your call again for a new one.",
+    "This link was used or has expired. Run your call again for a new one.",
   );
 }
 
-function page(status: number, title: string, text: string): Response {
-  return html(status, title, `<p>${escape(text)}</p>`);
+function notAllowed(): Response {
+  return noticePage(405, "Method not allowed", "Open the link you were given.");
 }
 
-function html(status: number, title: string, body: string): Response {
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#1a1a1a}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:0;background:#1a1a1a;color:#fff;cursor:pointer}.small{font-size:.85rem;color:#555}</style></head><body><h1>${escape(title)}</h1>${body}</body></html>`,
-    {
-      status,
-      headers: { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" },
-    },
-  );
-}
-
-function escape(text: string): string {
-  return text.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        char
-      ]!,
+function foreign(): Response {
+  return noticePage(
+    403,
+    "Refused",
+    "This sign-in can only start from its own page.",
   );
 }

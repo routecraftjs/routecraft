@@ -342,6 +342,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             ? (client as McpClientHttpConfig & { auth: McpConnectAuth })
             : undefined;
         },
+        callerClients: () =>
+          [...service().clients].flatMap(([serverId, client]) =>
+            typeof client === "object" &&
+            !isStdioConfig(client) &&
+            isConnectAuth(client.auth) &&
+            callsAsCaller(client.auth)
+              ? [serverId]
+              : [],
+          ),
         evict: (owner) => service().http.evictOwner(owner),
       },
       base,
