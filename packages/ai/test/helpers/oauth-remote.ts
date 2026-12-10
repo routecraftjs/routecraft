@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
 import { statefulRemote } from "./stateful-remote.ts";
 
+/** Who signed in at the authorization server, for a consent that names them. */
+export interface RemoteAccount {
+  /** Put in the ID token, with `email_verified`. No ID token without it. */
+  readonly email?: string;
+  /** `email_verified` in the ID token; `true` when left out. */
+  readonly verified?: boolean;
+  /** What `GET {issuer}/user` answers as `login`, as GitHub's API does. */
+  readonly login?: string;
+}
+
 /**
  * A remote MCP server behind an OAuth login, with its authorization server,
  * reached through a stubbed `fetch`.
@@ -19,7 +29,14 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
   const metadataUrl = `${resource.origin}/.well-known/oauth-protected-resource${resource.pathname}`;
   const validAccess = new Set<string>();
   const validRefresh = new Set<string>();
-  const codes = new Map<string, { challenge: string; redirectUri: string }>();
+  const codes = new Map<
+    string,
+    { challenge: string; redirectUri: string; account?: RemoteAccount }
+  >();
+  /** Whose account each issued access and refresh token is. */
+  const owners = new Map<string, RemoteAccount>();
+  /** The bearer of every MCP request that carried a valid one. */
+  const bearers: string[] = [];
   let issued = 0;
   let tokenOutage = false;
   const tokenRequests: URLSearchParams[] = [];
@@ -34,18 +51,42 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
     });
   }
 
-  function issue(): Record<string, unknown> {
+  function issue(
+    account?: RemoteAccount,
+    clientId?: string,
+  ): Record<string, unknown> {
     issued += 1;
     const access = `access-${issued}`;
     const refresh = `refresh-${issued}`;
     validAccess.add(access);
     validRefresh.add(refresh);
+    if (account !== undefined) {
+      owners.set(access, account);
+      owners.set(refresh, account);
+    }
     return {
       access_token: access,
       refresh_token: refresh,
       token_type: "Bearer",
       expires_in: 3600,
+      ...(account?.email !== undefined && clientId !== undefined
+        ? { id_token: idToken(account, clientId) }
+        : {}),
     };
+  }
+
+  /** An unsigned ID token, as the token endpoint's own TLS answer carries it. */
+  function idToken(account: RemoteAccount, clientId: string): string {
+    const part = (value: unknown) =>
+      Buffer.from(JSON.stringify(value)).toString("base64url");
+    return `${part({ alg: "none" })}.${part({
+      iss: issuer,
+      aud: clientId,
+      sub: account.login ?? account.email,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      email: account.email,
+      email_verified: account.verified ?? true,
+    })}.`;
   }
 
   async function handle(request: Request): Promise<Response | undefined> {
@@ -94,7 +135,7 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
           }
           codes.delete(form.get("code") ?? "");
           counts.authorized++;
-          return json(issue());
+          return json(issue(code.account, form.get("client_id") ?? undefined));
         }
         if (form.get("grant_type") === "refresh_token") {
           const token = form.get("refresh_token") ?? "";
@@ -103,9 +144,19 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
             return json({ error: "invalid_grant" }, 400);
           }
           counts.refreshed++;
-          return json(issue());
+          return json(issue(owners.get(token)));
         }
         return json({ error: "unsupported_grant_type" }, 400);
+      }
+      if (url.pathname === "/user" && request.method === "GET") {
+        const bearer = request.headers
+          .get("authorization")
+          ?.replace(/^Bearer /, "");
+        const account = bearer === undefined ? undefined : owners.get(bearer);
+        if (account === undefined || !validAccess.has(bearer!)) {
+          return json({ message: "Bad credentials" }, 401);
+        }
+        return json({ login: account.login ?? null });
       }
       return new Response("Not Found", { status: 404 });
     }
@@ -121,6 +172,7 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
           },
         });
       }
+      bearers.push(bearer);
     }
     return undefined;
   }
@@ -135,6 +187,12 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
     remote,
     counts,
     tokenRequests,
+    /** The bearer of every MCP request that carried a valid one, in order. */
+    bearers,
+    /** Whose account an issued token is, when the consent named one. */
+    accountOf(token: string): RemoteAccount | undefined {
+      return owners.get(token);
+    },
     /** Every URL requested, in order. */
     requested,
     /** Make the MCP server's 401 name another `resource_metadata` URL. */
@@ -145,12 +203,13 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
      * Play the person's browser: consent at the authorization URL and
      * return the redirect's query, as the loopback listener would see it.
      */
-    consent(authorizationUrl: URL): URLSearchParams {
+    consent(authorizationUrl: URL, account?: RemoteAccount): URLSearchParams {
       const redirectUri = authorizationUrl.searchParams.get("redirect_uri")!;
       const code = `code-${codes.size + 1}-${issued}`;
       codes.set(code, {
         challenge: authorizationUrl.searchParams.get("code_challenge")!,
         redirectUri,
+        ...(account !== undefined ? { account } : {}),
       });
       const back = new URLSearchParams({ code, iss: issuer });
       const state = authorizationUrl.searchParams.get("state");

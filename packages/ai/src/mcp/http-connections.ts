@@ -41,14 +41,20 @@ export interface McpHttpConnections {
     serverId: string,
     config: McpClientHttpConfig,
   ): Promise<{ tools: McpTool[] }>;
-  /** Call a registered client's tool on its connection. */
+  /**
+   * Call a registered client's tool on its connection: the client's own,
+   * or with `owner` the connection on that caller's credential.
+   */
   callTool(
     serverId: string,
     config: McpClientHttpConfig,
     toolName: string,
     args: Record<string, unknown>,
     meta?: Record<string, string>,
+    owner?: string,
   ): Promise<McpRawToolResult>;
+  /** Drop the connection on one caller's credential, when one is open. */
+  evictOwner(owner: string): void;
   /**
    * Close every connection, and refuse to open another, so a call that
    * arrives during teardown cannot leave a socket nobody closes.
@@ -93,9 +99,49 @@ export function createMcpHttpConnections(
      * the switch is refused with the recorded reason.
      */
     readonly disabledClients?: ReadonlyMap<string, string>;
+    /**
+     * The OAuth provider of one caller's credential for a per-caller
+     * client, made for each connection opened on it.
+     */
+    readonly callerAuth?: (serverId: string, owner: string) => AuthProvider;
   } = {},
 ): McpHttpConnections {
   const cache = createConnectionCache<HttpConnection>();
+  // Connections on callers' credentials, by owner, in least recently used
+  // order: one per caller would otherwise grow with every caller ever seen.
+  const callers = new Map<string, { serverId: string; used: number }>();
+  let sweeper: ReturnType<typeof setInterval> | undefined;
+
+  function touch(serverId: string, owner: string): void {
+    callers.delete(owner);
+    callers.set(owner, { serverId, used: Date.now() });
+    let held = 0;
+    for (const each of callers.values()) if (each.serverId === serverId) held++;
+    for (const [key, each] of callers) {
+      if (held <= MAX_CALLER_CONNECTIONS) break;
+      if (each.serverId !== serverId) continue;
+      dropOwner(key);
+      held--;
+    }
+    sweeper ??= setInterval(sweep, CALLER_IDLE_MS / 10);
+    sweeper.unref?.();
+  }
+
+  function sweep(): void {
+    const idle = Date.now() - CALLER_IDLE_MS;
+    for (const [key, each] of callers) {
+      if (each.used < idle) dropOwner(key);
+    }
+    if (callers.size === 0 && sweeper !== undefined) {
+      clearInterval(sweeper);
+      sweeper = undefined;
+    }
+  }
+
+  function dropOwner(owner: string): void {
+    callers.delete(owner);
+    void cache.drop(owner).catch(() => undefined);
+  }
   // Every connection not yet closed, draining ones included, so stopping
   // the plugin closes them all whatever is still in flight.
   const open = new Set<() => Promise<void>>();
@@ -104,6 +150,7 @@ export function createMcpHttpConnections(
   function connect(
     serverId: string,
     config: McpClientHttpConfig,
+    owner: string | undefined,
   ): Promise<HttpConnection> {
     if (disposed) {
       return Promise.reject(
@@ -113,6 +160,20 @@ export function createMcpHttpConnections(
       );
     }
     const login = isConnectAuth(config.auth);
+    if (owner !== undefined) {
+      const callerAuth = options.callerAuth;
+      if (!login || callerAuth === undefined) {
+        return Promise.reject(
+          rcError("RC5003", undefined, {
+            message: `mcp dispatch: client "${serverId}" does not call with its callers' credentials.`,
+          }),
+        );
+      }
+      touch(serverId, owner);
+      return cache.getOrCreate(owner, () =>
+        openConnection(config, callerAuth(serverId, owner), true),
+      );
+    }
     const authProvider = options.authProviders?.get(serverId);
     if (login && authProvider === undefined) {
       const disabled = options.disabledClients?.get(serverId);
@@ -125,66 +186,75 @@ export function createMcpHttpConnections(
         }),
       );
     }
-    return cache.getOrCreate(serverId, async () => {
-      const { client, transport } = await connectMcpHttpClient(
-        new URL(config.url),
-        {
-          auth: login
-            ? undefined
-            : (config.auth as McpClientAuthOptions | undefined),
-          authProvider,
-          allowHttp: config.allowHttp,
-        },
-      );
-      let inFlight = 0;
-      let retired = false;
-      let closed: Promise<void> | undefined;
-      // Ends the session on the remote before closing, so a stateful remote
-      // is not left holding one per eviction. Bounded, because an
-      // unreachable remote must not hold up the plugin's stop. Closing the
-      // client closes its transport.
-      const close = (): Promise<void> => {
-        closed ??= (async () => {
-          open.delete(close);
-          await bounded(transport.terminateSession(), TERMINATE_TIMEOUT_MS);
-          await client.close().catch(() => undefined);
-        })();
-        return closed;
-      };
-      open.add(close);
-      const tracked = async <T>(request: () => Promise<T>): Promise<T> => {
-        inFlight++;
-        try {
-          return await request();
-        } finally {
-          inFlight--;
-          if (retired && inFlight === 0) void close();
-        }
-      };
-      return {
-        listTools: () =>
-          tracked(() => client.listTools() as Promise<{ tools: McpTool[] }>),
-        callTool: (params) =>
-          tracked(() => client.callTool(params) as Promise<McpRawToolResult>),
-        get sessionId() {
-          return transport.sessionId;
-        },
-        // The cache's eviction: retire, and close once drained.
-        dispose: async () => {
-          retired = true;
-          if (inFlight === 0) await close();
-        },
-      };
-    });
+    return cache.getOrCreate(serverId, () =>
+      openConnection(config, authProvider, login),
+    );
+  }
+
+  async function openConnection(
+    config: McpClientHttpConfig,
+    authProvider: AuthProvider | undefined,
+    login: boolean,
+  ): Promise<HttpConnection> {
+    const { client, transport } = await connectMcpHttpClient(
+      new URL(config.url),
+      {
+        auth: login
+          ? undefined
+          : (config.auth as McpClientAuthOptions | undefined),
+        authProvider,
+        allowHttp: config.allowHttp,
+      },
+    );
+    let inFlight = 0;
+    let retired = false;
+    let closed: Promise<void> | undefined;
+    // Ends the session on the remote before closing, so a stateful remote
+    // is not left holding one per eviction. Bounded, because an
+    // unreachable remote must not hold up the plugin's stop. Closing the
+    // client closes its transport.
+    const close = (): Promise<void> => {
+      closed ??= (async () => {
+        open.delete(close);
+        await bounded(transport.terminateSession(), TERMINATE_TIMEOUT_MS);
+        await client.close().catch(() => undefined);
+      })();
+      return closed;
+    };
+    open.add(close);
+    const tracked = async <T>(request: () => Promise<T>): Promise<T> => {
+      inFlight++;
+      try {
+        return await request();
+      } finally {
+        inFlight--;
+        if (retired && inFlight === 0) void close();
+      }
+    };
+    return {
+      listTools: () =>
+        tracked(() => client.listTools() as Promise<{ tools: McpTool[] }>),
+      callTool: (params) =>
+        tracked(() => client.callTool(params) as Promise<McpRawToolResult>),
+      get sessionId() {
+        return transport.sessionId;
+      },
+      // The cache's eviction: retire, and close once drained.
+      dispose: async () => {
+        retired = true;
+        if (inFlight === 0) await close();
+      },
+    };
   }
 
   async function use<T>(
     serverId: string,
     config: McpClientHttpConfig,
     request: (connection: HttpConnection) => Promise<T>,
+    owner?: string,
     resent = false,
   ): Promise<T> {
-    const pending = connect(serverId, config);
+    const pending = connect(serverId, config, owner);
     // A failed handshake evicts itself inside the cache.
     const connection = await pending;
     const sessionId = connection.sessionId;
@@ -196,9 +266,9 @@ export function createMcpHttpConnections(
       if (stale || (status === undefined && !isJsonRpcError(error))) {
         // The entry leaves the cache at once; closing it, which may wait on
         // the remote for the session DELETE, happens off this call's path.
-        void cache.evict(serverId, pending).catch(() => undefined);
+        void cache.evict(owner ?? serverId, pending).catch(() => undefined);
       }
-      if (stale && !resent) return use(serverId, config, request, true);
+      if (stale && !resent) return use(serverId, config, request, owner, true);
       throw error;
     }
   }
@@ -206,21 +276,35 @@ export function createMcpHttpConnections(
   return {
     listTools: (serverId, config) =>
       use(serverId, config, (connection) => connection.listTools()),
-    callTool: (serverId, config, toolName, args, meta) =>
-      use(serverId, config, (connection) =>
-        connection.callTool({
-          name: toolName,
-          arguments: args,
-          ...(meta !== undefined ? { _meta: meta } : {}),
-        }),
+    callTool: (serverId, config, toolName, args, meta, owner) =>
+      use(
+        serverId,
+        config,
+        (connection) =>
+          connection.callTool({
+            name: toolName,
+            arguments: args,
+            ...(meta !== undefined ? { _meta: meta } : {}),
+          }),
+        owner,
       ),
+    evictOwner: dropOwner,
     async disposeAll(onError) {
       disposed = true;
+      if (sweeper !== undefined) clearInterval(sweeper);
+      sweeper = undefined;
+      callers.clear();
       await cache.disposeAll(onError);
       await Promise.all([...open].map((close) => close()));
     },
   };
 }
+
+/** How long a connection on a caller's credential stays open unused. */
+const CALLER_IDLE_MS = 10 * 60_000;
+
+/** The most connections on callers' credentials one client keeps open. */
+const MAX_CALLER_CONNECTIONS = 256;
 
 /** How long closing a connection waits for the remote to end its session. */
 const TERMINATE_TIMEOUT_MS = 2_000;

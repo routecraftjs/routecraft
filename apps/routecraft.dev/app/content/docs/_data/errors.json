@@ -708,6 +708,12 @@
     "retryable": false
   },
   {
+    "code": "AI2005",
+    "category": "Adapter",
+    "message": "MCP client has no credential for this caller",
+    "retryable": false
+  },
+  {
     "code": "OS1001",
     "category": "Adapter",
     "message": "Isolation tier unavailable",

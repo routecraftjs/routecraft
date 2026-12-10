@@ -8,6 +8,7 @@ import type {
   McpStdioToolCaller,
 } from "./types.ts";
 import { proxyRegistrationKey } from "./proxy.ts";
+import type { CallerGrants } from "./consent.ts";
 import {
   createMcpHttpConnections,
   type McpHttpConnections,
@@ -88,6 +89,11 @@ export interface McpService {
    * shared by the tool listing and every call.
    */
   readonly http: McpHttpConnections;
+  /**
+   * The per-caller credentials of the clients that call as their caller,
+   * and the sign-in pages that obtain them. Absent when no client does.
+   */
+  readonly grants?: CallerGrants | undefined;
 }
 
 /** The MCP service the MCP plugin provides. */
@@ -107,6 +113,7 @@ export function createMcpService(
     readonly disabledClients?: ReadonlyMap<string, string>;
     readonly local?: Iterable<McpLocalToolEntry>;
     readonly http?: McpHttpConnections;
+    readonly grants?: CallerGrants | undefined;
     /**
      * The exact proxy declarations, as {@link proxyRegistrationKey} keys.
      * A function, because the routes are not all registered when the
@@ -204,5 +211,6 @@ export function createMcpService(
     clients: seed.clients ?? new Map(),
     disabledClients: seed.disabledClients ?? new Map(),
     http: seed.http ?? createMcpHttpConnections(),
+    ...(seed.grants !== undefined ? { grants: seed.grants } : {}),
   };
 }

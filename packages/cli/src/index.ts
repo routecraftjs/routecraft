@@ -563,20 +563,36 @@ withEnvironment(
  *
  * Example:
  * craft disconnect mail
+ * craft disconnect drive --subject user_01H
+ * craft disconnect --subject user_01H --all
+ * craft disconnect drive --all-callers
  */
 withEnvironment(
   program
     .command("disconnect")
-    .description("Remove the stored credential of a client")
+    .description(
+      "Remove the stored credential of a client, or the grants of its callers",
+    )
     .argument(
-      "<client>",
+      "[client]",
       "Client to disconnect, by its configured name or the stored owner --list shows",
-    ),
+    )
+    .option(
+      "--subject <subject>",
+      "Remove the grants of the caller with this subject, on a client that signs in each caller",
+    )
+    .option("--all", "With --subject: for every client")
+    .option("--all-callers", "Remove the grants of every caller of the client"),
   () => process.cwd(),
-).action(async (client: string) => {
-  const { disconnectCommand } = await import("./connect.js");
-  settle(await disconnectCommand(client));
-});
+).action(
+  async (
+    client: string | undefined,
+    options: { subject?: string; all?: boolean; allCallers?: boolean },
+  ) => {
+    const { disconnectCommand } = await import("./connect.js");
+    settle(await disconnectCommand(client, options));
+  },
+);
 
 /**
  * The 'mcp' verb is the MCP plugin's: every command under it comes from that

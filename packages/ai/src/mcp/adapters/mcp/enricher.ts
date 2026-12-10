@@ -141,11 +141,21 @@ export class McpEnricherAdapter implements Enricher<unknown, unknown> {
       const serverId = this.options.serverId;
       const transport = resolveServerTransport(service, serverId);
       const dispatch = (): ReturnType<typeof dispatchMcpCallRaw> =>
-        dispatchMcpCallRaw(service, serverId, toolName, args, {
-          context: { outboundTraceContext: sendsTraceContextFor(exchange) },
-          own,
-          carrier: () => traceContextOf(exchange),
-        });
+        dispatchMcpCallRaw(
+          service,
+          serverId,
+          toolName,
+          args,
+          {
+            context: { outboundTraceContext: sendsTraceContextFor(exchange) },
+            own,
+            carrier: () => traceContextOf(exchange),
+          },
+          {
+            principal: authorityOf(exchange).read(exchange),
+            authority: authorityOf(exchange),
+          },
+        );
       const where = `"${serverId}:${toolName}"`;
       let result: unknown;
       if (isProxiedCallHop(exchange, serverId, toolName)) {

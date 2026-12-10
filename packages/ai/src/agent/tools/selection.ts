@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  authorityOf,
+  HeadersKeys,
   rcError,
   type ApplicationKey,
   type ExchangeHeaders,
@@ -23,6 +25,7 @@ import {
   recordRemoteCall,
   remoteCall,
 } from "../../mcp/remote-call.ts";
+import { callerIdentity, consentOf } from "../../mcp/consent.ts";
 import { MCP, type McpService } from "../../mcp/port.ts";
 import { coveringProxy, proxiedEntry } from "../../mcp/proxy.ts";
 import { mcpRuntime } from "../../mcp/runtime.ts";
@@ -1347,11 +1350,19 @@ function mcpEntryToResolvedTool(
                     traceContextFor({ exchangeId, correlationId }, ctx),
                 }
               : undefined,
+            {
+              principal: hctx.principal as Principal | undefined,
+              authority: authorityOf(ctx),
+            },
           ),
         directSettlement,
       );
     } catch (error) {
-      throw withRemoteText(error, remoteErrorTextOf(error));
+      throw withSignInLink(
+        withRemoteText(error, remoteErrorTextOf(error)),
+        error,
+        hctx.principal as Principal | undefined,
+      );
     }
   };
   const tool: ResolvedTool = {
@@ -1471,9 +1482,13 @@ function governedMcpTool(
     } catch (error) {
       // Only from the proxy route's own hop, as the MCP server relays it.
       const relayed = relayedRemoteErrorOf(error);
-      throw withRemoteText(
+      throw withSignInLink(
+        withRemoteText(
+          error,
+          relayed?.routeId === covering.routeId ? relayed.text : undefined,
+        ),
         error,
-        relayed?.routeId === covering.routeId ? relayed.text : undefined,
+        headers?.[HeadersKeys.AUTH_PRINCIPAL] as Principal | undefined,
       );
     }
     const declined = declinedError(governed, exchange);
@@ -1535,6 +1550,30 @@ function withRemoteText(error: unknown, text: string | undefined): unknown {
     return error;
   }
   return rcError("AI2003", error, { message: `${error.message}: ${text}` });
+}
+
+/**
+ * An AI2005 with the sign-in link in its message, the only text the model
+ * is given: an agent cannot open a browser, so it hands the link to the
+ * person it acts for. Only a link made for this caller: a route that called
+ * on someone else's behalf does not hand that person's link to the agent.
+ */
+function withSignInLink(
+  error: unknown,
+  cause: unknown,
+  caller: Principal | undefined,
+): unknown {
+  const consent = consentOf(cause);
+  if (
+    !(error instanceof Error) ||
+    consent === undefined ||
+    consent.caller !== callerIdentity(caller)
+  ) {
+    return error;
+  }
+  return rcError("AI2005", error, {
+    message: `${error.message} Ask the person to open ${consent.url} and sign in, then call the tool again.`,
+  });
 }
 
 /** Every client id a reference may name: configured, disabled, or listing tools. */

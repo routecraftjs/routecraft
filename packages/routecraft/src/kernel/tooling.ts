@@ -28,6 +28,14 @@ export interface CredentialLogin {
   /** What is logged into, for a listing. */
   readonly description: string;
   /**
+   * Set when each caller signs in for themselves through the application
+   * and holds their own credential, under
+   * `callerCredentialOwner(owner, caller)`, rather than one credential
+   * under `owner`. `craft connect` then has nothing to log in: it lists
+   * who signed in, and `craft disconnect` removes their credentials.
+   */
+  readonly callers?: true;
+  /**
    * Run the login and write the credential to `store`.
    *
    * @throws when the person declines, the callback does not match the
@@ -49,6 +57,13 @@ export interface ToolingContext {
    * first call; the caller closes it.
    */
   credentials(): Promise<CredentialStore>;
+  /**
+   * Run a login in the person's browser, writing into `store`: a command
+   * that needs a credential for one run, such as listing a per-caller
+   * client's tools, logs in into a store it then discards. Absent where no
+   * browser can be reached.
+   */
+  signIn?(login: CredentialLogin, store: CredentialStore): Promise<void>;
 }
 
 /** What a tooling command prints and the code the process exits with. */

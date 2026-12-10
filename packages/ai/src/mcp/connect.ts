@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import {
+  callerCredentialOwner,
   isLoopbackHostname,
   rcError,
   type CredentialLogin,
   type CredentialStore,
+  type Principal,
 } from "@routecraft/routecraft";
 import type {
   AuthProvider,
@@ -55,7 +57,112 @@ export interface McpConnectOptions {
    * token the credential lasts until the first access token expires.
    */
   authorizationParams?: Readonly<Record<string, string>>;
+  /**
+   * Whose credential a call uses. Default `"caller"`.
+   *
+   * - `"caller"`: each caller signs in once at the vendor, through a link the
+   *   gateway hands them on their first call, and every call uses that
+   *   caller's own credential. The key is the whole caller: an agent acting
+   *   for a person holds a credential apart from the person's own.
+   * - `"client"`: one credential for every caller, obtained with
+   *   `craft connect <client>`. A shared account; say so on purpose.
+   * - A function: picks whose credential a call uses from the caller, for
+   *   example `(caller) => ({ ...caller, actor: undefined })` for the person
+   *   an agent acts for, or `(caller) => caller.actor ?? caller` for the
+   *   agent's own account. It can only pick a caller; the shared credential
+   *   is reached through `"client"` alone.
+   *
+   * A call with no caller, or with one this application did not admit, is
+   * refused on every setting but `"client"`, and never falls back to another
+   * credential.
+   */
+  owner?: McpConnectOwner;
+  /**
+   * Whether the vendor account a caller signed in with is theirs, checked
+   * once when the grant is stored. Refused, nothing is stored. Default
+   * {@link sameEmail}: the ID token's verified email must be the caller's.
+   * Only with a per-caller `owner`.
+   *
+   * @example GitHub issues no ID token, so the rule reads the account
+   * ```ts
+   * account: async (caller, upstream) => {
+   *   const me = await upstream.json("https://api.github.com/user");
+   *   return (me as { login?: unknown }).login === githubLoginOf(caller);
+   * }
+   * ```
+   */
+  account?: McpAccountRule;
 }
+
+/** Whose credential a {@link connect} client calls with: see {@link McpConnectOptions.owner}. */
+export type McpConnectOwner =
+  | "client"
+  | "caller"
+  | ((caller: Principal) => Principal);
+
+/**
+ * The vendor account behind a grant that was just issued, before it is
+ * stored: what an {@link McpAccountRule} decides on.
+ */
+export interface McpUpstreamAccount {
+  /**
+   * The claims of the ID token the token endpoint returned with the grant,
+   * or `undefined` when it returned none (ask for the `openid` scope). Read
+   * from the token endpoint's own TLS answer, with `aud` and `exp` checked.
+   */
+  readonly claims: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * `GET` an https URL with the new access token and return its JSON, for a
+   * vendor that names the account only through its API.
+   *
+   * @throws when the URL is not https or the answer is not a 2xx JSON body
+   */
+  json(url: string): Promise<unknown>;
+}
+
+/**
+ * Whether the account a caller signed in with at the vendor belongs to that
+ * caller. Return `false` to refuse the grant.
+ */
+export type McpAccountRule = (
+  caller: Principal,
+  upstream: McpUpstreamAccount,
+) => boolean | Promise<boolean>;
+
+/**
+ * The default {@link McpConnectOptions.account} rule: the vendor's ID token
+ * carries a verified email (`email_verified: true`) equal, ignoring case,
+ * to the caller's `email`.
+ *
+ * The caller's own email is taken as the admitting authenticator gave it.
+ * Without `strict`, a caller whose claims do not say `email_verified` is
+ * accepted, because an access token often carries the email alone; with
+ * `strict`, the caller's claims must say `email_verified: true` as well.
+ * A caller with no email is always refused.
+ */
+export function sameEmail(
+  options: { readonly strict?: boolean } = {},
+): McpAccountRule {
+  const rule: McpAccountRule = (caller, upstream) => {
+    const mine = typeof caller.email === "string" ? caller.email : undefined;
+    const verified = caller.claims?.["email_verified"];
+    if (mine === undefined || mine === "") return false;
+    if (options.strict === true ? verified !== true : verified === false) {
+      return false;
+    }
+    const theirs = upstream.claims?.["email"];
+    return (
+      upstream.claims?.["email_verified"] === true &&
+      typeof theirs === "string" &&
+      theirs.toLowerCase() === mine.toLowerCase()
+    );
+  };
+  SAME_EMAIL.add(rule);
+  return rule;
+}
+
+/** The rules {@link sameEmail} made, whose ID token needs `openid email`. */
+const SAME_EMAIL = new WeakSet<McpAccountRule>();
 
 /** A {@link connect} declaration, as `auth` on a named HTTP client. */
 export interface McpConnectAuth {
@@ -106,13 +213,47 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
       });
     }
   }
+  const owner = options.owner ?? "caller";
+  if (owner !== "client" && owner !== "caller" && typeof owner !== "function") {
+    throw rcError("RC5003", undefined, {
+      message: `connect({ owner }) must be "caller", "client" or a function from the caller to whose credential to use, got ${JSON.stringify(owner)}.`,
+    });
+  }
+  if (owner === "client" && options.account !== undefined) {
+    throw rcError("RC5003", undefined, {
+      message:
+        'connect({ account }) checks each caller\'s own vendor account, and owner: "client" has one shared account; set owner to "caller" or leave account out.',
+    });
+  }
+  if (options.account !== undefined && typeof options.account !== "function") {
+    throw rcError("RC5003", undefined, {
+      message:
+        "connect({ account }) must be a function (caller, upstream) => boolean.",
+    });
+  }
+  const account =
+    owner === "client" ? undefined : (options.account ?? sameEmail());
+  const scopes =
+    account !== undefined && SAME_EMAIL.has(account) && options.scopes
+      ? withScopes(options.scopes, ["openid", "email"])
+      : options.scopes;
   return Object.freeze({
     [CONNECT]: true as const,
     options: Object.freeze({
       ...options,
-      ...(options.scopes ? { scopes: Object.freeze([...options.scopes]) } : {}),
+      owner,
+      ...(account !== undefined ? { account } : {}),
+      ...(scopes ? { scopes: Object.freeze([...scopes]) } : {}),
     }),
   });
+}
+
+/** `scopes` with each of `needed` it lacks appended. */
+function withScopes(
+  scopes: readonly string[],
+  needed: readonly string[],
+): string[] {
+  return [...scopes, ...needed.filter((scope) => !scopes.includes(scope))];
 }
 
 /**
@@ -130,6 +271,50 @@ const RESERVED_AUTHORIZATION_PARAMS: ReadonlySet<string> = new Set([
   "code_challenge_method",
   "resource",
 ]);
+
+/**
+ * Whether a {@link connect} client calls with each caller's own credential
+ * rather than one shared credential.
+ */
+export function callsAsCaller(auth: McpConnectAuth): boolean {
+  return auth.options.owner !== "client";
+}
+
+/**
+ * Whose credential a call to a per-caller client uses: the caller, or the
+ * hop the client's `owner` function picks.
+ *
+ * @throws RC5003 when the owner function does not return a principal
+ * @internal
+ */
+export function chooseCaller(
+  serverId: string,
+  auth: McpConnectAuth,
+  caller: Principal,
+): Principal {
+  const pick = auth.options.owner;
+  const chosen: unknown = typeof pick === "function" ? pick(caller) : caller;
+  if (
+    typeof chosen !== "object" ||
+    chosen === null ||
+    typeof (chosen as { subject?: unknown }).subject !== "string"
+  ) {
+    throw rcError("RC5003", undefined, {
+      message: `connect({ owner }) of MCP client "${serverId}" must return a principal, the caller or one of its hops.`,
+    });
+  }
+  return chosen as Principal;
+}
+
+/**
+ * The store owner a caller's credential for a client is kept under.
+ *
+ * @throws RC5003 when a hop of the caller has no issuer
+ * @internal
+ */
+export function callerOwner(serverId: string, caller: Principal): string {
+  return callerCredentialOwner(connectOwner(serverId), caller);
+}
 
 /** Whether `auth` is a {@link connect} declaration. */
 export function isConnectAuth(auth: unknown): auth is McpConnectAuth {
@@ -161,8 +346,10 @@ export interface ConnectCredential {
  * The stored value as a {@link ConnectCredential}, or `undefined` when it
  * is not one: a seed, a custom store or another build can hand back
  * anything, and only this module knows the shape.
+ *
+ * @internal
  */
-function asConnectCredential(value: unknown): ConnectCredential | undefined {
+export function asConnectCredential(value: unknown): ConnectCredential | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const tokens = (value as { tokens?: unknown }).tokens;
   if (typeof tokens !== "object" || tokens === null) return undefined;
@@ -174,6 +361,8 @@ function asConnectCredential(value: unknown): ConnectCredential | undefined {
 /** Callbacks an {@link StoreOAuthProvider} reports through. */
 export interface StoreOAuthProviderOptions {
   readonly serverId: string;
+  /** Whose credential: a caller's owner key, the client's own when unset. */
+  readonly owner?: string;
   readonly options: Readonly<McpConnectOptions>;
   readonly store: CredentialStore;
   /**
@@ -218,7 +407,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
 
   constructor(config: StoreOAuthProviderOptions) {
     this.#config = config;
-    this.#owner = connectOwner(config.serverId);
+    this.#owner = config.owner ?? connectOwner(config.serverId);
     this.#discovery = this.#configuredDiscovery();
     if (config.options.resourceIndicator === false) {
       // Defined only when off: the SDK treats the hook's presence as a
@@ -367,10 +556,14 @@ export class StoreOAuthProvider implements OAuthClientProvider {
         message: `MCP client "${this.#config.serverId}" could not refresh its credential: the authorization server did not answer. The next call tries again.`,
       });
     }
+    const hint =
+      this.#config.owner === undefined
+        ? connectHint(this.#config.serverId)
+        : "the caller is asked to sign in again on their next call";
     const reason =
       stored !== undefined && held === undefined
-        ? `its stored credential is not one this build can read; ${connectHint(this.#config.serverId)}`
-        : `its stored credential was refused or has no refresh token; ${connectHint(this.#config.serverId)}`;
+        ? `its stored credential is not one this build can read; ${hint}`
+        : `its stored credential was refused or has no refresh token; ${hint}`;
     this.#config.onLoginRequired?.(reason);
     throw rcError("RC5003", undefined, {
       message: `MCP client "${this.#config.serverId}" needs a login: ${reason}.`,
@@ -506,6 +699,7 @@ export function connectLogin(
     id: serverId,
     owner: connectOwner(serverId),
     description: url,
+    ...(callsAsCaller(auth) ? { callers: true as const } : {}),
     async login(store, io) {
       const sdk = await loadMcpClientSdk("craft connect");
       const provider = new StoreOAuthProvider({

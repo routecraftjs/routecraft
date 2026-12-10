@@ -7,9 +7,14 @@ export type {
 export { oauth } from "./oauth.ts";
 export {
   connect,
+  sameEmail,
+  type McpAccountRule,
   type McpConnectAuth,
   type McpConnectOptions,
+  type McpConnectOwner,
+  type McpUpstreamAccount,
 } from "./connect.ts";
+export { consentUrlOf } from "./consent.ts";
 export type { OAuthFactoryOptions, OAuthVerifier } from "./oauth.ts";
 export type { UserinfoFn, UserinfoOption } from "./userinfo.ts";
 export type { McpCorsOptions, McpCorsOriginResolver } from "./cors.ts";

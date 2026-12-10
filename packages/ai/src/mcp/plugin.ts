@@ -22,16 +22,23 @@ import type {
   McpClientHttpConfig,
   McpClientStdioConfig,
   McpPluginOptions,
+  McpTool,
 } from "./types.ts";
 import { validateMcpPluginOptions } from "./validate-options.ts";
 import { StdioClientManager } from "./stdio-client-manager.ts";
 import type { AuthProvider } from "@modelcontextprotocol/client";
 import {
+  callsAsCaller,
+  coalescedAuthProvider,
   connectHint,
   connectOwner,
   isConnectAuth,
   storedAuthProvider,
+  StoreOAuthProvider,
+  type McpConnectAuth,
 } from "./connect.ts";
+import { CallerGrants } from "./consent.ts";
+import { normalizeMcpPath } from "./validate-options.ts";
 import { assertRemoteUrl } from "./sdk.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
@@ -80,6 +87,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       const disabledClients = new Map<string, string>();
       const authProviders = new Map<string, AuthProvider>();
       const lockfile = await pinnedLockfile();
+      const grants = callerGrants(c, () => service);
       // The maps are shared, so the disposer that removes a manager removes what dispatch sees.
       const service: McpService = createMcpService({
         tools: new McpToolRegistry({
@@ -94,9 +102,20 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         stdio,
         clients,
         disabledClients,
-        http: createMcpHttpConnections({ authProviders, disabledClients }),
+        http: createMcpHttpConnections({
+          authProviders,
+          disabledClients,
+          ...(grants !== undefined
+            ? {
+                callerAuth: (serverId: string, owner: string) =>
+                  callerAuthProvider(c, grants, serverId, owner),
+              }
+            : {}),
+        }),
         declaredProxies: declaredExactProxies(c),
+        grants,
       });
+      if (grants !== undefined) c.onDispose(() => grants.clear());
       mcpRuntime.set(c.application, mcpRuntimeFor(c));
 
       // A client that logs in and has lost its credential is switched off
@@ -160,6 +179,30 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             config.allowHttp === true,
             `mcpPlugin: clients.${serverId}.url`,
           );
+        }
+        if (
+          !isStdioConfig(config) &&
+          isConnectAuth(config.auth) &&
+          callsAsCaller(config.auth)
+        ) {
+          if (c.lookup(CREDENTIALS) === undefined) {
+            disable(serverId, "no credential store is installed");
+            continue;
+          }
+          clients.set(serverId, config);
+          service.tools.setToolsForSource(
+            serverId,
+            "http",
+            // A locked definition was pinned from the tool its server listed.
+            Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
+              (locked) => locked.definition as McpTool,
+            ),
+          );
+          c.emit(
+            `plugin:mcp:client:${serverId}:registered` as EventName,
+            { serverId, transport: "http" } as Record<string, unknown>,
+          );
+          continue;
         }
         if (!isStdioConfig(config) && isConnectAuth(config.auth)) {
           const reason = await loginCredential(c, serverId);
@@ -264,6 +307,71 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       (client) => client.pins !== undefined,
     );
     return pinned ? readLockfile(options.lockfile) : undefined;
+  }
+
+  /**
+   * The per-caller grants, when a client calls as its caller: their sign-in
+   * page sits under the MCP path at the public resource URL.
+   */
+  function callerGrants(
+    c: PluginContext,
+    service: () => McpService,
+  ): CallerGrants | undefined {
+    const perCaller = Object.values(options.clients ?? {}).some(
+      (client) =>
+        !isStdioConfig(client) &&
+        isConnectAuth(client.auth) &&
+        callsAsCaller(client.auth),
+    );
+    const resource = options.resource?.url;
+    if (!perCaller || resource === undefined) return undefined;
+    const base = new URL(
+      `${normalizeMcpPath(options.path ?? "/mcp")}/connect`,
+      resource.toString(),
+    );
+    return new CallerGrants(
+      {
+        logger: c.logger,
+        emit: (event, details) => c.emit(event as EventName, details),
+        store: () => c.lookup(CREDENTIALS),
+        client: (serverId) => {
+          const client = service().clients.get(serverId);
+          return typeof client === "object" &&
+            !isStdioConfig(client) &&
+            isConnectAuth(client.auth)
+            ? (client as McpClientHttpConfig & { auth: McpConnectAuth })
+            : undefined;
+        },
+        evict: (owner) => service().http.evictOwner(owner),
+      },
+      base,
+    );
+  }
+
+  /** The OAuth provider over one caller's stored credential, for one connection. */
+  function callerAuthProvider(
+    c: PluginContext,
+    grants: CallerGrants,
+    serverId: string,
+    owner: string,
+  ): AuthProvider {
+    const client = options.clients?.[serverId];
+    if (
+      client === undefined ||
+      isStdioConfig(client) ||
+      !isConnectAuth(client.auth)
+    ) {
+      throw new Error(`MCP client "${serverId}" does not log in with connect()`);
+    }
+    return coalescedAuthProvider(
+      new StoreOAuthProvider({
+        serverId,
+        owner,
+        options: client.auth.options,
+        store: c.require(CREDENTIALS),
+        onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
+      }),
+    );
   }
 
   /** Say that a pinned tool left the state the lockfile approved. */

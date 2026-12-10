@@ -32,6 +32,7 @@ import type {
   ReadResourceResult,
   ResourceNotFoundError,
   Server as SdkServer,
+  UrlElicitationRequiredError,
 } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import type {
@@ -65,6 +66,7 @@ import {
 } from "./cors.ts";
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
+import { callerIdentity, consentOf } from "./consent.ts";
 import { openHopResult, unalteredHopResult } from "./dispatch.ts";
 import {
   loadUiHtml,
@@ -137,6 +139,11 @@ type McpToolCallResult = {
   isError?: boolean;
   _meta?: Record<string, unknown>;
   advertisedOutputSchema?: Record<string, unknown>;
+  /**
+   * The sign-in the call needs, when it failed for want of the caller's own
+   * credential: raised as a URL elicitation to a client that declared it.
+   */
+  signIn?: { readonly url: string; readonly elicitationId: string };
 };
 
 /**
@@ -288,6 +295,7 @@ export class McpServer {
    */
   private sdkServerCtor: typeof SdkServer | null = null;
   private resourceNotFound: typeof ResourceNotFoundError | null = null;
+  private urlElicitationError: typeof UrlElicitationRequiredError | undefined;
   private serverInfo: SdkServerInfo | null = null;
   private serverOptions: SdkServerOptions | null = null;
   private running = false;
@@ -636,6 +644,17 @@ export class McpServer {
         { kind: "exact", path: metadataPath, methods: ["GET", "OPTIONS"] },
       ],
     );
+    const grants = this.service.grants;
+    if (grants !== undefined) {
+      claims.push(
+        { kind: "exact", path: grants.pagePath, methods: ["GET", "POST"] },
+        {
+          kind: "exact",
+          path: `${grants.pagePath}/callback`,
+          methods: ["GET"],
+        },
+      );
+    }
     this.unmountHttp = ingress.mountHttp({
       id: "mcp",
       requestValidation: {
@@ -652,6 +671,10 @@ export class McpServer {
       ...(mountAuth !== undefined ? { auth: mountAuth } : {}),
       claims: () => claims,
       handler: async (request, mountContext) => {
+        // A person's browser, not an MCP client: the flow id in the link is
+        // what admits it, so it is answered before any bearer check.
+        const signIn = await grants?.handle(request);
+        if (signIn !== undefined) return signIn;
         const pathname = new URL(request.url).pathname;
         const origin = request.headers.get("origin") ?? undefined;
         const corsHeaders = buildCorsHeaders(cors, origin, false);
@@ -1021,7 +1044,9 @@ export class McpServer {
    * the axis this transport is meant to scale along.
    */
   private async prepareServerFactory(): Promise<void> {
-    const { Server, ResourceNotFoundError } = await loadMcpServerSdk("mcp");
+    const { Server, ResourceNotFoundError, UrlElicitationRequiredError } =
+      await loadMcpServerSdk("mcp");
+    this.urlElicitationError = UrlElicitationRequiredError;
     this.sdkServerCtor = Server;
     this.resourceNotFound = ResourceNotFoundError;
     this.serverInfo = this.buildServerInfo();
@@ -1075,7 +1100,8 @@ export class McpServer {
     server.setRequestHandler("tools/call", async (request) => {
       const meta = (request.params as { _meta?: Record<string, unknown> })
         ._meta;
-      const { advertisedOutputSchema, ...result } = await this.handleToolCall(
+      const { advertisedOutputSchema, signIn, ...result } =
+        await this.handleToolCall(
         request.params.name,
         request.params.arguments ?? {},
         principal,
@@ -1091,6 +1117,21 @@ export class McpServer {
           },
         ),
       );
+      if (
+        signIn !== undefined &&
+        this.urlElicitationError !== undefined &&
+        server.getClientCapabilities()?.elicitation?.url !== undefined
+      ) {
+        throw new this.urlElicitationError([
+          {
+            mode: "url",
+            url: signIn.url,
+            elicitationId: signIn.elicitationId,
+            message:
+              "This tool calls a service with your own account there. Sign in once, then run the call again.",
+          },
+        ]);
+      }
       return server.projectCallToolResult(
         {
           ...result,
@@ -1452,6 +1493,15 @@ export class McpServer {
           message: `mcpPlugin: client "${mount.segment}" carries the server's own name, so both would mount at the same path`,
           suggestion:
             "Rename the client, or give the server another name; the server name and every client id become one path segment each under the MCP path.",
+        });
+      }
+      if (
+        mount.segment === "connect" &&
+        this.service.grants !== undefined
+      ) {
+        throw rcError("RC5003", undefined, {
+          message: `mcpPlugin: the sign-in page for per-caller credentials is served at the MCP path's /connect, where the mount "connect" would be`,
+          suggestion: "Rename the client, or give the server another name.",
         });
       }
       if (!MOUNT_SEGMENT_PATTERN.test(mount.segment)) {
@@ -1963,7 +2013,15 @@ export class McpServer {
         classified?.kind === "input" && classified.in === "headers"
           ? undefined
           : classified;
-      const level = refusal === undefined ? "error" : "debug";
+      // Only a link made for this caller: a route that called on someone
+      // else's behalf must not hand that person's sign-in to this one.
+      const consent = consentOf(error);
+      const signIn =
+        consent !== undefined && consent.caller === callerIdentity(admitted)
+          ? { url: consent.url, elicitationId: consent.flowId }
+          : undefined;
+      const level =
+        refusal !== undefined ? "debug" : signIn !== undefined ? "info" : "error";
       this.host.logger[level]({ tool: toolName, err: error }, logMsg);
       this.host.emit(`plugin:mcp:tool:failed`, {
         ...provenance,
@@ -1971,6 +2029,14 @@ export class McpServer {
         error: logMsg,
       });
 
+      if (signIn !== undefined) {
+        return {
+          ...toolErrorResult(
+            `Tool "${toolName}" needs you to sign in once with your own account (AI2005). Open ${signIn.url} and sign in, then run the call again.`,
+          ),
+          signIn,
+        };
+      }
       return toolErrorResult(
         toolFailureText(toolName, error, refusal, origin.routeId),
       );

@@ -13,6 +13,8 @@ import { transportFailure } from "./transport-failure.ts";
 import type { McpPinRefusal } from "./pins.ts";
 import type { McpService } from "./port.ts";
 import type { McpHttpConnections } from "./http-connections.ts";
+import { callsAsCaller, isConnectAuth } from "./connect.ts";
+import type { McpCaller } from "./consent.ts";
 import {
   type McpClientAuthOptions,
   type McpClientHttpConfig,
@@ -64,9 +66,10 @@ export async function dispatchMcpCall(
   toolName: string,
   args: Record<string, unknown>,
   trace?: McpCallTrace,
+  caller?: McpCaller,
 ): Promise<unknown> {
   return toolResultBody(
-    await dispatchMcpCallRaw(service, serverId, toolName, args, trace),
+    await dispatchMcpCallRaw(service, serverId, toolName, args, trace, caller),
     `"${serverId}:${toolName}"`,
   );
 }
@@ -294,7 +297,14 @@ const PIN_REFUSALS: Record<McpPinRefusal, string> = {
  * agent's tool alike, which is what makes this the place a pinned client's
  * withheld tool is refused.
  *
+ * A client declared with `connect()` that calls as its caller uses the
+ * credential of `caller`, or of the hop its `owner` picks, and nothing
+ * else: no caller, or a caller with no credential, is refused.
+ *
+ * @param caller - Who the call is made for, and the authority that admitted them
  * @throws AI2004 when the client is pinned and its pins do not serve the tool
+ * @throws AI2005 when the client calls as its caller and the caller has no
+ *   credential, or there is no admitted caller
  * @internal
  */
 export async function dispatchMcpCallRaw(
@@ -303,6 +313,7 @@ export async function dispatchMcpCallRaw(
   toolName: string,
   args: Record<string, unknown>,
   trace?: McpCallTrace,
+  caller?: McpCaller,
 ): Promise<McpRawToolResult> {
   // A disabled client is reported as disabled, not as unlisted.
   const pinned = service?.disabledClients.has(serverId)
@@ -334,9 +345,24 @@ export async function dispatchMcpCallRaw(
   }
 
   const { http, connections } = resolveHttpConfig(service, serverId);
+  const auth = isConnectAuth(http.auth) && callsAsCaller(http.auth) ? http.auth : undefined;
+  let owner: string | undefined;
+  if (auth !== undefined) {
+    const grants = service!.grants;
+    if (grants === undefined) {
+      throw rcError("RC5003", undefined, {
+        message: `mcp dispatch: client "${serverId}" calls with each caller's own credential, and the MCP plugin serves no sign-in for it.`,
+      });
+    }
+    owner = await grants.ownerFor(serverId, auth, caller);
+  }
   try {
-    return await connections.callTool(serverId, http, toolName, args, meta);
+    return await connections.callTool(serverId, http, toolName, args, meta, owner);
   } catch (cause) {
+    if (auth !== undefined && owner !== undefined) {
+      const signIn = await service!.grants!.lostDuring(serverId, auth, caller, owner);
+      if (signIn !== undefined) throw signIn;
+    }
     throw transportFailure(
       cause,
       `mcp dispatch: failed to call tool "${toolName}" on client "${serverId}".`,

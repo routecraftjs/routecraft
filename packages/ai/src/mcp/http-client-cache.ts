@@ -31,6 +31,8 @@ export interface ConnectionCache<T extends DisposableEntry> {
    * concurrent caller has since cached under the same key.
    */
   evict(key: string, pending: Promise<T>): Promise<void>;
+  /** Evict whatever `key` holds now, when it holds anything. */
+  drop(key: string): Promise<void>;
   /** Dispose every cached entry and empty the cache. */
   disposeAll(onError: (error: unknown, key: string) => void): Promise<void>;
 }
@@ -70,6 +72,11 @@ export function createConnectionCache<
         (entry) => entry.dispose(),
         () => undefined,
       );
+    },
+
+    async drop(key) {
+      const pending = entries.get(key);
+      if (pending !== undefined) await this.evict(key, pending);
     },
 
     async disposeAll(onError) {
