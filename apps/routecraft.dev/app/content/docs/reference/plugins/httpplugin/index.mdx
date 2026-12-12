@@ -64,7 +64,7 @@ const signIn = definePlugin({
 })
 ```
 
-You stay in charge of every mount on your listener. An accepted offer is logged at `info` with the plugin, path and whether it is walled or public. Configuring `http.mounts.oauth` yourself replaces the offer (a different path, or a wall); `http.mounts.oauth: false` declines it, and a `false` that no plugin offers stops the start with [`RC5003`](/docs/reference/errors#rc-5003), so a typo cannot leave the mount you meant to remove public. A plugin may not offer the `/` catch-all.
+You stay in charge of every mount on your listener. Every added or replaced offer is logged at `info` with the plugin, server, effective path and whether it is walled or public. Configuring `http.mounts.oauth` yourself replaces the offer (a different path, or a wall); `http.mounts.oauth: false` declines it, and a `false` that no plugin offers stops the start with [`RC5003`](/docs/reference/errors#rc-5003), so a typo cannot leave the mount you meant to remove public. A plugin may not offer the `/` catch-all.
 
 `addMount` returns what became of the offer. `added` and `replaced` carry the `server` and `path` the routes land on, so a plugin that publishes its own URLs, such as an authorization server's `issuer`, builds them from the effective path. `declined` means there is no mount: the plugin registers no routes on it. The offering plugin id is shown in the log and in refusals; nothing is authorised by it.
 

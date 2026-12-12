@@ -152,6 +152,8 @@ export interface HttpMount {
    * {@link HttpMountContext.resource}, so every request on the mount names
    * one resource and a token bound to it (`audience: "resource"`) is refused
    * on every other mount. Unset, each request path is its own resource.
+   * Must be a path the mount's own claims cover, so its metadata resolves
+   * to this mount; otherwise validation fails with RC5003.
    */
   readonly resourcePath?: string;
   readonly handler: (

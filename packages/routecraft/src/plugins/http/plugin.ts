@@ -135,11 +135,11 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
     provides: [HTTP],
     async bind(c: PluginContext) {
       const unmounts: Array<() => void> = [];
-      /** Plugin-added mount names, by the plugin that added them. */
-      const contributed = new Map<string, string>();
       const mountRuntimes = new Map<string, HttpMountRuntime>();
       const mounts = [...mountsResolved];
       const declinedOffers = new Set<string>();
+      /** Every offered name, accepted or not, by the plugin that offered it. */
+      const offeredBy = new Map<string, string>();
       for (const mount of mounts) {
         mountRuntimes.set(mount.name, {
           path: mount.path,
@@ -183,12 +183,31 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
       c.provide(HTTP, {
         mounts: mountRuntimes,
         addMount(name, definition, plugin) {
-          const configured = mounts.find(
-            (mount) => mount.name === name && !contributed.has(name),
-          );
+          if (!name) {
+            throw rcError("RC5003", undefined, {
+              message: `httpPlugin: ${plugin} offered a mount with an empty name.`,
+            });
+          }
+          const earlier = offeredBy.get(name);
+          if (earlier !== undefined) {
+            throw rcError("RC5003", undefined, {
+              message: `httpPlugin: mount "${name}" was offered twice, by ${earlier} and by ${plugin}.`,
+            });
+          }
+          offeredBy.set(name, plugin);
+          const configured = mounts.find((mount) => mount.name === name);
           if (configured !== undefined) {
             c.logger.info(
-              { mount: name, plugin },
+              {
+                mount: name,
+                plugin,
+                server: configured.server,
+                path: configured.path,
+                auth: ingresses.get(name)!.resolveMountAuth(configured.auth)
+                  .walled
+                  ? "walled"
+                  : "public",
+              },
               "Configured http mount replaces the mount a plugin offered",
             );
             return {
@@ -204,11 +223,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
               "Http mount a plugin offered is declined in config",
             );
             return { outcome: "declined" };
-          }
-          if (contributed.has(name)) {
-            throw rcError("RC5003", undefined, {
-              message: `httpPlugin: mount "${name}" was offered twice, by ${contributed.get(name)} and by ${plugin}.`,
-            });
           }
           const site = `httpPlugin: mount "${name}" offered by ${plugin}`;
           const mount = resolveMount(
@@ -232,7 +246,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             });
           }
           const ingress = requireWebIngress(ingressMap, server);
-          contributed.set(name, plugin);
           mounts.push(mount);
           mountRuntimes.set(name, { path, registry: new Map() });
           mountOne(mount, ingress);

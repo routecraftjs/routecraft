@@ -3,7 +3,7 @@
 "@routecraft/ai": minor
 ---
 
-A sign-in plugin can now run its own authorization server on the shared listener, and every token is bound to the mount it was issued for.
+A sign-in plugin can now run its own authorization server on the shared listener, and `jwt()`/`jwks()` can bind each token to the mount it was issued for. A custom validator receives the addressed resource and enforces it itself.
 
 - `servers.<name>.resource` declares the public origin (HTTPS outside development). The RFC 9728 metadata and the `401` hint name it, so a forged `Host` cannot rename the resource.
 - `jwt()` and `jwks()` accept `audience: "resource"`, which compares `aud` with the resource the request addressed: the configured origin joined with the mount path. A token for one mount is refused on a sibling. Outside development, without `servers.<name>.resource`, no `Host`-derived origin is handed to the verifier, so the binding refuses instead of trusting the caller.

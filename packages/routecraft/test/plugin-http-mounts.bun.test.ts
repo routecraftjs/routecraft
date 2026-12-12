@@ -159,9 +159,60 @@ describe("plugin-offered http mounts", () => {
     }
     expect(rcCodeOf(thrown)).toBe("RC5003");
   });
+
+  /**
+   * @case Two plugins offer the same name and the user configured that name
+   * @preconditions http.mounts.oauth is configured; the offering plugin and a second plugin both offer "oauth"
+   * @expectedResult Start fails with RC5003 naming both plugins, rather than both landing routes on the configured mount
+   */
+  test("refuses a second offer of one name even when config replaces it", async () => {
+    const rival = definePlugin({
+      id: "test.rival",
+      requires: [HTTP],
+      bind(c) {
+        c.require(HTTP).addMount("oauth", { path: "/rival" }, c.id);
+      },
+    });
+    let thrown: unknown;
+    try {
+      await boot(
+        { mounts: { default: { path: "/" }, oauth: { path: "/signin" } } },
+        [offering, rival],
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(rcCodeOf(thrown)).toBe("RC5003");
+    expect(String((thrown as Error).message)).toContain("test.rival");
+  });
 });
 
 describe("servers.<name>.resource", () => {
+  /**
+   * @case A resource carrying credentials is configured
+   * @preconditions servers.default.resource is https://user:pass@api.example.com
+   * @expectedResult Build fails with RC5003: credentials would be dropped from the advertised origin
+   */
+  test("refuses a resource with credentials", async () => {
+    let thrown: unknown;
+    try {
+      await testContext()
+        .with({
+          servers: {
+            default: {
+              port: 0,
+              resource: "https://user:pass@api.example.com",
+            },
+          },
+          http: {},
+        })
+        .build();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(rcCodeOf(thrown)).toBe("RC5003");
+  });
+
   /**
    * @case A resource carrying a path is configured
    * @preconditions servers.default.resource is https://api.example.com/base

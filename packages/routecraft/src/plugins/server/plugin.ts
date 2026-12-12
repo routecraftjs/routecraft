@@ -82,9 +82,15 @@ function assertResource(name: string, resource: string | undefined): void {
       message: `servers.${name}.resource must be an http(s) URL; received ${JSON.stringify(resource)}.`,
     });
   }
-  if (url.pathname !== "/" || url.search !== "" || url.hash !== "") {
+  if (
+    url.username !== "" ||
+    url.password !== "" ||
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
     throw rcError("RC5003", undefined, {
-      message: `servers.${name}.resource must be an origin without path, query or fragment, such as "https://api.example.com"; received ${JSON.stringify(resource)}. Mount paths are joined onto it.`,
+      message: `servers.${name}.resource must be an origin without credentials, path, query or fragment, such as "https://api.example.com"; received ${JSON.stringify(resource)}. Mount paths are joined onto it.`,
     });
   }
   if (url.protocol !== "https:" && !isDevelopmentRuntime()) {

@@ -374,6 +374,16 @@ export class HttpMountRegistry implements WebIngress {
         }
       }
     }
+    // A hint naming a resource whose metadata another mount answers would
+    // send the caller to the wrong authorization server.
+    for (const { mount } of evaluated) {
+      if (mount.resourcePath === undefined) continue;
+      if (this.resolveOwningMount(mount.resourcePath) !== mount) {
+        throw rcError("RC5003", undefined, {
+          message: `servers.${this.serverName}: mount "${mount.id}" declares resourcePath "${mount.resourcePath}", which its own claims do not cover.`,
+        });
+      }
+    }
   }
 
   /**

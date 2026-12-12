@@ -6,6 +6,7 @@ import {
   http,
   jwt,
   noop,
+  rcCodeOf,
   requireWebIngress,
   WEB_INGRESS,
   type EventDetailsMap,
@@ -132,5 +133,36 @@ describe("server resource binding", () => {
     const res = await fetch(`${base}/twice`);
     expect(res.status).toBe(204);
     expect(String((second as Error).message)).toContain("http://rs.test/y");
+  });
+
+  /**
+   * @case A custom mount declares a resourcePath its claims do not cover
+   * @preconditions A WEB_INGRESS mount claims /mine but declares resourcePath /elsewhere
+   * @expectedResult Start fails with RC5003: its hint would name metadata no mount of its own answers
+   */
+  test("refuses a resourcePath outside the mount's claims", async () => {
+    const stray = definePlugin({
+      id: "test.stray",
+      requires: [WEB_INGRESS],
+      bind(c) {
+        const ingress = requireWebIngress(c.require(WEB_INGRESS), "default");
+        c.onDispose(
+          ingress.mountHttp({
+            id: "stray",
+            resourcePath: "/elsewhere",
+            claims: () => [{ kind: "prefix", path: "/mine" }],
+            handler: () => new Response(null, { status: 204 }),
+          }),
+        );
+      },
+    });
+    let thrown: unknown;
+    try {
+      await boot([stray]);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(rcCodeOf(thrown)).toBe("RC5003");
+    expect(String((thrown as Error).message)).toContain("/elsewhere");
   });
 });
