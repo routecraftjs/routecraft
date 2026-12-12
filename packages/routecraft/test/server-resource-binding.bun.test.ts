@@ -101,6 +101,25 @@ describe("server resource binding", () => {
   });
 
   /**
+   * @case Discovery for the mount resource and for a path below it
+   * @preconditions Http mount /a, which is one resource; NODE_ENV=test
+   * @expectedResult The document for /a names the mount resource; a nested document for /a/ping is not served, since no token is ever bound to that resource
+   */
+  test("serves one metadata document per mount resource", async () => {
+    process.env["NODE_ENV"] = "test";
+    const { base } = await boot();
+    const own = await fetch(`${base}/.well-known/oauth-protected-resource/a`);
+    expect(own.status).toBe(200);
+    expect(((await own.json()) as { resource: string }).resource).toBe(
+      `${base}/a`,
+    );
+    const nested = await fetch(
+      `${base}/.well-known/oauth-protected-resource/a/ping`,
+    );
+    expect(nested.status).toBe(404);
+  });
+
+  /**
    * @case A mount resolves one request for two different resources
    * @preconditions A custom WEB_INGRESS mount calls authenticate() for /x and then for /y on the same request
    * @expectedResult The second call throws, so a verdict bound to /x is never reused for /y

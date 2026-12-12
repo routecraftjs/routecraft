@@ -110,11 +110,14 @@ export class UserinfoCache {
     token: string,
     expiresAt: number | undefined,
     compute: () => Promise<Partial<Principal>>,
+    resource?: string,
   ): Promise<Partial<Principal>> {
     if (expiresAt === undefined || !Number.isFinite(expiresAt)) {
       return compute();
     }
-    const key = hashToken(token);
+    // Keyed by resource too: a validator may return a different principal
+    // per mount, and one mount's enrichment must not reach another.
+    const key = `${hashToken(token)}\u0000${resource ?? ""}`;
     const cached = this.entries.get(key);
     if (cached) {
       if (Date.now() / 1000 < cached.expiresAt) return cached.enrichment;
@@ -429,6 +432,7 @@ export function buildEnrichedVerifier<P extends Principal>(
         token,
         principal.expiresAt,
         () => userinfo(principal, token),
+        context?.resource,
       );
       return mergeEnrichment(principal, enrichment);
     };
@@ -473,6 +477,7 @@ export function buildEnrichedVerifier<P extends Principal>(
         }
         return liftOidcClaims(payload);
       },
+      context?.resource,
     );
     return mergeEnrichment(principal, enrichment);
   };

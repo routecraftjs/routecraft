@@ -489,6 +489,15 @@ export class HttpMountRegistry implements WebIngress {
     const resourcePath = suffix === "" ? "/" : suffix;
     const mount = this.resolveOwningMount(resourcePath);
     if (mount === undefined && suffix !== "") return undefined;
+    // A mount that is one resource has one document: a nested one would name
+    // a resource its tokens are never bound to.
+    if (
+      mount?.resourcePath !== undefined &&
+      suffix !== "" &&
+      resourcePath !== mount.resourcePath
+    ) {
+      return undefined;
+    }
     if (mount !== undefined) {
       const refusal = this.validateRequest(request, mount);
       if (refusal) return refusal;
