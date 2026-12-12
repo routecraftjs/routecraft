@@ -9,7 +9,6 @@ import { port, type PortLookup } from "../../kernel/port.ts";
 import type { Logger } from "../../logger.ts";
 import type { EventDetailsMap, EventName } from "../../types.ts";
 import { rcError } from "../../error.ts";
-import { isDevelopmentRuntime } from "../../shared/runtime-env.ts";
 import { diagnoseRejection } from "../../auth/error-classification.ts";
 import type { HttpServerRuntime } from "../http/server/index.ts";
 import type { HttpAuth, HttpMethod } from "../../adapters/http/types.ts";
@@ -374,16 +373,6 @@ export class HttpMountRegistry implements WebIngress {
         }
       }
     }
-    // A hint naming a resource whose metadata another mount answers would
-    // send the caller to the wrong authorization server.
-    for (const { mount } of evaluated) {
-      if (mount.resourcePath === undefined) continue;
-      if (this.resolveOwningMount(mount.resourcePath) !== mount) {
-        throw rcError("RC5003", undefined, {
-          message: `servers.${this.serverName}: mount "${mount.id}" declares resourcePath "${mount.resourcePath}", which its own claims do not cover.`,
-        });
-      }
-    }
   }
 
   /**
@@ -437,14 +426,11 @@ export class HttpMountRegistry implements WebIngress {
     return this.publicOrigin ?? new URL(request.url).origin;
   }
 
-  /**
-   * The resource a request on `mount` addressed: the mount's declared
-   * resource path on the public origin, or the request path when the mount
-   * declares none.
-   */
-  private resourceOf(request: Request, mount: HttpMount): string {
-    const path = mount.resourcePath ?? new URL(request.url).pathname;
-    return `${this.originOf(request)}${path === "/" ? "" : path}`;
+  /** The request URL on the public origin. */
+  private publicUrlOf(request: Request): string {
+    if (this.publicOrigin === undefined) return request.url;
+    const url = new URL(request.url);
+    return `${this.publicOrigin}${url.pathname}${url.search}`;
   }
 
   /**
@@ -461,7 +447,7 @@ export class HttpMountRegistry implements WebIngress {
    * an owning mount, from the server-level validator, and a server with no
    * auth still answers it with the honest minimum: the resource identity
    * and nothing more. The origin is `servers.<name>.resource` when
-   * configured, so a forged Host cannot rename the resource.
+   * configured, else the request's own.
    *
    * Identical for every credential state and served before any
    * verification, so a caller with a stale or malformed token can still
@@ -489,15 +475,6 @@ export class HttpMountRegistry implements WebIngress {
     const resourcePath = suffix === "" ? "/" : suffix;
     const mount = this.resolveOwningMount(resourcePath);
     if (mount === undefined && suffix !== "") return undefined;
-    // A mount that is one resource has one document: a nested one would name
-    // a resource its tokens are never bound to.
-    if (
-      mount?.resourcePath !== undefined &&
-      suffix !== "" &&
-      resourcePath !== mount.resourcePath
-    ) {
-      return undefined;
-    }
     if (mount !== undefined) {
       const refusal = this.validateRequest(request, mount);
       if (refusal) return refusal;
@@ -595,29 +572,12 @@ export class HttpMountRegistry implements WebIngress {
     // listener is shared. Memoized so the mount and its inner dispatcher
     // resolve the same request at most once, with the events emitted at
     // that single resolution.
-    const resource = this.resourceOf(request, mount);
-    const hostDerived =
-      this.publicOrigin === undefined && !isDevelopmentRuntime();
+    const publicUrl = this.publicUrlOf(request);
     let resolved: Promise<AuthResult | undefined> | undefined;
-    let resolvedFor: string | undefined;
-    const authenticate = (options?: {
-      readonly resource?: string;
-    }): Promise<AuthResult | undefined> => {
-      const target = options?.resource ?? resource;
-      // One verdict per request: a second call for another resource would
-      // otherwise reuse an audience check made against the first.
-      if (resolvedFor !== undefined && resolvedFor !== target) {
-        throw new Error(
-          `authenticate() called for "${target}" after "${resolvedFor}" on the same request`,
-        );
-      }
-      resolvedFor = target;
+    const authenticate = (): Promise<AuthResult | undefined> => {
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
-        const auth = await authMiddleware(request, {
-          resource: target,
-          bindable: options?.resource !== undefined || !hostDerived,
-        });
+        const auth = await authMiddleware(request, publicUrl);
         if (auth.kind === "admit") {
           this.host.emit("auth:success", {
             subject: auth.principal.subject,
@@ -648,7 +608,7 @@ export class HttpMountRegistry implements WebIngress {
     return mount.handler(request, {
       serverName: this.serverName,
       authenticate,
-      resource,
+      publicUrl,
       claimStreamingSlot: () => this.takeStreamingSlot(request, runtime),
       authPolicy: this.authPolicyByMount.get(mount.id),
       auth:

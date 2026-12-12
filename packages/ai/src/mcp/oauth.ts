@@ -2,7 +2,6 @@ import type {
   OAuthPrincipal,
   OAuthTokenVerifier,
   OAuthValidatorAuthOptions,
-  TokenVerifyContext,
 } from "@routecraft/routecraft";
 import type { McpHttpAuthOptions } from "./types.ts";
 
@@ -73,22 +72,19 @@ function isNonEmptyIssuer(issuer: string | string[]): boolean {
  */
 function buildVerifier(
   verify: OAuthVerifier,
-): (token: string, context?: TokenVerifyContext) => Promise<OAuthPrincipal> {
-  const base: (
-    token: string,
-    context?: TokenVerifyContext,
-  ) => Promise<OAuthPrincipal> =
+): (token: string) => Promise<OAuthPrincipal> {
+  const base: (token: string) => Promise<OAuthPrincipal> =
     typeof verify === "function"
-      ? async (token, context) => verify(token, context)
-      : async (token, context) => verify.validator(token, context);
+      ? async (token) => verify(token)
+      : async (token) => verify.validator(token);
 
   // `OAuthPrincipal` makes `expiresAt` required, so this only fires when the
   // type contract was bypassed (`as any`, a dynamically wired plugin). It is
   // checked here rather than in the shared auth gate because the promise is
   // `oauth()`'s: a plain `validator` may legitimately describe a credential
   // with no expiry, such as an API key.
-  return async (token, context) => {
-    const principal = await base(token, context);
+  return async (token) => {
+    const principal = await base(token);
     if (principal.expiresAt === undefined) {
       throw new TypeError(
         "oauth: `verify` returned a principal with no `expiresAt`. A credential " +

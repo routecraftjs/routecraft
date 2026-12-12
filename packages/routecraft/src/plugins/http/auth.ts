@@ -61,17 +61,7 @@ export type AuthResult =
 /** Request-level middleware produced by {@link createAuthMiddleware}. */
 export type HttpAuthMiddleware = (
   req: Request,
-  scope: {
-    /** The resource the request addressed; see `HttpMountContext.resource`. */
-    readonly resource: string;
-    /**
-     * Whether `resource` may bind a token. False when its origin came from
-     * the caller's `Host` outside development: the validator then gets no
-     * `TokenVerifyContext`, so `audience: "resource"` refuses instead of
-     * binding to a name the caller chose.
-     */
-    readonly bindable: boolean;
-  },
+  publicUrl: string,
 ) => Promise<AuthResult>;
 
 /**
@@ -161,7 +151,7 @@ export function missingCredentialReason(scheme: string): string {
 function reject(
   reason: string,
   scheme: string,
-  resource: string,
+  requestUrl: string,
   cause?: unknown,
 ): AuthResult {
   // An infrastructure failure (JWKS unreachable, userinfo fetch failed) is a
@@ -182,7 +172,7 @@ function reject(
   // the document naming who issues acceptable tokens; the ingress serves it
   // for every mount, so the hint goes on every bearer challenge.
   if (scheme === "bearer" && !infrastructure) {
-    headers["www-authenticate"] = bearerChallenge({ resource });
+    headers["www-authenticate"] = bearerChallenge({ requestUrl });
   }
   const response = new Response(
     JSON.stringify(
@@ -306,7 +296,7 @@ export function createAuthMiddleware(
       });
     }
 
-    return async (req, scope): Promise<AuthResult> => {
+    return async (req: Request, publicUrl: string): Promise<AuthResult> => {
       let raw: string | null = null;
       if (where === "header") {
         raw = req.headers.get(lowerName);
@@ -326,11 +316,11 @@ export function createAuthMiddleware(
         return { kind: "absent", scheme: "apiKey" };
       }
       if (raw.trim() === "") {
-        return reject("invalid api key", "apiKey", scope.resource);
+        return reject("invalid api key", "apiKey", publicUrl);
       }
       if (allowedSet) {
         if (!allowedSet.has(raw)) {
-          return reject("invalid api key", "apiKey", scope.resource);
+          return reject("invalid api key", "apiKey", publicUrl);
         }
         return {
           kind: "admit",
@@ -346,7 +336,7 @@ export function createAuthMiddleware(
       try {
         const principal = await verify!(raw);
         if (!principal) {
-          return reject("invalid api key", "apiKey", scope.resource);
+          return reject("invalid api key", "apiKey", publicUrl);
         }
         return {
           kind: "admit",
@@ -355,7 +345,7 @@ export function createAuthMiddleware(
           clockToleranceSec: 0,
         };
       } catch {
-        return reject("invalid api key", "apiKey", scope.resource);
+        return reject("invalid api key", "apiKey", publicUrl);
       }
     };
   }
@@ -368,7 +358,7 @@ export function createAuthMiddleware(
         "number"
         ? (auth as { clockToleranceSec: number }).clockToleranceSec
         : 0;
-    return async (req, scope): Promise<AuthResult> => {
+    return async (req: Request, publicUrl: string): Promise<AuthResult> => {
       // `absent` is reserved for "no Authorization header at all". A header
       // with a different scheme (Basic, Digest, etc.) or a Bearer scheme
       // with an empty token is a *presented* credential that fails
@@ -379,25 +369,22 @@ export function createAuthMiddleware(
         return { kind: "absent", scheme: "bearer" };
       }
       if (!header.toLowerCase().startsWith("bearer ")) {
-        return reject("unsupported_scheme", "bearer", scope.resource);
+        return reject("unsupported_scheme", "bearer", publicUrl);
       }
       const token = header.slice(7).trim();
       if (!token) {
-        return reject("invalid_token", "bearer", scope.resource);
+        return reject("invalid_token", "bearer", publicUrl);
       }
       try {
-        const principal = await validator(
-          token,
-          scope.bindable ? { resource: scope.resource } : undefined,
-        );
+        const principal = await validator(token);
         if (!principal) {
-          return reject("invalid_token", "bearer", scope.resource);
+          return reject("invalid_token", "bearer", publicUrl);
         }
         // Defense in depth for custom validators that return an already
         // elapsed `expiresAt` instead of throwing: the built-in verifiers
         // enforce `exp` themselves, but a hand-rolled one may not.
         if (isPrincipalExpired(principal, clockToleranceSec)) {
-          return reject("expired", "bearer", scope.resource);
+          return reject("expired", "bearer", publicUrl);
         }
         return {
           kind: "admit",
@@ -409,7 +396,7 @@ export function createAuthMiddleware(
         return reject(
           classifyRejectionReason(error),
           "bearer",
-          scope.resource,
+          publicUrl,
           error,
         );
       }

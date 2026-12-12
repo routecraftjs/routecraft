@@ -6,16 +6,9 @@ import type {
   JwtAudience,
   OAuthPrincipal,
   OAuthValidatorAuthOptions,
-  TokenVerifyContext,
 } from "../principal.ts";
-import {
-  assertIssuerAudience,
-  assertTokenBinding,
-  assertTypOption,
-  audiencesOf,
-  principalFromJwtPayload,
-  refusal,
-} from "./jwt-utils.ts";
+import { assertIssuerAudience, principalFromJwtPayload } from "./jwt-utils.ts";
+import type { DiagnosableClaim, JoseErrorCode } from "../types.ts";
 
 /**
  * Supported HMAC algorithms for JWT signature verification.
@@ -63,21 +56,12 @@ export interface JwtHmacOptions {
    */
   issuer: string | string[];
   /**
-   * Expected `aud` claim. Pass `"resource"` to require the canonical URL of
-   * the resource the request addressed, so a token for one mount is refused
-   * on another. Pass `"*"` to explicitly skip audience validation
+   * Expected `aud` claim. Pass `"*"` to explicitly skip audience validation
    * (cross-audience token replay becomes possible -- use only when the IdP
    * does not emit `aud`, e.g. Clerk with no API audience configured).
    * Required to prevent cross-audience token replay.
    */
   audience: JwtAudience;
-  /**
-   * Expected JOSE header `typ`, such as `"at+jwt"` for RFC 9068 access
-   * tokens. Compared case-insensitively with the `application/` prefix
-   * optional. Set it to refuse an ID token presented as an access token.
-   * Unset, `typ` is not checked.
-   */
-  typ?: string;
   /** Optional per-claim overrides for non-standard IdPs. */
   claims?: ClaimMappers;
 }
@@ -105,21 +89,12 @@ export interface JwtRsaOptions {
    */
   issuer: string | string[];
   /**
-   * Expected `aud` claim. Pass `"resource"` to require the canonical URL of
-   * the resource the request addressed, so a token for one mount is refused
-   * on another. Pass `"*"` to explicitly skip audience validation
+   * Expected `aud` claim. Pass `"*"` to explicitly skip audience validation
    * (cross-audience token replay becomes possible -- use only when the IdP
    * does not emit `aud`, e.g. Clerk with no API audience configured).
    * Required to prevent cross-audience token replay.
    */
   audience: JwtAudience;
-  /**
-   * Expected JOSE header `typ`, such as `"at+jwt"` for RFC 9068 access
-   * tokens. Compared case-insensitively with the `application/` prefix
-   * optional. Set it to refuse an ID token presented as an access token.
-   * Unset, `typ` is not checked.
-   */
-  typ?: string;
   /** Optional per-claim overrides for non-standard IdPs. */
   claims?: ClaimMappers;
 }
@@ -200,6 +175,22 @@ function assertTemporalClaims(
 }
 
 /**
+ * A refusal carrying the code `jose` gives the same failure, and the claim
+ * that failed, so `auth:rejected` tells a wrong issuer from a wrong audience
+ * from a bad signature whichever built-in verifier refused the token.
+ */
+function refusal(
+  message: string,
+  code: JoseErrorCode,
+  claim?: DiagnosableClaim,
+): Error {
+  return Object.assign(new Error(message), {
+    code,
+    ...(claim !== undefined ? { claim } : {}),
+  });
+}
+
+/**
  * Check the `iss` and `aud` claims against expected values.
  * When `expectedAudience` is `"*"` the audience check is skipped entirely.
  */
@@ -222,12 +213,18 @@ function assertIssuerAudienceClaims(
     );
   }
 
-  if (expectedAudience === "*" || expectedAudience === "resource") return;
+  if (expectedAudience === "*") return;
 
   const allowedAudiences = Array.isArray(expectedAudience)
     ? expectedAudience
     : [expectedAudience];
-  if (!audiencesOf(payload).some((a) => allowedAudiences.includes(a))) {
+  const aud = payload["aud"];
+  const tokenAud = Array.isArray(aud)
+    ? aud.filter((a): a is string => typeof a === "string")
+    : typeof aud === "string"
+      ? [aud]
+      : [];
+  if (!tokenAud.some((a) => allowedAudiences.includes(a))) {
     throw refusal(
       "jwt: invalid audience",
       "ERR_JWT_CLAIM_VALIDATION_FAILED",
@@ -246,14 +243,13 @@ function isHmac(options: JwtAuthOptions): options is JwtHmacOptions {
  */
 function createHmacValidator(
   options: JwtHmacOptions,
-): (token: string, context?: TokenVerifyContext) => Promise<OAuthPrincipal> {
+): (token: string) => Promise<OAuthPrincipal> {
   const {
     secret,
     algorithm = "HS256",
     clockToleranceSec = 0,
     issuer,
     audience,
-    typ,
     claims,
   } = options;
 
@@ -268,10 +264,7 @@ function createHmacValidator(
 
   const digest = HMAC_ALGORITHMS[algorithm];
 
-  return async (
-    token: string,
-    context?: TokenVerifyContext,
-  ): Promise<OAuthPrincipal> => {
+  return async (token: string): Promise<OAuthPrincipal> => {
     const decoded = decodeToken(token);
     if (!decoded) throw refusal("jwt: malformed token", "ERR_JWT_INVALID");
 
@@ -296,7 +289,6 @@ function createHmacValidator(
 
     assertTemporalClaims(payload, clockToleranceSec);
     assertIssuerAudienceClaims(payload, issuer, audience);
-    assertTokenBinding("jwt", header, payload, { typ, audience }, context);
 
     return principalFromJwtPayload(payload, {
       kind: "jwt",
@@ -310,14 +302,13 @@ function createHmacValidator(
  */
 function createRsaValidator(
   options: JwtRsaOptions,
-): (token: string, context?: TokenVerifyContext) => Promise<OAuthPrincipal> {
+): (token: string) => Promise<OAuthPrincipal> {
   const {
     publicKey,
     algorithm = "RS256",
     clockToleranceSec = 0,
     issuer,
     audience,
-    typ,
     claims,
   } = options;
 
@@ -332,10 +323,7 @@ function createRsaValidator(
 
   const verifyAlgorithm = RSA_ALGORITHMS[algorithm];
 
-  return async (
-    token: string,
-    context?: TokenVerifyContext,
-  ): Promise<OAuthPrincipal> => {
+  return async (token: string): Promise<OAuthPrincipal> => {
     const decoded = decodeToken(token);
     if (!decoded) throw refusal("jwt: malformed token", "ERR_JWT_INVALID");
 
@@ -359,7 +347,6 @@ function createRsaValidator(
 
     assertTemporalClaims(payload, clockToleranceSec);
     assertIssuerAudienceClaims(payload, issuer, audience);
-    assertTokenBinding("jwt", header, payload, { typ, audience }, context);
 
     return principalFromJwtPayload(payload, {
       kind: "jwt",
@@ -415,7 +402,6 @@ function createRsaValidator(
  */
 export function jwt(options: JwtAuthOptions): OAuthValidatorAuthOptions {
   assertIssuerAudience("jwt", options.issuer, options.audience);
-  assertTypOption("jwt", options.typ);
   const validator = isHmac(options)
     ? createHmacValidator(options)
     : createRsaValidator(options);

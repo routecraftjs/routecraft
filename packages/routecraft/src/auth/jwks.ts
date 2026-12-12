@@ -2,14 +2,8 @@ import type {
   ClaimMappers,
   JwtAudience,
   OAuthValidatorAuthOptions,
-  TokenVerifyContext,
 } from "../principal.ts";
-import {
-  assertIssuerAudience,
-  assertTokenBinding,
-  assertTypOption,
-  principalFromJwtPayload,
-} from "./jwt-utils.ts";
+import { assertIssuerAudience, principalFromJwtPayload } from "./jwt-utils.ts";
 import { loadOptionalPeer } from "../adapters/shared/optional-peer.ts";
 import { identified } from "../kernel/continuation/identity.ts";
 
@@ -48,10 +42,7 @@ interface JoseSubset {
       clockTolerance?: number;
       requiredClaims?: string[];
     },
-  ) => Promise<{
-    payload: Record<string, unknown>;
-    protectedHeader: Record<string, unknown>;
-  }>;
+  ) => Promise<{ payload: Record<string, unknown> }>;
 }
 
 /**
@@ -88,21 +79,12 @@ export interface JwksOptions {
    */
   issuer: string | string[];
   /**
-   * Expected `aud` claim. Pass `"resource"` to require the canonical URL of
-   * the resource the request addressed, so a token for one mount is refused
-   * on another. Pass `"*"` to explicitly skip audience validation
+   * Expected `aud` claim. Pass `"*"` to explicitly skip audience validation
    * (cross-audience token replay becomes possible -- use only when the IdP
    * does not emit `aud`, e.g. Clerk with no API audience configured).
    * Required to prevent cross-audience token replay.
    */
   audience: JwtAudience;
-  /**
-   * Expected JOSE header `typ`, such as `"at+jwt"` for RFC 9068 access
-   * tokens. Compared case-insensitively with the `application/` prefix
-   * optional. Set it to refuse an ID token presented as an access token.
-   * Unset, `typ` is not checked.
-   */
-  typ?: string;
   /**
    * Accepted JWS algorithms. Defaults to the asymmetric `RS*`/`PS*`/`ES*`/`EdDSA`
    * family. Restrict further if the IdP only uses a single algorithm; expand
@@ -155,7 +137,6 @@ export interface JwksOptions {
  */
 export function jwks(options: JwksOptions): OAuthValidatorAuthOptions {
   assertIssuerAudience("jwks", options.issuer, options.audience);
-  assertTypOption("jwks", options.typ);
 
   let joseMod: JoseSubset | null = null;
   let jwkSet: ReturnType<JoseSubset["createRemoteJWKSet"]> | null = null;
@@ -170,7 +151,7 @@ export function jwks(options: JwksOptions): OAuthValidatorAuthOptions {
     validator: identified(validate, { kind: "routecraft.jwks", options }),
   };
 
-  async function validate(token: string, context?: TokenVerifyContext) {
+  async function validate(token: string) {
     if (joseMod === null) {
       joseMod = await __jwksLoaders.loadJose();
     }
@@ -190,25 +171,14 @@ export function jwks(options: JwksOptions): OAuthValidatorAuthOptions {
       requiredClaims: ["exp"],
     };
 
-    if (options.audience !== "*" && options.audience !== "resource") {
+    if (options.audience !== "*") {
       joseOptions.audience = options.audience as string | string[];
     }
     if (options.clockToleranceSec !== undefined) {
       joseOptions.clockTolerance = options.clockToleranceSec;
     }
 
-    const { payload, protectedHeader } = await joseMod.jwtVerify(
-      token,
-      jwkSet,
-      joseOptions,
-    );
-    assertTokenBinding(
-      "jwks",
-      protectedHeader,
-      payload as Record<string, unknown>,
-      options,
-      context,
-    );
+    const { payload } = await joseMod.jwtVerify(token, jwkSet, joseOptions);
 
     return principalFromJwtPayload(payload as Record<string, unknown>, {
       kind: "jwks",

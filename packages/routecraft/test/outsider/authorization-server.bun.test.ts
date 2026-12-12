@@ -3,11 +3,10 @@ import {
   craft,
   definePlugin,
   http,
-  HTTP,
   jwt,
   noop,
-  type EventDetailsMap,
-  type TokenVerifyContext,
+  requireWebIngress,
+  WEB_INGRESS,
   type ValidatorAuthOptions,
 } from "@routecraft/routecraft";
 import { signHs256, testContext, type TestContext } from "@routecraft/testing";
@@ -16,61 +15,51 @@ const ISSUER = "https://gateway.example/oauth";
 const ORIGIN = "https://gateway.example";
 const SECRET = "outsider-authorization-server-secret";
 
-/** A token from this authorization server, for the resource `aud` names. */
-function sign(claims: Record<string, unknown>, typ = "at+jwt"): string {
+/** A token from this authorization server. */
+function sign(): string {
   return signHs256({
     secret: SECRET,
-    header: { typ },
-    claims: { iss: ISSUER, sub: "person-1", ...claims },
+    claims: { iss: ISSUER, sub: "person-1", aud: ORIGIN },
   });
 }
 
 /**
  * The verifier an authorization-server plugin hands the server: its own
- * tokens, checked in process, bound to the resource each request addressed.
+ * tokens, checked in process by a custom validator that declares the issuer
+ * it stands for.
  */
-const signedHere = jwt({
-  secret: SECRET,
-  issuer: ISSUER,
-  audience: "resource",
-  typ: "at+jwt",
-});
+const signedHere = jwt({ secret: SECRET, issuer: ISSUER, audience: ORIGIN });
 const gatewayAuth: ValidatorAuthOptions = {
-  validator: (token: string, context?: TokenVerifyContext) =>
-    signedHere.validator(token, context),
+  validator: (token: string) => signedHere.validator(token),
   issuer: ISSUER,
 };
 
-/** A third-party authorization server: public routes on mounts it offers itself. */
+/** A third-party authorization server: its public routes on raw ingress mounts. */
 const authorizationServer = definePlugin({
   id: "acme.authorization-server",
-  requires: [HTTP],
+  requires: [WEB_INGRESS],
   bind(c) {
-    const mounts = c.require(HTTP);
-    const oauth = mounts.addMount(
-      "oauth",
-      { path: "/oauth", auth: false },
-      c.id,
-    );
-    const metadata = mounts.addMount(
-      "oauth-metadata",
-      { path: "/.well-known/oauth-authorization-server", auth: false },
-      c.id,
-    );
-    if (oauth.outcome === "declined" || metadata.outcome === "declined") {
-      return;
-    }
-    c.routes.register(
-      craft()
-        .id("token")
-        .from(http({ mount: "oauth", path: "/token", method: "POST" }))
-        .transform(() => ({ access_token: "issued" }))
-        .build()[0]!,
-      craft()
-        .id("authorization-server-metadata")
-        .from(http({ mount: "oauth-metadata", path: "/", method: "GET" }))
-        .transform(() => ({ issuer: ISSUER }))
-        .build()[0]!,
+    const ingress = requireWebIngress(c.require(WEB_INGRESS), "default");
+    c.onDispose(
+      ingress.mountHttp({
+        id: "oauth",
+        auth: false,
+        claims: () => [
+          { kind: "prefix", path: "/oauth" },
+          {
+            kind: "exact",
+            path: "/.well-known/oauth-authorization-server",
+            methods: ["GET"],
+          },
+        ],
+        handler: (request) => {
+          const { pathname } = new URL(request.url);
+          if (pathname === "/.well-known/oauth-authorization-server") {
+            return Response.json({ issuer: ISSUER });
+          }
+          return Response.json({ access_token: "issued" });
+        },
+      }),
     );
   },
 });
@@ -78,12 +67,10 @@ const authorizationServer = definePlugin({
 describe("outsider: an authorization-server plugin on the public contracts", () => {
   let t: TestContext | undefined;
   let base = "";
-  const rejections: EventDetailsMap["auth:rejected"][] = [];
 
   afterEach(async () => {
     await t?.stop();
     t = undefined;
-    rejections.length = 0;
   });
 
   async function boot(): Promise<void> {
@@ -91,9 +78,6 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
     t = await testContext()
       .on("server:listening", ({ details }) => {
         port = details.port;
-      })
-      .on("auth:rejected", ({ details }) => {
-        rejections.push(details);
       })
       .with({
         servers: {
@@ -104,12 +88,7 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
             auth: gatewayAuth,
           },
         },
-        http: {
-          mounts: {
-            a: { path: "/a" },
-            b: { path: "/b" },
-          },
-        },
+        http: { mounts: { a: { path: "/a" } } },
         plugins: [authorizationServer],
       })
       .routes([
@@ -118,64 +97,18 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
           .from(http({ mount: "a", path: "/ping" }))
           .transform(() => "a")
           .to(noop()),
-        craft()
-          .id("b")
-          .from(http({ mount: "b", path: "/ping" }))
-          .transform(() => "b")
-          .to(noop()),
       ])
       .build();
     await t.startAndWaitReady();
     base = `http://127.0.0.1:${String(port)}`;
   }
 
-  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
-
   /**
-   * @case A token issued for one mount is refused on a sibling mount of the same server
-   * @preconditions Server validator binds aud to the addressed resource; mounts /a and /b inherit it; servers.default.resource is the public origin
-   * @expectedResult A token with aud https://gateway.example/a answers 200 at /a and 401 at /b, the refusal naming the aud claim
+   * @case The plugin's own mount is public while the walled mount beside it still demands a token
+   * @preconditions The plugin mounted /oauth and /.well-known/oauth-authorization-server with auth false; no credential presented
+   * @expectedResult The plugin's routes answer 200; /a answers 401 with a resource_metadata hint on the configured origin
    */
-  test("binds each token to the mount it was issued for", async () => {
-    await boot();
-    const token = sign({ aud: `${ORIGIN}/a` });
-
-    const atA = await fetch(`${base}/a/ping`, { headers: bearer(token) });
-    expect(atA.status).toBe(200);
-
-    const atB = await fetch(`${base}/b/ping`, { headers: bearer(token) });
-    expect(atB.status).toBe(401);
-    expect(rejections).toEqual([
-      expect.objectContaining({
-        reason: "invalid_token",
-        source: "http:b",
-        claim: "aud",
-      }),
-    ]);
-  });
-
-  /**
-   * @case An ID token is replayed where an access token is due
-   * @preconditions Validator expects typ at+jwt; the token is otherwise valid for /a but carries typ JWT
-   * @expectedResult 401, with auth:rejected naming the typ claim
-   */
-  test("refuses a token of the wrong type", async () => {
-    await boot();
-    const idToken = sign({ aud: `${ORIGIN}/a` }, "JWT");
-
-    const res = await fetch(`${base}/a/ping`, { headers: bearer(idToken) });
-    expect(res.status).toBe(401);
-    expect(rejections).toEqual([
-      expect.objectContaining({ claim: "typ", source: "http:a" }),
-    ]);
-  });
-
-  /**
-   * @case The plugin's own mounts are public while the walled mounts beside them still demand a token
-   * @preconditions The plugin offered /oauth and /.well-known/oauth-authorization-server with auth false; no credential presented
-   * @expectedResult The plugin's routes answer 200; /a answers 401 with a resource_metadata hint naming the configured origin and the mount's path
-   */
-  test("serves the plugin's public routes beside the walled mounts", async () => {
+  test("serves the plugin's public routes beside the walled mount", async () => {
     await boot();
 
     const tokenRoute = await fetch(`${base}/oauth/token`, { method: "POST" });
@@ -189,14 +122,28 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
     const walled = await fetch(`${base}/a/ping`);
     expect(walled.status).toBe(401);
     expect(walled.headers.get("www-authenticate")).toContain(
-      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/a"`,
+      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/a/ping"`,
     );
+  });
+
+  /**
+   * @case A token the plugin issued is presented on the walled mount
+   * @preconditions The custom validator accepts the plugin's own tokens
+   * @expectedResult 200
+   */
+  test("admits the plugin's own tokens", async () => {
+    await boot();
+
+    const res = await fetch(`${base}/a/ping`, {
+      headers: { authorization: `Bearer ${sign()}` },
+    });
+    expect(res.status).toBe(200);
   });
 
   /**
    * @case The protected-resource document is asked for under a forged Host
    * @preconditions servers.default.resource is https://gateway.example; the request carries Host evil.example
-   * @expectedResult The document names the configured resource and the plugin's issuer, never the forged host
+   * @expectedResult The document names the configured resource and the custom validator's declared issuer, never the forged host
    */
   test("advertises the plugin's issuer for the configured resource", async () => {
     await boot();

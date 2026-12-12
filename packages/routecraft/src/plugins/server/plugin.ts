@@ -62,7 +62,7 @@ function resolveIdleTimeout(
 /**
  * Refuse a `resource` that is not a bare public origin.
  *
- * A path would make the server's identity disagree with the mount paths
+ * A path would make the server's identity disagree with the request paths
  * joined onto it, and plain HTTP outside development would advertise a
  * resource no OAuth client may send a token to (RFC 9728 section 3.3, the
  * MCP authorization spec's HTTPS requirement).
@@ -90,7 +90,7 @@ function assertResource(name: string, resource: string | undefined): void {
     url.hash !== ""
   ) {
     throw rcError("RC5003", undefined, {
-      message: `servers.${name}.resource must be an origin without credentials, path, query or fragment, such as "https://api.example.com"; received ${JSON.stringify(resource)}. Mount paths are joined onto it.`,
+      message: `servers.${name}.resource must be an origin without credentials, path, query or fragment, such as "https://api.example.com"; received ${JSON.stringify(resource)}.`,
     });
   }
   if (url.protocol !== "https:" && !isDevelopmentRuntime()) {

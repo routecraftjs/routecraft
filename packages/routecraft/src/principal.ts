@@ -1,16 +1,9 @@
 /**
  * Accepted audience values for `jwt()` and `jwks()`.
- *
- * - A value or list: `aud` must contain one of them.
- * - `"resource"`: `aud` must contain the canonical URL of the resource the
- *   request addressed (RFC 8707), so a token issued for one mount is refused
- *   on every other mount of the same server. The resource comes from the
- *   ingress: `servers.<name>.resource` joined with the mount's path, or the
- *   MCP mount's `resource.url`.
- * - `"*"`: skip audience validation explicitly (opts out of cross-audience
- *   replay protection; use only when the IdP does not emit `aud`).
+ * Pass `"*"` to skip audience validation explicitly (opts out of cross-audience
+ * replay protection; use only when the IdP does not emit `aud`).
  */
-export type JwtAudience = string | string[] | "resource" | "*";
+export type JwtAudience = string | string[] | "*";
 
 /**
  * Per-claim overrides for mapping a verified JWT payload to a {@link Principal}.
@@ -213,25 +206,7 @@ export type OAuthPrincipal = Principal & { expiresAt: number };
  * Throw to reject access; return a {@link Principal} to allow it.
  * May be synchronous or asynchronous.
  */
-export type TokenVerifier = (
-  token: string,
-  context?: TokenVerifyContext,
-) => Principal | Promise<Principal>;
-
-/**
- * What the ingress knows about the request a token was presented on.
- * Optional on the verifier signature because a verifier may also be called
- * outside a request (a test, a delegated check).
- */
-export interface TokenVerifyContext {
-  /**
-   * Canonical URL of the resource the request addressed (RFC 8707): the
-   * server's configured `resource` origin, or the request's own origin when
-   * none is configured, joined with the mount's path. A verifier binding
-   * tokens to one resource compares `aud` against this.
-   */
-  readonly resource: string;
-}
+export type TokenVerifier = (token: string) => Principal | Promise<Principal>;
 
 /**
  * OAuth-flavoured {@link TokenVerifier}. Guarantees the returned principal
@@ -241,7 +216,6 @@ export interface TokenVerifyContext {
  */
 export type OAuthTokenVerifier = (
   token: string,
-  context?: TokenVerifyContext,
 ) => OAuthPrincipal | Promise<OAuthPrincipal>;
 
 /**

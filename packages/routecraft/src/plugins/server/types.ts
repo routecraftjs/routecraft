@@ -17,15 +17,14 @@ export interface HttpServerDefinition {
   allowedHostnames?: readonly string[];
   /**
    * Canonical public origin of this server, such as
-   * `"https://api.example.com"`: scheme, host and port, no path. Every
-   * resource this server serves is named from it (RFC 8707, RFC 9728): the
-   * protected-resource metadata `resource`, the `resource_metadata` hint on
-   * a `401`, and the resource a validator with `audience: "resource"` binds
-   * tokens to, which is this origin joined with the mount's path.
+   * `"https://api.example.com"`: scheme, host and port, no path. The RFC
+   * 9728 protected-resource metadata names its `resource` from it, and every
+   * bearer refusal's `resource_metadata` hint points at it.
    *
-   * Set it in production. Unset, the origin comes from the request URL, and
-   * so from the `Host` header the caller sent. Must use HTTPS outside
-   * development and test.
+   * Set it whenever a proxy sits in front: unset, the origin comes from the
+   * request URL, which behind a TLS-terminating proxy reads `http://` and
+   * the internal host, and MCP clients refuse a resource that is not HTTPS.
+   * Must use HTTPS outside development and test.
    */
   resource?: string;
   /**
@@ -146,16 +145,6 @@ export interface HttpMount {
   readonly resourceMetadata?: {
     readonly scopesSupported?: readonly string[];
   };
-  /**
-   * The path of the protected resource this mount serves, such as `"/ops"`.
-   * Joined onto the server's public origin to form
-   * {@link HttpMountContext.resource}, so every request on the mount names
-   * one resource and a token bound to it (`audience: "resource"`) is refused
-   * on every other mount. Unset, each request path is its own resource.
-   * Must be a path the mount's own claims cover, so its metadata resolves
-   * to this mount; otherwise validation fails with RC5003.
-   */
-  readonly resourcePath?: string;
   readonly handler: (
     request: Request,
     context: HttpMountContext,
@@ -202,32 +191,21 @@ export interface HttpMountContext {
    * Resolve this request's credential through the mount's effective auth.
    * Memoized per request, and the ingress emits `auth:success` /
    * `auth:rejected` exactly once, on first resolution. Returns `undefined`
-   * when the mount has no effective auth. A second call naming another
-   * resource throws: the verdict is bound to the first one.
+   * when the mount has no effective auth.
    *
    * The ingress never calls this itself: the mount owns its gate, so public
    * protocol paths (discovery documents, health probes, CORS preflight) and
    * routes that opt out of auth simply never trigger verification.
    */
-  readonly authenticate: (options?: {
-    /**
-     * The resource this request addressed, when the mount knows it better
-     * than its {@link HttpMount.resourcePath} (the MCP mount serves one
-     * resource per endpoint). Defaults to {@link HttpMountContext.resource}.
-     */
-    readonly resource?: string;
-  }) => Promise<AuthResult | undefined>;
+  readonly authenticate: () => Promise<AuthResult | undefined>;
   /**
-   * Canonical URL of the resource this request addressed: the server's
-   * configured `resource` origin (or the request's own origin when none is
-   * configured) joined with the mount's {@link HttpMount.resourcePath}.
-   * What a refusal's `bearerChallenge({ resource })` hint names, and the
-   * validator's `TokenVerifyContext.resource` unless the mount passes its
-   * own to {@link HttpMountContext.authenticate}. Outside development an
-   * origin taken from `Host` is never handed to the validator, so
-   * `audience: "resource"` needs `servers.<name>.resource` there.
+   * The request URL on the server's public origin: `servers.<name>.resource`
+   * joined with the request's path and query, or the request URL itself when
+   * no origin is configured. What a bearer refusal passes to
+   * `bearerChallenge({ requestUrl })`, so the hint names the address the
+   * client called rather than the one the proxy forwarded to.
    */
-  readonly resource: string;
+  readonly publicUrl: string;
   readonly authPolicy: HttpMountAuthPolicy | undefined;
   /** Resolved auth facts for this mount. */
   readonly auth: HttpMountAuth;
