@@ -140,6 +140,14 @@ export interface DispatcherOptions {
   logger?: Logger;
 }
 
+/** What the ingress tells the dispatcher about the mount a request is on. */
+export interface DispatchMount {
+  readonly authenticate?: () => Promise<AuthResult | undefined>;
+  readonly claimStreamingSlot?: () => (() => void) | undefined;
+  /** The resource a refusal's challenge names: the mount's, never the request path. */
+  readonly resource: string;
+}
+
 /**
  * Build the Web-Fetch handler used by both the Bun and Node servers. The
  * dispatcher does not know which server it is talking to -- it only deals in
@@ -148,20 +156,12 @@ export interface DispatcherOptions {
  */
 export function createDispatcher(
   opts: DispatcherOptions,
-): (
-  req: Request,
-  authenticate?: () => Promise<AuthResult | undefined>,
-  claimStreamingSlot?: () => (() => void) | undefined,
-  resource?: string,
-) => Promise<Response> {
+): (req: Request, mount: DispatchMount) => Promise<Response> {
   const log = opts.logger ?? defaultLogger();
 
   return async function dispatch(
     req: Request,
-    authenticate?: () => Promise<AuthResult | undefined>,
-    claimStreamingSlot?: () => (() => void) | undefined,
-    // The resource a refusal's challenge names; the ingress passes the mount's.
-    resource: string = req.url,
+    { authenticate, claimStreamingSlot, resource }: DispatchMount,
   ): Promise<Response> {
     const started = performance.now();
     const url = new URL(req.url);

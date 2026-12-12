@@ -183,12 +183,19 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
       c.provide(HTTP, {
         mounts: mountRuntimes,
         addMount(name, definition, plugin) {
-          if (mountRuntimes.has(name) && !contributed.has(name)) {
+          const configured = mounts.find(
+            (mount) => mount.name === name && !contributed.has(name),
+          );
+          if (configured !== undefined) {
             c.logger.info(
               { mount: name, plugin },
               "Configured http mount replaces the mount a plugin offered",
             );
-            return;
+            return {
+              outcome: "replaced",
+              server: configured.server,
+              path: configured.path,
+            };
           }
           if (declined.has(name)) {
             declinedOffers.add(name);
@@ -196,7 +203,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
               { mount: name, plugin },
               "Http mount a plugin offered is declined in config",
             );
-            return;
+            return { outcome: "declined" };
           }
           if (contributed.has(name)) {
             throw rcError("RC5003", undefined, {
@@ -204,31 +211,26 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             });
           }
           const site = `httpPlugin: mount "${name}" offered by ${plugin}`;
-          const path = normalizeStaticPathPrefix(definition.path, site);
+          const mount = resolveMount(
+            name,
+            definition,
+            site,
+            traceContextModeOf(options.traceContext, "httpPlugin"),
+          );
+          const { path, server } = mount;
           if (path === "/") {
             throw rcError("RC5003", undefined, {
               message: `${site}: a plugin may not add the "/" catch-all. Offer a prefix such as "/oauth".`,
             });
           }
-          const server = definition.server ?? "default";
           const clash = mounts.find(
-            (mount) => mount.server === server && mount.path === path,
+            (existing) => existing.server === server && existing.path === path,
           );
           if (clash !== undefined) {
             throw rcError("RC5003", undefined, {
               message: `${site}: path "${path}" on servers.${server} is already mount "${clash.name}".`,
             });
           }
-          const mount: ResolvedMount = {
-            name,
-            path,
-            server,
-            auth: definition.auth,
-            traceContext:
-              definition.traceContext === undefined
-                ? traceContextModeOf(options.traceContext, "httpPlugin")
-                : traceContextModeOf(definition.traceContext, site),
-          };
           const ingress = requireWebIngress(ingressMap, server);
           contributed.set(name, plugin);
           mounts.push(mount);
@@ -246,6 +248,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             },
             "Plugin added an http mount",
           );
+          return { outcome: "added", server, path };
         },
       });
 
@@ -405,12 +408,11 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             },
             resourcePath: mount.path,
             handler: (request, mountContext) =>
-              dispatcher(
-                request,
-                mountContext.authenticate,
-                mountContext.claimStreamingSlot,
-                mountContext.resource,
-              ),
+              dispatcher(request, {
+                authenticate: mountContext.authenticate,
+                claimStreamingSlot: mountContext.claimStreamingSlot,
+                resource: mountContext.resource,
+              }),
           }),
         );
       }
@@ -566,13 +568,13 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
       });
     }
     if (definition === false) continue;
-    if (definition.server !== undefined && definition.server.length === 0) {
-      throw rcError("RC5003", undefined, {
-        message: `httpPlugin: mount "${name}": server name must not be empty`,
-      });
-    }
-    const server = definition.server ?? "default";
-    const path = normalizeMountPath(name, definition);
+    const mount = resolveMount(
+      name,
+      definition,
+      `httpPlugin: mount "${name}"`,
+      fallback,
+    );
+    const { server, path } = mount;
     const key = `${server}\u0000${path}`;
     const owner = seenPaths.get(key);
     if (owner !== undefined) {
@@ -581,31 +583,39 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
       });
     }
     seenPaths.set(key, name);
-    resolved.push({
-      name,
-      path,
-      server,
-      auth: definition.auth,
-      traceContext:
-        definition.traceContext === undefined
-          ? fallback
-          : traceContextModeOf(
-              definition.traceContext,
-              `httpPlugin: mount "${name}"`,
-            ),
-    });
+    resolved.push(mount);
   }
   return resolved;
 }
 
-function normalizeMountPath(
+/**
+ * One mount definition resolved the same way whether the user configured it
+ * or a plugin offered it, so an offer cannot skip a rule a configured mount
+ * has to meet.
+ *
+ * @throws RC5003 for an empty server name, a bad path or a bad trace mode
+ */
+function resolveMount(
   name: string,
   definition: HttpMountDefinition,
-): string {
-  return normalizeStaticPathPrefix(
-    definition.path,
-    `httpPlugin: mount "${name}"`,
-  );
+  site: string,
+  fallbackTraceContext: TraceContextMode,
+): ResolvedMount {
+  if (definition.server !== undefined && definition.server.length === 0) {
+    throw rcError("RC5003", undefined, {
+      message: `${site}: server name must not be empty`,
+    });
+  }
+  return {
+    name,
+    path: normalizeStaticPathPrefix(definition.path, site),
+    server: definition.server ?? "default",
+    auth: definition.auth,
+    traceContext:
+      definition.traceContext === undefined
+        ? fallbackTraceContext
+        : traceContextModeOf(definition.traceContext, site),
+  };
 }
 
 /**

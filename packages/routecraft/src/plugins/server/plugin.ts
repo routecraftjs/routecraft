@@ -67,7 +67,7 @@ function resolveIdleTimeout(
  * resource no OAuth client may send a token to (RFC 9728 section 3.3, the
  * MCP authorization spec's HTTPS requirement).
  */
-function resolveResource(name: string, resource: string | undefined): void {
+function assertResource(name: string, resource: string | undefined): void {
   if (resource === undefined) return;
   let url: URL;
   try {
@@ -334,7 +334,7 @@ function validateDefinitions(definitions: ServerDefinitions): void {
         message: `servers.${name}.allowedHostnames: ${error instanceof Error ? error.message : String(error)}`,
       });
     }
-    resolveResource(name, definition.resource);
+    assertResource(name, definition.resource);
     resolveShutdownGrace(name, definition.shutdownGrace);
     resolveIdleTimeout(name, definition.idleTimeout);
     resolveMaxStreamingRequests(name, definition.maxStreamingRequests);

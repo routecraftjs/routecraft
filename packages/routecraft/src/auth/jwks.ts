@@ -6,8 +6,7 @@ import type {
 } from "../principal.ts";
 import {
   assertIssuerAudience,
-  assertResourceAudience,
-  assertTyp,
+  assertTokenBinding,
   assertTypOption,
   principalFromJwtPayload,
 } from "./jwt-utils.ts";
@@ -203,11 +202,13 @@ export function jwks(options: JwksOptions): OAuthValidatorAuthOptions {
       jwkSet,
       joseOptions,
     );
-    if (options.typ !== undefined)
-      assertTyp("jwks", protectedHeader, options.typ);
-    if (options.audience === "resource") {
-      assertResourceAudience("jwks", payload, context);
-    }
+    assertTokenBinding(
+      "jwks",
+      protectedHeader,
+      payload as Record<string, unknown>,
+      options,
+      context,
+    );
 
     return principalFromJwtPayload(payload as Record<string, unknown>, {
       kind: "jwks",

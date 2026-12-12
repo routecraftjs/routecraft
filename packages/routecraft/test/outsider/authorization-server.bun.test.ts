@@ -10,38 +10,19 @@ import {
   type TokenVerifyContext,
   type ValidatorAuthOptions,
 } from "@routecraft/routecraft";
-import { testContext, type TestContext } from "@routecraft/testing";
+import { signHs256, testContext, type TestContext } from "@routecraft/testing";
 
 const ISSUER = "https://gateway.example/oauth";
 const ORIGIN = "https://gateway.example";
 const SECRET = "outsider-authorization-server-secret";
 
-/** Sign an HS256 JWT with Web Crypto, the way a plugin minting its own tokens would. */
-async function sign(
-  claims: Record<string, unknown>,
-  typ = "at+jwt",
-): Promise<string> {
-  const encode = (value: unknown): string =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-  const input = `${encode({ alg: "HS256", typ })}.${encode({
-    iss: ISSUER,
-    sub: "person-1",
-    exp: Math.floor(Date.now() / 1000) + 300,
-    ...claims,
-  })}`;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(SECRET),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(input),
-  );
-  return `${input}.${Buffer.from(signature).toString("base64url")}`;
+/** A token from this authorization server, for the resource `aud` names. */
+function sign(claims: Record<string, unknown>, typ = "at+jwt"): string {
+  return signHs256({
+    secret: SECRET,
+    header: { typ },
+    claims: { iss: ISSUER, sub: "person-1", ...claims },
+  });
 }
 
 /**
@@ -66,12 +47,19 @@ const authorizationServer = definePlugin({
   requires: [HTTP],
   bind(c) {
     const mounts = c.require(HTTP);
-    mounts.addMount("oauth", { path: "/oauth", auth: false }, c.id);
-    mounts.addMount(
+    const oauth = mounts.addMount(
+      "oauth",
+      { path: "/oauth", auth: false },
+      c.id,
+    );
+    const metadata = mounts.addMount(
       "oauth-metadata",
       { path: "/.well-known/oauth-authorization-server", auth: false },
       c.id,
     );
+    if (oauth.outcome === "declined" || metadata.outcome === "declined") {
+      return;
+    }
     c.routes.register(
       craft()
         .id("token")
@@ -150,7 +138,7 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
    */
   test("binds each token to the mount it was issued for", async () => {
     await boot();
-    const token = await sign({ aud: `${ORIGIN}/a` });
+    const token = sign({ aud: `${ORIGIN}/a` });
 
     const atA = await fetch(`${base}/a/ping`, { headers: bearer(token) });
     expect(atA.status).toBe(200);
@@ -173,7 +161,7 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
    */
   test("refuses a token of the wrong type", async () => {
     await boot();
-    const idToken = await sign({ aud: `${ORIGIN}/a` }, "JWT");
+    const idToken = sign({ aud: `${ORIGIN}/a` }, "JWT");
 
     const res = await fetch(`${base}/a/ping`, { headers: bearer(idToken) });
     expect(res.status).toBe(401);

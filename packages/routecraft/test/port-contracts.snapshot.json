@@ -165,7 +165,7 @@
     "value": "HttpMounts",
     "members": {
       "mounts": "ReadonlyMap<string, HttpMountRuntime>",
-      "addMount": "(name: string, definition: HttpMountDefinition, plugin: string) => void"
+      "addMount": "(name: string, definition: HttpMountDefinition, plugin: string) => HttpMountOffer"
     }
   },
   "routecraft.ops@1": {

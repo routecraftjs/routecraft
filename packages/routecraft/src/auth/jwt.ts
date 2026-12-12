@@ -10,9 +10,9 @@ import type {
 } from "../principal.ts";
 import {
   assertIssuerAudience,
-  assertResourceAudience,
-  assertTyp,
+  assertTokenBinding,
   assertTypOption,
+  audiencesOf,
   principalFromJwtPayload,
   refusal,
 } from "./jwt-utils.ts";
@@ -227,13 +227,7 @@ function assertIssuerAudienceClaims(
   const allowedAudiences = Array.isArray(expectedAudience)
     ? expectedAudience
     : [expectedAudience];
-  const aud = payload["aud"];
-  const tokenAud = Array.isArray(aud)
-    ? aud.filter((a): a is string => typeof a === "string")
-    : typeof aud === "string"
-      ? [aud]
-      : [];
-  if (!tokenAud.some((a) => allowedAudiences.includes(a))) {
+  if (!audiencesOf(payload).some((a) => allowedAudiences.includes(a))) {
     throw refusal(
       "jwt: invalid audience",
       "ERR_JWT_CLAIM_VALIDATION_FAILED",
@@ -300,12 +294,9 @@ function createHmacValidator(
       );
     }
 
-    if (typ !== undefined) assertTyp("jwt", header, typ);
     assertTemporalClaims(payload, clockToleranceSec);
     assertIssuerAudienceClaims(payload, issuer, audience);
-    if (audience === "resource") {
-      assertResourceAudience("jwt", payload, context);
-    }
+    assertTokenBinding("jwt", header, payload, { typ, audience }, context);
 
     return principalFromJwtPayload(payload, {
       kind: "jwt",
@@ -366,12 +357,9 @@ function createRsaValidator(
       );
     }
 
-    if (typ !== undefined) assertTyp("jwt", header, typ);
     assertTemporalClaims(payload, clockToleranceSec);
     assertIssuerAudienceClaims(payload, issuer, audience);
-    if (audience === "resource") {
-      assertResourceAudience("jwt", payload, context);
-    }
+    assertTokenBinding("jwt", header, payload, { typ, audience }, context);
 
     return principalFromJwtPayload(payload, {
       kind: "jwt",

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { jwt, type JwtAuthOptions } from "../../src/auth/jwt.ts";
+import { rcCodeOf } from "../../src/index.ts";
 import { markAuthentic } from "../../src/auth/authentic.ts";
 import { delegate } from "../helpers/authority.ts";
 import type { Principal } from "../../src/principal.ts";
@@ -1129,12 +1130,16 @@ describe("jwt()", () => {
     /**
      * @case typ is configured as an empty string
      * @preconditions jwt() with typ ""
-     * @expectedResult Throws TypeError at construction, since it would refuse every token
+     * @expectedResult Throws RC5003 at construction, since it would refuse every token
      */
     test("refuses an empty typ at construction", () => {
-      expect(() =>
-        jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE, typ: "" }),
-      ).toThrow(TypeError);
+      let thrown: unknown;
+      try {
+        jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE, typ: "" });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(rcCodeOf(thrown)).toBe("RC5003");
     });
   });
 });

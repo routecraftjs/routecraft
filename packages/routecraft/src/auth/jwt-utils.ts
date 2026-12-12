@@ -7,6 +7,7 @@ import type {
   TokenVerifyContext,
 } from "../principal.ts";
 import type { DiagnosableClaim, JoseErrorCode } from "../types.ts";
+import { rcError } from "../error.ts";
 
 function stringClaim(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -70,6 +71,20 @@ export function refusal(
   });
 }
 
+/**
+ * The string values of a payload's `aud`, whether it holds one string or an
+ * array. Empty when absent.
+ *
+ * @internal
+ */
+export function audiencesOf(payload: Record<string, unknown>): string[] {
+  const aud = payload["aud"];
+  if (Array.isArray(aud)) {
+    return aud.filter((a): a is string => typeof a === "string");
+  }
+  return typeof aud === "string" ? [aud] : [];
+}
+
 /** One trailing slash is not identity: `https://a.example/mcp/` is `https://a.example/mcp`. */
 function canonicalResource(value: string): string {
   return value.endsWith("/") ? value.slice(0, -1) : value;
@@ -80,20 +95,13 @@ function canonicalResource(value: string): string {
  * addressed (RFC 8707). Refuses as well when the verifier was called with no
  * resource: `audience: "resource"` promises a binding, and a call that cannot
  * supply one must not silently skip it.
- *
- * @internal
  */
-export function assertResourceAudience(
+function assertResourceAudience(
   kind: "jwt" | "jwks",
   payload: Record<string, unknown>,
   context: TokenVerifyContext | undefined,
 ): void {
-  const aud = payload["aud"];
-  const tokenAud = Array.isArray(aud)
-    ? aud.filter((a): a is string => typeof a === "string")
-    : typeof aud === "string"
-      ? [aud]
-      : [];
+  const tokenAud = audiencesOf(payload);
   const resource =
     context?.resource !== undefined
       ? canonicalResource(context.resource)
@@ -125,10 +133,8 @@ function normalizeTyp(value: string): string {
 /**
  * Refuse a token whose header `typ` is not the expected one, so an ID token
  * (`typ: JWT`) cannot be replayed where an access token (`at+jwt`) is due.
- *
- * @internal
  */
-export function assertTyp(
+function assertTyp(
   kind: "jwt" | "jwks",
   header: Record<string, unknown>,
   expected: string,
@@ -144,6 +150,30 @@ export function assertTyp(
 }
 
 /**
+ * The token binding checks both built-in verifiers run once the signature
+ * and the temporal and issuer claims hold: the header `typ` when one is
+ * configured (RFC 9068), and `aud` against the addressed resource when the
+ * audience is `"resource"` (RFC 8707).
+ *
+ * @internal
+ */
+export function assertTokenBinding(
+  kind: "jwt" | "jwks",
+  header: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  expected: {
+    readonly typ?: string | undefined;
+    readonly audience: JwtAudience;
+  },
+  context: TokenVerifyContext | undefined,
+): void {
+  if (expected.typ !== undefined) assertTyp(kind, header, expected.typ);
+  if (expected.audience === "resource") {
+    assertResourceAudience(kind, payload, context);
+  }
+}
+
+/**
  * Refuse an empty `typ` option at construction: it would refuse every token.
  *
  * @internal
@@ -154,9 +184,9 @@ export function assertTypOption(
 ): void {
   if (typ === undefined) return;
   if (typeof typ !== "string" || typ.trim().length === 0) {
-    throw new TypeError(
-      `${kind}: \`typ\` must be a non-empty string such as "at+jwt", or omitted to skip the check.`,
-    );
+    throw rcError("RC5003", undefined, {
+      message: `${kind}: \`typ\` must be a non-empty string such as "at+jwt", or omitted to skip the check.`,
+    });
   }
 }
 
@@ -198,12 +228,8 @@ export function principalFromJwtPayload(
   const clientIdValue =
     options.claims?.clientId?.(payload) ?? payloadClientIdOrAzp;
 
-  const audienceRaw = payload["aud"];
-  const audience = Array.isArray(audienceRaw)
-    ? audienceRaw.filter((a): a is string => typeof a === "string")
-    : typeof audienceRaw === "string"
-      ? [audienceRaw]
-      : undefined;
+  const audience =
+    payload["aud"] === undefined ? undefined : audiencesOf(payload);
 
   if (typeof payload["exp"] !== "number") {
     throw new TypeError(

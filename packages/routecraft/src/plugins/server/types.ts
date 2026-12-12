@@ -200,7 +200,8 @@ export interface HttpMountContext {
    * Resolve this request's credential through the mount's effective auth.
    * Memoized per request, and the ingress emits `auth:success` /
    * `auth:rejected` exactly once, on first resolution. Returns `undefined`
-   * when the mount has no effective auth.
+   * when the mount has no effective auth. A second call naming another
+   * resource throws: the verdict is bound to the first one.
    *
    * The ingress never calls this itself: the mount owns its gate, so public
    * protocol paths (discovery documents, health probes, CORS preflight) and
@@ -218,8 +219,11 @@ export interface HttpMountContext {
    * Canonical URL of the resource this request addressed: the server's
    * configured `resource` origin (or the request's own origin when none is
    * configured) joined with the mount's {@link HttpMount.resourcePath}.
-   * Passed to the validator as `TokenVerifyContext.resource`, and what a
-   * refusal's `bearerChallenge({ resource })` hint names.
+   * What a refusal's `bearerChallenge({ resource })` hint names, and the
+   * validator's `TokenVerifyContext.resource` unless the mount passes its
+   * own to {@link HttpMountContext.authenticate}. Outside development an
+   * origin taken from `Host` is never handed to the validator, so
+   * `audience: "resource"` needs `servers.<name>.resource` there.
    */
   readonly resource: string;
   readonly authPolicy: HttpMountAuthPolicy | undefined;

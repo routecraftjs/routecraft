@@ -73,6 +73,20 @@ export interface HttpMountRuntime {
   readonly registry: HttpRouteRegistry;
 }
 
+/**
+ * What became of a mount a plugin offered. `added` and `replaced` name the
+ * mount the plugin's routes land on, so a plugin that publishes its own URLs
+ * (an authorization server's `issuer`) builds them from the effective path,
+ * not the one it asked for. `declined` means no mount: register no routes.
+ */
+export type HttpMountOffer =
+  | {
+      readonly outcome: "added" | "replaced";
+      readonly server: string;
+      readonly path: string;
+    }
+  | { readonly outcome: "declined" };
+
 /** What the http plugin offers the http source and other plugins: its mounts. */
 export interface HttpMounts {
   /** Every mount, configured or added by a plugin, by name. */
@@ -90,11 +104,17 @@ export interface HttpMounts {
    *
    * @param name - The mount name routes select with `http({ mount })`
    * @param definition - Path, server and auth, as in `http.mounts`
-   * @param plugin - The offering plugin's id, for the log and refusals
+   * @param plugin - The offering plugin's id, shown in the log and in
+   *   refusals only; nothing is authorised by it
+   * @returns Where the offer landed; see {@link HttpMountOffer}
    * @throws RC5003 when the path is `"/"`, taken on that server, or the name
    *   was already offered
    */
-  addMount(name: string, definition: HttpMountDefinition, plugin: string): void;
+  addMount(
+    name: string,
+    definition: HttpMountDefinition,
+    plugin: string,
+  ): HttpMountOffer;
 }
 
 /**

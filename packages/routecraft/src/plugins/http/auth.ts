@@ -64,6 +64,13 @@ export type HttpAuthMiddleware = (
   scope: {
     /** The resource the request addressed; see `HttpMountContext.resource`. */
     readonly resource: string;
+    /**
+     * Whether `resource` may bind a token. False when its origin came from
+     * the caller's `Host` outside development: the validator then gets no
+     * `TokenVerifyContext`, so `audience: "resource"` refuses instead of
+     * binding to a name the caller chose.
+     */
+    readonly bindable: boolean;
   },
 ) => Promise<AuthResult>;
 
@@ -379,9 +386,10 @@ export function createAuthMiddleware(
         return reject("invalid_token", "bearer", scope.resource);
       }
       try {
-        const principal = await validator(token, {
-          resource: scope.resource,
-        });
+        const principal = await validator(
+          token,
+          scope.bindable ? { resource: scope.resource } : undefined,
+        );
         if (!principal) {
           return reject("invalid_token", "bearer", scope.resource);
         }

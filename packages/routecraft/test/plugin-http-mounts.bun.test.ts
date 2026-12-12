@@ -6,16 +6,26 @@ import {
   http,
   HTTP,
   rcCodeOf,
+  type HttpMountOffer,
   type HttpPluginOptions,
   type Plugin,
 } from "../src/index.ts";
 
-/** A plugin that offers a public `/oauth` mount and serves one route on it. */
+/** Where the last offer landed, as the offering plugin saw it. */
+let lastOffer: HttpMountOffer | undefined;
+
+/**
+ * A plugin that offers a public `/oauth` mount and serves one route on it,
+ * registering nothing when the user declines the mount.
+ */
 const offering = definePlugin({
   id: "test.offering",
   requires: [HTTP],
   bind(c) {
-    c.require(HTTP).addMount("oauth", { path: "/oauth", auth: false }, c.id);
+    lastOffer = c
+      .require(HTTP)
+      .addMount("oauth", { path: "/oauth", auth: false }, c.id);
+    if (lastOffer.outcome === "declined") return;
     c.routes.register(
       craft()
         .id("token")
@@ -33,6 +43,7 @@ describe("plugin-offered http mounts", () => {
     // A context whose start failed rethrows that failure from stop().
     await t?.stop().catch(() => undefined);
     t = undefined;
+    lastOffer = undefined;
   });
 
   /** Boot with the offering plugin; resolves the listener's base URL. */
@@ -58,10 +69,15 @@ describe("plugin-offered http mounts", () => {
   /**
    * @case A plugin offers a mount and the user's config says nothing about it
    * @preconditions http with only the default mount; the plugin offers /oauth
-   * @expectedResult The plugin's route answers on /oauth/token
+   * @expectedResult The offer is added at /oauth and the plugin's route answers on /oauth/token
    */
   test("serves routes on an offered mount", async () => {
     const base = await boot({});
+    expect(lastOffer).toEqual({
+      outcome: "added",
+      server: "default",
+      path: "/oauth",
+    });
     const res = await fetch(`${base}/oauth/token`, { method: "POST" });
     expect(res.status).toBe(200);
   });
@@ -69,7 +85,7 @@ describe("plugin-offered http mounts", () => {
   /**
    * @case The user configures a mount under the name a plugin offers
    * @preconditions http.mounts.oauth at /signin; the plugin offers /oauth
-   * @expectedResult The configured mount wins: the route answers on /signin/token and /oauth/token is not served
+   * @expectedResult The configured mount wins and the plugin learns its path: the route answers on /signin/token and /oauth/token is not served
    */
   test("lets a configured mount replace the offer", async () => {
     const base = await boot({
@@ -77,6 +93,11 @@ describe("plugin-offered http mounts", () => {
         default: { path: "/" },
         oauth: { path: "/signin", auth: false },
       },
+    });
+    expect(lastOffer).toEqual({
+      outcome: "replaced",
+      server: "default",
+      path: "/signin",
     });
     expect(
       (await fetch(`${base}/signin/token`, { method: "POST" })).status,
@@ -89,16 +110,16 @@ describe("plugin-offered http mounts", () => {
   /**
    * @case The user declines an offered mount
    * @preconditions http.mounts.oauth is false; the plugin offers /oauth and registers a route on it
-   * @expectedResult Start fails: the route has no mount to land on, so nothing is served publicly by surprise
+   * @expectedResult The plugin is told the offer was declined, registers nothing, the app starts and /oauth/token is not served
    */
   test("lets the user decline the offer", async () => {
-    let thrown: unknown;
-    try {
-      await boot({ mounts: { default: { path: "/" }, oauth: false } });
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBeDefined();
+    const base = await boot({
+      mounts: { default: { path: "/" }, oauth: false },
+    });
+    expect(lastOffer).toEqual({ outcome: "declined" });
+    expect(
+      (await fetch(`${base}/oauth/token`, { method: "POST" })).status,
+    ).toBe(404);
   });
 
   /**

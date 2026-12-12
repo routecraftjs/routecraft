@@ -9,6 +9,7 @@ import { port, type PortLookup } from "../../kernel/port.ts";
 import type { Logger } from "../../logger.ts";
 import type { EventDetailsMap, EventName } from "../../types.ts";
 import { rcError } from "../../error.ts";
+import { isDevelopmentRuntime } from "../../shared/runtime-env.ts";
 import { diagnoseRejection } from "../../auth/error-classification.ts";
 import type { HttpServerRuntime } from "../http/server/index.ts";
 import type { HttpAuth, HttpMethod } from "../../adapters/http/types.ts";
@@ -421,6 +422,21 @@ export class HttpMountRegistry implements WebIngress {
     return best?.mount;
   }
 
+  /** The server's public origin: configured, else the request's own. */
+  private originOf(request: Request): string {
+    return this.publicOrigin ?? new URL(request.url).origin;
+  }
+
+  /**
+   * The resource a request on `mount` addressed: the mount's declared
+   * resource path on the public origin, or the request path when the mount
+   * declares none.
+   */
+  private resourceOf(request: Request, mount: HttpMount): string {
+    const path = mount.resourcePath ?? new URL(request.url).pathname;
+    return `${this.originOf(request)}${path === "/" ? "" : path}`;
+  }
+
   /**
    * Serve the RFC 9728 document for a metadata path no mount claims.
    *
@@ -448,21 +464,6 @@ export class HttpMountRegistry implements WebIngress {
    * header) is unaffected. The MCP mount keeps serving its own document
    * under its own CORS policy.
    */
-  /** The server's public origin: configured, else the request's own. */
-  private originOf(request: Request): string {
-    return this.publicOrigin ?? new URL(request.url).origin;
-  }
-
-  /**
-   * The resource a request on `mount` addressed: the mount's declared
-   * resource path on the public origin, or the request path when the mount
-   * declares none.
-   */
-  private resourceOf(request: Request, mount: HttpMount): string {
-    const path = mount.resourcePath ?? new URL(request.url).pathname;
-    return `${this.originOf(request)}${path === "/" ? "" : path}`;
-  }
-
   private serveResourceMetadata(
     request: Request,
     path: string,
@@ -576,14 +577,27 @@ export class HttpMountRegistry implements WebIngress {
     // resolve the same request at most once, with the events emitted at
     // that single resolution.
     const resource = this.resourceOf(request, mount);
+    const hostDerived =
+      this.publicOrigin === undefined && !isDevelopmentRuntime();
     let resolved: Promise<AuthResult | undefined> | undefined;
+    let resolvedFor: string | undefined;
     const authenticate = (options?: {
       readonly resource?: string;
     }): Promise<AuthResult | undefined> => {
+      const target = options?.resource ?? resource;
+      // One verdict per request: a second call for another resource would
+      // otherwise reuse an audience check made against the first.
+      if (resolvedFor !== undefined && resolvedFor !== target) {
+        throw new Error(
+          `authenticate() called for "${target}" after "${resolvedFor}" on the same request`,
+        );
+      }
+      resolvedFor = target;
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
         const auth = await authMiddleware(request, {
-          resource: options?.resource ?? resource,
+          resource: target,
+          bindable: options?.resource !== undefined || !hostDerived,
         });
         if (auth.kind === "admit") {
           this.host.emit("auth:success", {
