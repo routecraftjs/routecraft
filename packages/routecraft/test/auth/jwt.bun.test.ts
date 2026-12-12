@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { jwt, type JwtAuthOptions } from "../../src/auth/jwt.ts";
+import { rcCodeOf } from "../../src/index.ts";
 import { markAuthentic } from "../../src/auth/authentic.ts";
 import { delegate } from "../helpers/authority.ts";
 import type { Principal } from "../../src/principal.ts";
@@ -998,6 +999,147 @@ describe("jwt()", () => {
       expect(() => {
         principal.mayAct?.push({ subject: "agent:evil" });
       }).toThrow(TypeError);
+    });
+  });
+
+  describe("resource binding", () => {
+    const RESOURCE_A = "https://gateway.example.com/a";
+
+    /**
+     * @case audience "resource" accepts a token whose aud names the addressed resource
+     * @preconditions jwt() with audience "resource"; token aud is the resource with a trailing slash; the verifier is called with that resource
+     * @expectedResult Resolves to a Principal: one trailing slash does not change the resource
+     */
+    test("accepts aud naming the addressed resource", async () => {
+      const { validator } = jwt({
+        secret: SECRET,
+        issuer: ISSUER,
+        audience: "resource",
+      });
+      const token = signHs256(
+        { sub: "user-1", iss: ISSUER, aud: `${RESOURCE_A}/`, exp: FUTURE },
+        SECRET,
+      );
+      const result = await validator(token, { resource: RESOURCE_A });
+      expect(result.subject).toBe("user-1");
+    });
+
+    /**
+     * @case audience "resource" refuses a token issued for another resource on the same server
+     * @preconditions jwt() with audience "resource"; token aud is mount A; verifier called with mount B
+     * @expectedResult Rejects with code ERR_JWT_CLAIM_VALIDATION_FAILED and claim aud
+     */
+    test("refuses aud naming another resource", async () => {
+      const { validator } = jwt({
+        secret: SECRET,
+        issuer: ISSUER,
+        audience: "resource",
+      });
+      const token = signHs256(
+        { sub: "user-1", iss: ISSUER, aud: RESOURCE_A, exp: FUTURE },
+        SECRET,
+      );
+      await expect(
+        validator(token, { resource: "https://gateway.example.com/b" }),
+      ).rejects.toMatchObject({
+        code: "ERR_JWT_CLAIM_VALIDATION_FAILED",
+        claim: "aud",
+      });
+    });
+
+    /**
+     * @case audience "resource" is called with no resource to bind to
+     * @preconditions jwt() with audience "resource"; validator called without a context
+     * @expectedResult Rejects on aud rather than skipping the binding
+     */
+    test("refuses when no resource is supplied", async () => {
+      const { validator } = jwt({
+        secret: SECRET,
+        issuer: ISSUER,
+        audience: "resource",
+      });
+      const token = signHs256(
+        { sub: "user-1", iss: ISSUER, aud: RESOURCE_A, exp: FUTURE },
+        SECRET,
+      );
+      await expect(validator(token)).rejects.toMatchObject({ claim: "aud" });
+    });
+  });
+
+  describe("typ check", () => {
+    /**
+     * @case typ "at+jwt" accepts an RFC 9068 access token, spelled with the media-type prefix
+     * @preconditions jwt() with typ "at+jwt"; token header typ "application/AT+JWT"
+     * @expectedResult Resolves to a Principal: typ compares case-insensitively with the prefix optional
+     */
+    test("accepts the expected typ in any RFC 7515 spelling", async () => {
+      const { validator } = jwt({
+        secret: SECRET,
+        issuer: ISSUER,
+        audience: AUDIENCE,
+        typ: "at+jwt",
+      });
+      const token = signHs256(
+        { sub: "user-1", iss: ISSUER, aud: AUDIENCE, exp: FUTURE },
+        SECRET,
+        { alg: "HS256", typ: "application/AT+JWT" },
+      );
+      expect((await validator(token)).subject).toBe("user-1");
+    });
+
+    /**
+     * @case An ID token (typ JWT) is presented where an access token is expected
+     * @preconditions jwt() with typ "at+jwt"; token otherwise valid with typ JWT
+     * @expectedResult Rejects with code ERR_JWT_CLAIM_VALIDATION_FAILED and claim typ
+     */
+    test("refuses another typ", async () => {
+      const { validator } = jwt({
+        secret: SECRET,
+        issuer: ISSUER,
+        audience: AUDIENCE,
+        typ: "at+jwt",
+      });
+      const token = signHs256(
+        { sub: "user-1", iss: ISSUER, aud: AUDIENCE, exp: FUTURE },
+        SECRET,
+      );
+      await expect(validator(token)).rejects.toMatchObject({
+        code: "ERR_JWT_CLAIM_VALIDATION_FAILED",
+        claim: "typ",
+      });
+    });
+
+    /**
+     * @case typ is omitted
+     * @preconditions jwt() without typ; token typ JWT
+     * @expectedResult Resolves as before: no typ check
+     */
+    test("does not check typ when omitted", async () => {
+      const { validator } = jwt({
+        secret: SECRET,
+        issuer: ISSUER,
+        audience: AUDIENCE,
+      });
+      const token = signHs256(
+        { sub: "user-1", iss: ISSUER, aud: AUDIENCE, exp: FUTURE },
+        SECRET,
+      );
+      expect((await validator(token)).subject).toBe("user-1");
+    });
+
+    /**
+     * @case typ is configured as an empty string
+     * @preconditions jwt() with typ ""
+     * @expectedResult Throws RC5003 at construction, since it would refuse every token
+     */
+    test("refuses an empty typ at construction", () => {
+      let thrown: unknown;
+      try {
+        jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE, typ: "" });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(rcCodeOf(thrown)).toBe("RC5003");
     });
   });
 });

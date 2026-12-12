@@ -778,7 +778,7 @@ describe("HTTP Source Adapter", () => {
   /**
    * @case Per-route authorize() refuses a principal missing a scope
    * @preconditions http.auth = jwt(...), route declares .authorize({ scopes: ["billing:write"] }), bearer carries only billing:read
-   * @expectedResult 403 insufficient_scope naming billing:write, with an RFC 6750 insufficient_scope challenge carrying the scope and the resource_metadata hint, the shape the ops tier check answers
+   * @expectedResult 403 insufficient_scope naming billing:write, with an RFC 6750 insufficient_scope challenge carrying the scope and the resource_metadata hint for the mount's resource (the server root for the "/" mount), the shape the ops tier check answers
    */
   test(".authorize() refuses a missing scope with insufficient_scope", async () => {
     const bound = await bootHttp({
@@ -814,7 +814,7 @@ describe("HTTP Source Adapter", () => {
     expect(challenge).toContain('error="insufficient_scope"');
     expect(challenge).toContain('scope="billing:write"');
     expect(challenge).toContain(
-      `resource_metadata="http://127.0.0.1:${bound.port}/.well-known/oauth-protected-resource/billing"`,
+      `resource_metadata="http://127.0.0.1:${bound.port}/.well-known/oauth-protected-resource"`,
     );
   });
 

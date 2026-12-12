@@ -39,6 +39,7 @@ export type {
   Principal,
   PrincipalProfile,
   TokenVerifier,
+  TokenVerifyContext,
   ValidatorAuthOptions,
 } from "./principal.ts";
 
@@ -174,7 +175,11 @@ export {
   WEB_INGRESS,
   type IngressHost,
 } from "./plugins/server/registry.ts";
-export { HTTP, type HttpMounts } from "./plugins/http/registry.ts";
+export {
+  HTTP,
+  type HttpMountOffer,
+  type HttpMounts,
+} from "./plugins/http/registry.ts";
 export { normalizeStaticPathPrefix } from "./plugins/server/mount-path.ts";
 export type {
   HttpMount,

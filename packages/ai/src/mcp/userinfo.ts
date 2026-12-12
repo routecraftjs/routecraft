@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { rcError, type Principal } from "@routecraft/routecraft";
+import {
+  rcError,
+  type Principal,
+  type TokenVerifyContext,
+} from "@routecraft/routecraft";
 
 /**
  * Custom enrichment function. Receives the verified principal and the raw
@@ -69,16 +73,18 @@ interface CacheEntry {
  * comparisons) still fire per request; only the userinfo / function-mode
  * enrichment is memoised.
  *
- * Entries are keyed by a SHA-256 hash of the bearer token so a heap dump
- * or accidental log snapshot does not expose plaintext bearers. Entries
+ * Entries are keyed by a SHA-256 hash of the bearer token plus the
+ * resource the request was verified for, so a heap dump or accidental log
+ * snapshot does not expose plaintext bearers, and one mount's enrichment
+ * never reaches another mount that sees the same token. Entries
  * self-evict at the principal's `expiresAt`; a configurable
  * insertion-order cap (`maxEntries`) provides a hard memory ceiling so a
  * misbehaving client that never reuses a token cannot grow the map
  * without bound.
  *
- * Concurrent calls for the same uncached token share a single in-flight
- * enrichment promise; the IdP receives one userinfo fetch per
- * (token, expiresAt) window, not one per inbound request.
+ * Concurrent calls for the same uncached (token, resource) share a single
+ * in-flight enrichment promise; the IdP receives one userinfo fetch per
+ * (token, resource, expiresAt) window, not one per inbound request.
  *
  * @internal
  */
@@ -92,9 +98,9 @@ export class UserinfoCache {
   }
 
   /**
-   * Return the cached enrichment for the token, or run `compute()` to
-   * produce one and cache the result. Concurrent callers for the same
-   * token share the in-flight promise. The cached entry self-evicts at
+   * Return the cached enrichment for the (token, resource) pair, or run
+   * `compute()` to produce one and cache the result. Concurrent callers for
+   * the same pair share the in-flight promise. The cached entry self-evicts at
    * `expiresAt` (Unix epoch seconds, typically the principal's expiry).
    *
    * When `expiresAt` is `undefined` or non-finite (a custom validator that
@@ -106,11 +112,12 @@ export class UserinfoCache {
     token: string,
     expiresAt: number | undefined,
     compute: () => Promise<Partial<Principal>>,
+    resource?: string,
   ): Promise<Partial<Principal>> {
     if (expiresAt === undefined || !Number.isFinite(expiresAt)) {
       return compute();
     }
-    const key = hashToken(token);
+    const key = `${hashToken(token)}\u0000${resource ?? ""}`;
     const cached = this.entries.get(key);
     if (cached) {
       if (Date.now() / 1000 < cached.expiresAt) return cached.enrichment;
@@ -386,16 +393,17 @@ function liftOidcClaims(payload: Record<string, unknown>): Partial<Principal> {
  * The base verifier runs on every request so any dynamic checks it
  * performs (introspection, revocation, clock comparisons) still fire per
  * request. Only the enrichment payload is memoised, keyed by
- * SHA-256(token) and TTL'd to `principal.expiresAt`.
+ * SHA-256(token) plus the verify context's resource, and TTL'd to
+ * `principal.expiresAt`.
  *
  * Generic over the principal type so the same wrapper serves every auth
  * helper (`jwks()` / `jwt()` / a custom `{ validator }` / `oauth()`); the
  * caller supplies the base verifier and the IdP `issuer` (needed only for
  * `userinfo: true` OIDC Discovery).
  *
- * Concurrent first-callers for the same token share a single in-flight
- * enrichment promise, so the IdP receives one userinfo fetch per
- * (token, expiresAt) window. The merge is recomputed on every request
+ * Concurrent first-callers for the same token and resource share a single
+ * in-flight enrichment promise, so the IdP receives one userinfo fetch per
+ * (token, resource, expiresAt) window. The merge is recomputed on every request
  * against the freshly-verified principal, so the returned object is never
  * a shared reference into the cache.
  *
@@ -412,19 +420,20 @@ function liftOidcClaims(payload: Record<string, unknown>): Partial<Principal> {
  * @internal
  */
 export function buildEnrichedVerifier<P extends Principal>(
-  baseVerifier: (token: string) => Promise<P>,
+  baseVerifier: (token: string, context?: TokenVerifyContext) => Promise<P>,
   userinfo: UserinfoOption,
   issuer: string | string[] | undefined,
-): (token: string) => Promise<P> {
+): (token: string, context?: TokenVerifyContext) => Promise<P> {
   const cache = new UserinfoCache();
 
   if (typeof userinfo === "function") {
-    return async (token: string) => {
-      const principal = await baseVerifier(token);
+    return async (token: string, context?: TokenVerifyContext) => {
+      const principal = await baseVerifier(token, context);
       const enrichment = await cache.getOrCompute(
         token,
         principal.expiresAt,
         () => userinfo(principal, token),
+        context?.resource,
       );
       return mergeEnrichment(principal, enrichment);
     };
@@ -432,8 +441,8 @@ export function buildEnrichedVerifier<P extends Principal>(
 
   const resolveUserinfoUrl = createUserinfoUrlResolver(userinfo, issuer);
 
-  return async (token: string) => {
-    const principal = await baseVerifier(token);
+  return async (token: string, context?: TokenVerifyContext) => {
+    const principal = await baseVerifier(token, context);
     const enrichment = await cache.getOrCompute(
       token,
       principal.expiresAt,
@@ -469,6 +478,7 @@ export function buildEnrichedVerifier<P extends Principal>(
         }
         return liftOidcClaims(payload);
       },
+      context?.resource,
     );
     return mergeEnrichment(principal, enrichment);
   };

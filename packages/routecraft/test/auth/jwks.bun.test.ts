@@ -394,4 +394,60 @@ describe("jwks()", () => {
       expect(unset.clockToleranceSec).toBeUndefined();
     });
   });
+
+  describe("resource binding and typ", () => {
+    /** One RS256 key served as a JWKS, and a signer for tokens it verifies. */
+    async function keyed() {
+      const { publicKey, privateKey } = await generateKeyPair("RS256");
+      const jwk = await exportJWK(publicKey);
+      jwk.kid = "k1";
+      jwk.alg = "RS256";
+      const served = await serveJwks({ keys: [jwk] });
+      const sign = (aud: string, typ: string) =>
+        new SignJWT({})
+          .setProtectedHeader({ alg: "RS256", kid: "k1", typ })
+          .setIssuer(ISSUER)
+          .setAudience(aud)
+          .setSubject("user-1")
+          .setExpirationTime("1h")
+          .sign(privateKey);
+      return { ...served, sign };
+    }
+
+    /**
+     * @case jwks() binds aud to the addressed resource and checks typ
+     * @preconditions jwks() with audience "resource" and typ "at+jwt"; tokens for mount A
+     * @expectedResult An at+jwt token for A passes at A; the same token at B fails on aud; a JWT-typed token for A fails on typ
+     */
+    test("refuses another resource and another typ", async () => {
+      const { url, close, sign } = await keyed();
+      try {
+        const { validator } = jwks({
+          jwksUrl: url,
+          issuer: ISSUER,
+          audience: "resource",
+          typ: "at+jwt",
+        });
+        const a = "https://gateway.example.com/a";
+        const b = "https://gateway.example.com/b";
+        const access = await sign(a, "at+jwt");
+
+        expect((await validator(access, { resource: a })).subject).toBe(
+          "user-1",
+        );
+        await expect(validator(access, { resource: b })).rejects.toMatchObject({
+          code: "ERR_JWT_CLAIM_VALIDATION_FAILED",
+          claim: "aud",
+        });
+        await expect(
+          validator(await sign(a, "JWT"), { resource: a }),
+        ).rejects.toMatchObject({
+          code: "ERR_JWT_CLAIM_VALIDATION_FAILED",
+          claim: "typ",
+        });
+      } finally {
+        await close();
+      }
+    });
+  });
 });

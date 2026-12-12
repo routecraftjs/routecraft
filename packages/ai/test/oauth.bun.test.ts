@@ -380,6 +380,32 @@ describe("buildEnrichedVerifier (plugin-level userinfo)", () => {
   });
 
   /**
+   * @case One token presented at two resources whose verifier grants different roles
+   * @preconditions Base verifier returns roles by resource; function userinfo echoes the principal's roles; cache is warm for resource A
+   * @expectedResult The call for resource B gets B's roles, not A's cached enrichment
+   */
+  test("does not carry enrichment from one resource to another", async () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const verifier = buildEnrichedVerifier(
+      async (_token, context): Promise<OAuthPrincipal> => ({
+        kind: "custom",
+        scheme: "bearer",
+        subject: "user-1",
+        expiresAt,
+        roles:
+          context?.resource === "https://rs.test/a" ? ["admin"] : ["reader"],
+      }),
+      async (principal) => ({ roles: principal.roles ?? [] }),
+      undefined,
+    );
+
+    const atA = await verifier("token", { resource: "https://rs.test/a" });
+    const atB = await verifier("token", { resource: "https://rs.test/b" });
+    expect(atA.roles).toEqual(["admin"]);
+    expect(atB.roles).toEqual(["reader"]);
+  });
+
+  /**
    * @case Verify-wins merge rule: enrichment cannot overwrite subject / issuer / audience / expiresAt
    * @preconditions Function userinfo tries to overwrite all protected fields
    * @expectedResult Protected fields remain the verify values; only non-protected fields are merged

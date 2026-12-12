@@ -220,7 +220,7 @@ describe("discovery on refusals", () => {
   /**
    * @case A 401 on a walled http mount carries the resource_metadata hint, and the hint resolves
    * @preconditions Server-level jwt auth, a plain http route, no credential presented
-   * @expectedResult The challenge names a metadata URL mirroring the request path; fetching it returns the issuer the wall verifies against
+   * @expectedResult The challenge names the metadata URL of the mount's resource (the "/" mount is the server root), not of the request path; fetching it returns the issuer the wall verifies against
    */
   test("walled http route 401 hints at a resolvable document", async () => {
     const base = await boot();
@@ -228,9 +228,7 @@ describe("discovery on refusals", () => {
     expect(refused.status).toBe(401);
     const challenge = refused.headers.get("www-authenticate") ?? "";
     const match = /resource_metadata="([^"]+)"/.exec(challenge);
-    expect(match?.[1]).toBe(
-      `${base}/.well-known/oauth-protected-resource/orders`,
-    );
+    expect(match?.[1]).toBe(`${base}/.well-known/oauth-protected-resource`);
     const doc = await fetch(match![1]!);
     expect(doc.status).toBe(200);
     const body = (await doc.json()) as ProtectedResourceMetadata;

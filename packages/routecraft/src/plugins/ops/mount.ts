@@ -119,7 +119,7 @@ const listenerFull = (): Response =>
 function refuse(
   verdict: Exclude<TierVerdict, { kind: "admit" }>,
   onRefused: ManagementHandlerOptions["onRefused"],
-  requestUrl: string,
+  resource: string,
 ): Response {
   // A disabled tier is not an auth decision: it answers 404 to everyone, so
   // reporting it as a rejection would count configuration as probing.
@@ -131,10 +131,10 @@ function refuse(
       reason: missingCredentialReason(verdict.scheme),
       scheme: verdict.scheme,
     });
-    return missingCredentialResponse(verdict.scheme, requestUrl);
+    return missingCredentialResponse(verdict.scheme, resource);
   }
   onRefused?.({ reason: "insufficient_scope", scheme: verdict.scheme });
-  return insufficientScopeResponse(verdict.scheme, requestUrl, {
+  return insufficientScopeResponse(verdict.scheme, resource, {
     scope: verdict.missing,
   });
 }
@@ -182,7 +182,8 @@ export function createManagementHandler(
 
     if (pathname === ROUTES_COLLECTION || detailMatch) {
       const verdict = await admitToTier(tiers.introspection, context);
-      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
+      if (verdict.kind !== "admit")
+        return refuse(verdict, onRefused, context.resource);
       if (req.method !== "GET" && req.method !== "HEAD") {
         return methodNotAllowed("GET, HEAD");
       }
@@ -193,7 +194,8 @@ export function createManagementHandler(
 
     if (pathname === EVENTS) {
       const verdict = await admitToTier(tiers.events, context);
-      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
+      if (verdict.kind !== "admit")
+        return refuse(verdict, onRefused, context.resource);
       if (req.method !== "GET") {
         return methodNotAllowed("GET");
       }
@@ -225,7 +227,8 @@ export function createManagementHandler(
 
     if (exchangesMatch) {
       const verdict = await admitToTier(tiers.dispatch, context);
-      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
+      if (verdict.kind !== "admit")
+        return refuse(verdict, onRefused, context.resource);
       if (req.method !== "POST") {
         return methodNotAllowed("POST");
       }
@@ -257,7 +260,8 @@ export function createManagementHandler(
       // the tier check comes first so an unconfigured instance discloses
       // neither which resources exist nor that the surface does.
       const verdict = await admitToTier(tiers.introspection, context);
-      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
+      if (verdict.kind !== "admit")
+        return refuse(verdict, onRefused, context.resource);
       if (resource === undefined) return notFound();
       if (req.method !== "GET" && req.method !== "HEAD") {
         return methodNotAllowed("GET, HEAD");
@@ -362,7 +366,6 @@ function describeRoute(api: ManagementApi, rawId: string): Response {
  */
 async function unauthenticatedAnswer(
   context: HttpMountContext,
-  requestUrl: string,
   onRefused: ManagementHandlerOptions["onRefused"],
 ): Promise<(() => Response) | undefined> {
   if (!context.auth.configured) return undefined;
@@ -374,7 +377,7 @@ async function unauthenticatedAnswer(
       reason: missingCredentialReason(result.scheme),
       scheme: result.scheme,
     });
-    return missingCredentialResponse(result.scheme, requestUrl);
+    return missingCredentialResponse(result.scheme, context.resource);
   };
 }
 
@@ -406,9 +409,9 @@ async function dispatchExchange(
     const code = rcCodeOf(error);
     const refused = callerRefusalResponse(error, {
       routeId: id,
-      requestUrl: req.url,
+      resource: context.resource,
       principal,
-      unauthenticated: await unauthenticatedAnswer(context, req.url, onRefused),
+      unauthenticated: await unauthenticatedAnswer(context, onRefused),
     });
     if (refused !== undefined) return refused;
     // The code crosses the wire and the message does not. A route failure is

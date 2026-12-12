@@ -450,7 +450,8 @@ Emitted on every auth attempt by every auth-enabled surface: HTTP routes, the MC
 
 | `code` | `claim` | What to check |
 | --- | --- | --- |
-| `ERR_JWT_CLAIM_VALIDATION_FAILED` | `aud` | The token was issued for another audience than the one configured |
+| `ERR_JWT_CLAIM_VALIDATION_FAILED` | `aud` | The token was issued for another audience than the one configured or, with `audience: "resource"`, for another resource than the one the request addressed |
+| `ERR_JWT_CLAIM_VALIDATION_FAILED` | `typ` | The token's header type is not the configured `typ`, such as an ID token presented where an access token is due |
 | `ERR_JWT_CLAIM_VALIDATION_FAILED` | `iss` | The token came from another issuer |
 | `ERR_JWS_SIGNATURE_VERIFICATION_FAILED` | | The signature does not match the key in the key set |
 | `ERR_JWKS_NO_MATCHING_KEY` | | The token names a signing key the key set does not hold |

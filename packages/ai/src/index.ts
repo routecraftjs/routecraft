@@ -121,6 +121,7 @@ export {
   type OAuthValidatorAuthOptions,
   type Principal,
   type TokenVerifier,
+  type TokenVerifyContext,
   type ValidatorAuthOptions,
 } from "@routecraft/routecraft";
 

@@ -305,8 +305,13 @@ export interface HttpPluginOptions {
    *
    * Routes select a mount with `http({ mount: "api", path: "/orders" })`;
    * an omitted `mount` resolves only to a mount literally named `default`.
+   *
+   * A plugin may offer a mount of its own (an authorization-server plugin's
+   * public `/oauth`). Configuring a mount under the same name replaces the
+   * offer; `false` declines it, and a `false` no plugin offers is refused
+   * at start.
    */
-  mounts?: Record<string, HttpMountDefinition>;
+  mounts?: Record<string, HttpMountDefinition | false>;
   /**
    * Maximum request body size in bytes. Requests exceeding this cap return
    * 413 Payload Too Large. Defaults to 10 MB, the same number as the

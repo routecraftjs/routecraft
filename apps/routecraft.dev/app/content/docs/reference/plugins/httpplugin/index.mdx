@@ -32,13 +32,41 @@ export default defineProject({
 | --- | --- | --- | --- | --- |
 | `server` | `string` | `default` | No | Single-mount sugar: named server for the lone `default` mount. Mutually exclusive with `mounts`. |
 | `auth` | `HttpAuth \| false` | inherited | No | Single-mount sugar: the wall for a lone `default` mount at `/`. Omit to inherit server auth, `false` to remove the wall (the inherited validator stays reachable for `.authorize()`). Mutually exclusive with `mounts`. |
-| `mounts` | `Record<string, { path, server?, auth?, traceContext? }>` | one `default` mount at `/` | No | Named path-scoped surfaces, each a complete self-description: path, server, auth, trace context. See [Mounts and authentication](/docs/reference/adapters/http#mounts-and-authentication) and [Mounts and servers](/docs/reference/adapters/http#mounts-and-servers). |
+| `mounts` | `Record<string, { path, server?, auth?, traceContext? } \| false>` | one `default` mount at `/` | No | Named path-scoped surfaces, each a complete self-description: path, server, auth, trace context. `false` declines a mount a plugin offers (see [Mounts a plugin offers](#mounts-a-plugin-offers)). See [Mounts and authentication](/docs/reference/adapters/http#mounts-and-authentication) and [Mounts and servers](/docs/reference/adapters/http#mounts-and-servers). |
 | `maxBodySize` | `number` | `10485760` (10 MB) | No | Maximum request body in bytes. Larger requests get `413`. |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | No | Whether a request's W3C trace context (`traceparent`, `tracestate`) joins the exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation). `'authenticated'` adopts it only from a caller the mount verified, `'always'` from any caller, `'never'` from none. The default for every mount; a mount's own `traceContext` wins. |
 | `events` | `{ perRequest?: boolean }` | `{ perRequest: true }` | No | Toggle the `plugin:http:request:completed` event. |
 | `builtins` | `{ health?, ready?, openapi?: { enabled?: boolean; requireAuth?: boolean } }` | see below | No | Per-endpoint config for `/health`, `/ready`, `/openapi.json`. Each takes the same `{ enabled, requireAuth }` shape. See [Configuring built-ins](/docs/reference/adapters/http#configuring-built-ins) on the adapter reference for defaults and the per-endpoint behaviour table. |
 
 Per-route authorization uses the existing [`.authorize({ roles, scopes })`](/docs/reference/operations/authorize) builder. The mount, not the route, decides authentication: routes on a walled mount require a valid credential, routes on a mount with no wall (`auth: false`) never see one, and such a route that declares `.authorize()` forces verification through the inherited validator for itself alone. See [Mounts and authentication](/docs/reference/adapters/http#mounts-and-authentication) for the full matrix. Built-in endpoints `/health`, `/ready`, and `/openapi.json` serve from the `default` mount at `/` unless a user route claims the same path, and describe only routes on that mount's server when mounts span several listeners.
+
+## Mounts a plugin offers
+
+A plugin whose routes need a surface of their own, such as an authorization server's public `/oauth`, offers a mount from `bind` through the `HTTP` port instead of asking for a line in your config. Its routes are ordinary `http()` routes, so `.throttle()`, error handling and telemetry apply.
+
+```ts
+import { craft, definePlugin, http, HTTP } from '@routecraft/routecraft'
+
+const signIn = definePlugin({
+  id: 'acme.sign-in',
+  requires: [HTTP],
+  bind(c) {
+    const offer = c.require(HTTP).addMount('oauth', { path: '/oauth', auth: false }, c.id)
+    if (offer.outcome === 'declined') return
+    c.routes.register(
+      craft()
+        .id('oauth-token')
+        .from(http({ mount: 'oauth', path: '/token', method: 'POST' }))
+        .transform(() => ({ access_token: 'issued' }))
+        .build()[0]!,
+    )
+  },
+})
+```
+
+You stay in charge of every mount on your listener. Every added or replaced offer is logged at `info` with the plugin, server, effective path and whether it is walled or public. Configuring `http.mounts.oauth` yourself replaces the offer (a different path, or a wall); `http.mounts.oauth: false` declines it, and a `false` that no plugin offers stops the start with [`RC5003`](/docs/reference/errors#rc-5003), so a typo cannot leave the mount you meant to remove public. A plugin may not offer the `/` catch-all.
+
+`addMount` returns what became of the offer. `added` and `replaced` carry the `server` and `path` the routes land on, so a plugin that publishes its own URLs, such as an authorization server's `issuer`, builds them from the effective path. `declined` means there is no mount: the plugin registers no routes on it. The offering plugin id is shown in the log and in refusals; nothing is authorised by it.
 
 ## Custom mounts
 

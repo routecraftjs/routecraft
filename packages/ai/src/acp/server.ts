@@ -134,6 +134,7 @@ export class AcpServer {
       longLived: true,
       ...(this.options.auth !== undefined ? { auth: this.options.auth } : {}),
       claims: () => claims,
+      resourcePath: path,
       handler: async (request, mountContext) => {
         const url = new URL(request.url);
         const origin = request.headers.get("origin") ?? undefined;
@@ -182,7 +183,7 @@ export class AcpServer {
           // URL the CLI follows to name the issuer and the scope a caller is
           // missing; a hand-rolled challenge still parses and simply says less.
           challenge: (params) =>
-            bearerChallenge({ requestUrl: request.url, params }),
+            bearerChallenge({ resource: mountContext.resource, params }),
         });
         if (refusal) return refusal;
         const principal = auth?.kind === "admit" ? auth.principal : undefined;
