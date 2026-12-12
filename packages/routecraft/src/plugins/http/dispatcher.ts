@@ -152,7 +152,6 @@ export function createDispatcher(
   req: Request,
   authenticate?: () => Promise<AuthResult | undefined>,
   claimStreamingSlot?: () => (() => void) | undefined,
-  publicUrl?: string,
 ) => Promise<Response> {
   const log = opts.logger ?? defaultLogger();
 
@@ -160,7 +159,6 @@ export function createDispatcher(
     req: Request,
     authenticate?: () => Promise<AuthResult | undefined>,
     claimStreamingSlot?: () => (() => void) | undefined,
-    publicUrl: string = req.url,
   ): Promise<Response> {
     const started = performance.now();
     const url = new URL(req.url);
@@ -235,7 +233,7 @@ export function createDispatcher(
         if (result?.kind === "reject") return result.response;
         if (result?.kind === "absent") {
           safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-          return missingCredentialResponse(result.scheme, publicUrl);
+          return missingCredentialResponse(result.scheme, req.url);
         }
         const gatedRes = await opts.gatedBuiltins.handler(req, pathname);
         if (gatedRes) return gatedRes;
@@ -299,7 +297,7 @@ export function createDispatcher(
         return result.response;
       } else if (result.kind === "absent") {
         safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-        const response = missingCredentialResponse(result.scheme, publicUrl);
+        const response = missingCredentialResponse(result.scheme, req.url);
         emitCompleted(opts, {
           method,
           path: entry.matcher.pattern,
@@ -607,7 +605,7 @@ export function createDispatcher(
       // No `unauthenticated`: a principal-less run never had its credential read.
       const refused = callerRefusalResponse(err, {
         routeId: entry.routeId,
-        requestUrl: publicUrl,
+        requestUrl: req.url,
         principal,
       });
       if (refused !== undefined) {

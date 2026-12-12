@@ -258,8 +258,10 @@ export interface ValidatorAuthOptions {
    * `authorization_servers` in the RFC 9728 protected-resource metadata, so
    * a client refused with a `401` can discover where to sign in. `jwt()` and
    * `jwks()` set it from their own `issuer`; a custom validator (an
-   * authorization-server plugin's in-process verifier) sets it here. Unset,
-   * the metadata names no authorization server.
+   * authorization-server plugin's in-process verifier) sets it here, and
+   * is the one that enforces it: on a custom validator the value is
+   * advertised, never checked by the framework. Unset, the metadata names
+   * no authorization server.
    */
   issuer?: string | string[];
 }

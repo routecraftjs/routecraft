@@ -59,10 +59,7 @@ export type AuthResult =
     };
 
 /** Request-level middleware produced by {@link createAuthMiddleware}. */
-export type HttpAuthMiddleware = (
-  req: Request,
-  publicUrl: string,
-) => Promise<AuthResult>;
+export type HttpAuthMiddleware = (req: Request) => Promise<AuthResult>;
 
 /**
  * Build an API-key auth strategy. Use with `http: { auth: apiKey({...}) }`.
@@ -296,7 +293,7 @@ export function createAuthMiddleware(
       });
     }
 
-    return async (req: Request, publicUrl: string): Promise<AuthResult> => {
+    return async (req: Request): Promise<AuthResult> => {
       let raw: string | null = null;
       if (where === "header") {
         raw = req.headers.get(lowerName);
@@ -316,11 +313,11 @@ export function createAuthMiddleware(
         return { kind: "absent", scheme: "apiKey" };
       }
       if (raw.trim() === "") {
-        return reject("invalid api key", "apiKey", publicUrl);
+        return reject("invalid api key", "apiKey", req.url);
       }
       if (allowedSet) {
         if (!allowedSet.has(raw)) {
-          return reject("invalid api key", "apiKey", publicUrl);
+          return reject("invalid api key", "apiKey", req.url);
         }
         return {
           kind: "admit",
@@ -336,7 +333,7 @@ export function createAuthMiddleware(
       try {
         const principal = await verify!(raw);
         if (!principal) {
-          return reject("invalid api key", "apiKey", publicUrl);
+          return reject("invalid api key", "apiKey", req.url);
         }
         return {
           kind: "admit",
@@ -345,7 +342,7 @@ export function createAuthMiddleware(
           clockToleranceSec: 0,
         };
       } catch {
-        return reject("invalid api key", "apiKey", publicUrl);
+        return reject("invalid api key", "apiKey", req.url);
       }
     };
   }
@@ -358,7 +355,7 @@ export function createAuthMiddleware(
         "number"
         ? (auth as { clockToleranceSec: number }).clockToleranceSec
         : 0;
-    return async (req: Request, publicUrl: string): Promise<AuthResult> => {
+    return async (req: Request): Promise<AuthResult> => {
       // `absent` is reserved for "no Authorization header at all". A header
       // with a different scheme (Basic, Digest, etc.) or a Bearer scheme
       // with an empty token is a *presented* credential that fails
@@ -369,22 +366,22 @@ export function createAuthMiddleware(
         return { kind: "absent", scheme: "bearer" };
       }
       if (!header.toLowerCase().startsWith("bearer ")) {
-        return reject("unsupported_scheme", "bearer", publicUrl);
+        return reject("unsupported_scheme", "bearer", req.url);
       }
       const token = header.slice(7).trim();
       if (!token) {
-        return reject("invalid_token", "bearer", publicUrl);
+        return reject("invalid_token", "bearer", req.url);
       }
       try {
         const principal = await validator(token);
         if (!principal) {
-          return reject("invalid_token", "bearer", publicUrl);
+          return reject("invalid_token", "bearer", req.url);
         }
         // Defense in depth for custom validators that return an already
         // elapsed `expiresAt` instead of throwing: the built-in verifiers
         // enforce `exp` themselves, but a hand-rolled one may not.
         if (isPrincipalExpired(principal, clockToleranceSec)) {
-          return reject("expired", "bearer", publicUrl);
+          return reject("expired", "bearer", req.url);
         }
         return {
           kind: "admit",
@@ -393,12 +390,7 @@ export function createAuthMiddleware(
           clockToleranceSec,
         };
       } catch (error) {
-        return reject(
-          classifyRejectionReason(error),
-          "bearer",
-          publicUrl,
-          error,
-        );
+        return reject(classifyRejectionReason(error), "bearer", req.url, error);
       }
     };
   }

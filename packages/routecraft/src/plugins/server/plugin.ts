@@ -6,7 +6,6 @@ import { rejectStaleOptions } from "../../shared/stale-options.ts";
 import { startServer, type HttpServerHandle } from "../http/server/index.ts";
 import { HttpMountRegistry, WEB_INGRESS } from "./registry.ts";
 import { resolveAllowedHostnames } from "./request-validation.ts";
-import { isDevelopmentRuntime } from "../../shared/runtime-env.ts";
 import type { ServerDefinitions } from "./types.ts";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -57,47 +56,6 @@ function resolveIdleTimeout(
     });
   }
   return ms;
-}
-
-/**
- * Refuse a `resource` that is not a bare public origin.
- *
- * A path would make the server's identity disagree with the request paths
- * joined onto it, and plain HTTP outside development would advertise a
- * resource no OAuth client may send a token to (RFC 9728 section 3.3, the
- * MCP authorization spec's HTTPS requirement).
- */
-function assertResource(name: string, resource: string | undefined): void {
-  if (resource === undefined) return;
-  let url: URL;
-  try {
-    url = new URL(resource);
-  } catch {
-    throw rcError("RC5003", undefined, {
-      message: `servers.${name}.resource is not an absolute URL: ${JSON.stringify(resource)}. Set it to the public origin clients reach this server at, such as "https://api.example.com".`,
-    });
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw rcError("RC5003", undefined, {
-      message: `servers.${name}.resource must be an http(s) URL; received ${JSON.stringify(resource)}.`,
-    });
-  }
-  if (
-    url.username !== "" ||
-    url.password !== "" ||
-    url.pathname !== "/" ||
-    url.search !== "" ||
-    url.hash !== ""
-  ) {
-    throw rcError("RC5003", undefined, {
-      message: `servers.${name}.resource must be an origin without credentials, path, query or fragment, such as "https://api.example.com"; received ${JSON.stringify(resource)}.`,
-    });
-  }
-  if (url.protocol !== "https:" && !isDevelopmentRuntime()) {
-    throw rcError("RC5003", undefined, {
-      message: `servers.${name}.resource must use HTTPS outside development or test; received ${JSON.stringify(resource)}.`,
-    });
-  }
 }
 
 /** Refuse a cap that cannot bound anything. */
@@ -179,7 +137,6 @@ export function serversPlugin(definitions: ServerDefinitions): Plugin {
               definitions[name]?.maxStreamingRequests,
             ),
             definitions[name]?.allowedHostnames,
-            definitions[name]?.resource,
           ),
         );
       }
@@ -340,7 +297,6 @@ function validateDefinitions(definitions: ServerDefinitions): void {
         message: `servers.${name}.allowedHostnames: ${error instanceof Error ? error.message : String(error)}`,
       });
     }
-    assertResource(name, definition.resource);
     resolveShutdownGrace(name, definition.shutdownGrace);
     resolveIdleTimeout(name, definition.idleTimeout);
     resolveMaxStreamingRequests(name, definition.maxStreamingRequests);

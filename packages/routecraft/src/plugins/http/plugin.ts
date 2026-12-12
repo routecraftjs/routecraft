@@ -324,7 +324,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
                 request,
                 mountContext.authenticate,
                 mountContext.claimStreamingSlot,
-                mountContext.publicUrl,
               ),
           }),
         );

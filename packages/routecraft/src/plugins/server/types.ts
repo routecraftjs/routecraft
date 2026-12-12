@@ -16,18 +16,6 @@ export interface HttpServerDefinition {
    */
   allowedHostnames?: readonly string[];
   /**
-   * Canonical public origin of this server, such as
-   * `"https://api.example.com"`: scheme, host and port, no path. The RFC
-   * 9728 protected-resource metadata names its `resource` from it, and every
-   * bearer refusal's `resource_metadata` hint points at it.
-   *
-   * Set it whenever a proxy sits in front: unset, the origin comes from the
-   * request URL, which behind a TLS-terminating proxy reads `http://` and
-   * the internal host, and MCP clients refuse a resource that is not HTTPS.
-   * Must use HTTPS outside development and test.
-   */
-  resource?: string;
-  /**
    * Server-level credential validator inherited by every mount that does not
    * set its own `auth`. Verification config only: each mount still owns its
    * admission policy and refusal wire format.
@@ -198,14 +186,6 @@ export interface HttpMountContext {
    * routes that opt out of auth simply never trigger verification.
    */
   readonly authenticate: () => Promise<AuthResult | undefined>;
-  /**
-   * The request URL on the server's public origin: `servers.<name>.resource`
-   * joined with the request's path and query, or the request URL itself when
-   * no origin is configured. What a bearer refusal passes to
-   * `bearerChallenge({ requestUrl })`, so the hint names the address the
-   * client called rather than the one the proxy forwarded to.
-   */
-  readonly publicUrl: string;
   readonly authPolicy: HttpMountAuthPolicy | undefined;
   /** Resolved auth facts for this mount. */
   readonly auth: HttpMountAuth;

@@ -195,8 +195,6 @@ export class HttpMountRegistry implements WebIngress {
   >();
   private readonly allowedHostnames: ReadonlySet<string>;
   private readonly serverAuth: ValidatorAuthOptions | undefined;
-  /** The configured public origin, or undefined to read it off each request. */
-  private readonly publicOrigin: string | undefined;
   private readonly host: IngressHost;
   private readonly authByMount = new Map<
     string,
@@ -223,10 +221,7 @@ export class HttpMountRegistry implements WebIngress {
     serverAuth?: ValidatorAuthOptions,
     maxStreamingRequests = DEFAULT_MAX_STREAMING_REQUESTS,
     allowedHostnames?: readonly string[],
-    resource?: string,
   ) {
-    this.publicOrigin =
-      resource !== undefined ? new URL(resource).origin : undefined;
     this.allowedHostnames = resolveAllowedHostnames(allowedHostnames);
     this.serverName = serverName;
     this.host = host;
@@ -421,18 +416,6 @@ export class HttpMountRegistry implements WebIngress {
     return best?.mount;
   }
 
-  /** The server's public origin: configured, else the request's own. */
-  private originOf(request: Request): string {
-    return this.publicOrigin ?? new URL(request.url).origin;
-  }
-
-  /** The request URL on the public origin. */
-  private publicUrlOf(request: Request): string {
-    if (this.publicOrigin === undefined) return request.url;
-    const url = new URL(request.url);
-    return `${this.publicOrigin}${url.pathname}${url.search}`;
-  }
-
   /**
    * Serve the RFC 9728 document for a metadata path no mount claims.
    *
@@ -446,8 +429,7 @@ export class HttpMountRegistry implements WebIngress {
    * for it. Only the root document (the server itself) is served without
    * an owning mount, from the server-level validator, and a server with no
    * auth still answers it with the honest minimum: the resource identity
-   * and nothing more. The origin is `servers.<name>.resource` when
-   * configured, else the request's own.
+   * and nothing more.
    *
    * Identical for every credential state and served before any
    * verification, so a caller with a stale or malformed token can still
@@ -483,9 +465,10 @@ export class HttpMountRegistry implements WebIngress {
       mount !== undefined
         ? this.authPolicyByMount.get(mount.id)?.issuer
         : issuerOf(this.serverAuth);
+    const origin = new URL(request.url).origin;
     const body = JSON.stringify(
       buildProtectedResourceMetadata({
-        resource: `${this.originOf(request)}${suffix}`,
+        resource: `${origin}${suffix}`,
         ...(issuer !== undefined ? { issuer } : {}),
         ...(mount?.resourceMetadata?.scopesSupported !== undefined
           ? { scopesSupported: mount.resourceMetadata.scopesSupported }
@@ -572,12 +555,11 @@ export class HttpMountRegistry implements WebIngress {
     // listener is shared. Memoized so the mount and its inner dispatcher
     // resolve the same request at most once, with the events emitted at
     // that single resolution.
-    const publicUrl = this.publicUrlOf(request);
     let resolved: Promise<AuthResult | undefined> | undefined;
     const authenticate = (): Promise<AuthResult | undefined> => {
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
-        const auth = await authMiddleware(request, publicUrl);
+        const auth = await authMiddleware(request);
         if (auth.kind === "admit") {
           this.host.emit("auth:success", {
             subject: auth.principal.subject,
@@ -608,7 +590,6 @@ export class HttpMountRegistry implements WebIngress {
     return mount.handler(request, {
       serverName: this.serverName,
       authenticate,
-      publicUrl,
       claimStreamingSlot: () => this.takeStreamingSlot(request, runtime),
       authPolicy: this.authPolicyByMount.get(mount.id),
       auth:

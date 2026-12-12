@@ -182,7 +182,7 @@ export class AcpServer {
           // URL the CLI follows to name the issuer and the scope a caller is
           // missing; a hand-rolled challenge still parses and simply says less.
           challenge: (params) =>
-            bearerChallenge({ requestUrl: mountContext.publicUrl, params }),
+            bearerChallenge({ requestUrl: request.url, params }),
         });
         if (refusal) return refusal;
         const principal = auth?.kind === "admit" ? auth.principal : undefined;

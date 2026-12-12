@@ -9,17 +9,17 @@ import {
   WEB_INGRESS,
   type ValidatorAuthOptions,
 } from "@routecraft/routecraft";
-import { signHs256, testContext, type TestContext } from "@routecraft/testing";
+import { bootServer, signHs256, type TestContext } from "@routecraft/testing";
 
 const ISSUER = "https://gateway.example/oauth";
-const ORIGIN = "https://gateway.example";
+const AUDIENCE = "https://gateway.example";
 const SECRET = "outsider-authorization-server-secret";
 
 /** A token from this authorization server. */
 function sign(): string {
   return signHs256({
     secret: SECRET,
-    claims: { iss: ISSUER, sub: "person-1", aud: ORIGIN },
+    claims: { iss: ISSUER, sub: "person-1", aud: AUDIENCE },
   });
 }
 
@@ -28,7 +28,7 @@ function sign(): string {
  * tokens, checked in process by a custom validator that declares the issuer
  * it stands for.
  */
-const signedHere = jwt({ secret: SECRET, issuer: ISSUER, audience: ORIGIN });
+const signedHere = jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE });
 const gatewayAuth: ValidatorAuthOptions = {
   validator: (token: string) => signedHere.validator(token),
   issuer: ISSUER,
@@ -74,39 +74,35 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
   });
 
   async function boot(): Promise<void> {
-    let port = 0;
-    t = await testContext()
-      .on("server:listening", ({ details }) => {
-        port = details.port;
-      })
-      .with({
-        servers: {
-          default: {
-            host: "127.0.0.1",
-            port: 0,
-            resource: ORIGIN,
-            auth: gatewayAuth,
+    const booted = await bootServer((builder) =>
+      builder
+        .with({
+          servers: {
+            default: {
+              host: "127.0.0.1",
+              port: 0,
+              auth: gatewayAuth,
+            },
           },
-        },
-        http: { mounts: { a: { path: "/a" } } },
-        plugins: [authorizationServer],
-      })
-      .routes([
-        craft()
-          .id("a")
-          .from(http({ mount: "a", path: "/ping" }))
-          .transform(() => "a")
-          .to(noop()),
-      ])
-      .build();
-    await t.startAndWaitReady();
-    base = `http://127.0.0.1:${String(port)}`;
+          http: { mounts: { a: { path: "/a" } } },
+          plugins: [authorizationServer],
+        })
+        .routes([
+          craft()
+            .id("a")
+            .from(http({ mount: "a", path: "/ping" }))
+            .transform(() => "a")
+            .to(noop()),
+        ]),
+    );
+    t = booted.ctx;
+    base = `http://127.0.0.1:${String(booted.port)}`;
   }
 
   /**
    * @case The plugin's own mount is public while the walled mount beside it still demands a token
    * @preconditions The plugin mounted /oauth and /.well-known/oauth-authorization-server with auth false; no credential presented
-   * @expectedResult The plugin's routes answer 200; /a answers 401 with a resource_metadata hint on the configured origin
+   * @expectedResult The plugin's routes answer 200; /a answers 401 with a resource_metadata hint
    */
   test("serves the plugin's public routes beside the walled mount", async () => {
     await boot();
@@ -122,7 +118,7 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
     const walled = await fetch(`${base}/a/ping`);
     expect(walled.status).toBe(401);
     expect(walled.headers.get("www-authenticate")).toContain(
-      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/a/ping"`,
+      `resource_metadata="${base}/.well-known/oauth-protected-resource/a/ping"`,
     );
   });
 
@@ -141,19 +137,17 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
   });
 
   /**
-   * @case The protected-resource document is asked for under a forged Host
-   * @preconditions servers.default.resource is https://gateway.example; the request carries Host evil.example
-   * @expectedResult The document names the configured resource and the custom validator's declared issuer, never the forged host
+   * @case The protected-resource document for the walled mount is fetched
+   * @preconditions The server-level auth is a custom validator declaring the plugin's issuer
+   * @expectedResult The document advertises that issuer as its authorization server, so a refused client can find where to sign in
    */
-  test("advertises the plugin's issuer for the configured resource", async () => {
+  test("advertises the custom validator's declared issuer", async () => {
     await boot();
 
-    const res = await fetch(`${base}/.well-known/oauth-protected-resource/a`, {
-      headers: { host: "evil.example" },
-    });
+    const res = await fetch(`${base}/.well-known/oauth-protected-resource/a`);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
-      resource: `${ORIGIN}/a`,
+      resource: `${base}/a`,
       authorization_servers: [ISSUER],
       bearer_methods_supported: ["header"],
     });

@@ -182,8 +182,7 @@ export function createManagementHandler(
 
     if (pathname === ROUTES_COLLECTION || detailMatch) {
       const verdict = await admitToTier(tiers.introspection, context);
-      if (verdict.kind !== "admit")
-        return refuse(verdict, onRefused, context.publicUrl);
+      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
       if (req.method !== "GET" && req.method !== "HEAD") {
         return methodNotAllowed("GET, HEAD");
       }
@@ -194,8 +193,7 @@ export function createManagementHandler(
 
     if (pathname === EVENTS) {
       const verdict = await admitToTier(tiers.events, context);
-      if (verdict.kind !== "admit")
-        return refuse(verdict, onRefused, context.publicUrl);
+      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
       if (req.method !== "GET") {
         return methodNotAllowed("GET");
       }
@@ -227,8 +225,7 @@ export function createManagementHandler(
 
     if (exchangesMatch) {
       const verdict = await admitToTier(tiers.dispatch, context);
-      if (verdict.kind !== "admit")
-        return refuse(verdict, onRefused, context.publicUrl);
+      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
       if (req.method !== "POST") {
         return methodNotAllowed("POST");
       }
@@ -260,8 +257,7 @@ export function createManagementHandler(
       // the tier check comes first so an unconfigured instance discloses
       // neither which resources exist nor that the surface does.
       const verdict = await admitToTier(tiers.introspection, context);
-      if (verdict.kind !== "admit")
-        return refuse(verdict, onRefused, context.publicUrl);
+      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
       if (resource === undefined) return notFound();
       if (req.method !== "GET" && req.method !== "HEAD") {
         return methodNotAllowed("GET, HEAD");
@@ -410,13 +406,9 @@ async function dispatchExchange(
     const code = rcCodeOf(error);
     const refused = callerRefusalResponse(error, {
       routeId: id,
-      requestUrl: context.publicUrl,
+      requestUrl: req.url,
       principal,
-      unauthenticated: await unauthenticatedAnswer(
-        context,
-        context.publicUrl,
-        onRefused,
-      ),
+      unauthenticated: await unauthenticatedAnswer(context, req.url, onRefused),
     });
     if (refused !== undefined) return refused;
     // The code crosses the wire and the message does not. A route failure is
