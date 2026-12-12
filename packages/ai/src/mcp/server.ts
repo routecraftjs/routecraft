@@ -1288,13 +1288,14 @@ export class McpServer {
    * when `mcpPlugin({ userinfo })` is set, it is wrapped with
    * `buildEnrichedVerifier` (token cache, in-flight coalescing, sub
    * invariant, fail-closed). The issuer for `userinfo: true` discovery comes
-   * from the verifier's `issuer` (surfaced by `jwks()` / `jwt()`).
+   * from the validator's declared `issuer` (set by `jwks()` / `jwt()`, or
+   * on a custom validator).
    */
   private buildValidatorVerifier():
     ((token: string) => Promise<Principal>) | null {
     const authOptions = (
       this.options.auth === false ? undefined : this.options.auth
-    ) as (ValidatorAuthOptions & { issuer?: string | string[] }) | undefined;
+    ) as ValidatorAuthOptions | undefined;
     if (!authOptions || !("validator" in authOptions)) {
       if (this.options.userinfo !== undefined) {
         throw new TypeError(

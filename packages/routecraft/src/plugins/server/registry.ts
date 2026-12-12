@@ -173,17 +173,16 @@ function scoreClaim(claim: PathClaim, path: string): number | undefined {
 const DEFAULT_MAX_STREAMING_REQUESTS = 500;
 
 /**
- * The issuer an auth config advertises, when it has one. `jwt()` and
- * `jwks()` surface it; a bare `{ validator }` and an api-key config do not,
- * and RFC 9728 allows the resulting document to omit the field.
+ * The issuer an auth config advertises, when it has one: the declared
+ * `issuer` of a validator config (`jwt()`, `jwks()` and custom validators
+ * alike). An api-key config names none, and RFC 9728 allows the resulting
+ * document to omit the field.
  */
 function issuerOf(
   auth: HttpMount["auth"] | ValidatorAuthOptions | undefined,
 ): string | string[] | undefined {
   if (auth === undefined || auth === false) return undefined;
-  return "issuer" in auth
-    ? (auth as { issuer?: string | string[] }).issuer
-    : undefined;
+  return "validator" in auth ? auth.issuer : undefined;
 }
 
 export class HttpMountRegistry implements WebIngress {
