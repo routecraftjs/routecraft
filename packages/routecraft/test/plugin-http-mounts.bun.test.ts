@@ -183,6 +183,7 @@ describe("plugin-offered http mounts", () => {
       thrown = error;
     }
     expect(rcCodeOf(thrown)).toBe("RC5003");
+    expect(String((thrown as Error).message)).toContain("test.offering");
     expect(String((thrown as Error).message)).toContain("test.rival");
   });
 });
