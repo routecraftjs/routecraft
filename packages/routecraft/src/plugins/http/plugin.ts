@@ -23,7 +23,7 @@ import type { HttpWebhookSignatureRejection } from "./webhook-signature";
 import { findPackageInfo } from "./package-info";
 import { requireWebIngress, WEB_INGRESS } from "../server/registry.ts";
 import { normalizeStaticPathPrefix } from "../server/mount-path.ts";
-import type { PathClaim } from "../server/types.ts";
+import type { PathClaim, WebIngress } from "../server/types.ts";
 import { staticPathPrefix } from "./path-matcher.ts";
 import { resolveMaxBodySize } from "./max-body-size.ts";
 import {
@@ -61,7 +61,7 @@ interface ResolvedMount {
  *   - `stop(c)`: unmount the dispatchers and clear the registries.
  */
 export function httpPlugin(options: HttpPluginOptions): Plugin {
-  const { mounts: mountsResolved, maxBodySize } = validate(options);
+  const { mounts: mountsResolved, declined, maxBodySize } = validate(options);
 
   const perRequestEnabled = options.events?.perRequest ?? true;
 
@@ -95,6 +95,10 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
     {
       unmounts: Array<() => void>;
       mountRuntimes: Map<string, HttpMountRuntime>;
+      /** Configured mounts plus those plugins added through {@link HTTP}. */
+      mounts: ResolvedMount[];
+      /** Declined names a plugin actually offered, so start() can spot typos. */
+      declinedOffers: Set<string>;
     }
   >();
 
@@ -104,19 +108,20 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
   // publish an internal listener's route inventory and schemas through the
   // public listener's OpenAPI document.
   const routesOnServer = (
+    mounts: readonly ResolvedMount[],
     mountRuntimes: ReadonlyMap<string, HttpMountRuntime>,
     server: string,
   ): HttpRouteView => ({
     get size() {
       let total = 0;
-      for (const mount of mountsResolved) {
+      for (const mount of mounts) {
         if (mount.server !== server) continue;
         total += mountRuntimes.get(mount.name)!.registry.size;
       }
       return total;
     },
     *values() {
-      for (const mount of mountsResolved) {
+      for (const mount of mounts) {
         if (mount.server !== server) continue;
         yield* mountRuntimes.get(mount.name)!.registry.values();
       }
@@ -130,15 +135,18 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
     provides: [HTTP],
     async bind(c: PluginContext) {
       const unmounts: Array<() => void> = [];
+      /** Plugin-added mount names, by the plugin that added them. */
+      const contributed = new Map<string, string>();
       const mountRuntimes = new Map<string, HttpMountRuntime>();
-      for (const mount of mountsResolved) {
+      const mounts = [...mountsResolved];
+      const declinedOffers = new Set<string>();
+      for (const mount of mounts) {
         mountRuntimes.set(mount.name, {
           path: mount.path,
           registry: new Map(),
         });
       }
-      runtimes.set(c, { unmounts, mountRuntimes });
-      c.provide(HTTP, { mounts: mountRuntimes });
+      runtimes.set(c, { unmounts, mountRuntimes, mounts, declinedOffers });
 
       const onRequestCompleted: RequestCompletedHandler | undefined =
         perRequestEnabled
@@ -163,13 +171,85 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
       // reach this plugin's teardown.
       const ingressMap = c.require(WEB_INGRESS);
       const ingresses = new Map(
-        mountsResolved.map((mount) => [
+        mounts.map((mount) => [
           mount.name,
           requireWebIngress(ingressMap, mount.server),
         ]),
       );
-      for (const mount of mountsResolved) {
-        const ingress = ingresses.get(mount.name)!;
+      for (const mount of mounts) {
+        mountOne(mount, ingresses.get(mount.name)!);
+      }
+
+      c.provide(HTTP, {
+        mounts: mountRuntimes,
+        addMount(name, definition, plugin) {
+          if (mountRuntimes.has(name) && !contributed.has(name)) {
+            c.logger.info(
+              { mount: name, plugin },
+              "Configured http mount replaces the mount a plugin offered",
+            );
+            return;
+          }
+          if (declined.has(name)) {
+            declinedOffers.add(name);
+            c.logger.info(
+              { mount: name, plugin },
+              "Http mount a plugin offered is declined in config",
+            );
+            return;
+          }
+          if (contributed.has(name)) {
+            throw rcError("RC5003", undefined, {
+              message: `httpPlugin: mount "${name}" was offered twice, by ${contributed.get(name)} and by ${plugin}.`,
+            });
+          }
+          const site = `httpPlugin: mount "${name}" offered by ${plugin}`;
+          const path = normalizeStaticPathPrefix(definition.path, site);
+          if (path === "/") {
+            throw rcError("RC5003", undefined, {
+              message: `${site}: a plugin may not add the "/" catch-all. Offer a prefix such as "/oauth".`,
+            });
+          }
+          const server = definition.server ?? "default";
+          const clash = mounts.find(
+            (mount) => mount.server === server && mount.path === path,
+          );
+          if (clash !== undefined) {
+            throw rcError("RC5003", undefined, {
+              message: `${site}: path "${path}" on servers.${server} is already mount "${clash.name}".`,
+            });
+          }
+          const mount: ResolvedMount = {
+            name,
+            path,
+            server,
+            auth: definition.auth,
+            traceContext:
+              definition.traceContext === undefined
+                ? traceContextModeOf(options.traceContext, "httpPlugin")
+                : traceContextModeOf(definition.traceContext, site),
+          };
+          const ingress = requireWebIngress(ingressMap, server);
+          contributed.set(name, plugin);
+          mounts.push(mount);
+          mountRuntimes.set(name, { path, registry: new Map() });
+          mountOne(mount, ingress);
+          c.logger.info(
+            {
+              mount: name,
+              plugin,
+              server,
+              path,
+              auth: ingress.resolveMountAuth(mount.auth).walled
+                ? "walled"
+                : "public",
+            },
+            "Plugin added an http mount",
+          );
+        },
+      });
+
+      function mountOne(mount: ResolvedMount, ingress: WebIngress): void {
         const runtime = mountRuntimes.get(mount.name)!;
         const mountId =
           mount.name === "default" ? "http" : `http:${mount.name}`;
@@ -206,7 +286,11 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
         const walled = mountAuth.walled;
         const isDefaultRoot = mount.name === "default" && mount.path === "/";
         const authConfigured = walled;
-        const serverRoutes = routesOnServer(mountRuntimes, mount.server);
+        const serverRoutes = routesOnServer(
+          mounts,
+          mountRuntimes,
+          mount.server,
+        );
 
         // Built-ins layering (default-root mount only). See the matrix in
         // HttpBuiltinOptions: /ready and /openapi.json gate on the mount
@@ -319,14 +403,28 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
               }
               return claims;
             },
+            resourcePath: mount.path,
             handler: (request, mountContext) =>
               dispatcher(
                 request,
                 mountContext.authenticate,
                 mountContext.claimStreamingSlot,
+                mountContext.resource,
               ),
           }),
         );
+      }
+    },
+    start(c: PluginContext) {
+      const runtime = runtimes.get(c);
+      if (runtime === undefined) return;
+      // Every bind has run, so every offer has been made: a declined name
+      // nothing offered is a typo that would leave the mount it meant public.
+      for (const name of declined) {
+        if (runtime.declinedOffers.has(name)) continue;
+        throw rcError("RC5003", undefined, {
+          message: `httpPlugin: mounts.${name} is false, which declines a mount a plugin offers, but no plugin offered a mount named "${name}".`,
+        });
       }
     },
     async stop(c: PluginContext) {
@@ -349,6 +447,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
 
 function validate(options: HttpPluginOptions): {
   mounts: ResolvedMount[];
+  declined: ReadonlySet<string>;
   maxBodySize: number;
 } {
   const removed = options as HttpPluginOptions & {
@@ -425,7 +524,15 @@ function validate(options: HttpPluginOptions): {
     }
   }
 
-  return { mounts: resolveMounts(options), maxBodySize };
+  return {
+    mounts: resolveMounts(options),
+    declined: new Set(
+      Object.entries(options.mounts ?? {})
+        .filter(([, definition]) => definition === false)
+        .map(([name]) => name),
+    ),
+    maxBodySize,
+  };
 }
 
 function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
@@ -458,6 +565,7 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
         message: "httpPlugin: mount names must not be empty",
       });
     }
+    if (definition === false) continue;
     if (definition.server !== undefined && definition.server.length === 0) {
       throw rcError("RC5003", undefined, {
         message: `httpPlugin: mount "${name}": server name must not be empty`,

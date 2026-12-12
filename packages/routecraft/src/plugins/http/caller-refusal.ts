@@ -22,8 +22,8 @@ export interface CallerRefusalContext {
    * was this route's doing rather than the caller's.
    */
   routeId: string;
-  /** The request URL, for the RFC 9728 hint on a bearer challenge. */
-  requestUrl: string;
+  /** The resource the request addressed, for the RFC 9728 hint on a bearer challenge. */
+  resource: string;
   /**
    * The principal the door admitted, if any. Its scheme picks the
    * challenge, and a refusal maps only when it is this exact principal
@@ -93,7 +93,7 @@ export function callerRefusalResponse(
         { error: "unauthorized", reason: "expired" },
         {
           status: 401,
-          headers: bearerChallengeHeaders(scheme, context.requestUrl, {
+          headers: bearerChallengeHeaders(scheme, context.resource, {
             error: "invalid_token",
           }),
         },
@@ -104,7 +104,7 @@ export function callerRefusalResponse(
         { status: 403 },
       );
     case "insufficient_scope":
-      return insufficientScopeResponse(scheme, context.requestUrl, {
+      return insufficientScopeResponse(scheme, context.resource, {
         scope: refusal.scopes.join(" "),
         anyOf: refusal.anyOf,
       });

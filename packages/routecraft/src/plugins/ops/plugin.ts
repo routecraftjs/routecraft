@@ -372,6 +372,7 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           ? { resourceMetadata: { scopesSupported: tierScopes } }
           : {}),
         claims: () => CLAIMS,
+        resourcePath: "/ops",
         handler,
       });
     },

@@ -7,6 +7,7 @@ import type {
   EventName,
   ExchangeHeaders,
   Logger,
+  TokenVerifyContext,
 } from "@routecraft/routecraft";
 import {
   adoptTraceContext,
@@ -703,7 +704,9 @@ export class McpServer {
           );
         }
 
-        const auth = await mountContext.authenticate();
+        const auth = await mountContext.authenticate({
+          resource: this.resourceUrlFor(ingress, endpoint.mount),
+        });
         const refusal = this.refuseAuth(
           auth,
           mountContext.auth,
@@ -1291,10 +1294,11 @@ export class McpServer {
    * from the verifier's `issuer` (surfaced by `jwks()` / `jwt()`).
    */
   private buildValidatorVerifier():
-    ((token: string) => Promise<Principal>) | null {
+    | ((token: string, context?: TokenVerifyContext) => Promise<Principal>)
+    | null {
     const authOptions = (
       this.options.auth === false ? undefined : this.options.auth
-    ) as (ValidatorAuthOptions & { issuer?: string | string[] }) | undefined;
+    ) as ValidatorAuthOptions | undefined;
     if (!authOptions || !("validator" in authOptions)) {
       if (this.options.userinfo !== undefined) {
         throw new TypeError(
@@ -1304,8 +1308,11 @@ export class McpServer {
       return null;
     }
 
-    const base = (token: string): Promise<Principal> =>
-      Promise.resolve(authOptions.validator(token));
+    const base = (
+      token: string,
+      context?: TokenVerifyContext,
+    ): Promise<Principal> =>
+      Promise.resolve(authOptions.validator(token, context));
     if (this.options.userinfo === undefined) return base;
     return buildEnrichedVerifier(
       base,

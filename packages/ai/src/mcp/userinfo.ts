@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { rcError, type Principal } from "@routecraft/routecraft";
+import {
+  rcError,
+  type Principal,
+  type TokenVerifyContext,
+} from "@routecraft/routecraft";
 
 /**
  * Custom enrichment function. Receives the verified principal and the raw
@@ -412,15 +416,15 @@ function liftOidcClaims(payload: Record<string, unknown>): Partial<Principal> {
  * @internal
  */
 export function buildEnrichedVerifier<P extends Principal>(
-  baseVerifier: (token: string) => Promise<P>,
+  baseVerifier: (token: string, context?: TokenVerifyContext) => Promise<P>,
   userinfo: UserinfoOption,
   issuer: string | string[] | undefined,
-): (token: string) => Promise<P> {
+): (token: string, context?: TokenVerifyContext) => Promise<P> {
   const cache = new UserinfoCache();
 
   if (typeof userinfo === "function") {
-    return async (token: string) => {
-      const principal = await baseVerifier(token);
+    return async (token: string, context?: TokenVerifyContext) => {
+      const principal = await baseVerifier(token, context);
       const enrichment = await cache.getOrCompute(
         token,
         principal.expiresAt,
@@ -432,8 +436,8 @@ export function buildEnrichedVerifier<P extends Principal>(
 
   const resolveUserinfoUrl = createUserinfoUrlResolver(userinfo, issuer);
 
-  return async (token: string) => {
-    const principal = await baseVerifier(token);
+  return async (token: string, context?: TokenVerifyContext) => {
+    const principal = await baseVerifier(token, context);
     const enrichment = await cache.getOrCompute(
       token,
       principal.expiresAt,

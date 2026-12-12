@@ -10,8 +10,8 @@
  * builder for the document it serves on its own claimed path.
  *
  * Everything here is sourced from configuration the operator already
- * wrote: issuer from `jwt()` / `jwks()`, scopes from what a mount
- * declares. A validator with no issuer produces an honest minimal
+ * wrote: issuer from the validator's `issuer`, scopes from what a mount
+ * declares, the origin from `servers.<name>.resource`. A validator with no issuer produces an honest minimal
  * document rather than an invented one.
  */
 
@@ -85,17 +85,17 @@ export function buildProtectedResourceMetadata(
 }
 
 /**
- * The RFC 9728 metadata URL a challenge on `requestUrl` should hint at.
+ * The RFC 9728 metadata URL a challenge for `resource` should hint at.
  *
  * Path insertion per RFC 9728 section 3.1: the well-known prefix goes
- * between the origin and the resource path, so `/ops/routes` hints at
- * `/.well-known/oauth-protected-resource/ops/routes`. The origin comes
- * from the request URL, which reflects the Host header the caller used,
- * so the hint survives port forwards and reverse proxies that preserve
- * Host.
+ * between the origin and the resource path, so the resource
+ * `https://api.example.com/ops` hints at
+ * `https://api.example.com/.well-known/oauth-protected-resource/ops`. A
+ * mount passes its `HttpMountContext.resource`, which carries the server's
+ * configured origin rather than the request's Host.
  */
-export function resourceMetadataUrlFor(requestUrl: string): string {
-  const url = new URL(requestUrl);
+export function resourceMetadataUrlFor(resource: string): string {
+  const url = new URL(resource);
   const suffix = url.pathname === "/" ? "" : url.pathname;
   return `${url.origin}${PROTECTED_RESOURCE_METADATA_PATH}${suffix}`;
 }
@@ -111,12 +111,14 @@ export function resourceMetadataUrlFor(requestUrl: string): string {
  * trails, matching what the MCP mount already emits, so parsers keyed on
  * either order hold.
  *
- * `requestUrl` is required, not optional: every bearer refusal hints
+ * `resource` is required, not optional: every bearer refusal hints
  * (`.standards/security.md` section 6), and an optional parameter would let
- * the next refusal path compile while quietly dropping the hint.
+ * the next refusal path compile while quietly dropping the hint. A mount
+ * passes its `HttpMountContext.resource`, the resource a token must be
+ * issued for, so the hint and the audience check name the same thing.
  */
 export function bearerChallenge(options: {
-  requestUrl: string;
+  resource: string;
   params?: Record<string, string>;
 }): string {
   const attributes = [
@@ -124,7 +126,7 @@ export function bearerChallenge(options: {
     ...Object.entries(options.params ?? {}).map(
       ([key, value]) => `${key}="${value}"`,
     ),
-    `resource_metadata="${resourceMetadataUrlFor(options.requestUrl)}"`,
+    `resource_metadata="${resourceMetadataUrlFor(options.resource)}"`,
   ];
   return `Bearer ${attributes.join(", ")}`;
 }

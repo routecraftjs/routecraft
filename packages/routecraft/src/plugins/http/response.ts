@@ -34,11 +34,11 @@ export function jsonResponse(
  */
 export function missingCredentialResponse(
   scheme: string,
-  requestUrl: string,
+  resource: string,
 ): Response {
   return jsonResponse(
     { error: "unauthorized", reason: missingCredentialReason(scheme) },
-    { status: 401, headers: bearerChallengeHeaders(scheme, requestUrl) },
+    { status: 401, headers: bearerChallengeHeaders(scheme, resource) },
   );
 }
 
@@ -53,13 +53,13 @@ export function missingCredentialResponse(
  */
 export function bearerChallengeHeaders(
   scheme: string | undefined,
-  requestUrl: string,
+  resource: string,
   params?: Record<string, string>,
 ): Record<string, string> {
   if (scheme !== "bearer") return {};
   return {
     "www-authenticate": bearerChallenge({
-      requestUrl,
+      resource,
       ...(params !== undefined ? { params } : {}),
     }),
   };
@@ -77,7 +77,7 @@ export function bearerChallengeHeaders(
  */
 export function insufficientScopeResponse(
   scheme: string | undefined,
-  requestUrl: string,
+  resource: string,
   refusal: { scope: string; anyOf?: boolean },
 ): Response {
   const { scope, anyOf = false } = refusal;
@@ -90,7 +90,7 @@ export function insufficientScopeResponse(
     },
     {
       status: 403,
-      headers: bearerChallengeHeaders(scheme, requestUrl, {
+      headers: bearerChallengeHeaders(scheme, resource, {
         error: "insufficient_scope",
         ...(anyOf || scope.length === 0 ? {} : { scope }),
       }),

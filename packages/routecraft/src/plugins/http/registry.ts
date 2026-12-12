@@ -1,7 +1,11 @@
 import { port } from "../../kernel/port.ts";
 import type { Exchange, ExchangeHeaders } from "../../exchange";
 import type { RouteDiscovery } from "../../route";
-import type { HttpMethod, HttpResponder } from "../../adapters/http/types";
+import type {
+  HttpMethod,
+  HttpMountDefinition,
+  HttpResponder,
+} from "../../adapters/http/types";
 import type { PathMatcher } from "./path-matcher";
 import type { HttpWebhookSignatureOptions } from "./webhook-signature";
 
@@ -69,10 +73,28 @@ export interface HttpMountRuntime {
   readonly registry: HttpRouteRegistry;
 }
 
-/** What the http plugin offers the http source: its configured mounts. */
+/** What the http plugin offers the http source and other plugins: its mounts. */
 export interface HttpMounts {
-  /** Every configured mount, by name. */
+  /** Every mount, configured or added by a plugin, by name. */
   readonly mounts: ReadonlyMap<string, HttpMountRuntime>;
+  /**
+   * Offer a mount from another plugin's `bind`, so the routes that plugin
+   * registers have a surface without a line in the user's config. An
+   * authorization-server plugin offers its public `/oauth` this way.
+   *
+   * The user stays in charge: a configured `http.mounts.<name>` replaces the
+   * offer, `http.mounts.<name>: false` declines it, and an accepted offer is
+   * logged with the plugin, path and posture. A plugin may not offer the
+   * `"/"` catch-all. Call it during `bind`; mounts are fixed once the server
+   * validates them.
+   *
+   * @param name - The mount name routes select with `http({ mount })`
+   * @param definition - Path, server and auth, as in `http.mounts`
+   * @param plugin - The offering plugin's id, for the log and refusals
+   * @throws RC5003 when the path is `"/"`, taken on that server, or the name
+   *   was already offered
+   */
+  addMount(name: string, definition: HttpMountDefinition, plugin: string): void;
 }
 
 /**

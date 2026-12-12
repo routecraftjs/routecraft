@@ -4,7 +4,9 @@ import type {
   JwtAudience,
   OAuthPrincipal,
   Principal,
+  TokenVerifyContext,
 } from "../principal.ts";
+import type { DiagnosableClaim, JoseErrorCode } from "../types.ts";
 
 function stringClaim(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -39,13 +41,121 @@ export function assertIssuerAudience(
   }
   if (audience === undefined || audience === null) {
     throw new TypeError(
-      `${kind}: \`audience\` is required. Set it to the expected \`aud\` value(s), or pass "*" to skip audience validation (cross-audience replay risk).`,
+      `${kind}: \`audience\` is required. Set it to the expected \`aud\` value(s), "resource" to bind tokens to the mount they address, or "*" to skip audience validation (cross-audience replay risk).`,
     );
   }
-  if (audience === "*") return;
+  if (audience === "*" || audience === "resource") return;
   if (!isNonEmpty(audience)) {
     throw new TypeError(
       `${kind}: \`audience\` must be a non-empty string or array, or "*" to skip the check.`,
+    );
+  }
+}
+
+/**
+ * A refusal carrying the code `jose` gives the same failure, and the claim
+ * that failed, so `auth:rejected` tells a wrong issuer from a wrong audience
+ * from a bad signature whichever built-in verifier refused the token.
+ *
+ * @internal
+ */
+export function refusal(
+  message: string,
+  code: JoseErrorCode,
+  claim?: DiagnosableClaim,
+): Error {
+  return Object.assign(new Error(message), {
+    code,
+    ...(claim !== undefined ? { claim } : {}),
+  });
+}
+
+/** One trailing slash is not identity: `https://a.example/mcp/` is `https://a.example/mcp`. */
+function canonicalResource(value: string): string {
+  return value.endsWith("/") ? value.slice(0, -1) : value;
+}
+
+/**
+ * Refuse a token whose `aud` does not name the resource the request
+ * addressed (RFC 8707). Refuses as well when the verifier was called with no
+ * resource: `audience: "resource"` promises a binding, and a call that cannot
+ * supply one must not silently skip it.
+ *
+ * @internal
+ */
+export function assertResourceAudience(
+  kind: "jwt" | "jwks",
+  payload: Record<string, unknown>,
+  context: TokenVerifyContext | undefined,
+): void {
+  const aud = payload["aud"];
+  const tokenAud = Array.isArray(aud)
+    ? aud.filter((a): a is string => typeof a === "string")
+    : typeof aud === "string"
+      ? [aud]
+      : [];
+  const resource =
+    context?.resource !== undefined
+      ? canonicalResource(context.resource)
+      : undefined;
+  if (
+    resource === undefined ||
+    !tokenAud.some((value) => canonicalResource(value) === resource)
+  ) {
+    throw refusal(
+      `${kind}: token audience does not name the addressed resource`,
+      "ERR_JWT_CLAIM_VALIDATION_FAILED",
+      "aud",
+    );
+  }
+}
+
+/**
+ * Whether a JOSE header `typ` is the expected one. Compared the way RFC 7515
+ * section 4.1.9 and RFC 9068 section 4 define it: case-insensitive, with the
+ * `application/` prefix optional, so `at+jwt` and `application/at+JWT` match.
+ */
+function normalizeTyp(value: string): string {
+  const lower = value.toLowerCase();
+  return lower.startsWith("application/")
+    ? lower.slice("application/".length)
+    : lower;
+}
+
+/**
+ * Refuse a token whose header `typ` is not the expected one, so an ID token
+ * (`typ: JWT`) cannot be replayed where an access token (`at+jwt`) is due.
+ *
+ * @internal
+ */
+export function assertTyp(
+  kind: "jwt" | "jwks",
+  header: Record<string, unknown>,
+  expected: string,
+): void {
+  const typ = header["typ"];
+  if (typeof typ !== "string" || normalizeTyp(typ) !== normalizeTyp(expected)) {
+    throw refusal(
+      `${kind}: unexpected token type`,
+      "ERR_JWT_CLAIM_VALIDATION_FAILED",
+      "typ",
+    );
+  }
+}
+
+/**
+ * Refuse an empty `typ` option at construction: it would refuse every token.
+ *
+ * @internal
+ */
+export function assertTypOption(
+  kind: "jwt" | "jwks",
+  typ: string | undefined,
+): void {
+  if (typ === undefined) return;
+  if (typeof typ !== "string" || typ.trim().length === 0) {
+    throw new TypeError(
+      `${kind}: \`typ\` must be a non-empty string such as "at+jwt", or omitted to skip the check.`,
     );
   }
 }

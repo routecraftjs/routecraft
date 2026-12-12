@@ -39,6 +39,7 @@ export type {
   Principal,
   PrincipalProfile,
   TokenVerifier,
+  TokenVerifyContext,
   ValidatorAuthOptions,
 } from "./principal.ts";
 
