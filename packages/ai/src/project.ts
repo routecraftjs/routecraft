@@ -265,16 +265,17 @@ async function composeAgentSkills(
   log: Logger,
 ): Promise<ComposedSkills | undefined> {
   const own: SkillSource[] = [];
-  for (const ref of file.skills ?? []) {
+  for (const { ref, mode } of file.skills ?? []) {
     const directory = resolveSkillsRef(ref, file.source);
+    // A package ref reads better as authored than as the path it
+    // resolved to inside node_modules; a local one reads better as
+    // the folder it actually landed on.
+    const where = ref.startsWith(PACKAGE_REF_PREFIX)
+      ? ref
+      : displayPath(contentRoot, directory);
     own.push({
-      // A package ref reads better as authored than as the path it
-      // resolved to inside node_modules; a local one reads better as
-      // the folder it actually landed on.
-      label: ref.startsWith(PACKAGE_REF_PREFIX)
-        ? ref
-        : displayPath(contentRoot, directory),
-      blocks: await skills({ source: directory }),
+      label: mode === "inject" ? `${where} (inject)` : where,
+      blocks: await skills({ source: directory, mode }),
     });
   }
   if (file.bundleDirectory !== undefined) {
@@ -295,9 +296,19 @@ async function composeAgentSkills(
   // value rather than a shape.
   const out = Object.create(null) as Blocks;
   const origin = new Map<string, string>();
+  const injectedBy = new Map<string, string>();
   for (const source of sources) {
     for (const [name, block] of Object.entries(source.blocks)) {
       const prior = origin.get(name);
+      const isInject = (block as { mode?: unknown }).mode === "inject";
+      const rule = injectedBy.get(name);
+      // A rule the agent asked to inject must not end up a loader tool.
+      if (rule !== undefined && !isInject) {
+        throw rcError("RC5003", undefined, {
+          message: `Agent "${file.name}": skill "${name}" from ${source.label} would replace the copy from ${rule} that "${file.source}" asks to inject, and load progressively instead. Keep one copy of the skill, outside the bundle's own skills/ folder, or list the progressive ref before the inject ref.`,
+        });
+      }
+      if (isInject && own.includes(source)) injectedBy.set(name, source.label);
       if (prior !== undefined) {
         log.info(
           `Agent "${file.name}": skill "${name}" from ${source.label} shadows the one from ${prior}.`,

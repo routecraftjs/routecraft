@@ -1,6 +1,6 @@
 {
   "name": "routecraft",
-  "description": "Official Routecraft Claude Code plugins. Currently ships routecraft-skills for authoring adapters and capabilities.",
+  "description": "Official Routecraft Claude Code plugins. Currently ships routecraft-skills for authoring adapters, capabilities and agents.",
   "owner": {
     "name": "routecraftjs",
     "email": "hello@routecraft.dev"
@@ -9,7 +9,7 @@
     {
       "name": "routecraft-skills",
       "source": "./",
-      "description": "Skills for authoring Routecraft adapters and capabilities. Each skill points Claude at the closest example and the matching public docs, then runs lint, typecheck, and tests until clean.",
+      "description": "Skills for authoring Routecraft adapters, capabilities and agents. Each skill points Claude at the closest example and the matching public docs, then runs lint, typecheck, and tests until clean.",
       "version": "0.7.2",
       "author": {
         "name": "routecraftjs"
