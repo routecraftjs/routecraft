@@ -1,0 +1,199 @@
+import { port, rcError, type Plugin } from "@routecraft/routecraft";
+import { isDevelopmentRuntime } from "@routecraft/routecraft/internal";
+
+/**
+ * The person a browser is signed in as. Its `issuer` and `subject` must be
+ * the ones the MCP door admits that person's client under, or the vendor
+ * account lands under another owner than the one their calls read.
+ */
+export interface McpBrowserPerson {
+  readonly issuer: string;
+  readonly subject: string;
+  readonly email?: string;
+  readonly name?: string;
+  /** Read by a client's `mayConnect` rule. */
+  readonly roles?: readonly string[];
+}
+
+/** How a vendor sign-in ended, as the provider's result screen words it. */
+export type McpConnectStatus =
+  "connected" | "declined" | "wrong-account" | "not-you" | "expired" | "failed";
+
+/** One hop of a holder: an issuer and the subject it names. */
+export interface McpConnectionParty {
+  readonly issuer: string;
+  readonly subject: string;
+  readonly email?: string;
+}
+
+/** One vendor connection as a person's connections screen shows it. */
+export interface McpConnectionRow {
+  /** Names the row on later calls. Opaque, and stable while the row exists. */
+  readonly id: string;
+  readonly serverId: string;
+  /** How the account is obtained. `"oauth"` today; treat any other value as unknown. */
+  readonly method: string;
+  /** `undefined` when the gateway cannot tell right now. */
+  readonly connected: boolean | undefined;
+  /** Who the vendor account is for. */
+  readonly holder: McpConnectionParty;
+  /** The agents the account is used through, outermost last. Empty for the holder's own. */
+  readonly via: readonly McpConnectionParty[];
+  /** The vendor account that is connected, as the vendor names it. */
+  readonly account?: string;
+}
+
+/** What a confirm screen says before a person leaves for the vendor. */
+export interface McpConnectView {
+  readonly serverId: string;
+  readonly holder: McpConnectionParty;
+  readonly via: readonly McpConnectionParty[];
+  /** Whether any vendor account is kept, because the client has no account rule. */
+  readonly anyAccount: boolean;
+}
+
+/**
+ * The vendor connections of an application, as a sign-in provider's screens
+ * read and change them. Every method takes the person the provider proved
+ * and reaches only what that person holds or may connect.
+ */
+export interface McpConnectionSource {
+  /** The person's own connections, the ones agents hold for them, and the ones they may connect for an agent. */
+  list(person: McpBrowserPerson): Promise<readonly McpConnectionRow[]>;
+  /**
+   * A ticket to connect a row, for the provider's confirm screen.
+   *
+   * @returns `undefined` when the person has no such row
+   */
+  ticket(person: McpBrowserPerson, rowId: string): Promise<string | undefined>;
+  /** What a ticket would connect, or why it cannot be used by this person. */
+  describe(
+    person: McpBrowserPerson,
+    ticket: string,
+  ): Promise<McpConnectView | { readonly status: McpConnectStatus }>;
+  /**
+   * Start the vendor sign-in a ticket stands for. The provider answers its
+   * own confirmed form with a redirect to `location` that sets `setCookie`.
+   */
+  begin(
+    person: McpBrowserPerson,
+    ticket: string,
+  ): Promise<
+    | { readonly location: URL; readonly setCookie: string }
+    | { readonly status: McpConnectStatus }
+  >;
+  /** Remove a row's vendor account. Whether one was removed. */
+  disconnect(person: McpBrowserPerson, rowId: string): Promise<boolean>;
+}
+
+/**
+ * What the MCP gateway needs from the plugin that signs people in: who a
+ * browser is, and where that plugin's screens are. The gateway serves no
+ * page of its own, so a client that keeps one vendor account per caller is
+ * switched off while nothing provides this.
+ *
+ * The provider keeps the address a person returns to after signing in
+ * inside its own sign-in record, never in a parameter the browser can
+ * change, and serves every address it returns here on the gateway's origin.
+ */
+export interface McpBrowserIdentity {
+  /** Who this browser request is signed in as, or `undefined`. */
+  identify(request: Request): Promise<McpBrowserPerson | undefined>;
+  /** The confirm screen for one ticket: it signs the person in when needed. */
+  connectUrl(ticket: string): URL;
+  /** The screen that tells a person how a sign-in ended. */
+  resultUrl(outcome: {
+    readonly serverId?: string;
+    readonly status: McpConnectStatus;
+  }): URL;
+  /** The person's connections screen. Carries nothing secret. */
+  readonly connectionsUrl: URL;
+  /**
+   * Take the connections an application offers, for the screens to show.
+   *
+   * @returns The function that withdraws them
+   */
+  addSource(source: McpConnectionSource): () => void;
+}
+
+/** The browser identity a sign-in plugin provides to the MCP gateway. */
+export const MCP_BROWSER_IDENTITY = port<McpBrowserIdentity>(
+  "routecraft.ai.mcp.browser-identity@1",
+);
+
+/**
+ * A browser identity that names one fixed person for every request, for a
+ * test or a demo on a developer's machine. It proves nothing, so it refuses
+ * to start unless `NODE_ENV` is `development` or `test`.
+ *
+ * @throws RC5003 at bind in any other environment, an unset `NODE_ENV` included
+ *
+ * @param options.person - Who every browser is taken to be; a function decides per request
+ * @param options.origin - The origin its screen addresses are made on
+ *
+ * @example
+ * ```ts
+ * const identity = fixedBrowserIdentity({
+ *   person: { issuer: "https://idp.example", subject: "user_01" },
+ *   origin: "https://gateway.example.com",
+ * });
+ * defineProject({ plugins: [identity.plugin, mcpPlugin({ ... })] });
+ * await identity.sources[0]?.list(person);
+ * ```
+ */
+export function fixedBrowserIdentity(options: {
+  readonly person:
+    | McpBrowserPerson
+    | undefined
+    | ((request: Request) => McpBrowserPerson | undefined);
+  readonly origin: string;
+}): {
+  readonly plugin: Plugin;
+  /** The connections the gateway registered, to call as a provider's screens would. */
+  readonly sources: readonly McpConnectionSource[];
+} {
+  const sources: McpConnectionSource[] = [];
+  const at = (path: string, query: Record<string, string | undefined>): URL => {
+    const url = new URL(path, options.origin);
+    for (const [name, value] of Object.entries(query)) {
+      if (value !== undefined) url.searchParams.set(name, value);
+    }
+    return url;
+  };
+  const identity: McpBrowserIdentity = {
+    async identify(request) {
+      return typeof options.person === "function"
+        ? options.person(request)
+        : options.person;
+    },
+    connectUrl: (ticket) => at("/sign-in/connect", { ticket }),
+    resultUrl: ({ serverId, status }) =>
+      at("/sign-in/result", { client: serverId, status }),
+    connectionsUrl: at("/sign-in/connections", {}),
+    addSource(source) {
+      sources.push(source);
+      return () => {
+        const index = sources.indexOf(source);
+        if (index !== -1) sources.splice(index, 1);
+      };
+    },
+  };
+  return {
+    sources,
+    plugin: {
+      id: "routecraft.ai.mcp.fixed-browser-identity",
+      provides: [MCP_BROWSER_IDENTITY],
+      bind(c) {
+        if (!isDevelopmentRuntime()) {
+          throw rcError("RC5003", undefined, {
+            message:
+              "fixedBrowserIdentity() names one person for every browser and proves nothing.",
+            suggestion:
+              "Install a sign-in plugin that provides the browser identity. For local work, run with NODE_ENV=development; an unset NODE_ENV counts as production.",
+          });
+        }
+        c.provide(MCP_BROWSER_IDENTITY, identity);
+      },
+    },
+  };
+}

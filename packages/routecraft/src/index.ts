@@ -874,6 +874,10 @@ export {
   type StoredCredential,
 } from "./plugins/credentials/types.ts";
 export {
+  callerCredentialOwner,
+  parseCallerCredentialOwner,
+} from "./kernel/credentials.ts";
+export {
   credentialsPlugin,
   credentialsConfigOf,
   openCredentialStore,

@@ -138,6 +138,24 @@ describe.each(backends)("credential store (%s)", (_name, open) => {
   });
 
   /**
+   * @case A version is never issued twice for one owner
+   * @preconditions A record at version 1 is removed and the owner is written again, while another writer still holds version 1
+   * @expectedResult The new record lands at version 2, and the write and the delete that name version 1 are both refused
+   */
+  test("does not reuse a version after a delete", async () => {
+    const store = await open();
+    await store.put("mcp:mail", { n: 1 }, { ifVersion: null });
+    expect(await store.delete("mcp:mail")).toBe(true);
+    const again = await store.put("mcp:mail", { n: 2 }, { ifVersion: null });
+    expect(again).toEqual({ written: true, version: 2 });
+    const stale = await store.put("mcp:mail", { n: 3 }, { ifVersion: 1 });
+    expect(stale.written).toBe(false);
+    expect(await store.delete("mcp:mail", { ifVersion: 1 })).toBe(false);
+    expect((await store.get("mcp:mail"))?.value).toEqual({ n: 2 });
+    await store.close();
+  });
+
+  /**
    * @case Listing returns every owner
    * @preconditions Two records
    * @expectedResult Both owners are listed, in owner order
@@ -164,6 +182,28 @@ describe("sqlite credential store at rest", () => {
     const path = dbPath();
     const store = await SqliteCredentialStore.open({ path });
     expect(statSync(path).mode & 0o777).toBe(0o600);
+    await store.close();
+  });
+
+  /**
+   * @case A removed record's version is remembered across a restart
+   * @preconditions A record at version 1 is removed, and the store is closed and opened again
+   * @expectedResult The owner's next record lands at version 2 and a write naming version 1 is refused
+   */
+  test("does not reuse a version after a delete and a reopen", async () => {
+    const path = dbPath();
+    const first = await SqliteCredentialStore.open({ path });
+    await first.put("mcp:mail", { n: 1 }, { ifVersion: null });
+    expect(await first.delete("mcp:mail")).toBe(true);
+    await first.close();
+    const store = await SqliteCredentialStore.open({ path });
+    expect(await store.put("mcp:mail", { n: 2 }, { ifVersion: null })).toEqual({
+      written: true,
+      version: 2,
+    });
+    expect(
+      (await store.put("mcp:mail", { n: 3 }, { ifVersion: 1 })).written,
+    ).toBe(false);
     await store.close();
   });
 

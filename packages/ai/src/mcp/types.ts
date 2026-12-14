@@ -213,8 +213,10 @@ export interface McpClientHttpConfig {
   /**
    * How requests to this server authenticate: a static token or headers
    * sent on every request, or `connect()` for a server behind an OAuth
-   * login, whose credential `craft connect` obtains and the credential
-   * store keeps.
+   * login. The credential store keeps what the login obtains: one
+   * credential per caller, each signing in from the link their first call
+   * hands them, or one shared credential that `craft connect` obtains
+   * (`owner: "client"`).
    */
   auth?: McpClientAuthOptions | McpConnectAuth;
   /**

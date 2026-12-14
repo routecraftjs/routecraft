@@ -1,3 +1,6 @@
+import { rcError } from "../error.ts";
+import type { Principal } from "../principal.ts";
+
 /**
  * A credential as the store holds it: an opaque JSON value with the version
  * a compare-and-swap writes against.
@@ -40,7 +43,8 @@ export type CredentialWrite =
  * the loser's write is refused, and it reads what the winner stored. It does
  * not stop two processes sending the same refresh token; a server that
  * rotates refresh tokens refuses the later one, and that process then reads
- * the winner's. Versions count from 1 again after a delete.
+ * the winner's. A version is never issued twice for one owner, also after a
+ * delete.
  */
 export interface CredentialStore {
   /** The credential an owner holds, or undefined. */
@@ -48,6 +52,10 @@ export interface CredentialStore {
   /**
    * Write an owner's credential when the store still holds `ifVersion`:
    * `null` writes only when the owner holds nothing yet.
+   *
+   * A store must never issue the same version twice for one owner, also
+   * after a {@link delete}: a writer that read a record before it was
+   * removed must not pass against the record that replaced it.
    *
    * @param value - A JSON value: the SQLite store keeps it as JSON, so a
    *   `Date`, `Map` or class instance does not come back as written
@@ -74,4 +82,84 @@ export interface CredentialStore {
   list(): Promise<Array<StoredCredential & { readonly owner: string }>>;
   /** Release the store's handle. */
   close(): Promise<void>;
+}
+
+/** Marks an owner key as one caller's grant, ahead of its JSON. */
+const CALLER_OWNER_PREFIX = "caller:";
+
+/**
+ * The store owner one caller's credential for `base` is kept under, such as
+ * `caller:["mcp:drive",[["https://idp.example","user_01"]]]`.
+ *
+ * The key holds `[issuer, subject]` for the principal and for every `actor`
+ * hop, outermost first, so the same subject at two issuers, or the same
+ * person reached through two different agents, never share a credential.
+ * It is JSON, so no issuer or subject can forge the separator of another.
+ *
+ * @param base - The owner the shared credential would use, such as `mcp:drive`
+ * @param principal - Whose credential it is
+ * @throws RC5003 when a hop has no issuer, whose subject alone could name
+ *   anyone, or the actor chain loops back on itself
+ */
+export function callerCredentialOwner(
+  base: string,
+  principal: Principal,
+): string {
+  const chain: Array<[string, string]> = [];
+  const seen = new Set<Principal>();
+  for (let hop: Principal | undefined = principal; hop; hop = hop.actor) {
+    if (seen.has(hop)) {
+      throw rcError("RC5003", undefined, {
+        message: `The caller of "${base}" has an actor chain that loops back on itself, so no credential can be kept for it.`,
+      });
+    }
+    seen.add(hop);
+    if (typeof hop.issuer !== "string" || hop.issuer === "") {
+      throw rcError("RC5003", undefined, {
+        message: `The caller of "${base}" (subject "${hop.subject}") has no issuer, so a credential kept for it could be claimed by the same subject at any issuer.`,
+        suggestion:
+          "Admit callers through an authenticator that sets the issuer, such as jwks().",
+      });
+    }
+    chain.push([hop.issuer, hop.subject]);
+  }
+  return `${CALLER_OWNER_PREFIX}${JSON.stringify([base, chain])}`;
+}
+
+/**
+ * The base owner and caller chain of an owner key
+ * {@link callerCredentialOwner} built, or `undefined` for any other owner.
+ */
+export function parseCallerCredentialOwner(owner: string):
+  | {
+      readonly base: string;
+      readonly chain: ReadonlyArray<readonly [string, string]>;
+    }
+  | undefined {
+  if (!owner.startsWith(CALLER_OWNER_PREFIX)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(owner.slice(CALLER_OWNER_PREFIX.length));
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
+  const [base, chain] = parsed as [unknown, unknown];
+  if (typeof base !== "string" || !Array.isArray(chain) || chain.length === 0) {
+    return undefined;
+  }
+  const hops: Array<readonly [string, string]> = [];
+  for (const hop of chain) {
+    if (
+      !Array.isArray(hop) ||
+      hop.length !== 2 ||
+      typeof hop[0] !== "string" ||
+      hop[0] === "" ||
+      typeof hop[1] !== "string"
+    ) {
+      return undefined;
+    }
+    hops.push([hop[0], hop[1]]);
+  }
+  return { base, chain: hops };
 }

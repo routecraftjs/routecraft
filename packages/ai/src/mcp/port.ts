@@ -1,4 +1,4 @@
-import { port, rcError } from "@routecraft/routecraft";
+import { port, rcError, type PathClaim } from "@routecraft/routecraft";
 import { McpToolRegistry } from "./tool-registry.ts";
 import type {
   McpClientHttpConfig,
@@ -8,6 +8,8 @@ import type {
   McpStdioToolCaller,
 } from "./types.ts";
 import { proxyRegistrationKey } from "./proxy.ts";
+import type { McpConnectAuth } from "./connect.ts";
+import type { McpCaller, McpConnection } from "./consent.ts";
 import {
   createMcpHttpConnections,
   type McpHttpConnections,
@@ -88,6 +90,44 @@ export interface McpService {
    * shared by the tool listing and every call.
    */
   readonly http: McpHttpConnections;
+  /**
+   * The per-caller credentials of the clients that call as their caller,
+   * and the vendor sign-in that obtains them. Absent when no client does.
+   */
+  readonly grants?: McpCallerGrants | undefined;
+}
+
+/**
+ * The per-caller credentials as the rest of the MCP plugin uses them: the
+ * store owner a call runs on, and the vendor's redirect back.
+ */
+export interface McpCallerGrants {
+  /** The path and method {@link McpCallerGrants.handle} answers. */
+  readonly claims: readonly PathClaim[];
+  /**
+   * The store owner a call to a per-caller client uses.
+   *
+   * @throws AI2005 when the call has no admitted caller, or the caller
+   *   holds no credential (with a sign-in link bound to the error)
+   */
+  ownerFor(
+    serverId: string,
+    auth: McpConnectAuth,
+    caller: McpCaller | undefined,
+  ): Promise<string>;
+  /** After a failed call: the AI2005 to throw when the failure removed the credential. */
+  lostDuring(
+    serverId: string,
+    auth: McpConnectAuth,
+    caller: McpCaller | undefined,
+    owner: string,
+  ): Promise<Error | undefined>;
+  /** A caller's per-caller clients and the address of their connections screen. */
+  connections(
+    caller: McpCaller | undefined,
+  ): Promise<{ url: string; clients: McpConnection[] } | undefined>;
+  /** Answer the vendor's redirect back, or `undefined` when the path is not that one. */
+  handle(request: Request): Promise<Response | undefined>;
 }
 
 /** The MCP service the MCP plugin provides. */
@@ -107,6 +147,7 @@ export function createMcpService(
     readonly disabledClients?: ReadonlyMap<string, string>;
     readonly local?: Iterable<McpLocalToolEntry>;
     readonly http?: McpHttpConnections;
+    readonly grants?: McpCallerGrants | undefined;
     /**
      * The exact proxy declarations, as {@link proxyRegistrationKey} keys.
      * A function, because the routes are not all registered when the
@@ -204,5 +245,6 @@ export function createMcpService(
     clients: seed.clients ?? new Map(),
     disabledClients: seed.disabledClients ?? new Map(),
     http: seed.http ?? createMcpHttpConnections(),
+    ...(seed.grants !== undefined ? { grants: seed.grants } : {}),
   };
 }

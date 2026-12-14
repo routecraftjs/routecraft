@@ -30,6 +30,17 @@
       "defaults?": "Partial<LlmOptionsMerged<unknown>>"
     }
   },
+  "routecraft.ai.mcp.browser-identity@1": {
+    "export": "MCP_BROWSER_IDENTITY",
+    "value": "McpBrowserIdentity",
+    "members": {
+      "identify": "(request: Request) => Promise<McpBrowserPerson | undefined>",
+      "connectUrl": "(ticket: string) => URL",
+      "resultUrl": "(outcome: { readonly serverId?: string; readonly status: McpConnectStatus; }) => URL",
+      "connectionsUrl": "URL",
+      "addSource": "(source: McpConnectionSource) => () => void"
+    }
+  },
   "routecraft.ai.mcp@1": {
     "export": "MCP",
     "value": "McpService",
@@ -45,7 +56,8 @@
       "stdio": "ReadonlyMap<string, McpStdioToolCaller>",
       "clients": "ReadonlyMap<string, McpClientConfig>",
       "disabledClients": "ReadonlyMap<string, string>",
-      "http": "McpHttpConnections"
+      "http": "McpHttpConnections",
+      "grants?": "McpCallerGrants | undefined"
     }
   },
   "routecraft.ai.session-store@1": {

@@ -1402,6 +1402,23 @@ The client sets `pins`, and its lockfile (`mcp.lock`) does not vouch for the too
 
 See [pinning](/docs/reference/plugins/mcpplugin#pinning).
 
+## AI2005
+MCP client has no credential for this caller
+
+**Why it happens**  
+The client is declared with `connect()` and calls with each caller's own credential (`owner: "caller"`, the default, or an owner function). This caller holds none: they have not signed in at the vendor yet, their grant was removed with `craft disconnect`, or the vendor refused it. A call that found no credential was refused before it reached the vendor; a call whose credential was removed while it ran may already have reached it, so check its effect before you run it again. Neither falls back to another credential.
+
+Over MCP the caller is handed a sign-in link: as a URL elicitation when their client declared support for one on MCP revision `2026-07-28` or newer, and in the failed call's text otherwise. The link opens the sign-in plugin's confirm screen, which sends them to the vendor's own login; once they sign in, the credential is stored and the call works when it runs again. The link is never in the error's message, because a message reaches logs and events: `consentUrlOf(error)` from `@routecraft/ai` returns it.
+
+A call with no admitted caller (a timer, a route started by hand, a caller this application did not authenticate) is also `AI2005`, without a link, because there is no one to sign in.
+
+**Suggestion**  
+- Open the link the call returned, sign in at the vendor with the account that belongs to you, and run the call again. The `connections` tool lists every per-caller client and gives the address of the screen that connects them.
+- For a call with no caller, run it with one, or declare the client `owner: "client"` for one shared account.
+- When the sign-in was refused, the result screen says so: the link was made for someone else, or the vendor account did not pass the client's `account` rule (there is none by default).
+
+See [each caller their own account](/docs/advanced/call-an-mcp#each-caller-their-own-account).
+
 ## OS1001
 Isolation tier unavailable
 

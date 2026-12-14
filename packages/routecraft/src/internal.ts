@@ -39,6 +39,10 @@ export {
 } from "./kernel/continuation/identity.ts";
 export { clipText } from "./shared/text.ts";
 export {
+  principalIdentity,
+  type PrincipalIdentity,
+} from "./operations/principal-identity.ts";
+export {
   RENAMED_TO_INPUT,
   rejectStaleOptions,
 } from "./shared/stale-options.ts";
