@@ -43,8 +43,9 @@ If the user is in this monorepo, also `Read` `packages/ai/src/agent/loader.ts` (
 
 A flat `agents/<name>.md` is enough for one agent with no files of its own. Use a bundle, `agents/<name>/AGENT.md`, when the agent has its own skills: a `skills/` folder inside the bundle is loaded for that agent only.
 
+`agents/reviewer.md` is a flat file, so `../skills` below is the top-level `skills/` folder:
+
 ```md
-<!-- agents/reviewer.md: a flat file, so ../skills is the top-level skills/ folder -->
 ---
 name: reviewer
 description: Reviews pull requests when called on GitHub.
