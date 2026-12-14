@@ -253,6 +253,17 @@ export type OAuthTokenVerifier = (
 export interface ValidatorAuthOptions {
   /** Verifier called with the raw bearer token on every request. Throw to reject. */
   validator: TokenVerifier;
+  /**
+   * Issuer(s) of the tokens this validator accepts. Advertised as
+   * `authorization_servers` in the RFC 9728 protected-resource metadata, so
+   * a client refused with a `401` can discover where to sign in. `jwt()` and
+   * `jwks()` set it from their own `issuer`; a custom validator (an
+   * authorization-server plugin's in-process verifier) sets it here, and
+   * is the one that enforces it: on a custom validator the value is
+   * advertised, never checked by the framework. Unset, the metadata names
+   * no authorization server.
+   */
+  issuer?: string | string[];
 }
 
 /**
