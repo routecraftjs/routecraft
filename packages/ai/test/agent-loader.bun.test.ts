@@ -217,8 +217,8 @@ Do it.
     });
     const loaded = await loadAgentFiles(dir);
     expect(loaded[0]?.skills).toEqual([
-      "./skills",
-      "npm:@devoptixnl/claude-skills/devoptix",
+      { ref: "./skills", mode: "progressive" },
+      { ref: "npm:@devoptixnl/claude-skills/devoptix", mode: "progressive" },
     ]);
     // The declaration is not a block: resolving a ref needs the house
     // folder and the bundle folder, which this loader is not given.
@@ -226,16 +226,64 @@ Do it.
   });
 
   /**
-   * @case Non-string entries in the skills list are rejected at load
-   * @preconditions skills list holds a mapping instead of a ref string
+   * @case A skills entry may be a { ref, mode } mapping beside plain ref strings
+   * @preconditions skills list holds a string, a mapping with mode: inject and a mapping with no mode
+   * @expectedResult Entries keep declared order; the inject mapping keeps its mode and the others read as progressive
+   */
+  test("skills entries accept the { ref, mode } form", async () => {
+    const dir = makeDir({
+      "x.md":
+        "---\nname: x\ndescription: d\nskills:\n  - npm:@acme/skills\n  - { ref: ../rules, mode: inject }\n  - ref: ./more\n---\nsystem",
+    });
+    const loaded = await loadAgentFiles(dir);
+    expect(loaded[0]?.skills).toEqual([
+      { ref: "npm:@acme/skills", mode: "progressive" },
+      { ref: "../rules", mode: "inject" },
+      { ref: "./more", mode: "progressive" },
+    ]);
+  });
+
+  /**
+   * @case A malformed skills entry is rejected at load, naming the entry
+   * @preconditions skills list holds an entry that is neither a ref string nor a valid { ref, mode } mapping
+   * @expectedResult Throws RC5003 with a message naming the entry and the problem
+   */
+  test.each([
+    [
+      "an unknown mode",
+      "{ ref: ./rules, mode: always }",
+      /"mode" must be "inject" or "progressive" \(got "always"\)/,
+    ],
+    ["a mapping without ref", "{ mode: inject }", /needs a non-empty "ref"/],
+    ["an unknown key", "{ ref: ./rules, mod: inject }", /unknown key "mod"/],
+    ["an empty string", '""', /is an empty ref/],
+    [
+      "a self-referencing alias",
+      "&a { ref: ./rules, self: *a }",
+      /unknown key "self"/,
+    ],
+    ["a number", "42", /must be a ref string or a \{ ref, mode \} mapping/],
+  ])("rejects a skills entry with %s", async (_label, entry, message) => {
+    const dir = makeDir({
+      "x.md": `---\nname: x\ndescription: d\nskills:\n  - ${entry}\n---\nsystem`,
+    });
+    const error = await agents(dir).catch((err: unknown) => err);
+    expect(error).toMatchObject({ rc: "RC5003" });
+    expect((error as Error).message).toMatch(/frontmatter "skills" entry 1/);
+    expect((error as Error).message).toMatch(message);
+  });
+
+  /**
+   * @case A skills value that is not a list is rejected at load
+   * @preconditions skills is a single string rather than a list
    * @expectedResult Throws RC5003 naming the skills field
    */
-  test("rejects a skills list that is not strings", async () => {
+  test("rejects a skills value that is not a list", async () => {
     const dir = makeDir({
-      "x.md": "---\nname: x\ndescription: d\nskills:\n  - a: b\n---\nsystem",
+      "x.md": "---\nname: x\ndescription: d\nskills: ./skills\n---\nsystem",
     });
     await expect(agents(dir)).rejects.toThrow(
-      /frontmatter field "skills" must contain only non-empty strings/,
+      /frontmatter field "skills" must be a list of refs/,
     );
   });
 
@@ -592,7 +640,10 @@ Do it.
     const loaded = await loadAgentFiles(dir);
     expect(loaded[0]).toMatchObject({
       name: "zoe",
-      skills: ["./skills", "npm:@devoptixnl/claude-skills/devoptix"],
+      skills: [
+        { ref: "./skills", mode: "progressive" },
+        { ref: "npm:@devoptixnl/claude-skills/devoptix", mode: "progressive" },
+      ],
     });
   });
 

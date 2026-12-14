@@ -178,10 +178,11 @@ description: Handles customer conversations
 skills:
   - ./skills
   - npm:@devoptixnl/claude-skills/devoptix
+  - { ref: ../rules, mode: inject }
 ---
 ```
 
-Entries are local paths (relative to the agent file) or `npm:` package refs. `agents()` validates the list and surfaces it verbatim; it does not resolve it. Resolving a ref needs the house `skills/` folder and the bundle's own folder, neither of which a bare `agents()` call is given, so the key is a declaration for the project runtime to consume. When you call `agents()` yourself, attach skills through the `blocks` override.
+Entries are local paths (relative to the agent file) or `npm:` package refs, written as a plain string or as a `{ ref, mode }` mapping. `mode` defaults to `progressive`; `mode: inject` puts the full body of every skill under that ref in the system prompt instead of a loader tool. A malformed entry, an unknown key or a `mode` other than `inject` or `progressive` fails at load with `RC5003`, and so does a later progressive copy that would replace a skill another ref injects. `agents()` validates the list and does not resolve or return it. Resolving a ref needs the house `skills/` folder and the bundle's own folder, neither of which a bare `agents()` call is given, so the key is a declaration for the project runtime to consume. When you call `agents()` yourself, attach skills through the `blocks` override.
 
 ## Agent blocks
 

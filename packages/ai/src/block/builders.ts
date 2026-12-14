@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import { rcError, type Exchange, identified } from "@routecraft/routecraft";
 import { readMarkdownSource, requireString } from "./markdown.ts";
-import type { BlockContext } from "./types.ts";
+import { isBlockMode, type BlockContext } from "./types.ts";
 import type {
   BlockBody,
   BlockClient,
@@ -80,7 +80,7 @@ export async function skills(options: SkillsOptions): Promise<Blocks> {
       message: `skills: "source" must be a non-empty path to a markdown file or directory.`,
     });
   }
-  if (mode !== "inject" && mode !== "progressive") {
+  if (!isBlockMode(mode)) {
     throw rcError("AI1003", undefined, {
       message: `skills: "mode" must be "inject" or "progressive" (got ${JSON.stringify(mode)}).`,
     });
