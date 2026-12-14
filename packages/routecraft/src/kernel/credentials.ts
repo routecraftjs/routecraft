@@ -43,7 +43,8 @@ export type CredentialWrite =
  * the loser's write is refused, and it reads what the winner stored. It does
  * not stop two processes sending the same refresh token; a server that
  * rotates refresh tokens refuses the later one, and that process then reads
- * the winner's. Versions count from 1 again after a delete.
+ * the winner's. A version is never issued twice for one owner, also after a
+ * delete.
  */
 export interface CredentialStore {
   /** The credential an owner holds, or undefined. */
@@ -153,6 +154,7 @@ export function parseCallerCredentialOwner(owner: string):
       !Array.isArray(hop) ||
       hop.length !== 2 ||
       typeof hop[0] !== "string" ||
+      hop[0] === "" ||
       typeof hop[1] !== "string"
     ) {
       return undefined;

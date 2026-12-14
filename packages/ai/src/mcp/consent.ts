@@ -506,6 +506,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       (candidate) => rowId === rowIdOf(candidate.owner),
     );
     if (held === undefined) return false;
+    for (const flow of [...this.#flows.values()]) {
+      if (flow.owner === held.owner) this.#drop(flow);
+    }
     const removed = await this.#requireStore(held.serverId).delete(held.owner);
     this.#host.evict(held.owner);
     if (!removed) return false;
@@ -1081,7 +1084,7 @@ function idTokenClaims(
   const audiences = Array.isArray(aud) ? aud : [aud];
   if (!audiences.includes(clientId)) return undefined;
   const exp = record["exp"];
-  if (typeof exp === "number" && exp * 1000 < Date.now()) return undefined;
+  if (typeof exp !== "number" || !(exp * 1000 >= Date.now())) return undefined;
   if (issuer !== undefined && record["iss"] !== issuer) return undefined;
   return Object.freeze({ ...record });
 }

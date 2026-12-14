@@ -124,7 +124,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
         if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
           c.logger.warn(
-            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file.`,
+            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file, and a store of your own must protect them itself.`,
           );
         }
       }

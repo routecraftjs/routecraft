@@ -13,7 +13,7 @@ Routecraft serves no page for this. A sign-in plugin provides the new port `MCP_
 - `connect({ owner })`: `'caller'`, `'client'`, or a function from the caller to the identity whose credential to use (the person an agent acts for).
 - `connect({ mayConnect })`: who, besides the holder themselves, may sign in at the vendor for a holder, such as an admin for an agent's own account.
 - `connect({ account })`: an optional rule a new sign-in's vendor account must pass. There is none by default: any account is kept and its name is stored beside the tokens for the connections screen. `sameEmail()` requires the vendor account's verified email to be the caller's; a function gets the caller and `upstream.claims` / `upstream.json(url)`. `connect({ accountName })` picks the name shown.
-- A built-in `connections` tool tells a caller which per-caller clients they are signed in to and where their connections screen is.
+- A built-in `connections` tool tells a caller which per-caller clients they are signed in to and where their connections screen is; a route or proxied tool named `connections` takes its place.
 - Events `plugin:mcp:grant:required | stored | refused | lost`.
 - `craft connect --list` shows who is signed in; `craft disconnect <client> --subject <sub>`, `--subject <sub> --all` and `--all-callers` remove callers' credentials.
 - Core exports `callerCredentialOwner` and `parseCallerCredentialOwner`; `CredentialLogin.callers` marks a login with no shared credential.

@@ -249,6 +249,19 @@ describe("craft connect", () => {
   });
 
   /**
+   * @case --all is passed to disconnect without a caller
+   * @preconditions demo connected
+   * @expectedResult Exit 1 naming --subject, and the shared credential stays
+   */
+  test("disconnect --all without --subject refuses", async () => {
+    await connectCommand("demo", { open: false, stderr: quiet });
+    const result = await disconnectCommand("demo", { all: true });
+    expect(result.code).toBe(1);
+    expect(result.error).toContain("--subject");
+    expect(await stored()).toBeDefined();
+  });
+
+  /**
    * @case A project whose credential store is memory
    * @preconditions credentials.store set to "memory"
    * @expectedResult Exit 1 saying a login there cannot reach the application, and no login runs

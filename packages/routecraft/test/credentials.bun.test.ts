@@ -186,6 +186,28 @@ describe("sqlite credential store at rest", () => {
   });
 
   /**
+   * @case A removed record's version is remembered across a restart
+   * @preconditions A record at version 1 is removed, and the store is closed and opened again
+   * @expectedResult The owner's next record lands at version 2 and a write naming version 1 is refused
+   */
+  test("does not reuse a version after a delete and a reopen", async () => {
+    const path = dbPath();
+    const first = await SqliteCredentialStore.open({ path });
+    await first.put("mcp:mail", { n: 1 }, { ifVersion: null });
+    expect(await first.delete("mcp:mail")).toBe(true);
+    await first.close();
+    const store = await SqliteCredentialStore.open({ path });
+    expect(await store.put("mcp:mail", { n: 2 }, { ifVersion: null })).toEqual({
+      written: true,
+      version: 2,
+    });
+    expect(
+      (await store.put("mcp:mail", { n: 3 }, { ifVersion: 1 })).written,
+    ).toBe(false);
+    await store.close();
+  });
+
+  /**
    * @case A sealed store keeps no plaintext on disk
    * @preconditions A store opened with a sealer, holding a refresh token
    * @expectedResult The file does not contain the token, and the store reads it back

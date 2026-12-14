@@ -170,6 +170,13 @@ export async function disconnectCommand(
     return { code: 1, error: messageOf(error) };
   }
   try {
+    if (options.all && options.subject === undefined) {
+      return {
+        code: 1,
+        error:
+          "--all goes with --subject <sub>: it removes that caller's grants on every client.",
+      };
+    }
     if (options.subject !== undefined || options.allCallers) {
       return await disconnectCallers(session, client, options);
     }

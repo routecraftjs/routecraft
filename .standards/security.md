@@ -229,7 +229,9 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   and stays usable for its owner. The link still stays out of the `AI2005`
   message, logs and events at every door; the one place it is written into
   an error's text is the tool error an agent's model reads, because an
-  agent cannot open a browser and must pass the link to its person.
+  agent cannot open a browser and must pass the link to its person. The
+  `route:agent:tool:error` event carries that same text when its snapshot
+  is on.
 - **The framework serves no page.** Every screen a person sees, and every
   form a browser posts, belongs to the plugin that provides
   `MCP_BROWSER_IDENTITY`; the connection source it is handed takes the
