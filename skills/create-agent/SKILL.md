@@ -6,7 +6,7 @@ allowed-tools: Read Glob Grep WebFetch Bash(bun run lint:*) Bash(bun run typeche
 
 # Create a Routecraft agent
 
-An agent is a model working in a loop with the tools it was granted, and only those. In a Routecraft project an agent is a markdown file under `agents/`: the frontmatter says which model it runs on, which tools it holds and which skills it carries, and the body is its system prompt. `craft start` discovers the folder the way it discovers `capabilities/`.
+An agent is a model working in a loop with the tools it was granted, and only those. In a Routecraft project an agent is a markdown file under `agents/`: the frontmatter says which model it runs on, which tools it holds and which skills it carries, and the body is its system prompt. `craft start` discovers the folder the way it discovers `capabilities/`, once `craft.config.ts` imports `@routecraft/ai`; without that import the agent file is ignored.
 
 Write the agent as a file. Keep code for the fields a file cannot carry, never as the place the agent lives.
 
@@ -31,7 +31,7 @@ Ask only what context does not already answer.
 
 ## Step 2: pick the closest example, then read first
 
-Read [`reference/examples-index.md`](reference/examples-index.md) and pick the row closest to the answers above. Then `WebFetch` the row's doc page and example, followed by these, in order:
+Read [`reference/examples-index.md`](reference/examples-index.md) and pick the row closest to the answers above. Then `WebFetch` the row's doc page, and its example when the example cell is a URL, followed by these, in order:
 
 1. https://routecraft.dev/raw/docs/introduction/agents-and-skills.md (one agent end to end)
 2. https://routecraft.dev/raw/docs/introduction/project-structure.md (the `agents/` and `skills/` folders, bundles, and the order skills compose in)
@@ -76,7 +76,7 @@ Discovery lets code win per field: an agent declared in `craft.config.ts` keeps 
 ```ts
 agent: {
   agents: await agents("./agents", {
-    reviewer: { model: env.REVIEWER_MODEL }, // from the environment
+    reviewer: { model: process.env.REVIEWER_MODEL! },
   }),
 },
 ```

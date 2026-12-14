@@ -72,7 +72,7 @@ An invoice is overdue the day after its due date. Report anything more than
 30 days overdue to the finance lead, grouped by customer, oldest first.
 ```
 
-Save it as `skills/invoice-policy.md`. The top-level `skills/` folder is the house set every agent carries. The model is shown each skill's name and description, and loads the body only when it decides the skill applies, so a long list of skills does not fill every prompt. An agent can also carry skills of its own, from its own folder or an installed package, and can ask for a skill that holds rules to be injected whole into every prompt instead of loaded on demand: [Project structure](/docs/introduction/project-structure#skills) has the order they compose in and the `mode: inject` form.
+Save it as `skills/invoice-policy.md`. The top-level `skills/` folder is the house set every agent carries. The model is shown each skill's name and description, and loads the body only when it decides the skill applies, so a long list of skills does not fill every prompt. An agent can also carry skills of its own, from its own folder or an installed package, and can ask for a skill that holds rules to be injected whole into the system prompt instead of loaded on demand: [Project structure](/docs/introduction/project-structure#skills) has the order they compose in and the `mode: inject` form.
 
 ## 5. Call the agent
 

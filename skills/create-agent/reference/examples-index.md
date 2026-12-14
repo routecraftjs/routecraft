@@ -1,6 +1,6 @@
 # Agent examples index
 
-Pick the row that best matches the user's intent. Then `WebFetch` both URLs in that row before writing.
+Pick the row that best matches the user's intent. Then `WebFetch` the doc URL, and the example when its cell is a URL, before writing.
 
 | If the user wants... | Read this doc | Then study this example |
 |---|---|---|
