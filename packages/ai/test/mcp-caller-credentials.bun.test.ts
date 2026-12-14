@@ -888,6 +888,44 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
+   * @case A disconnect lands while the vendor's return is being answered
+   * @preconditions Alice is connected and signs in again; her row is disconnected while the return reads the account's name
+   * @expectedResult The return stores nothing and reports no connection
+   */
+  test("a disconnect during the vendor's return wins over it", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const during: { run?: () => Promise<unknown> } = {};
+    const service = await start(store, {
+      accountName: async () => {
+        await during.run?.();
+        return "alice";
+      },
+    });
+    const alice = person("alice", "alice@acme.test");
+    expect(
+      await signIn(service, await signInLink(service, alice), ALICE, {
+        email: "alice@acme.test",
+      }),
+    ).toBe("connected");
+    const [row] = await source().list(ALICE);
+    const again = await source().begin(
+      ALICE,
+      (await source().ticket(ALICE, row!.id))!,
+    );
+    if (!("location" in again)) throw new Error(again.status);
+    during.run = () => source().disconnect(ALICE, row!.id);
+    expect(
+      await comeBack(
+        service,
+        { authorize: again.location, cookie: again.setCookie.split(";")[0]! },
+        { email: "alice@acme.test" },
+      ),
+    ).toBe("expired");
+    expect(await store.list()).toEqual([]);
+  });
+
+  /**
    * @case A caller's grant is revoked at the vendor
    * @preconditions Alice signed in; every token then expires and every refresh token is revoked
    * @expectedResult Alice's call is AI2005 with a new link and a lost event; the client stays enabled for everyone

@@ -191,6 +191,8 @@ interface Flow {
   readonly expires: number;
   /** Set before the first wait of a start, so a second one cannot run beside it. */
   starting?: true;
+  /** Set by a disconnect of this owner, so a return already under way stores nothing. */
+  cancelled?: true;
   started?: {
     /** The person the sign-in plugin proved when the sign-in began. */
     readonly by: readonly [string, string];
@@ -230,6 +232,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   readonly #base: URL;
   readonly #identity: McpBrowserIdentity;
   readonly #flows = new Map<string, Flow>();
+  /** Flows whose vendor return is being answered: spent, and not yet stored. */
+  readonly #returning = new Set<Flow>();
   readonly #byOwner = new Map<string, string>();
   readonly #byState = new Map<string, string>();
 
@@ -471,7 +475,11 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         client.allowHttp === true,
         `mcpPlugin: clients.${flow.serverId}.url`,
       );
-      await sdk.auth(provider, { serverUrl });
+      const asked = client.auth.options.scopes;
+      await sdk.auth(provider, {
+        serverUrl,
+        ...(asked && asked.length > 0 ? { scope: asked.join(" ") } : {}),
+      });
       if (this.#flows.get(flow.id) !== flow) return { status: "expired" };
       const state = provider.expectedState;
       if (redirect === undefined || state === undefined) {
@@ -506,8 +514,10 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       (candidate) => rowId === rowIdOf(candidate.owner),
     );
     if (held === undefined) return false;
-    for (const flow of [...this.#flows.values()]) {
-      if (flow.owner === held.owner) this.#drop(flow);
+    for (const flow of [...this.#flows.values(), ...this.#returning]) {
+      if (flow.owner !== held.owner) continue;
+      flow.cancelled = true;
+      this.#drop(flow);
     }
     const removed = await this.#requireStore(held.serverId).delete(held.owner);
     this.#host.evict(held.owner);
@@ -566,6 +576,20 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     }
     // One use: whatever happens next, this flow is spent.
     this.#drop(flow);
+    this.#returning.add(flow);
+    try {
+      return await this.#finish(request, url, flow, started);
+    } finally {
+      this.#returning.delete(flow);
+    }
+  }
+
+  async #finish(
+    request: Request,
+    url: URL,
+    flow: Flow,
+    started: NonNullable<Flow["started"]>,
+  ): Promise<Response> {
     // The cookie is the binding. A sign-in that lapsed while the person was
     // at the vendor is no reason to throw the grant away; another person in
     // this browser is.
@@ -659,6 +683,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         reasonOf(error),
       );
     }
+    if (flow.cancelled === true) return this.#result(flow, "expired");
     try {
       await this.#store(flow, {
         ...credential,
@@ -1084,7 +1109,8 @@ function idTokenClaims(
   const audiences = Array.isArray(aud) ? aud : [aud];
   if (!audiences.includes(clientId)) return undefined;
   const exp = record["exp"];
-  if (typeof exp !== "number" || !(exp * 1000 >= Date.now())) return undefined;
+  if (typeof exp !== "number" || !Number.isFinite(exp)) return undefined;
+  if (exp < Date.now() / 1000) return undefined;
   if (issuer !== undefined && record["iss"] !== issuer) return undefined;
   return Object.freeze({ ...record });
 }

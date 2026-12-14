@@ -824,7 +824,10 @@ export function connectLogin(
         options.allowHttp === true,
         `mcpPlugin: clients.${serverId}.url`,
       );
-      if ((await sdk.auth(provider, { serverUrl })) === "AUTHORIZED") return;
+      const asked = auth.options.scopes;
+      const scope = asked && asked.length > 0 ? { scope: asked.join(" ") } : {};
+      if ((await sdk.auth(provider, { serverUrl, ...scope })) === "AUTHORIZED")
+        return;
       const callback = await io.waitForCallback();
       const refused = callback.get("error");
       if (refused !== null) {

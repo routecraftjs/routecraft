@@ -170,9 +170,9 @@ export class SqliteCredentialStore implements CredentialStore {
              VALUES (?, ?, COALESCE((SELECT version FROM retired_versions WHERE owner = ?), 0) + 1, ?, ?)
              ON CONFLICT (owner) DO NOTHING RETURNING version`,
           )
-          .get(owner, encoded, owner, options.issuedAt ?? now, now) as
-          { version: number } | undefined | null;
-        if (inserted == null) return 0;
+          .all(owner, encoded, owner, options.issuedAt ?? now, now)[0] as
+          { version: number } | undefined;
+        if (inserted === undefined) return 0;
         version = inserted.version;
         return 1;
       } else {
