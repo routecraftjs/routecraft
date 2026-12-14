@@ -36,6 +36,12 @@ export interface CredentialLogin {
    */
   readonly callers?: true;
   /**
+   * Other store owners this login keeps beside the credential, such as a
+   * client it registered for itself. A listing does not report them as
+   * left behind.
+   */
+  readonly keeps?: readonly string[];
+  /**
    * Run the login and write the credential to `store`. With
    * {@link CredentialLogin.callers}, the credential is one person's and
    * belongs to no caller: run it only into a store nothing keeps.

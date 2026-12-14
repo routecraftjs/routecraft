@@ -18,6 +18,7 @@ const logins = () => [
     id: "demo",
     owner: "test:demo",
     description: "https://demo.test/mcp",
+    keeps: ["test-registration:demo"],
     async login(store, io) {
       await io.openUrl(new URL("https://as.test/authorize"));
       // A request without an authorization response must not end the wait.
@@ -170,6 +171,28 @@ describe("craft connect", () => {
     expect(result.code).toBe(1);
     expect(result.error).toContain("--all");
     expect(await stored()).toBeUndefined();
+  });
+
+  /**
+   * @case A record a declared login keeps beside its credential
+   * @preconditions The store holds test-registration:demo, which the login "demo" names in keeps
+   * @expectedResult --list does not report it as left behind
+   */
+  test("does not list a record a login keeps as left behind", async () => {
+    const store = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      await store.put(
+        "test-registration:demo",
+        { id: "c" },
+        { ifVersion: null },
+      );
+    } finally {
+      await store.close();
+    }
+    const listed = await connectCommand(undefined, { list: true });
+    expect(listed.output).not.toContain("test-registration:demo");
   });
 
   /**

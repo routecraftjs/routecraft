@@ -387,7 +387,9 @@ async function list(session: Session): Promise<CommandResult> {
     lines.push(`${login.id}  ${login.description}  ${state}`);
   }
   // Credentials no declared client claims any more, so they can be removed.
-  const claimed = new Set(session.logins.map((login) => login.owner));
+  const claimed = new Set(
+    session.logins.flatMap((login) => [login.owner, ...(login.keeps ?? [])]),
+  );
   for (const held of stored) {
     if (claimed.has(held.owner)) continue;
     const base = parseCallerCredentialOwner(held.owner)?.base;

@@ -350,6 +350,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       {
         logger: c.logger,
         authority: c.require(AUTHORITY),
+        clientName: options.title ?? options.name ?? "Routecraft",
         emit: (event, details) => c.emit(event, details),
         store: () => c.lookup(CREDENTIALS),
         client: (serverId) => {

@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-a-manual-oauth-app) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -190,7 +190,7 @@ A call is never served on another credential. A call with no admitted caller (a 
 
 What this needs:
 
-- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at.
+- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
 - [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
@@ -254,6 +254,35 @@ connect({
 
 `craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. `--subject` matches the subject at any issuer and at any hop of an actor chain, so it also removes the grants of an agent acting for that person and of a same-named subject from another issuer. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.
 
+### Without a manual OAuth app
+
+Leave `clientId` out and the gateway registers itself at the vendor on the first sign-in, so no one creates an OAuth app by hand:
+
+```ts skip="fragment: two alternative connect() calls, with clientId left to the reader"
+import { connect } from '@routecraft/ai'
+
+// The gateway registers itself with the vendor.
+connect({ scopes: ['read'] })
+
+// An app registered by hand. Always wins when set.
+connect({ clientId, scopes: ['read'] })
+```
+
+Which way it registers depends on what the vendor's authorization server advertises:
+
+| The vendor offers | What the gateway does |
+|---|---|
+| Client ID metadata documents | Names its own document, `{path}/connect/client.json` on the origin of `resource.url`, as the client id. Nothing is registered or stored at the vendor. Needs an https `resource.url`. |
+| Dynamic client registration | Registers once as a public client with its callback, and keeps the result in the credential store for every caller and every restart. |
+| Both | The metadata document. |
+| Neither | The sign-in is refused with an error that names `clientId`. Register an app by hand. |
+
+The vendor shows the person the gateway's `title`, or its `name` when no title is set. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down.
+
+When a vendor drops a registration, the next call that refreshes a token is refused. The gateway removes the stale registration, the caller is handed a sign-in link, and that sign-in registers again. Other callers sign in again the same way when their own tokens expire.
+
+`craft connect` has no public address to serve a document from, so a shared `owner: 'client'` login registers dynamically only, once per loopback redirect address.
+
 ### Options
 
 | Option | What it does |
@@ -262,7 +291,7 @@ connect({
 | `account` | Per-caller owners only: a rule a new sign-in's vendor account must pass, such as `sameEmail()`. Default none: any account is kept and its name is shown. |
 | `accountName` | Per-caller owners only: reads the connected account's name for the person's connections screen, for a vendor whose ID token does not carry one. |
 | `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
-| `clientId` | The OAuth client id registered with the authorization server. Required: dynamic client registration is not used. |
+| `clientId` | The OAuth client id registered by hand with the authorization server. Always used when set. Left out, [the gateway registers itself](#without-a-manual-oauth-app). |
 | `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
 | `scopes` | Scopes to request. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. |
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |

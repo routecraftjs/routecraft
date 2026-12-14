@@ -21,8 +21,18 @@ export interface RemoteAccount {
  * verifier against the challenge, exchanges each code once for an
  * access token and a refresh token, and rotates the refresh token on every
  * refresh: a refresh token works once.
+ *
+ * With `registration`, it also takes a client that registers itself:
+ * `"dynamic"` offers a registration endpoint, `"document"` accepts a client
+ * metadata document URL as the client id, and `"both"` offers the two. The
+ * token endpoint then answers `invalid_client` to a client it never
+ * registered.
  */
-export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
+export function oauthRemote(
+  mcpUrl: string,
+  issuer = "https://as.test",
+  registration?: "dynamic" | "document" | "both",
+) {
   const remote = statefulRemote(mcpUrl);
   const inner = globalThis.fetch;
   const resource = new URL(mcpUrl);
@@ -43,6 +53,18 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
   const counts = { authorized: 0, refreshed: 0, refused: 0 };
   let advertisedMetadataUrl = metadataUrl;
   const requested: string[] = [];
+  /** The metadata each dynamically registered client submitted, by client id. */
+  const registered = new Map<string, Record<string, unknown>>();
+  const dynamic = registration === "dynamic" || registration === "both";
+  const documents = registration === "document" || registration === "both";
+
+  function knownClient(clientId: string | null): boolean {
+    if (registration === undefined) return true;
+    if (clientId === null) return false;
+    return (
+      registered.has(clientId) || (documents && clientId.startsWith("https://"))
+    );
+  }
 
   function json(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), {
@@ -111,7 +133,19 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
           grant_types_supported: ["authorization_code", "refresh_token"],
           code_challenge_methods_supported: ["S256"],
           token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+          ...(dynamic ? { registration_endpoint: `${issuer}/register` } : {}),
+          ...(documents ? { client_id_metadata_document_supported: true } : {}),
         });
+      }
+      if (
+        dynamic &&
+        url.pathname === "/register" &&
+        request.method === "POST"
+      ) {
+        const submitted = (await request.json()) as Record<string, unknown>;
+        const clientId = `registered-${registered.size + 1}`;
+        registered.set(clientId, submitted);
+        return json({ ...submitted, client_id: clientId }, 201);
       }
       if (url.pathname === "/token" && request.method === "POST") {
         if (tokenOutage) {
@@ -120,6 +154,9 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
         }
         const form = new URLSearchParams(await request.text());
         tokenRequests.push(form);
+        if (!knownClient(form.get("client_id"))) {
+          return json({ error: "invalid_client" }, 401);
+        }
         if (form.get("grant_type") === "authorization_code") {
           const code = codes.get(form.get("code") ?? "");
           const verifier = form.get("code_verifier") ?? "";
@@ -192,6 +229,12 @@ export function oauthRemote(mcpUrl: string, issuer = "https://as.test") {
     /** Whose account an issued token is, when the consent named one. */
     accountOf(token: string): RemoteAccount | undefined {
       return owners.get(token);
+    },
+    /** The metadata each dynamically registered client submitted, by client id. */
+    registered,
+    /** Forget every registered client, as an authorization server that expires registrations does. */
+    forgetClients(): void {
+      registered.clear();
     },
     /** Every URL requested, in order. */
     requested,
