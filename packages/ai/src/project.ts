@@ -265,16 +265,17 @@ async function composeAgentSkills(
   log: Logger,
 ): Promise<ComposedSkills | undefined> {
   const own: SkillSource[] = [];
-  for (const ref of file.skills ?? []) {
+  for (const { ref, mode } of file.skills ?? []) {
     const directory = resolveSkillsRef(ref, file.source);
+    // A package ref reads better as authored than as the path it
+    // resolved to inside node_modules; a local one reads better as
+    // the folder it actually landed on.
+    const where = ref.startsWith(PACKAGE_REF_PREFIX)
+      ? ref
+      : displayPath(contentRoot, directory);
     own.push({
-      // A package ref reads better as authored than as the path it
-      // resolved to inside node_modules; a local one reads better as
-      // the folder it actually landed on.
-      label: ref.startsWith(PACKAGE_REF_PREFIX)
-        ? ref
-        : displayPath(contentRoot, directory),
-      blocks: await skills({ source: directory }),
+      label: mode === "inject" ? `${where} (inject)` : where,
+      blocks: await skills({ source: directory, mode }),
     });
   }
   if (file.bundleDirectory !== undefined) {

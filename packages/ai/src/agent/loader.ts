@@ -13,6 +13,7 @@ import {
 import { validateAdvertisedChoices } from "./advertised.ts";
 import { tools } from "./tools/index.ts";
 import type { ToolSelection } from "./tools/selection.ts";
+import type { BlockMode } from "../block/types.ts";
 import type { LlmModelId, LlmReasoningEffort } from "../llm/types.ts";
 import type { AgentRegisteredOptions } from "./types.ts";
 
@@ -204,14 +205,88 @@ export interface LoadedAgentFile {
    */
   bundleDirectory?: string;
   /**
-   * The `skills:` frontmatter list exactly as authored, unresolved.
-   * Entries are local paths or `npm:` package refs; resolving them
-   * against disk and composing the result into the agent's blocks is
-   * the caller's job, because a local path is relative to the agent
+   * The `skills:` frontmatter list in declared order, validated but
+   * unresolved. Refs are local paths or `npm:` package refs; resolving
+   * them against disk and composing the result into the agent's blocks
+   * is the caller's job, because a local path is relative to the agent
    * file and the composition order involves sources this loader knows
    * nothing about.
    */
-  skills?: readonly string[];
+  skills?: readonly SkillRef[];
+}
+
+/**
+ * One `skills:` frontmatter entry. A plain string entry reads as
+ * `{ ref, mode: "progressive" }`; the object form lets the agent ask
+ * for a skill's whole body in the system prompt (`mode: "inject"`),
+ * which is the agent's call rather than the skill's because the same
+ * skill can be reference material for one agent and a standing rule
+ * for another.
+ */
+export interface SkillRef {
+  /** Local path relative to the agent file, or an `npm:` package ref. */
+  ref: string;
+  /** How the skills under `ref` reach the model. */
+  mode: BlockMode;
+}
+
+const SKILL_REF_KEYS = new Set(["ref", "mode"]);
+
+/**
+ * Read the `skills:` frontmatter list. Each entry is a ref string or a
+ * `{ ref, mode? }` mapping; anything else is a malformed file and
+ * throws RC5003 naming the entry, at load rather than at resolution,
+ * so a typo in `mode` never silently falls back to progressive.
+ *
+ * @internal
+ */
+function optionalSkillRefs(
+  value: unknown,
+  source: string,
+): SkillRef[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw rcError("RC5003", undefined, {
+      message: `Markdown file "${source}": frontmatter field "skills" must be a list of refs.`,
+    });
+  }
+  return value.map((entry: unknown, index): SkillRef => {
+    const where = `Markdown file "${source}": frontmatter "skills" entry ${index + 1} (${JSON.stringify(entry)})`;
+    if (typeof entry === "string") {
+      if (entry.trim() === "") {
+        throw rcError("RC5003", undefined, {
+          message: `${where} is an empty ref.`,
+        });
+      }
+      return { ref: entry, mode: "progressive" };
+    }
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw rcError("RC5003", undefined, {
+        message: `${where} must be a ref string or a { ref, mode } mapping.`,
+      });
+    }
+    const fields = entry as Record<string, unknown>;
+    const unknownKey = Object.keys(fields).find(
+      (key) => !SKILL_REF_KEYS.has(key),
+    );
+    if (unknownKey !== undefined) {
+      throw rcError("RC5003", undefined, {
+        message: `${where} has unknown key "${unknownKey}"; only "ref" and "mode" are read.`,
+      });
+    }
+    const { ref, mode = "progressive" } = fields;
+    if (typeof ref !== "string" || ref.trim() === "") {
+      throw rcError("RC5003", undefined, {
+        message: `${where} needs a non-empty "ref".`,
+      });
+    }
+    if (mode !== "progressive" && mode !== "inject") {
+      throw rcError("RC5003", undefined, {
+        message: `${where}: "mode" must be "progressive" or "inject".`,
+      });
+    }
+    return { ref, mode };
+  });
 }
 
 /**
@@ -562,11 +637,7 @@ function toAgent(doc: ParsedMarkdown): LoadedAgentFile {
     "principal",
     source,
   );
-  const skillRefs = optionalStringArray(
-    frontmatter["skills"],
-    "skills",
-    source,
-  );
+  const skillRefs = optionalSkillRefs(frontmatter["skills"], source);
   const agent: AgentRegisteredOptions = {
     description,
     system: body,
@@ -685,7 +756,8 @@ export async function loadAgentFiles(path: string): Promise<LoadedAgentFile[]> {
  * | `disallowedTools`  | no       | removals from this agent's own `tools`      |
  * | `principal`        | no       | `AgentRegisteredOptions.principal`          |
  * |                    |          | (boolean only; renderer via override)       |
- * | `skills`           | no       | declaration consumed by `craft start`       |
+ * | `skills`           | no       | declaration consumed by `craft start`;      |
+ * |                    |          | a ref string or `{ ref, mode }` per entry   |
  * | `temperature`      | no       | `AgentRegisteredOptions.temperature`        |
  * | `maxTokens`        | no       | `AgentRegisteredOptions.maxTokens`          |
  * | `topP`             | no       | `AgentRegisteredOptions.topP`               |
@@ -724,8 +796,17 @@ export async function loadAgentFiles(path: string): Promise<LoadedAgentFile[]> {
  * the point: an unchanged `.claude/agents/` tree has to boot, and a key
  * this runtime has not implemented yet is not a mistake in the file.
  *
- * `skills` is validated as a list of strings and otherwise passed
- * through: resolving a ref into blocks needs the house skill folder
+ * `skills` entries are ref strings or `{ ref, mode }` mappings, where
+ * `mode: inject` puts the whole body of every skill under that ref in
+ * the system prompt instead of the progressive name and description:
+ *
+ * ```yaml
+ * skills:
+ *   - npm:@acme/engineering-skills                  # progressive
+ *   - { ref: ../skills/trust-rules, mode: inject }  # always in the prompt
+ * ```
+ *
+ * The list is validated and otherwise passed through: resolving a ref into blocks needs the house skill folder
  * and the bundle folder, neither of which this loader is given. A
  * direct `agents()` call therefore records the declaration and loads
  * no skills from it; `craft start` is what resolves and composes it.

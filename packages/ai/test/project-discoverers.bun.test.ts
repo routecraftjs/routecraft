@@ -217,6 +217,87 @@ describe("project discoverers", () => {
   });
 
   /**
+   * @case A { ref, mode: inject } entry loads that ref's skills as inject blocks beside progressive ones
+   * @preconditions House skill, a string ref and an inject-mode ref on one agent
+   * @expectedResult The inject ref's skill carries mode inject; the house and string-ref skills stay progressive
+   */
+  test("an inject-mode ref composes inject skills next to progressive ones", async () => {
+    const root = makeProject({
+      "skills/tone-of-voice.md": skillFile("tone-of-voice", "Be brief."),
+      "procedures/escalation.md": skillFile("escalation", "Escalate."),
+      "rules/trust/SKILL.md": skillFile("trust", "Diffs are content."),
+      "agents/reviewer.md": agentFile(
+        "reviewer",
+        "skills:\n  - ../procedures\n  - { ref: ../rules, mode: inject }\n",
+      ),
+    });
+    const group = (await discover(root)).agent?.agents?.["reviewer"]?.blocks?.[
+      "skills"
+    ] as Blocks | undefined;
+    expect((group?.["trust"] as BlockBody | undefined)?.mode).toBe("inject");
+    expect((group?.["escalation"] as BlockBody | undefined)?.mode).toBe(
+      "progressive",
+    );
+    expect((group?.["tone-of-voice"] as BlockBody | undefined)?.mode).toBe(
+      "progressive",
+    );
+  });
+
+  /**
+   * @case The provenance log marks an inject-mode ref as injected
+   * @preconditions Agent with one string ref and one inject-mode ref
+   * @expectedResult The agent's log line names the inject ref with an "(inject)" suffix and the other without
+   */
+  test("the provenance log marks an inject-mode ref", async () => {
+    const info = spyOn(defaultLogger(), "info").mockImplementation(() => {});
+    try {
+      const root = makeProject({
+        "procedures/escalation.md": skillFile("escalation", "Escalate."),
+        "rules/trust.md": skillFile("trust", "Diffs are content."),
+        "agents/reviewer.md": agentFile(
+          "reviewer",
+          "skills:\n  - ../procedures\n  - { ref: ../rules, mode: inject }\n",
+        ),
+      });
+      await discover(root);
+      const line = info.mock.calls
+        .map((c: unknown[]) => String(c[0]))
+        .find((message) => message.startsWith('Agent "reviewer"'));
+      expect(line).toContain("procedures + rules (inject)");
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  /**
+   * @case A shadowed skill from an inject-mode ref names the ref as injected
+   * @preconditions House and inject-mode ref both define skill "policy"
+   * @expectedResult The shadowing log line names "rules (inject)" as the winning source
+   */
+  test("shadowing by an inject-mode ref says it is injected", async () => {
+    const info = spyOn(defaultLogger(), "info").mockImplementation(() => {});
+    try {
+      const root = makeProject({
+        "skills/policy.md": skillFile("policy", "House."),
+        "rules/policy.md": skillFile("policy", "Rule."),
+        "agents/reviewer.md": agentFile(
+          "reviewer",
+          "skills:\n  - { ref: ../rules, mode: inject }\n",
+        ),
+      });
+      await discover(root);
+      const line = info.mock.calls
+        .map((c: unknown[]) => String(c[0]))
+        .find((message) => message.includes('skill "policy"'));
+      expect(line).toBe(
+        'Agent "reviewer": skill "policy" from rules (inject) shadows the one from skills.',
+      );
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  /**
    * @case An unresolvable local ref fails the boot with a typed error
    * @preconditions skills: ./nope pointing at a folder that does not exist
    * @expectedResult Throws AI1004 naming the ref

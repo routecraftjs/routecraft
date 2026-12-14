@@ -10,6 +10,7 @@ The skills live at the repo root in `/skills/` and are not published to npm. The
 
 - **`create-adapter`** -- author a new Routecraft adapter (source, destination, transformer, or multi-role)
 - **`create-capability`** -- author a new Routecraft capability (the user-facing pipeline produced by `craft()`: linear, split or aggregate, choice, batched)
+- **`create-agent`** -- author a Routecraft agent as a file under `agents/` (model, tools, progressive and injected skills, system prompt)
 
 ## Install
 
@@ -37,7 +38,7 @@ Useful flags:
 /plugin install routecraft-skills@routecraft
 ```
 
-The skills become available as `/routecraft-skills:create-adapter` and `/routecraft-skills:create-capability`.
+The skills become available as `/routecraft-skills:create-adapter`, `/routecraft-skills:create-capability` and `/routecraft-skills:create-agent`.
 
 ### Other agents (manual)
 
