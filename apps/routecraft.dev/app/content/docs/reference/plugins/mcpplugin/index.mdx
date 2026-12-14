@@ -383,7 +383,7 @@ A client declared with `connect()` and no `owner: 'client'` calls its remote wit
 
 | What | Where | For |
 |------|-------|-----|
-| Callback | `GET {path}/connect/callback` | Where the vendor redirects after the login. Register it, on `resource.url`, as the OAuth client's redirect URI. It always answers with a redirect to the sign-in plugin's result screen |
+| Callback | `GET {path}/connect/callback` | Where the vendor redirects after the login. Register it, on the origin of `resource.url`, as a redirect URI of the OAuth client. It always answers with a redirect to the sign-in plugin's result screen |
 | `connections` tool | Every mount, for an authenticated caller | The caller's state per client and the address of the sign-in plugin's connections screen |
 
 The callback is the only address the server answers a browser at, and it answers without the server's `auth`, since the vendor's redirect carries no bearer token. It accepts a sign-in only in the browser that began it, bound by a cookie, and never when the sign-in plugin says another person is now in that browser. Every screen a person sees belongs to the plugin that provides `MCP_BROWSER_IDENTITY`; see [the sign-in plugin](/docs/advanced/call-an-mcp#the-sign-in-plugin).

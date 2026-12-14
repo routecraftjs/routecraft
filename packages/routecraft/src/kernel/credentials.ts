@@ -52,6 +52,10 @@ export interface CredentialStore {
    * Write an owner's credential when the store still holds `ifVersion`:
    * `null` writes only when the owner holds nothing yet.
    *
+   * A store must never issue the same version twice for one owner, also
+   * after a {@link delete}: a writer that read a record before it was
+   * removed must not pass against the record that replaced it.
+   *
    * @param value - A JSON value: the SQLite store keeps it as JSON, so a
    *   `Date`, `Map` or class instance does not come back as written
    *

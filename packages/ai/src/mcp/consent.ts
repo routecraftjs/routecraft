@@ -29,6 +29,7 @@ import {
   callerOwner,
   chooseCaller,
   connectOwner,
+  connectOwnerClient,
   StoreOAuthProvider,
   type ConnectCredential,
   type McpConnectAuth,
@@ -45,6 +46,8 @@ const FLOW_TTL_MS = 10 * 60_000;
 
 /** The most sign-ins pending at once; the oldest is dropped past it. */
 const MAX_FLOWS = 1_000;
+/** Sign-ins one holder can have open at once: the pending ticket and the ones already at the vendor. */
+const MAX_FLOWS_PER_OWNER = 4;
 
 /** How long the account rule's `json()` waits for the vendor. */
 const ACCOUNT_LOOKUP_TIMEOUT_MS = 10_000;
@@ -106,7 +109,7 @@ export function consentUrlOf(error: unknown): string | undefined {
  *
  * @internal
  */
-export function consentOf(error: unknown): ConsentBinding | undefined {
+function consentOf(error: unknown): ConsentBinding | undefined {
   let current = error;
   for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
     const found = CONSENT.get(current);
@@ -280,7 +283,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const owner = callerOwner(serverId, holder);
     const store = this.#requireStore(serverId);
     if ((await store.get(owner)) !== undefined) return owner;
-    throw this.signInRequired(
+    throw this.#signInRequired(
       serverId,
       owner,
       holder,
@@ -296,7 +299,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    *
    * @internal
    */
-  signInRequired(
+  #signInRequired(
     serverId: string,
     owner: string,
     holder: Principal,
@@ -340,7 +343,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     } catch {
       return undefined;
     }
-    return this.signInRequired(
+    return this.#signInRequired(
       serverId,
       owner,
       chooseCaller(serverId, auth, principal),
@@ -469,6 +472,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         `mcpPlugin: clients.${flow.serverId}.url`,
       );
       await sdk.auth(provider, { serverUrl });
+      if (this.#flows.get(flow.id) !== flow) return { status: "expired" };
       const state = provider.expectedState;
       if (redirect === undefined || state === undefined) {
         throw new Error("the authorization server asked for no sign-in");
@@ -527,7 +531,19 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     if (request.method !== "GET") {
       return new Response(null, { status: 405, headers: { allow: "GET" } });
     }
-    return this.#callback(request, url);
+    try {
+      return await this.#callback(request, url);
+    } catch (error) {
+      this.#host.logger.warn({ err: error, phase: "return" }, reasonOf(error));
+      try {
+        return this.#result(undefined, "failed");
+      } catch {
+        return new Response(null, {
+          status: 500,
+          headers: { "cache-control": "no-store" },
+        });
+      }
+    }
   }
 
   async #callback(request: Request, url: URL): Promise<Response> {
@@ -550,7 +566,13 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     // The cookie is the binding. A sign-in that lapsed while the person was
     // at the vendor is no reason to throw the grant away; another person in
     // this browser is.
-    const now = await this.#identity.identify(request);
+    const now = await this.#identity.identify(request).catch((error) => {
+      this.#host.logger.warn(
+        { err: error, serverId: flow.serverId, phase: "identify" },
+        reasonOf(error),
+      );
+      return undefined;
+    });
     if (
       now !== undefined &&
       (now.issuer !== started.by[0] || now.subject !== started.by[1])
@@ -754,9 +776,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     try {
       for (const stored of (await this.#host.store()?.list()) ?? []) {
         const parsed = parseCallerCredentialOwner(stored.owner);
-        const serverId = parsed?.base.startsWith("mcp:")
-          ? parsed.base.slice("mcp:".length)
-          : undefined;
+        const serverId =
+          parsed === undefined ? undefined : connectOwnerClient(parsed.base);
         if (parsed === undefined || serverId === undefined) continue;
         const account = asConnectCredential(stored.value)?.account;
         candidates.push({
@@ -837,12 +858,20 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   #pendingFlow(serverId: string, owner: string, holder: Principal): Flow {
     this.#sweep();
     const existing = this.#live(this.#byOwner.get(owner) ?? null);
+    // A started flow has a person at the vendor: it stays, and a new ticket goes beside it.
     if (existing !== undefined && existing.starting !== true) {
       return existing;
     }
-    if (existing !== undefined) this.#drop(existing);
+    // One holder's repeats push out only that holder's own sign-ins.
+    const own = [...this.#flows.values()].filter(
+      (each) => each.owner === owner,
+    );
+    for (const each of own.slice(0, -(MAX_FLOWS_PER_OWNER - 1))) {
+      this.#drop(each);
+    }
     while (this.#flows.size >= MAX_FLOWS) {
-      const oldest = this.#flows.values().next().value;
+      const all = [...this.#flows.values()];
+      const oldest = all.find((each) => each.starting !== true) ?? all[0];
       if (oldest === undefined) break;
       this.#drop(oldest);
     }
@@ -1000,7 +1029,9 @@ function upstreamAccount(
         signal: AbortSignal.timeout(ACCOUNT_LOOKUP_TIMEOUT_MS),
       });
       if (!response.ok) {
-        throw rcError("RC5003", undefined, {
+        await response.body?.cancel().catch(() => undefined);
+        const refused = response.status === 401 || response.status === 403;
+        throw rcError(refused ? "RC5012" : "RC5001", undefined, {
           message: `The account rule's lookup at "${url.origin}" answered ${response.status}.`,
         });
       }
@@ -1012,7 +1043,8 @@ function upstreamAccount(
         if (done || chunk === undefined) break;
         size += chunk.byteLength;
         if (size > ACCOUNT_LOOKUP_MAX_BYTES) {
-          throw rcError("RC5003", undefined, {
+          await reader?.cancel().catch(() => undefined);
+          throw rcError("RC5001", undefined, {
             message: `The account rule's lookup at "${url.origin}" answered more than the rule reads.`,
           });
         }

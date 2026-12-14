@@ -1,4 +1,5 @@
-import { port, type Plugin } from "@routecraft/routecraft";
+import { port, rcError, type Plugin } from "@routecraft/routecraft";
+import { isDevelopmentRuntime } from "@routecraft/routecraft/internal";
 
 /**
  * The person a browser is signed in as. Its `issuer` and `subject` must be
@@ -122,8 +123,10 @@ export const MCP_BROWSER_IDENTITY = port<McpBrowserIdentity>(
 
 /**
  * A browser identity that names one fixed person for every request, for a
- * test or a demo on a developer's machine. It proves nothing: never install
- * it where anyone else can reach the gateway.
+ * test or a demo on a developer's machine. It proves nothing, so it refuses
+ * to start unless `NODE_ENV` is `development` or `test`.
+ *
+ * @throws RC5003 at bind in any other environment, an unset `NODE_ENV` included
  *
  * @param options.person - Who every browser is taken to be; a function decides per request
  * @param options.origin - The origin its screen addresses are made on
@@ -181,6 +184,14 @@ export function fixedBrowserIdentity(options: {
       id: "routecraft.ai.mcp.fixed-browser-identity",
       provides: [MCP_BROWSER_IDENTITY],
       bind(c) {
+        if (!isDevelopmentRuntime()) {
+          throw rcError("RC5003", undefined, {
+            message:
+              "fixedBrowserIdentity() names one person for every browser and proves nothing.",
+            suggestion:
+              "Install a sign-in plugin that provides the browser identity. For local work, run with NODE_ENV=development; an unset NODE_ENV counts as production.",
+          });
+        }
         c.provide(MCP_BROWSER_IDENTITY, identity);
       },
     },

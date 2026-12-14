@@ -69,8 +69,8 @@ export interface McpConnectOptions {
    * - A function: picks whose credential a call uses from the caller, for
    *   example `(caller) => ({ ...caller, actor: undefined })` for the person
    *   an agent acts for, or `(caller) => caller.actor ?? caller` for the
-   *   agent's own account. It can only pick a caller; the shared credential
-   *   is reached through `"client"` alone.
+   *   agent's own account. Whatever it returns is keyed as a caller, so it
+   *   never reaches the shared credential: that is `"client"` alone.
    *
    * A call with no caller, or with one this application did not admit, is
    * refused on every setting but `"client"`, and never falls back to another
@@ -100,15 +100,20 @@ export interface McpConnectOptions {
    * for a client whose `owner` picks an agent: no browser is ever signed in
    * as the agent, so a named person signs in at the vendor on its behalf.
    * A person always connects for a holder whose own subject they are; this
-   * rule adds to that and never takes it away. Only with a per-caller
-   * `owner`.
+   * rule adds to that and never takes it away. It is asked about every
+   * holder that is not the person themselves, other people included, so name
+   * the holders it admits: a rule that reads only `person` lets that person
+   * connect an account for anyone. A holder read back from the store carries
+   * its issuer and subject only. Only with a per-caller `owner`.
    *
    * @example
    * ```ts
    * connect({
    *   clientId: env.GITHUB_CLIENT_ID,
    *   owner: (caller) => caller.actor ?? caller,
-   *   mayConnect: (person) => person.roles?.includes("admin") === true,
+   *   mayConnect: (person, holder) =>
+   *     holder.subject === "release-bot" &&
+   *     person.roles?.includes("admin") === true,
    * })
    * ```
    */
@@ -220,8 +225,8 @@ export interface McpConnectAuth {
  * a call runs on the credential of whoever made it, a caller with none is
  * refused with `AI2005` and a link to the sign-in plugin's confirm screen,
  * and the vendor account they sign in with is kept under their name. This
- * needs the HTTP transport, `resource.url` (the redirect URI is
- * `{resource.url}/connect/callback`), `pins` on the client, and a plugin
+ * needs the HTTP transport, `resource.url` (the redirect URI is its origin
+ * followed by `{path}/connect/callback`), `pins` on the client, and a plugin
  * that provides `MCP_BROWSER_IDENTITY`: the gateway serves no page of its
  * own, and without one the client is disabled with the reason.
  *
@@ -403,6 +408,11 @@ export function isConnectAuth(auth: unknown): auth is McpConnectAuth {
 /** The store owner a named client's credential is kept under. */
 export function connectOwner(serverId: string): string {
   return `mcp:${serverId}`;
+}
+
+/** The client a store owner made by {@link connectOwner} names, or `undefined` for any other owner. */
+export function connectOwnerClient(owner: string): string | undefined {
+  return owner.startsWith("mcp:") ? owner.slice("mcp:".length) : undefined;
 }
 
 /** The command that obtains a client's credential, for messages. */
@@ -608,11 +618,16 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       this.#version = write.version;
       return;
     }
+    // Only over the record this refresh read: a later per-request read must
+    // not move the guard past a disconnect, or onto another account's record.
+    const from = this.#refreshFrom;
+    if (from === null) return;
     const write = await this.#config.store.put(this.#owner, credential, {
-      ifVersion: this.#version,
+      ifVersion: from,
     });
-    // Refused: another process refreshed first and stored its own tokens.
-    // These are valid for this request; the next read takes the stored ones.
+    // Refused: the record was replaced or removed meanwhile. These tokens
+    // serve this request; the next read takes what is stored.
+    this.#refreshFrom = write.written ? write.version : null;
     this.#version = write.written
       ? write.version
       : (write.current?.version ?? null);
@@ -647,6 +662,14 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       stored !== undefined && held === undefined
         ? `its stored credential is not one this build can read; ${hint}`
         : `its stored credential was refused or has no refresh token; ${hint}`;
+    // A caller is offered a sign-in only while nothing is stored for them.
+    if (this.#config.owner !== undefined && stored !== undefined) {
+      await this.#config.store.delete(this.#owner, {
+        ifVersion: stored.version,
+      });
+      this.#refreshFrom = null;
+      this.#version = null;
+    }
     this.#config.onLoginRequired?.(reason);
     throw rcError("RC5003", undefined, {
       message: `MCP client "${this.#config.serverId}" needs a login: ${reason}.`,

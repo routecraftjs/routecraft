@@ -309,7 +309,7 @@ export class McpServer {
    */
   private sdkServerCtor: typeof SdkServer | null = null;
   private resourceNotFound: typeof ResourceNotFoundError | null = null;
-  private inputRequired: typeof sdkInputRequired | undefined;
+  private inputRequired: typeof sdkInputRequired | null = null;
   private serverInfo: SdkServerInfo | null = null;
   private serverOptions: SdkServerOptions | null = null;
   private running = false;
@@ -662,14 +662,15 @@ export class McpServer {
     if (grants !== undefined) {
       claims.push(...grants.claims);
     }
-    const browserOrigins = this.options.browserOrigins ?? [];
     this.unmountHttp = ingress.mountHttp({
       id: "mcp",
       requestValidation: {
         ...(this.options.resource?.url !== undefined
           ? { allowedHostnames: [new URL(this.options.resource.url).hostname] }
           : {}),
-        ...(browserOrigins.length > 0 ? { browserOrigins } : {}),
+        ...(this.options.browserOrigins !== undefined
+          ? { browserOrigins: this.options.browserOrigins }
+          : {}),
       },
       // Streamable HTTP holds the GET channel open and legitimately quiet;
       // without the exemption Bun's idle reaper would cut it at 255s.
@@ -1124,13 +1125,10 @@ export class McpServer {
             },
           ),
         );
-      // Only revision 2026-07-28 reaches here: it declares its capabilities
-      // on each request, and an earlier client's are lost with its session,
-      // which this stateless door does not keep. That client reads the link
-      // in the result's text.
+      // An earlier revision declares capabilities per session, which this stateless door does not keep: it reads the link in the text.
       if (
         signIn !== undefined &&
-        this.inputRequired !== undefined &&
+        this.inputRequired !== null &&
         server.getClientCapabilities()?.elicitation?.url !== undefined &&
         (server.getNegotiatedProtocolVersion() ?? "") >= "2026-07-28"
       ) {
@@ -1892,7 +1890,7 @@ export class McpServer {
       content: [
         {
           type: "text",
-          text: `${lines.join("\n")}\n\nTo sign in or out, the person opens their connections page and signs in to the gateway there: ${found.url}`,
+          text: `${lines.join("\n")}\n\nTo sign in or out, the person opens their connections screen: ${found.url}`,
         },
       ],
     };

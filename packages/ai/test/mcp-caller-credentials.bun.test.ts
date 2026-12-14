@@ -1,7 +1,6 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
   authorityOf,
@@ -16,7 +15,12 @@ import {
   type CredentialStore,
   type Principal,
 } from "@routecraft/routecraft";
-import { bootServer, testContext, type TestContext } from "@routecraft/testing";
+import {
+  bootServer,
+  signHs256,
+  testContext,
+  type TestContext,
+} from "@routecraft/testing";
 import {
   connect,
   consentUrlOf,
@@ -31,6 +35,8 @@ import {
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { consentFor } from "../src/mcp/consent.ts";
+import { StoreOAuthProvider } from "../src/mcp/connect.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { oauthRemote, type RemoteAccount } from "./helpers/oauth-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
@@ -91,8 +97,11 @@ describe("connect(): per-caller credentials", () => {
   /** Who the sign-in plugin stand-in says the browser is. */
   let browser: McpBrowserPerson | undefined;
   let sources: readonly McpConnectionSource[] = [];
+  /** Whether the stand-in fails to say who the browser is. */
+  let browserDown = false;
 
   afterEach(async () => {
+    browserDown = false;
     if (t) await t.stop();
     t = undefined;
     server?.restore();
@@ -114,7 +123,10 @@ describe("connect(): per-caller credentials", () => {
     signInPlugin = true,
   ): Promise<McpService> {
     const identity = fixedBrowserIdentity({
-      person: () => browser,
+      person: () => {
+        if (browserDown) throw new Error("session store down");
+        return browser;
+      },
       origin: ORIGIN,
     });
     sources = identity.sources;
@@ -862,6 +874,162 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
+   * @case The call is retried while the person is at the vendor
+   * @preconditions Alice confirmed her ticket and is at the vendor; her client then repeats the call
+   * @expectedResult The repeat is handed a new ticket, and the sign-in already under way still connects her
+   */
+  test("a retried call does not end a sign-in under way", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    const link = await signInLink(service, alice);
+    browser = ALICE;
+    const started = await begin(link, ALICE);
+
+    const retried = await signInLink(service, alice);
+    expect(ticketOf(retried)).not.toBe(ticketOf(link));
+
+    expect(await comeBack(service, started, { email: "alice@acme.test" })).toBe(
+      "connected",
+    );
+    expect(await store.list()).toHaveLength(1);
+    await call(service, alice);
+  });
+
+  /**
+   * @case A stored grant that cannot be renewed stops working
+   * @preconditions Alice's stored credential holds no refresh token, as from a vendor that issues none; its access token then expires
+   * @expectedResult The dead credential is removed, and Alice's call is AI2005 with a new link
+   */
+  test("a grant with no refresh token asks the caller to sign in again once it is refused", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    const [held] = await store.list();
+    const value = structuredClone(held!.value) as {
+      tokens: Record<string, unknown>;
+    };
+    delete value.tokens["refresh_token"];
+    await store.put(held!.owner, value, { ifVersion: held!.version });
+    server.expireAccess();
+
+    await call(service, alice).catch(() => undefined);
+    expect(await store.list()).toEqual([]);
+    const error = await call(service, alice).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ rc: "AI2005" });
+    expect(consentUrlOf(error)).toBeDefined();
+    expect(service.disabledClients.has("drive")).toBe(false);
+  });
+
+  /**
+   * @case The sign-in plugin cannot say who the browser is on the return
+   * @preconditions Alice began a sign-in; identify() then throws when the vendor sends her back
+   * @expectedResult The return still answers a redirect, and her grant is stored: the cookie is the binding
+   */
+  test("a sign-in plugin that fails on the return does not lose the grant", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    browser = ALICE;
+    const started = await begin(await signInLink(service, alice), ALICE);
+    browserDown = true;
+    expect(await comeBack(service, started, { email: "alice@acme.test" })).toBe(
+      "connected",
+    );
+    expect(await store.list()).toHaveLength(1);
+  });
+
+  /**
+   * @case One caller starts sign-in after sign-in
+   * @preconditions Bob is at the vendor; Mallory then begins ten sign-ins of her own
+   * @expectedResult Mallory's repeats replace only her own sign-ins, and Bob's return connects him
+   */
+  test("one caller's repeated sign-ins do not end another person's", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const bob = await begin(
+      await signInLink(service, person("bob", "bob@acme.test")),
+      BOB,
+    );
+    const mallory = person("mallory", "mallory@acme.test");
+    const asMallory: McpBrowserPerson = { issuer: IDP, subject: "mallory" };
+    const hers: Array<{ authorize: URL; cookie: string }> = [];
+    for (let round = 0; round < 10; round++) {
+      hers.push(await begin(await signInLink(service, mallory), asMallory));
+    }
+    browser = asMallory;
+    expect(
+      await comeBack(service, hers[0]!, { email: "mallory@acme.test" }),
+    ).toBe("expired");
+
+    browser = BOB;
+    expect(await comeBack(service, bob, { email: "bob@acme.test" })).toBe(
+      "connected",
+    );
+  });
+
+  /**
+   * @case A refresh lands after the account was disconnected
+   * @preconditions A refresh read the stored credential; the record is then removed, and another call on the same connection reads its tokens before the refresh saves
+   * @expectedResult The refreshed tokens are not stored: nothing comes back for the owner
+   */
+  test("a refresh that began before a disconnect stores nothing after it", async () => {
+    const store = new MemoryCredentialStore();
+    const owner = "caller:probe";
+    const tokens = (n: number) => ({
+      access_token: `access-${n}`,
+      refresh_token: `refresh-${n}`,
+      token_type: "Bearer",
+    });
+    await store.put(owner, { tokens: tokens(1) }, { ifVersion: null });
+    const provider = new StoreOAuthProvider({
+      serverId: "drive",
+      owner,
+      options: { clientId: "app-1" },
+      store,
+    });
+    await provider.tokens({});
+    await store.delete(owner);
+    await provider.tokens();
+    await provider.saveTokens(tokens(2));
+    expect(await store.get(owner)).toBeUndefined();
+
+    const next = await store.put(
+      owner,
+      { tokens: tokens(3), account: "new@vendor.test" },
+      { ifVersion: null },
+    );
+    expect(next.written).toBe(true);
+    await provider.saveTokens(tokens(4));
+    expect((await store.get(owner))?.value).toMatchObject({
+      account: "new@vendor.test",
+      tokens: { access_token: "access-3" },
+    });
+  });
+
+  /**
+   * @case A sign-in link reaches a caller it was not made for
+   * @preconditions Alice's call failed with AI2005 and its link
+   * @expectedResult The link is read for Alice and for no other caller, the unauthenticated one included
+   */
+  test("a sign-in link is handed only to the caller it was made for", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore());
+    const alice = person("alice", "alice@acme.test");
+    const error = await call(service, alice).catch((thrown: unknown) => thrown);
+    expect(consentFor(error, alice)?.url).toBe(consentUrlOf(error));
+    expect(consentFor(error, person("bob", "bob@acme.test"))).toBeUndefined();
+    expect(consentFor(error, undefined)).toBeUndefined();
+  });
+
+  /**
    * @case The tools of a per-caller client come from the lockfile
    * @preconditions No caller has signed in
    * @expectedResult The registry serves the locked tool without the remote being asked
@@ -976,6 +1144,28 @@ describe("connect() options for per-caller credentials", () => {
   });
 
   /**
+   * @case The stand-in identity outside a development or test environment
+   * @preconditions NODE_ENV is production, then unset
+   * @expectedResult Its plugin refuses to bind with RC5003 each time, before it provides anything
+   */
+  test("fixedBrowserIdentity binds only in development or test", () => {
+    const { plugin } = fixedBrowserIdentity({ person: ALICE, origin: ORIGIN });
+    const before = process.env["NODE_ENV"];
+    try {
+      for (const env of ["production", undefined]) {
+        if (env === undefined) delete process.env["NODE_ENV"];
+        else process.env["NODE_ENV"] = env;
+        expect(() => plugin.bind?.({} as never)).toThrow(
+          expect.objectContaining({ rc: "RC5003" }),
+        );
+      }
+    } finally {
+      if (before === undefined) delete process.env["NODE_ENV"];
+      else process.env["NODE_ENV"] = before;
+    }
+  });
+
+  /**
    * @case The login a per-caller client declares for the command line
    * @preconditions A per-caller client in the plugin's options
    * @expectedResult Its login is marked callers, so craft connect does not log it in
@@ -1044,16 +1234,10 @@ describe("per-caller credentials over the MCP door", () => {
   }
 
   function token(subject: string, email: string): string {
-    const part = (value: unknown) =>
-      Buffer.from(JSON.stringify(value)).toString("base64url");
-    const input = `${part({ alg: "HS256", typ: "JWT" })}.${part({
-      sub: subject,
-      email,
-      iss: ISSUER,
-      aud: AUDIENCE,
-      exp: Math.floor(Date.now() / 1000) + 300,
-    })}`;
-    return `${input}.${createHmac("sha256", SECRET).update(input).digest("base64url")}`;
+    return signHs256({
+      secret: SECRET,
+      claims: { sub: subject, email, iss: ISSUER, aud: AUDIENCE },
+    });
   }
 
   async function start(): Promise<{ port: number; service: McpService }> {
@@ -1138,9 +1322,9 @@ describe("per-caller credentials over the MCP door", () => {
   /**
    * @case A client on revision 2026-07-28 that declared URL elicitation calls without a grant
    * @preconditions The caller's token admits them; the request declares elicitation.url
-   * @expectedResult An input-required result whose URL elicitation points at the gateway's sign-in page
+   * @expectedResult An input-required result whose URL elicitation points at the sign-in plugin's confirm screen
    */
-  test("asks a client that supports URL elicitation to open the sign-in page", async () => {
+  test("asks a client that supports URL elicitation to open the sign-in link", async () => {
     server = oauthRemote(URL_);
     const { port } = await start();
     const answer = await callTool(port, token("alice", "alice@acme.test"), {
@@ -1319,7 +1503,7 @@ describe("per-caller credentials over the MCP door", () => {
   /**
    * @case The running server answers a browser only at the vendor's return address
    * @preconditions A per-caller client behind the HTTP door
-   * @expectedResult The return address redirects a stray visit to the result screen without a bearer token; the removed page addresses are not served as pages
+   * @expectedResult The return address redirects a stray visit to the result screen without a bearer token; no other address under the mount serves a page
    */
   test("the server serves the return address and no page", async () => {
     server = oauthRemote(URL_);

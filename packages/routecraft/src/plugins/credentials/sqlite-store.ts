@@ -162,18 +162,19 @@ export class SqliteCredentialStore implements CredentialStore {
     let version = (options.ifVersion ?? 0) + 1;
     const changed = this.#guard(`write the credential of "${owner}"`, () => {
       if (options.ifVersion === null) {
-        // A version is never issued twice for one owner: a write that read
-        // the record before it was removed must not pass against the next.
-        const retired = this.#db
-          .prepare(`SELECT version FROM retired_versions WHERE owner = ?`)
-          .get(owner) as { version: number } | undefined | null;
-        version = (retired?.version ?? 0) + 1;
-        this.#db
+        // One statement, so no delete can land between reading the retired
+        // version and writing past it: a version is never issued twice.
+        const inserted = this.#db
           .prepare(
             `INSERT INTO credentials (owner, value, version, issued_at, updated_at)
-             VALUES (?, ?, ?, ?, ?) ON CONFLICT (owner) DO NOTHING`,
+             VALUES (?, ?, COALESCE((SELECT version FROM retired_versions WHERE owner = ?), 0) + 1, ?, ?)
+             ON CONFLICT (owner) DO NOTHING RETURNING version`,
           )
-          .run(owner, encoded, version, options.issuedAt ?? now, now);
+          .get(owner, encoded, owner, options.issuedAt ?? now, now) as
+          { version: number } | undefined | null;
+        if (inserted == null) return 0;
+        version = inserted.version;
+        return 1;
       } else {
         this.#db
           .prepare(
@@ -203,8 +204,10 @@ export class SqliteCredentialStore implements CredentialStore {
     options: { readonly ifVersion?: number } = {},
   ): Promise<boolean> {
     return this.#guard(`delete the credential of "${owner}"`, () => {
-      this.#db.exec("BEGIN IMMEDIATE");
+      let open = false;
       try {
+        this.#db.exec("BEGIN IMMEDIATE");
+        open = true;
         const held = this.#db
           .prepare(`SELECT version FROM credentials WHERE owner = ?`)
           .get(owner) as { version: number } | undefined | null;
@@ -226,7 +229,13 @@ export class SqliteCredentialStore implements CredentialStore {
         this.#db.exec("COMMIT");
         return removes;
       } catch (error) {
-        this.#db.exec("ROLLBACK");
+        if (open) {
+          try {
+            this.#db.exec("ROLLBACK");
+          } catch {
+            // The failed statement already ended the transaction.
+          }
+        }
         throw error;
       }
     });

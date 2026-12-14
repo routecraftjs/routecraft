@@ -325,7 +325,7 @@ function selectTargets(
     if (all) return "Name a client or pass --all, not both.";
     const login = logins.find((each) => each.id === client);
     if (login?.callers === true) {
-      return `"${client}" calls with each caller's own credential: every caller signs in themselves, from the link their first call hands them or from the gateway's connections page. There is no shared login. craft connect --list shows who signed in.`;
+      return `"${client}" calls with each caller's own credential: every caller signs in themselves, from the link their first call hands them or from the sign-in plugin's connections screen. There is no shared login. craft connect --list shows who signed in.`;
     }
     return login === undefined ? unknownClient(logins, client) : [login];
   }

@@ -235,7 +235,9 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   `MCP_BROWSER_IDENTITY`; the connection source it is handed takes the
   proven person on every call and reaches only what that person holds or
   may connect. Without such a plugin a per-caller client is switched off
-  rather than served without knowing who is in the browser.
+  rather than served without knowing who is in the browser. The shipped
+  stand-in, `fixedBrowserIdentity()`, proves nothing and so binds only in a
+  named development or test environment, per § 6a.
 - **The vendor's return address is the one unauthenticated path.** It
   answers `GET` only and always with a redirect to the plugin's result
   screen. A sign-in completes only in the browser that began it: the

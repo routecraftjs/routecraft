@@ -96,7 +96,7 @@ Some MCP servers take no API key: a person logs in with OAuth, and the server ac
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
-| `'caller'` (default) | The caller's own. Each person, and each agent with an account of its own, holds a separate credential | The caller, in a browser, from the gateway's [connections page](#each-caller-their-own-account) |
+| `'caller'` (default) | The caller's own. Each person, and each agent with an account of its own, holds a separate credential | The caller, in a browser, from the link their first call hands them or the sign-in plugin's [connections screen](#each-caller-their-own-account) |
 | `'client'` | One credential for the client, whoever calls | An operator, once, with `craft connect <client>` |
 | `(caller) => principal` | The credential of the identity the function returns, such as the person an agent acts for | That identity, as for `'caller'` |
 
@@ -190,9 +190,9 @@ A call is never served on another credential. A call with no admitted caller (a 
 
 What this needs:
 
-- `transport: 'http'` and `resource.url`. Register `{resource.url}/connect/callback` as the redirect URI of the OAuth client: it is the only address Routecraft answers a browser at.
+- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
-- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing.
+- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
 
@@ -202,7 +202,7 @@ A browser carries no bearer token, so something has to say who is in it. That is
 
 In return the gateway hands that plugin a `McpConnectionSource`: `list` a person's rows, get a `ticket` for a row, `describe` what a ticket would connect, `begin` the vendor sign-in once the person confirmed, and `disconnect` a row. Every method takes the person the plugin proved, and reaches only what that person holds or may connect. The identity it reports must carry the same issuer and subject the MCP door admits that person under.
 
-`fixedBrowserIdentity({ person, origin })` is a stand-in for tests and for a demo on your own machine. It names one fixed person for every browser and proves nothing, so never install it where anyone else can reach the gateway.
+`fixedBrowserIdentity({ person, origin })` is a stand-in for tests and for a demo on your own machine. It names one fixed person for every browser and proves nothing, so it refuses to start unless `NODE_ENV` is `development` or `test`.
 
 #### Who may connect an account
 
@@ -214,11 +214,12 @@ import { connect } from '@routecraft/ai'
 connect({
   clientId,
   // `person` is who is signed in to the browser, `holder` is whose account it would be.
-  mayConnect: (person, holder) => person.roles?.includes('admin') === true,
+  mayConnect: (person, holder) =>
+    holder.subject === 'release-bot' && person.roles?.includes('admin') === true,
 })
 ```
 
-Whoever `mayConnect` admits also sees and disconnects that holder's row on their connections screen.
+Whoever `mayConnect` admits also sees and disconnects that holder's row on their connections screen. The rule is asked about every holder who is not the person themselves, other people included, so name the holders it admits.
 
 #### Which account is accepted
 
