@@ -334,7 +334,7 @@ craft disconnect [client] [options]
 | --- | --- |
 | `--all` | Log in every declared client that holds no credential |
 | `--export` | Print a seed of the credentials, sealed under `ROUTECRAFT_CREDENTIALS_KEY`, for a server to import through `ROUTECRAFT_CREDENTIALS_SEED`. Logs in first only a client that holds nothing. Refuses without the key |
-| `--list` | Show each declared client, what it is, and whether it holds a credential, then every stored credential no declared client claims |
+| `--list` | Show each declared client, what it is, and whether it holds a credential, then every stored credential no declared client claims. The registration a client with no `clientId` [made for itself](/docs/advanced/call-an-mcp#without-a-manual-oauth-app) belongs to its client and is not listed |
 | `--no-open` | Print the login URL without opening a browser |
 | `--port <port>` | A fixed loopback port for the redirect, when the redirect URI registered with the provider names one. Any free port by default, which a server that follows RFC 8252 accepts |
 | `--env <path>`, `--profile <name>` | The environment to load first, as for [`start`](#start); a client id read from `process.env` comes from here |

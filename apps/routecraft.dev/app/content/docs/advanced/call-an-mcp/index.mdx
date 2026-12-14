@@ -192,7 +192,7 @@ What this needs:
 
 - `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
-- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too.
+- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
 
@@ -272,16 +272,18 @@ Which way it registers depends on what the vendor's authorization server adverti
 
 | The vendor offers | What the gateway does |
 |---|---|
-| Client ID metadata documents | Names its own document, `{path}/connect/client.json` on the origin of `resource.url`, as the client id. Nothing is registered or stored at the vendor. Needs an https `resource.url`. |
-| Dynamic client registration | Registers once as a public client with its callback, and keeps the result in the credential store for every caller and every restart. |
-| Both | The metadata document. |
+| Client ID metadata documents | Names its own document, `{path}/connect/client.json` on the origin of `resource.url`, as the client id. Nothing is registered at the vendor. Needs an https `resource.url`; without one the sign-in is refused, as under Neither. |
+| Dynamic client registration | Registers once as a public client with its callback, and keeps the result in the credential store for every later sign-in and every restart. |
+| Both | The metadata document behind an https `resource.url`, dynamic registration otherwise. |
 | Neither | The sign-in is refused with an error that names `clientId`. Register an app by hand. |
 
-The vendor shows the person the gateway's `title`, or its `name` when no title is set. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down.
+The vendor shows the person the plugin's `title`, its `name` when no title is set, and `Routecraft` when neither is. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down.
 
-When a vendor drops a registration, the next call that refreshes a token is refused. The gateway removes the stale registration, the caller is handed a sign-in link, and that sign-in registers again. Other callers sign in again the same way when their own tokens expire.
+Each stored credential names the client its tokens were issued to, and refreshes with that one. So a credential carried to a server by [`--export`](#getting-the-credential-to-a-server) needs nothing else, and two sign-ins that registered at the same moment both keep working.
 
-`craft connect` has no public address to serve a document from, so a shared `owner: 'client'` login registers dynamically only, once per loopback redirect address.
+When a vendor drops a registration, the next call that refreshes a token is refused and the gateway removes the stale registration. A per-caller client hands the caller a sign-in link, and that sign-in registers again; other callers sign in again the same way when their own tokens expire. A shared `owner: 'client'` client is disabled with the reason `run craft connect <client>`, and that login registers again.
+
+`craft connect` and `craft mcp pin` have no public address to serve a document from, so they register dynamically only. A client at a vendor that accepts only metadata documents therefore still needs a `clientId` for a shared login or to be [pinned](#pinning-a-servers-tools). `craft connect` registers once, with the loopback address `http://127.0.0.1/callback` and no port. `craft mcp pin` keeps nothing, so each run leaves one more registration at the vendor.
 
 ### Options
 

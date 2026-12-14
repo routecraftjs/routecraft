@@ -449,7 +449,9 @@ export interface McpPluginOptions {
   /**
    * Human-readable display title for this MCP server. Defaults to `name` when unset.
    * Used for MCP `serverInfo.title` (where the SDK protocol exposes it) and as
-   * the `resource_name` field in RFC 9728 protected-resource metadata.
+   * the `resource_name` field in RFC 9728 protected-resource metadata. Also
+   * the name a vendor shows at sign-in for a client that registers itself
+   * (`connect()` with no `clientId`).
    */
   title?: string;
 

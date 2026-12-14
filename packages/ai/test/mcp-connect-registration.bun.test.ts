@@ -25,7 +25,11 @@ import {
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCall, dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
-import { connectLogin, connectRegistrationOwner } from "../src/mcp/connect.ts";
+import {
+  connectLogin,
+  connectOwner,
+  connectRegistrationOwner,
+} from "../src/mcp/connect.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { oauthRemote } from "./helpers/oauth-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
@@ -34,6 +38,7 @@ const URL_ = "https://remote.test/mcp";
 const GATEWAY = "https://gw.test/mcp";
 const CALLBACK = `${GATEWAY}/connect/callback`;
 const DOCUMENT = `${GATEWAY}/connect/client.json`;
+const PLAIN = "http://127.0.0.1:4010/mcp";
 const IDP = "https://idp.test";
 const REGISTRATION = connectRegistrationOwner("drive");
 const ALICE: McpBrowserPerson = { issuer: IDP, subject: "alice" };
@@ -84,10 +89,11 @@ describe("connect() without a clientId: per-caller clients", () => {
   async function start(
     store: CredentialStore,
     options: McpConnectOptions = {},
+    gateway = GATEWAY,
   ): Promise<McpService> {
     const identity = fixedBrowserIdentity({
       person: () => undefined,
-      origin: "https://gw.test",
+      origin: new URL(gateway).origin,
     });
     sources = identity.sources;
     t = await testContext()
@@ -99,7 +105,7 @@ describe("connect() without a clientId: per-caller clients", () => {
           mcpPlugin({
             transport: "http",
             title: "Acme Gateway",
-            resource: { url: GATEWAY },
+            resource: { url: gateway },
             lockfile: LOCKFILE,
             clients: {
               drive: {
@@ -193,6 +199,47 @@ describe("connect() without a clientId: per-caller clients", () => {
       response_types: ["code"],
       token_endpoint_auth_method: "none",
     });
+    expect(served.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  /**
+   * @case A request for the client metadata document under another host name
+   * @preconditions The gateway's resource.url is https; the request names a different Host and forwarded host
+   * @expectedResult The document still names the configured address as its client id and callback; a POST is answered 405
+   */
+  test("the served document is built from configuration, not from the request", async () => {
+    server = oauthRemote(URL_, undefined, "document");
+    const service = await start(new MemoryCredentialStore());
+    const served = (await service.grants!.handle(
+      new Request("https://evil.test/mcp/connect/client.json", {
+        headers: { host: "evil.test", "x-forwarded-host": "evil.test" },
+      }),
+    ))!;
+    expect(await served.json()).toMatchObject({
+      client_id: DOCUMENT,
+      redirect_uris: [CALLBACK],
+    });
+    const posted = (await service.grants!.handle(
+      new Request(DOCUMENT, { method: "POST" }),
+    ))!;
+    expect(posted.status).toBe(405);
+  });
+
+  /**
+   * @case A gateway with no public https address
+   * @preconditions resource.url is http; the vendor offers both ways to register
+   * @expectedResult No document is served, and the sign-in registers dynamically instead
+   */
+  test("without https no document is served and dynamic registration is used", async () => {
+    server = oauthRemote(URL_, undefined, "both");
+    const service = await start(new MemoryCredentialStore(), {}, PLAIN);
+    const served = (await service.grants!.handle(
+      new Request(`${PLAIN}/connect/client.json`),
+    ))!;
+    expect(served.status).toBe(404);
+    const { status, authorize } = await signIn(service, ALICE);
+    expect(status).toBe("connected");
+    expect(authorize.searchParams.get("client_id")).toBe("registered-1");
   });
 
   /**
@@ -311,6 +358,56 @@ describe("connect() without a clientId: per-caller clients", () => {
     await call(service, ALICE);
     expect(server.bearers.length).toBeGreaterThan(before);
   });
+
+  /**
+   * @case Two callers whose sign-ins ended up on different registered clients
+   * @preconditions Alice signed in through one registered client; the stored registration was then replaced by a second sign-in's; both access tokens expire
+   * @expectedResult Each caller's refresh presents the client their own tokens were issued to, and both calls work
+   */
+  test("a caller refreshes with the client their own grant was issued to", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic");
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    await signIn(service, ALICE);
+    await store.delete(REGISTRATION);
+    const bob = await signIn(service, BOB);
+    expect(bob.authorize.searchParams.get("client_id")).toBe("registered-2");
+    await call(service, ALICE);
+    await call(service, BOB);
+    server.expireAccess();
+
+    await call(service, ALICE);
+    expect(server.tokenRequests.at(-1)!.get("client_id")).toBe("registered-1");
+    await call(service, BOB);
+    expect(server.tokenRequests.at(-1)!.get("client_id")).toBe("registered-2");
+    expect(server.counts.refreshed).toBe(2);
+  });
+
+  /**
+   * @case One caller's client is refused while the stored registration is another client
+   * @preconditions Alice holds tokens of a first registered client; the stored registration is a second client's, used by Bob; the authorization server forgets only the first client
+   * @expectedResult Alice is handed a new sign-in link; the stored registration and Bob's credential are untouched, and Bob's call still works
+   */
+  test("a refused client removes only the registration it is", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic");
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    await signIn(service, ALICE);
+    await store.delete(REGISTRATION);
+    await signIn(service, BOB);
+    await call(service, ALICE);
+    await call(service, BOB);
+    server.expireAccess();
+    server.registered.delete("registered-1");
+
+    const error = await call(service, ALICE).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ rc: "AI2005" });
+    expect((await store.get(REGISTRATION))?.value).toMatchObject({
+      client: { client_id: "registered-2" },
+    });
+    await call(service, BOB);
+    expect(server.tokenRequests.at(-1)!.get("client_id")).toBe("registered-2");
+  });
 });
 
 describe("connect() without a clientId: a shared client through craft connect", () => {
@@ -334,23 +431,12 @@ describe("connect() without a clientId: a shared client through craft connect", 
       },
       waitForCallback: async () => back!,
     };
-    return connectLogin("drive", URL_, auth).login(store, io);
+    return connectLogin("drive", URL_, auth, {
+      clientName: "Acme Gateway",
+    }).login(store, io);
   }
 
-  /**
-   * @case craft connect at a vendor with dynamic registration
-   * @preconditions No clientId, owner "client"; the login runs on a loopback redirect; the application then starts and its access token expires
-   * @expectedResult The login registers with that redirect and stores the registration beside the credential; the application's call refreshes through the registered client
-   */
-  test("registers dynamically and the application refreshes with that client", async () => {
-    server = oauthRemote(URL_, undefined, "dynamic");
-    const store = new MemoryCredentialStore();
-    await login(store, "http://127.0.0.1:53682/callback");
-    expect(server.registered.get("registered-1")).toMatchObject({
-      redirect_uris: ["http://127.0.0.1:53682/callback"],
-    });
-    expect(connectLogin("drive", URL_, auth).keeps).toEqual([REGISTRATION]);
-
+  async function application(store: CredentialStore): Promise<McpService> {
     t = await testContext()
       .with({
         plugins: [
@@ -364,27 +450,90 @@ describe("connect() without a clientId: a shared client through craft connect", 
       .routes([craft().id("idle").from(direct()).to(noop())])
       .build();
     await t.startAndWaitReady();
+    return t.ctx.lookup(MCP)!;
+  }
+
+  /**
+   * @case craft connect at a vendor with dynamic registration
+   * @preconditions No clientId, owner "client"; the login runs on a loopback redirect; the application then starts and its access token expires
+   * @expectedResult The login registers under the gateway's name with the loopback redirect, port left out, and stores the registration beside the credential; the application's call refreshes through the registered client
+   */
+  test("registers dynamically and the application refreshes with that client", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic");
+    const store = new MemoryCredentialStore();
+    await login(store, "http://127.0.0.1:53682/callback");
+    expect(server.registered.get("registered-1")).toMatchObject({
+      client_name: "Acme Gateway",
+      redirect_uris: ["http://127.0.0.1/callback"],
+    });
+    expect(connectLogin("drive", URL_, auth).keeps).toEqual([REGISTRATION]);
+
+    const service = await application(store);
     server.expireAccess();
-    await dispatchMcpCall(t.ctx.lookup(MCP)!, "drive", "echo", {});
+    await dispatchMcpCall(service, "drive", "echo", {});
     expect(server.counts.refreshed).toBe(1);
     expect(server.tokenRequests.at(-1)!.get("client_id")).toBe("registered-1");
   });
 
   /**
    * @case A second craft connect on another loopback port
-   * @preconditions A registration exists for one redirect; the next login runs on a different one
-   * @expectedResult The login registers again for its own redirect, since the authorization server refuses a redirect the client did not name
+   * @preconditions A registration exists from a login on one port; the next login listens on a different port
+   * @expectedResult The second login reuses the registration and registers nothing new
    */
-  test("a login on another redirect registers for that redirect", async () => {
+  test("a login on another loopback port reuses the registration", async () => {
     server = oauthRemote(URL_, undefined, "dynamic");
     const store = new MemoryCredentialStore();
     await login(store, "http://127.0.0.1:53682/callback");
     await login(store, "http://127.0.0.1:40000/callback");
-    expect(server.registered.size).toBe(2);
+    expect(server.registered.size).toBe(1);
     expect((await store.get(REGISTRATION))?.value).toMatchObject({
-      client: { client_id: "registered-2" },
-      redirectUrl: "http://127.0.0.1:40000/callback",
+      client: { client_id: "registered-1" },
+      redirectUrl: "http://127.0.0.1/callback",
     });
+  });
+
+  /**
+   * @case The credential is carried to a server without the registration record
+   * @preconditions A login registered dynamically; only the credential record is copied to the server's store, as a seed does; the access token expires
+   * @expectedResult The application refreshes with the registered client and stays enabled
+   */
+  test("a credential moved to another store still refreshes with its client", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic");
+    const local = new MemoryCredentialStore();
+    await login(local, "http://127.0.0.1:53682/callback");
+    const held = (await local.get(connectOwner("drive")))!;
+    const remote = new MemoryCredentialStore();
+    await remote.put(connectOwner("drive"), held.value, { ifVersion: null });
+
+    const service = await application(remote);
+    server.expireAccess();
+    await dispatchMcpCall(service, "drive", "echo", {});
+    expect(server.tokenRequests.at(-1)!.get("client_id")).toBe("registered-1");
+    expect(service.disabledClients.has("drive")).toBe(false);
+  });
+
+  /**
+   * @case The vendor dropped the registration a shared client's tokens belong to
+   * @preconditions A login registered dynamically; the application runs; the access token expires and the authorization server forgets every client
+   * @expectedResult The call fails, the client is disabled with the craft connect hint and the stale registration is removed; the next login registers again
+   */
+  test("a dropped registration disables a shared client until the next login", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic");
+    const store = new MemoryCredentialStore();
+    await login(store, "http://127.0.0.1:53682/callback");
+    const service = await application(store);
+    server.expireAccess();
+    server.forgetClients();
+
+    await expect(
+      dispatchMcpCall(service, "drive", "echo", {}),
+    ).rejects.toThrow();
+    expect(service.disabledClients.get("drive")).toContain(
+      "craft connect drive",
+    );
+    expect(await store.get(REGISTRATION)).toBeUndefined();
+    await login(store, "http://127.0.0.1:53682/callback");
+    expect(server.registered.size).toBe(1);
   });
 
   /**

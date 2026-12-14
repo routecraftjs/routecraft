@@ -30,6 +30,7 @@ import {
   chooseCaller,
   connectOwner,
   connectOwnerClient,
+  publicClientMetadata,
   StoreOAuthProvider,
   type ConnectCredential,
   type McpConnectAuth,
@@ -41,6 +42,10 @@ import type { McpClientHttpConfig } from "./types.ts";
 
 const CALLBACK = "/callback";
 const CLIENT_METADATA = "/client.json";
+
+function getOnly(): Response {
+  return new Response(null, { status: 405, headers: { allow: "GET" } });
+}
 
 /** How long a ticket stays usable. */
 const FLOW_TTL_MS = 10 * 60_000;
@@ -559,9 +564,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       return this.#clientMetadata(request);
     }
     if (url.pathname !== `${this.#base.pathname}${CALLBACK}`) return undefined;
-    if (request.method !== "GET") {
-      return new Response(null, { status: 405, headers: { allow: "GET" } });
-    }
+    if (request.method !== "GET") return getOnly();
     try {
       return await this.#callback(request, url);
     } catch (error) {
@@ -582,20 +585,14 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    * one for every client the gateway registers by it, so it names no scope.
    */
   #clientMetadata(request: Request): Response {
-    if (request.method !== "GET") {
-      return new Response(null, { status: 405, headers: { allow: "GET" } });
-    }
+    if (request.method !== "GET") return getOnly();
     if (this.clientMetadataUrl === undefined) {
       return new Response(null, { status: 404 });
     }
     return Response.json(
       {
         client_id: this.clientMetadataUrl,
-        client_name: this.#host.clientName,
-        redirect_uris: [this.redirectUrl],
-        grant_types: ["authorization_code", "refresh_token"],
-        response_types: ["code"],
-        token_endpoint_auth_method: "none",
+        ...publicClientMetadata(this.#host.clientName, this.redirectUrl),
       },
       { headers: { "cache-control": "public, max-age=3600" } },
     );
@@ -659,6 +656,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const code = url.searchParams.get("code");
     const client = this.#host.client(flow.serverId);
     let credential: ConnectCredential | undefined;
+    let clientId: string | undefined;
     try {
       if (code === null || client === undefined) {
         throw new Error("no authorization code came back");
@@ -673,6 +671,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       const held = await started.memory.get(connectOwner(flow.serverId));
       credential = asConnectCredential(held?.value);
       if (credential === undefined) throw new Error("no tokens came back");
+      clientId = started.provider.clientId;
+      if (clientId === undefined) throw new Error("no client was in use");
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: flow.serverId, phase: "exchange" },
@@ -687,7 +687,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const { account: rule, accountName } = client!.auth.options;
     const upstream = upstreamAccount(
       credential,
-      (await started.provider.clientInformation())?.client_id ?? "",
+      clientId!,
       started.provider.discoveryState()?.authorizationServerMetadata?.issuer,
       client!.allowHttp === true,
     );

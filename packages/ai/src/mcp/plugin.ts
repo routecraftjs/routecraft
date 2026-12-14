@@ -36,6 +36,7 @@ import {
   coalescedAuthProvider,
   connectHint,
   connectOwner,
+  gatewayClientName,
   isConnectAuth,
   storedAuthProvider,
   StoreOAuthProvider,
@@ -350,7 +351,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       {
         logger: c.logger,
         authority: c.require(AUTHORITY),
-        clientName: options.title ?? options.name ?? "Routecraft",
+        clientName: gatewayClientName(options),
         emit: (event, details) => c.emit(event, details),
         store: () => c.lookup(CREDENTIALS),
         client: (serverId) => {
