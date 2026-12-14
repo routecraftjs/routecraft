@@ -10,4 +10,4 @@ Each stored credential names the client its tokens were issued to and refreshes 
 
 For plugin authors: `CredentialLogin` gains an optional `keeps`, the other store owners a login keeps beside its credential, which `craft connect --list` no longer reports as left behind.
 
-See [Without a manual OAuth app](/docs/advanced/call-an-mcp#without-a-manual-oauth-app).
+See [Without registering an app by hand](/docs/advanced/call-an-mcp#without-registering-an-app-by-hand).

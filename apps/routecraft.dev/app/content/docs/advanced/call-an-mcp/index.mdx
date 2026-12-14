@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-a-manual-oauth-app) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -254,7 +254,7 @@ connect({
 
 `craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. `--subject` matches the subject at any issuer and at any hop of an actor chain, so it also removes the grants of an agent acting for that person and of a same-named subject from another issuer. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.
 
-### Without a manual OAuth app
+### Without registering an app by hand
 
 Leave `clientId` out and the gateway registers itself at the vendor on the first sign-in, so no one creates an OAuth app by hand:
 
@@ -293,7 +293,7 @@ When a vendor drops a registration, the next call that refreshes a token is refu
 | `account` | Per-caller owners only: a rule a new sign-in's vendor account must pass, such as `sameEmail()`. Default none: any account is kept and its name is shown. |
 | `accountName` | Per-caller owners only: reads the connected account's name for the person's connections screen, for a vendor whose ID token does not carry one. |
 | `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
-| `clientId` | The OAuth client id registered by hand with the authorization server. Always used when set. Left out, [the gateway registers itself](#without-a-manual-oauth-app). |
+| `clientId` | The OAuth client id registered by hand with the authorization server. Always used when set. Left out, [the gateway registers itself](#without-registering-an-app-by-hand). |
 | `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
 | `scopes` | Scopes to request. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. |
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |
