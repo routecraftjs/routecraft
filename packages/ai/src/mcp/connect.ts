@@ -79,11 +79,12 @@ export interface McpConnectOptions {
   owner?: McpConnectOwner;
   /**
    * Whether the vendor account a caller signed in with is theirs, checked
-   * once when the grant is stored. Refused, nothing is stored. Default
-   * {@link sameEmail}: the ID token's verified email must be the caller's.
-   * `false` keeps whichever account the caller signed in with, for a vendor
-   * whose accounts are unrelated to the gateway's logins. Only with a
-   * per-caller `owner`.
+   * once when the grant is stored. Refused, nothing is stored. Unset or
+   * `false`, whichever account the caller signed in with is kept, and the
+   * sign-in plugin's screens name it so the person can disconnect a wrong
+   * one: a vendor's accounts are often unrelated to the gateway's logins.
+   * {@link sameEmail} requires the ID token's verified email to be the
+   * caller's. Only with a per-caller `owner`.
    *
    * @example GitHub issues no ID token, so the rule reads the account
    * ```ts
@@ -94,7 +95,48 @@ export interface McpConnectOptions {
    * ```
    */
   account?: McpAccountRule | false;
+  /**
+   * Who may connect a vendor account for a holder other than themselves,
+   * for a client whose `owner` picks an agent: no browser is ever signed in
+   * as the agent, so a named person signs in at the vendor on its behalf.
+   * A person always connects for a holder whose own subject they are; this
+   * rule adds to that and never takes it away. Only with a per-caller
+   * `owner`.
+   *
+   * @example
+   * ```ts
+   * connect({
+   *   clientId: env.GITHUB_CLIENT_ID,
+   *   owner: (caller) => caller.actor ?? caller,
+   *   mayConnect: (person) => person.roles?.includes("admin") === true,
+   * })
+   * ```
+   */
+  mayConnect?: McpConnectApprover;
+  /**
+   * The name of the vendor account behind a new grant, kept beside it and
+   * shown on the sign-in plugin's screens as "connected as". Default: the ID
+   * token's `email`, `preferred_username` or `name`, in that order.
+   *
+   * @example GitHub issues no ID token, so the name is read from its API
+   * ```ts
+   * accountName: async (upstream) =>
+   *   ((await upstream.json("https://api.github.com/user")) as { login?: string }).login
+   * ```
+   */
+  accountName?: (
+    upstream: McpUpstreamAccount,
+  ) => string | undefined | Promise<string | undefined>;
 }
+
+/**
+ * Whether `person`, signed in at the gateway in a browser, may connect a
+ * vendor account for `holder`: see {@link McpConnectOptions.mayConnect}.
+ */
+export type McpConnectApprover = (
+  person: Principal,
+  holder: Principal,
+) => boolean | Promise<boolean>;
 
 /** Whose credential a {@link connect} client calls with: see {@link McpConnectOptions.owner}. */
 export type McpConnectOwner =
@@ -130,7 +172,7 @@ export type McpAccountRule = (
 ) => boolean | Promise<boolean>;
 
 /**
- * The default {@link McpConnectOptions.account} rule: the vendor's ID token
+ * An {@link McpConnectOptions.account} rule: the vendor's ID token
  * carries a verified email (`email_verified: true`) equal, ignoring case,
  * to the caller's `email`.
  *
@@ -176,10 +218,12 @@ export interface McpConnectAuth {
  *
  * By default each caller holds their own credential (`owner: "caller"`):
  * a call runs on the credential of whoever made it, a caller with none is
- * refused with `AI2005` and a sign-in link, and the vendor account they
- * sign in with is checked by `account` before it is kept. This needs the
- * HTTP transport, `resource.url` (the redirect URI is
- * `{resource.url}/connect/callback`) and `pins` on the client.
+ * refused with `AI2005` and a link to the sign-in plugin's confirm screen,
+ * and the vendor account they sign in with is kept under their name. This
+ * needs the HTTP transport, `resource.url` (the redirect URI is
+ * `{resource.url}/connect/callback`), `pins` on the client, and a plugin
+ * that provides `MCP_BROWSER_IDENTITY`: the gateway serves no page of its
+ * own, and without one the client is disabled with the reason.
  *
  * With `owner: "client"` the client has one shared credential: a person
  * logs in once with `craft connect <client>`, and a server gets it from a
@@ -254,8 +298,16 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
         "connect({ account }) must be a function (caller, upstream) => boolean, or false to keep any account.",
     });
   }
-  const account =
-    owner === "client" ? undefined : (options.account ?? sameEmail());
+  for (const name of ["mayConnect", "accountName"] as const) {
+    if (options[name] === undefined) continue;
+    if (owner === "client" || typeof options[name] !== "function") {
+      throw rcError("RC5003", undefined, {
+        message: `connect({ ${name} }) must be a function, on a client whose owner is "caller" or a function; owner: "client" has one shared account a person connects with craft connect.`,
+      });
+    }
+  }
+  const { account: given, ...rest } = options;
+  const account = given === false ? undefined : given;
   const scopes =
     typeof account === "function" && SAME_EMAIL.has(account) && options.scopes
       ? withScopes(options.scopes, ["openid", "email"])
@@ -263,7 +315,7 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
   return Object.freeze({
     [CONNECT]: true as const,
     options: Object.freeze({
-      ...options,
+      ...rest,
       owner,
       ...(account !== undefined ? { account } : {}),
       ...(scopes ? { scopes: Object.freeze([...scopes]) } : {}),
@@ -363,6 +415,8 @@ export interface ConnectCredential {
   readonly tokens: StoredOAuthTokens;
   /** Where the tokens came from, so a later refresh skips rediscovery. */
   readonly discovery?: OAuthDiscoveryState;
+  /** The vendor account a caller connected, as the vendor names it. */
+  readonly account?: string;
 }
 
 /**
@@ -427,6 +481,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    */
   #refreshFrom: number | null = null;
   #discovery: OAuthDiscoveryState | undefined;
+  /** The vendor account name stored beside the tokens, carried across a refresh. */
+  #account: string | undefined;
   #codeVerifier: string | undefined;
   #state: string | undefined;
 
@@ -527,6 +583,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     if (this.#discovery === undefined && credential.discovery !== undefined) {
       this.#discovery = credential.discovery;
     }
+    this.#account = credential.account;
     return credential.tokens;
   }
 
@@ -534,6 +591,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     const credential: ConnectCredential = {
       tokens,
       ...(this.#discovery !== undefined ? { discovery: this.#discovery } : {}),
+      ...(this.#account !== undefined ? { account: this.#account } : {}),
     };
     if (this.#config.login) {
       // A login replaces whatever was there, and starts a new issue time.

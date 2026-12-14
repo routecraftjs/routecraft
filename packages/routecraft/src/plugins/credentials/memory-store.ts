@@ -11,6 +11,12 @@ import type {
  */
 export class MemoryCredentialStore implements CredentialStore {
   readonly #records = new Map<string, StoredCredential>();
+  /**
+   * The last version each removed owner held. A version is never issued
+   * twice for one owner, or a write that read the record before it was
+   * removed would pass the check against the one stored after.
+   */
+  readonly #retired = new Map<string, number>();
 
   async get(owner: string): Promise<StoredCredential | undefined> {
     const record = this.#records.get(owner);
@@ -30,7 +36,7 @@ export class MemoryCredentialStore implements CredentialStore {
       };
     }
     const now = Date.now();
-    const version = (current?.version ?? 0) + 1;
+    const version = (current?.version ?? this.#retired.get(owner) ?? 0) + 1;
     // A structured clone, so a caller editing what it wrote cannot change
     // what the store holds, which a persistent store never allows either.
     this.#records.set(owner, {
@@ -54,6 +60,7 @@ export class MemoryCredentialStore implements CredentialStore {
     ) {
       return false;
     }
+    this.#retired.set(owner, current.version);
     return this.#records.delete(owner);
   }
 
@@ -65,5 +72,6 @@ export class MemoryCredentialStore implements CredentialStore {
 
   async close(): Promise<void> {
     this.#records.clear();
+    this.#retired.clear();
   }
 }

@@ -15,6 +15,15 @@ import {
 import { principalIdentity } from "@routecraft/routecraft/internal";
 import "../errors.ts";
 import type { McpGrantEvent } from "../errors.ts";
+import type {
+  McpBrowserIdentity,
+  McpBrowserPerson,
+  McpConnectionParty,
+  McpConnectionRow,
+  McpConnectionSource,
+  McpConnectStatus,
+  McpConnectView,
+} from "./browser-identity.ts";
 import {
   asConnectCredential,
   callerOwner,
@@ -25,34 +34,26 @@ import {
   type McpConnectAuth,
   type McpUpstreamAccount,
 } from "./connect.ts";
-import {
-  connectionsPage,
-  noticePage,
-  redirectTo,
-  signInPage,
-  type ConnectionRow,
-} from "./consent-pages.ts";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
 import type { McpCallerGrants } from "./port.ts";
 import type { McpClientHttpConfig } from "./types.ts";
 
 const CALLBACK = "/callback";
-const DISCONNECT = "/disconnect";
 
-/** How long a sign-in link stays usable. */
+/** How long a ticket stays usable. */
 const FLOW_TTL_MS = 10 * 60_000;
 
 /** The most sign-ins pending at once; the oldest is dropped past it. */
 const MAX_FLOWS = 1_000;
-
-/** The most connections pages open at once; the oldest is dropped past it. */
-const MAX_SESSIONS = 1_000;
 
 /** How long the account rule's `json()` waits for the vendor. */
 const ACCOUNT_LOOKUP_TIMEOUT_MS = 10_000;
 
 /** The most of the vendor's answer `json()` reads. */
 const ACCOUNT_LOOKUP_MAX_BYTES = 1_000_000;
+
+/** The longest vendor account name kept beside a grant. */
+const ACCOUNT_NAME_MAX = 200;
 
 /**
  * The caller of a call to a per-caller client: who they are, and the
@@ -146,6 +147,8 @@ type GrantEvent =
 /** What the grants need from the plugin that owns them. */
 export interface CallerGrantsHost {
   readonly logger: Pick<Logger, "info" | "warn">;
+  /** Brands the person a sign-in plugin proved, for the application's own rules. */
+  readonly authority: Authority;
   emit<K extends GrantEvent>(event: K, details: EventDetailsMap[K]): void;
   /** The credential store, or `undefined` when none is installed. */
   store(): CredentialStore | undefined;
@@ -166,19 +169,16 @@ export interface McpConnection {
   readonly connected: boolean | undefined;
 }
 
-/** One client on a caller's connections page, with the store owner behind it. */
-interface ConnectionState extends McpConnection {
-  readonly holder: Principal | undefined;
-  readonly owner: string | undefined;
+/** A vendor account a person holds or may connect, with the store owner behind it. */
+interface Held {
+  readonly serverId: string;
+  readonly owner: string;
+  readonly holder: Principal;
+  readonly connected: boolean | undefined;
+  readonly account?: string;
 }
 
-/** A caller's connections page: who it is for, open for ten minutes. */
-interface Session {
-  readonly id: string;
-  readonly caller: Principal;
-  readonly expires: number;
-}
-
+/** A ticket: one pending vendor sign-in for one holder. */
 interface Flow {
   readonly id: string;
   readonly serverId: string;
@@ -186,9 +186,11 @@ interface Flow {
   /** Whose grant it is: the caller, or the hop the client's `owner` picked. */
   readonly holder: Principal;
   readonly expires: number;
-  /** The connections page the sign-in was started from, to return to. */
-  session?: string;
+  /** Set before the first wait of a start, so a second one cannot run beside it. */
+  starting?: true;
   started?: {
+    /** The person the sign-in plugin proved when the sign-in began. */
+    readonly by: readonly [string, string];
     readonly cookie: string;
     readonly state: string;
     readonly provider: StoreOAuthProvider;
@@ -199,14 +201,20 @@ interface Flow {
 
 /**
  * The per-caller credentials of the clients that call as their caller: the
- * owner key each call uses, and the sign-in pages a caller without one is
- * sent to.
+ * owner key each call uses, and the vendor sign-in a caller without one is
+ * sent through.
  *
- * A call finds its caller's credential or fails with `AI2005` and a sign-in
- * link; it never falls back to another credential. The link opens a page on
- * the gateway (`{path}/connect`), which starts the vendor's own login; the
- * vendor redirects back to `{path}/connect/callback`, where the grant is
- * checked against the client's account rule and stored.
+ * A call finds its caller's credential or fails with `AI2005` and a link to
+ * the sign-in plugin's confirm screen; it never falls back to another
+ * credential. The gateway serves no page. The plugin proves who is in the
+ * browser, shows what is about to be connected and for whom, and asks this
+ * class to begin; the vendor then redirects back to
+ * `{path}/connect/callback`, the one address answered here, where the grant
+ * is checked and stored.
+ *
+ * A ticket is not a capability: only the holder's own person, or one the
+ * client's `mayConnect` admits, can describe or begin it, so a forwarded
+ * link connects nothing.
  *
  * Pending sign-ins live in this process's memory: an application run as
  * several replicas must route a caller's sign-in back to the replica that
@@ -214,22 +222,23 @@ interface Flow {
  *
  * @internal
  */
-export class CallerGrants implements McpCallerGrants {
+export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   readonly #host: CallerGrantsHost;
   readonly #base: URL;
+  readonly #identity: McpBrowserIdentity;
   readonly #flows = new Map<string, Flow>();
   readonly #byOwner = new Map<string, string>();
   readonly #byState = new Map<string, string>();
-  readonly #sessions = new Map<string, Session>();
-  readonly #byCaller = new Map<string, string>();
 
   /**
    * @param host - The plugin's side: events, the store, the clients
-   * @param base - The absolute URL of the sign-in page, `{resource}{path}/connect`
+   * @param base - `{resource}{path}/connect`, whose `/callback` the vendor redirects to
+   * @param identity - The sign-in plugin: who a browser is, and its screens
    */
-  constructor(host: CallerGrantsHost, base: URL) {
+  constructor(host: CallerGrantsHost, base: URL, identity: McpBrowserIdentity) {
     this.#host = host;
     this.#base = base;
+    this.#identity = identity;
   }
 
   /** Where the vendor redirects once the caller signed in. */
@@ -237,18 +246,14 @@ export class CallerGrants implements McpCallerGrants {
     return `${this.#base.href}${CALLBACK}`;
   }
 
-  /** The origin the sign-in pages post their own forms from. */
-  get origin(): string {
-    return this.#base.origin;
-  }
-
-  /** The paths and methods {@link handle} answers, for the ingress to route. */
+  /** The path {@link handle} answers, for the ingress to route. */
   get claims(): readonly PathClaim[] {
-    const base = this.#base.pathname;
     return [
-      { kind: "exact", path: base, methods: ["GET", "POST"] },
-      { kind: "exact", path: `${base}${CALLBACK}`, methods: ["GET"] },
-      { kind: "exact", path: `${base}${DISCONNECT}`, methods: ["POST"] },
+      {
+        kind: "exact",
+        path: `${this.#base.pathname}${CALLBACK}`,
+        methods: ["GET"],
+      },
     ];
   }
 
@@ -256,7 +261,7 @@ export class CallerGrants implements McpCallerGrants {
    * The store owner a call to a per-caller client uses.
    *
    * @throws AI2005 when the call has no admitted caller (with no link), or
-   *   the caller holds no credential (with a sign-in link bound to it)
+   *   the caller holds no credential (with a link bound to it)
    * @throws RC5003 when a hop of the caller has no issuer, or no credential
    *   store is installed
    */
@@ -285,9 +290,9 @@ export class CallerGrants implements McpCallerGrants {
   }
 
   /**
-   * The AI2005 for a caller who holds no credential, with a fresh or
-   * still-pending sign-in link bound to it. Drops the connection the caller
-   * had, whose provider read a credential that is gone.
+   * The AI2005 for a caller who holds no credential, with a link to the
+   * confirm screen of a fresh or still-pending ticket bound to it. Drops the
+   * connection the caller had, whose provider read a credential that is gone.
    *
    * @internal
    */
@@ -300,8 +305,6 @@ export class CallerGrants implements McpCallerGrants {
   ): Error {
     this.#host.evict(owner);
     const flow = this.#pendingFlow(serverId, owner, holder);
-    const url = new URL(this.#base.href);
-    url.searchParams.set("flow", flow.id);
     this.#host.emit("plugin:mcp:grant:required", {
       ...grantOf(serverId, owner),
       ...(correlationId !== undefined ? { correlationId } : {}),
@@ -310,7 +313,7 @@ export class CallerGrants implements McpCallerGrants {
       message: `MCP client "${serverId}" holds no credential for this caller; they are handed a link to sign in at the vendor.`,
     });
     CONSENT.set(error, {
-      url: url.href,
+      url: this.#identity.connectUrl(flow.id).href,
       caller: callerIdentity(caller),
     });
     return error;
@@ -361,7 +364,7 @@ export class CallerGrants implements McpCallerGrants {
 
   /**
    * A caller's per-caller clients, whether they are signed in to each, and
-   * a personal link to the page where they sign in and out.
+   * the address of the sign-in plugin's connections screen.
    *
    * @returns `undefined` when the call has no caller the application admitted
    */
@@ -372,14 +375,12 @@ export class CallerGrants implements McpCallerGrants {
     if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
       return undefined;
     }
-    const session = this.#sessionFor(principal);
-    const url = new URL(this.#base.href);
-    url.searchParams.set("session", session.id);
-    const rows = await this.#rows(session);
-    return {
-      url: url.href,
-      clients: rows.map(({ serverId, connected }) => ({ serverId, connected })),
-    };
+    const clients: McpConnection[] = [];
+    for (const serverId of this.#host.callerClients()) {
+      const held = await this.#own(serverId, principal);
+      clients.push({ serverId, connected: held?.connected });
+    }
+    return { url: this.#identity.connectionsUrl.href, clients };
   }
 
   /** Forget every pending sign-in. */
@@ -387,113 +388,66 @@ export class CallerGrants implements McpCallerGrants {
     this.#flows.clear();
     this.#byOwner.clear();
     this.#byState.clear();
-    this.#sessions.clear();
-    this.#byCaller.clear();
   }
 
-  /**
-   * Answer a request to the sign-in page or its callback, or `undefined`
-   * when the path is neither.
-   */
-  async handle(request: Request): Promise<Response | undefined> {
-    const url = new URL(request.url);
-    const base = this.#base.pathname;
-    if (url.pathname === base) {
-      const session = this.#liveSession(url.searchParams.get("session"));
-      if (request.method === "GET") {
-        if (url.searchParams.has("session")) {
-          return session === undefined
-            ? expired()
-            : this.#overview(session, url.searchParams.get("done"));
-        }
-        return this.#page(url);
-      }
-      if (request.method !== "POST") return notAllowed();
-      if (!this.#sameOrigin(request)) return foreign();
-      if (!url.searchParams.has("session")) {
-        return this.#start(this.#live(url.searchParams.get("flow")));
-      }
-      if (session === undefined) return expired();
-      const row = await this.#row(session, url.searchParams.get("client"));
-      if (row?.owner === undefined) return expired();
-      const flow = this.#pendingFlow(row.serverId, row.owner, row.holder!);
-      flow.session = session.id;
-      return this.#start(flow);
-    }
-    if (url.pathname === `${base}${CALLBACK}`) {
-      if (request.method !== "GET") return notAllowed();
-      return this.#callback(request, url);
-    }
-    if (url.pathname === `${base}${DISCONNECT}`) {
-      if (request.method !== "POST") return notAllowed();
-      if (!this.#sameOrigin(request)) return foreign();
-      const session = this.#liveSession(url.searchParams.get("session"));
-      if (session === undefined) return expired();
-      return this.#signOut(session, url.searchParams.get("client"));
-    }
-    return undefined;
+  async list(person: McpBrowserPerson): Promise<readonly McpConnectionRow[]> {
+    return (await this.#heldBy(person)).map(rowOf);
   }
 
-  /** A form post names its origin; one from another site is not this page's. */
-  #sameOrigin(request: Request): boolean {
-    const origin = request.headers.get("origin");
-    return origin === null || origin === this.#base.origin;
-  }
-
-  #page(url: URL): Response {
-    const flow = this.#live(url.searchParams.get("flow"));
-    if (flow === undefined || flow.started !== undefined) return expired();
-    const action = new URL(this.#base.href);
-    action.searchParams.set("flow", flow.id);
-    return signInPage({
-      serverId: flow.serverId,
-      who: describe(flow.holder),
-      action: action.pathname + action.search,
-    });
-  }
-
-  async #overview(session: Session, done: string | null): Promise<Response> {
-    const rows = await this.#rows(session);
-    const link = (path: string, serverId: string): string => {
-      const action = new URL(`${this.#base.href}${path}`);
-      action.searchParams.set("session", session.id);
-      action.searchParams.set("client", serverId);
-      return action.pathname + action.search;
-    };
-    const view: ConnectionRow[] = rows.map((row) => ({
-      serverId: row.serverId,
-      who: row.holder === undefined ? "" : describe(row.holder),
-      connected: row.connected,
-      action: link(row.connected === true ? DISCONNECT : "", row.serverId),
-    }));
-    const known = done !== null && rows.some((row) => row.serverId === done);
-    return connectionsPage({
-      who: describe(session.caller),
-      rows: view,
-      ...(known ? { notice: `Your account at ${done} is connected.` } : {}),
-    });
-  }
-
-  async #signOut(session: Session, serverId: string | null): Promise<Response> {
-    const row = await this.#row(session, serverId);
-    if (row?.owner === undefined) return expired();
-    await this.#requireStore(row.serverId).delete(row.owner);
-    this.#host.evict(row.owner);
-    this.#host.logger.info(
-      { serverId: row.serverId },
-      "MCP caller signed out of a client",
+  async ticket(
+    person: McpBrowserPerson,
+    rowId: string,
+  ): Promise<string | undefined> {
+    const held = (await this.#heldBy(person)).find(
+      (candidate) => rowId === rowIdOf(candidate.owner),
     );
-    this.#host.emit("plugin:mcp:grant:lost", {
-      ...grantOf(row.serverId, row.owner),
-      reason: "signed-out",
-    });
-    return redirectTo(this.#sessionPath(session.id));
+    return held === undefined
+      ? undefined
+      : this.#pendingFlow(held.serverId, held.owner, held.holder).id;
   }
 
-  async #start(flow: Flow | undefined): Promise<Response> {
-    if (flow === undefined || flow.started !== undefined) return expired();
+  async describe(
+    person: McpBrowserPerson,
+    ticket: string,
+  ): Promise<McpConnectView | { readonly status: McpConnectStatus }> {
+    const flow = this.#live(ticket);
+    if (flow === undefined || flow.starting === true) {
+      return { status: "expired" };
+    }
     const client = this.#host.client(flow.serverId);
-    if (client === undefined) return expired();
+    if (client === undefined) return { status: "expired" };
+    if (!(await this.#mayConnect(person, flow.holder, client.auth))) {
+      return { status: "not-you" };
+    }
+    const [holder, ...via] = partiesOf(flow.holder);
+    return {
+      serverId: flow.serverId,
+      holder: holder!,
+      via,
+      anyAccount: client.auth.options.account === undefined,
+    };
+  }
+
+  async begin(
+    person: McpBrowserPerson,
+    ticket: string,
+  ): Promise<
+    | { readonly location: URL; readonly setCookie: string }
+    | { readonly status: McpConnectStatus }
+  > {
+    const flow = this.#live(ticket);
+    if (flow === undefined || flow.starting === true) {
+      return { status: "expired" };
+    }
+    const client = this.#host.client(flow.serverId);
+    if (client === undefined) return { status: "expired" };
+    if (!(await this.#mayConnect(person, flow.holder, client.auth))) {
+      this.#refusedPerson(flow);
+      return { status: "not-you" };
+    }
+    // The rule above may have waited: a second begin can have won meanwhile.
+    if (flow.starting === true) return { status: "expired" };
+    flow.starting = true;
     let redirect: URL | undefined;
     const memory = new MemoryCredentialStore();
     const provider = new StoreOAuthProvider({
@@ -520,58 +474,96 @@ export class CallerGrants implements McpCallerGrants {
         throw new Error("the authorization server asked for no sign-in");
       }
       const cookie = randomBytes(32).toString("base64url");
-      flow.started = { cookie, state, provider, memory, serverUrl };
+      flow.started = {
+        by: [person.issuer, person.subject],
+        cookie,
+        state,
+        provider,
+        memory,
+        serverUrl,
+      };
       this.#byState.set(state, flow.id);
-      return redirectTo(
-        redirect.href,
-        `${this.#cookieName(flow)}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`,
-      );
+      return {
+        location: redirect,
+        setCookie: `${this.#cookieName(flow)}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`,
+      };
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: flow.serverId, phase: "start" },
         reasonOf(error),
       );
       this.#drop(flow);
-      return noticePage(
-        502,
-        "Sign-in could not start",
-        "The vendor's sign-in could not be reached. Try again from a new link.",
-        this.#backOf(flow),
-      );
+      return { status: "failed" };
     }
+  }
+
+  async disconnect(person: McpBrowserPerson, rowId: string): Promise<boolean> {
+    const held = (await this.#heldBy(person)).find(
+      (candidate) => rowId === rowIdOf(candidate.owner),
+    );
+    if (held === undefined) return false;
+    const removed = await this.#requireStore(held.serverId).delete(held.owner);
+    this.#host.evict(held.owner);
+    if (!removed) return false;
+    this.#host.logger.info(
+      { serverId: held.serverId },
+      "MCP caller signed out of a client",
+    );
+    this.#host.emit("plugin:mcp:grant:lost", {
+      ...grantOf(held.serverId, held.owner),
+      reason: "signed-out",
+    });
+    return true;
+  }
+
+  /**
+   * Answer the vendor's redirect back, or `undefined` when the path is not
+   * that one. Every answer is a redirect to the sign-in plugin's result
+   * screen.
+   */
+  async handle(request: Request): Promise<Response | undefined> {
+    const url = new URL(request.url);
+    if (url.pathname !== `${this.#base.pathname}${CALLBACK}`) return undefined;
+    if (request.method !== "GET") {
+      return new Response(null, { status: 405, headers: { allow: "GET" } });
+    }
+    return this.#callback(request, url);
   }
 
   async #callback(request: Request, url: URL): Promise<Response> {
     const id = this.#byState.get(url.searchParams.get("state") ?? "");
     const flow = this.#live(id ?? null);
     const started = flow?.started;
-    if (flow === undefined || started === undefined) return expired();
+    if (flow === undefined || started === undefined) {
+      return this.#result(undefined, "expired");
+    }
     const presented = cookieOf(request, this.#cookieName(flow));
     if (
       presented === undefined ||
       !timingSafeStringEqual(presented, started.cookie)
     ) {
-      return noticePage(
-        403,
-        "Refused",
-        "This sign-in was started in another browser. Open the link you were given in this one.",
-      );
+      // Another browser than the one that began: the flow stays for its own.
+      return this.#result(flow, "not-you");
     }
     // One use: whatever happens next, this flow is spent.
     this.#drop(flow);
-    const back = this.#backOf(flow);
-    const refused = url.searchParams.get("error");
-    if (refused !== null) {
+    // The cookie is the binding. A sign-in that lapsed while the person was
+    // at the vendor is no reason to throw the grant away; another person in
+    // this browser is.
+    const now = await this.#identity.identify(request);
+    if (
+      now !== undefined &&
+      (now.issuer !== started.by[0] || now.subject !== started.by[1])
+    ) {
+      this.#refusedPerson(flow);
+      return this.#result(flow, "not-you");
+    }
+    if (url.searchParams.get("error") !== null) {
       this.#host.emit("plugin:mcp:grant:refused", {
         ...grantOf(flow.serverId, flow.owner),
         reason: "denied",
       });
-      return noticePage(
-        400,
-        "Sign-in declined",
-        "The vendor did not grant access. Try again from a new link.",
-        back,
-      );
+      return this.#result(flow, "declined");
     }
     const code = url.searchParams.get("code");
     const client = this.#host.client(flow.serverId);
@@ -599,76 +591,88 @@ export class CallerGrants implements McpCallerGrants {
         ...grantOf(flow.serverId, flow.owner),
         reason: "exchange",
       });
-      return noticePage(
-        502,
-        "Sign-in failed",
-        "The vendor did not complete the sign-in. Try again from a new link.",
-        back,
-      );
+      return this.#result(flow, "failed");
     }
-    const rule = client!.auth.options.account;
+    const { account: rule, accountName } = client!.auth.options;
     const upstream = upstreamAccount(
       credential,
       client!.auth.options.clientId,
       started.provider.discoveryState()?.authorizationServerMetadata?.issuer,
       client!.allowHttp === true,
     );
-    let accepted = false;
+    if (typeof rule === "function") {
+      let accepted = false;
+      try {
+        accepted = (await rule(flow.holder, upstream)) === true;
+      } catch (error) {
+        this.#host.logger.warn(
+          { err: error, serverId: flow.serverId, phase: "account-rule" },
+          reasonOf(error),
+        );
+      }
+      if (!accepted) {
+        if (upstream.claims === undefined) {
+          this.#host.logger.warn(
+            { serverId: flow.serverId, phase: "account-rule" },
+            "The vendor returned no usable ID token, so an account rule that reads its claims refuses every sign-in; ask for the openid and email scopes, or read the account with upstream.json()",
+          );
+        }
+        this.#host.emit("plugin:mcp:grant:refused", {
+          ...grantOf(flow.serverId, flow.owner),
+          reason: "account",
+        });
+        return this.#result(flow, "wrong-account");
+      }
+    }
+    let name: string | undefined;
     try {
-      accepted =
-        rule === false ||
-        (rule !== undefined && (await rule(flow.holder, upstream)) === true);
+      name = await (accountName ?? claimedName)(upstream);
     } catch (error) {
+      // The name is for the person's screen; the grant does not depend on it.
       this.#host.logger.warn(
-        { err: error, serverId: flow.serverId, phase: "account-rule" },
+        { err: error, serverId: flow.serverId, phase: "account-name" },
         reasonOf(error),
       );
     }
-    if (!accepted) {
-      if (upstream.claims === undefined) {
-        this.#host.logger.warn(
-          { serverId: flow.serverId, phase: "account-rule" },
-          "The vendor returned no usable ID token, so an account rule that reads its claims refuses every sign-in; ask for the openid and email scopes, or set connect({ account })",
-        );
-      }
-      this.#host.emit("plugin:mcp:grant:refused", {
-        ...grantOf(flow.serverId, flow.owner),
-        reason: "account",
-      });
-      return noticePage(
-        403,
-        "Wrong account",
-        `The account you signed in with at ${flow.serverId} is not yours by this gateway's rule, so it was not kept. Sign out there, then sign in again with your own account.`,
-        back,
-      );
-    }
     try {
-      await this.#store(flow, credential);
+      await this.#store(flow, {
+        ...credential,
+        ...(typeof name === "string" && name !== ""
+          ? { account: name.slice(0, ACCOUNT_NAME_MAX) }
+          : {}),
+      });
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: flow.serverId, phase: "store" },
         reasonOf(error),
       );
-      return noticePage(
-        500,
-        "Sign-in not saved",
-        "The credential could not be saved. Try again from a new link.",
-        back,
-      );
+      return this.#result(flow, "failed");
     }
     this.#host.evict(flow.owner);
     this.#host.emit(
       "plugin:mcp:grant:stored",
       grantOf(flow.serverId, flow.owner),
     );
-    if (back !== undefined)
-      return redirectTo(`${back}&done=${encodeURIComponent(flow.serverId)}`);
-    return noticePage(
-      200,
-      "Signed in",
-      `Your account at ${flow.serverId} is connected. Return to your client and run the call again.`,
-      back,
-    );
+    return this.#result(flow, "connected");
+  }
+
+  /** Send the browser to the sign-in plugin's result screen. */
+  #result(flow: Flow | undefined, status: McpConnectStatus): Response {
+    const target = this.#identity.resultUrl({
+      ...(flow !== undefined ? { serverId: flow.serverId } : {}),
+      status,
+    });
+    return new Response(null, {
+      status: 303,
+      headers: { location: target.href, "cache-control": "no-store" },
+    });
+  }
+
+  #refusedPerson(flow: Flow): void {
+    this.#host.emit("plugin:mcp:grant:refused", {
+      ...grantOf(flow.serverId, flow.owner),
+      reason: "other-person",
+    });
   }
 
   async #store(flow: Flow, credential: ConnectCredential): Promise<void> {
@@ -686,106 +690,154 @@ export class CallerGrants implements McpCallerGrants {
     });
   }
 
-  /** The connections page a sign-in returns to, while that page is still open. */
-  #backOf(flow: Flow): string | undefined {
-    const session = this.#liveSession(flow.session ?? null);
-    return session === undefined ? undefined : this.#sessionPath(session.id);
-  }
-
-  #sessionPath(id: string): string {
-    return `${this.#base.pathname}?session=${encodeURIComponent(id)}`;
-  }
-
-  #sessionFor(caller: Principal): Session {
-    this.#sweep();
-    const identity = callerIdentity(caller);
-    const existing = this.#liveSession(this.#byCaller.get(identity) ?? null);
-    // A page handed out now must stay open long enough to be used.
-    if (
-      existing !== undefined &&
-      existing.expires - Date.now() > FLOW_TTL_MS / 2
-    ) {
-      return existing;
+  /**
+   * Whether `person` connects for `holder`: always for a holder whose own
+   * subject they are, and for another only by the client's `mayConnect`.
+   */
+  async #mayConnect(
+    person: McpBrowserPerson,
+    holder: Principal,
+    auth: McpConnectAuth,
+  ): Promise<boolean> {
+    if (holder.issuer === person.issuer && holder.subject === person.subject) {
+      return true;
     }
-    while (this.#sessions.size >= MAX_SESSIONS) {
-      const oldest = this.#sessions.values().next().value;
-      if (oldest === undefined) break;
-      this.#dropSession(oldest);
-    }
-    const session: Session = {
-      id: randomBytes(32).toString("base64url"),
-      caller,
-      expires: Date.now() + FLOW_TTL_MS,
-    };
-    this.#sessions.set(session.id, session);
-    this.#byCaller.set(identity, session.id);
-    return session;
-  }
-
-  #liveSession(id: string | null): Session | undefined {
-    if (id === null) return undefined;
-    const session = this.#sessions.get(id);
-    if (session === undefined) return undefined;
-    if (session.expires > Date.now()) return session;
-    this.#dropSession(session);
-    return undefined;
-  }
-
-  #dropSession(session: Session): void {
-    this.#sessions.delete(session.id);
-    const identity = callerIdentity(session.caller);
-    if (this.#byCaller.get(identity) === session.id) {
-      this.#byCaller.delete(identity);
+    const rule = auth.options.mayConnect;
+    if (rule === undefined) return false;
+    try {
+      return (await rule(this.#principalOf(person), holder)) === true;
+    } catch (error) {
+      this.#host.logger.warn(
+        { err: error, phase: "may-connect" },
+        reasonOf(error),
+      );
+      return false;
     }
   }
 
-  /** Every per-caller client as the session's caller stands with it. */
-  async #rows(session: Session): Promise<ConnectionState[]> {
-    const rows: ConnectionState[] = [];
-    for (const serverId of this.#host.callerClients()) {
-      const row = await this.#row(session, serverId);
-      if (row !== undefined) rows.push(row);
-    }
-    return rows;
+  /** The person as the principal the application's own rules read. */
+  #principalOf(person: McpBrowserPerson): Principal {
+    return this.#host.authority.brand({
+      kind: "custom",
+      scheme: "browser",
+      issuer: person.issuer,
+      subject: person.subject,
+      ...(person.email !== undefined ? { email: person.email } : {}),
+      ...(person.name !== undefined ? { name: person.name } : {}),
+      ...(person.roles !== undefined ? { roles: [...person.roles] } : {}),
+    });
   }
 
   /**
-   * One client for the session's caller. A client whose `owner` cannot be
-   * worked out for this caller, or a store that cannot be read, leaves the
-   * row without an owner: the page shows it and offers nothing.
+   * Everything `person` holds or may connect: their own account at each
+   * client, the accounts agents hold for them, and the accounts and pending
+   * sign-ins of holders the client's `mayConnect` admits them for.
    */
-  async #row(
-    session: Session,
-    serverId: string | null,
-  ): Promise<ConnectionState | undefined> {
-    if (serverId === null || !this.#host.callerClients().includes(serverId)) {
-      return undefined;
+  async #heldBy(person: McpBrowserPerson): Promise<Held[]> {
+    const found = new Map<string, Held>();
+    const principal = this.#principalOf(person);
+    for (const serverId of this.#host.callerClients()) {
+      const own = await this.#own(serverId, principal);
+      if (
+        own !== undefined &&
+        (await this.#mayConnect(
+          person,
+          own.holder,
+          this.#host.client(serverId)!.auth,
+        ))
+      ) {
+        found.set(own.owner, own);
+      }
     }
+    const candidates: Array<Omit<Held, "connected"> & { connected: boolean }> =
+      [];
+    try {
+      for (const stored of (await this.#host.store()?.list()) ?? []) {
+        const parsed = parseCallerCredentialOwner(stored.owner);
+        const serverId = parsed?.base.startsWith("mcp:")
+          ? parsed.base.slice("mcp:".length)
+          : undefined;
+        if (parsed === undefined || serverId === undefined) continue;
+        const account = asConnectCredential(stored.value)?.account;
+        candidates.push({
+          serverId,
+          owner: stored.owner,
+          holder: principalOfChain(parsed.chain),
+          connected: true,
+          ...(account !== undefined ? { account } : {}),
+        });
+      }
+    } catch (error) {
+      this.#host.logger.warn({ err: error, phase: "read" }, reasonOf(error));
+    }
+    for (const flow of this.#flows.values()) {
+      if (flow.expires > Date.now()) {
+        candidates.push({
+          serverId: flow.serverId,
+          owner: flow.owner,
+          holder: flow.holder,
+          connected: false,
+        });
+      }
+    }
+    for (const candidate of candidates) {
+      if (found.get(candidate.owner)?.connected === true) continue;
+      const client = this.#host.client(candidate.serverId);
+      if (
+        client === undefined ||
+        !this.#host.callerClients().includes(candidate.serverId) ||
+        !(await this.#mayConnect(person, candidate.holder, client.auth))
+      ) {
+        continue;
+      }
+      found.set(candidate.owner, candidate);
+    }
+    return [...found.values()];
+  }
+
+  /**
+   * A caller's own account at one client. A client whose `owner` cannot be
+   * worked out for this caller yields nothing; a store that cannot be read
+   * leaves `connected` unknown.
+   */
+  async #own(serverId: string, caller: Principal): Promise<Held | undefined> {
     const client = this.#host.client(serverId);
     if (client === undefined) return undefined;
+    let holder: Principal;
+    let owner: string;
     try {
-      const holder = chooseCaller(serverId, client.auth, session.caller);
-      const owner = callerOwner(serverId, holder);
-      const held = await this.#requireStore(serverId).get(owner);
-      return { serverId, holder, owner, connected: held !== undefined };
+      holder = chooseCaller(serverId, client.auth, caller);
+      owner = callerOwner(serverId, holder);
+    } catch (error) {
+      this.#host.logger.warn(
+        { err: error, serverId, phase: "owner" },
+        reasonOf(error),
+      );
+      return undefined;
+    }
+    try {
+      const stored = await this.#requireStore(serverId).get(owner);
+      const account = asConnectCredential(stored?.value)?.account;
+      return {
+        serverId,
+        owner,
+        holder,
+        connected: stored !== undefined,
+        ...(account !== undefined ? { account } : {}),
+      };
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId, phase: "read" },
         reasonOf(error),
       );
-      return {
-        serverId,
-        holder: undefined,
-        owner: undefined,
-        connected: undefined,
-      };
+      return { serverId, owner, holder, connected: undefined };
     }
   }
 
   #pendingFlow(serverId: string, owner: string, holder: Principal): Flow {
     this.#sweep();
     const existing = this.#live(this.#byOwner.get(owner) ?? null);
-    if (existing !== undefined && existing.started === undefined) {
+    if (existing !== undefined && existing.starting !== true) {
       return existing;
     }
     if (existing !== undefined) this.#drop(existing);
@@ -819,9 +871,6 @@ export class CallerGrants implements McpCallerGrants {
     const now = Date.now();
     for (const flow of this.#flows.values()) {
       if (flow.expires <= now) this.#drop(flow);
-    }
-    for (const session of this.#sessions.values()) {
-      if (session.expires <= now) this.#dropSession(session);
     }
   }
 
@@ -858,6 +907,69 @@ export class CallerGrants implements McpCallerGrants {
       .slice(0, 16);
     return `${this.#secure ? "__Host-" : ""}rc-connect-${tag}`;
   }
+}
+
+/** A row's id: the store owner behind it, unreadable and of fixed length. */
+function rowIdOf(owner: string): string {
+  return createHash("sha256").update(owner).digest("base64url");
+}
+
+function rowOf(held: Held): McpConnectionRow {
+  const [holder, ...via] = partiesOf(held.holder);
+  return {
+    id: rowIdOf(held.owner),
+    serverId: held.serverId,
+    method: "oauth",
+    connected: held.connected,
+    holder: holder!,
+    via,
+    ...(held.account !== undefined ? { account: held.account } : {}),
+  };
+}
+
+/** A holder and each of its actor hops, as a screen names them. */
+function partiesOf(holder: Principal): McpConnectionParty[] {
+  const parties: McpConnectionParty[] = [];
+  const seen = new Set<Principal>();
+  for (let hop: Principal | undefined = holder; hop; hop = hop.actor) {
+    if (seen.has(hop)) break;
+    seen.add(hop);
+    parties.push({
+      issuer: hop.issuer ?? "",
+      subject: hop.subject,
+      ...(typeof hop.email === "string" && hop.email !== ""
+        ? { email: hop.email }
+        : {}),
+    });
+  }
+  return parties;
+}
+
+/** The holder an owner key was built from, with nothing but its identity. */
+function principalOfChain(
+  chain: ReadonlyArray<readonly [string, string]>,
+): Principal {
+  let actor: Principal | undefined;
+  for (let index = chain.length - 1; index >= 0; index--) {
+    const [issuer, subject] = chain[index]!;
+    actor = {
+      kind: "custom",
+      scheme: "bearer",
+      issuer,
+      subject,
+      ...(actor !== undefined ? { actor } : {}),
+    };
+  }
+  return actor!;
+}
+
+/** The account name a vendor's ID token gives, when it gives one. */
+function claimedName(upstream: McpUpstreamAccount): string | undefined {
+  for (const claim of ["email", "preferred_username", "name"]) {
+    const value = upstream.claims?.[claim];
+    if (typeof value === "string" && value !== "") return value;
+  }
+  return undefined;
 }
 
 /**
@@ -958,38 +1070,4 @@ function cookieOf(request: Request, name: string): string | undefined {
 function reasonOf(error: unknown): string {
   if (isRoutecraftError(error)) return error.meta.message;
   return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Who a page is for. The email alone can be a claim the issuer never
- * checked, so the subject and issuer that key the credential stand beside it.
- */
-function describe(principal: Principal): string {
-  const id =
-    principal.issuer === undefined
-      ? principal.subject
-      : `${principal.subject} at ${principal.issuer}`;
-  return typeof principal.email === "string" && principal.email !== ""
-    ? `${principal.email} (${id})`
-    : id;
-}
-
-function expired(): Response {
-  return noticePage(
-    410,
-    "Link expired",
-    "This link was used or has expired. Run your call again for a new one.",
-  );
-}
-
-function notAllowed(): Response {
-  return noticePage(405, "Method not allowed", "Open the link you were given.");
-}
-
-function foreign(): Response {
-  return noticePage(
-    403,
-    "Refused",
-    "This sign-in can only start from its own page.",
-  );
 }

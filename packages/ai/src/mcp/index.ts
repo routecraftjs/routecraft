@@ -9,12 +9,24 @@ export {
   connect,
   sameEmail,
   type McpAccountRule,
+  type McpConnectApprover,
   type McpConnectAuth,
   type McpConnectOptions,
   type McpConnectOwner,
   type McpUpstreamAccount,
 } from "./connect.ts";
 export { consentUrlOf } from "./consent.ts";
+export {
+  fixedBrowserIdentity,
+  MCP_BROWSER_IDENTITY,
+  type McpBrowserIdentity,
+  type McpBrowserPerson,
+  type McpConnectionParty,
+  type McpConnectionRow,
+  type McpConnectionSource,
+  type McpConnectStatus,
+  type McpConnectView,
+} from "./browser-identity.ts";
 export type { OAuthFactoryOptions, OAuthVerifier } from "./oauth.ts";
 export type { UserinfoFn, UserinfoOption } from "./userinfo.ts";
 export type { McpCorsOptions, McpCorsOriginResolver } from "./cors.ts";

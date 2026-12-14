@@ -42,6 +42,7 @@ import {
   type McpConnectAuth,
 } from "./connect.ts";
 import { CallerGrants } from "./consent.ts";
+import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
 import { assertRemoteUrl } from "./sdk.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
@@ -83,7 +84,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     tooling: mcpTooling(options),
     provides: [MCP],
     requires: [AUTHORITY],
-    optional: [WEB_INGRESS, ENFORCEMENT, CREDENTIALS],
+    optional: [WEB_INGRESS, ENFORCEMENT, CREDENTIALS, MCP_BROWSER_IDENTITY],
     async bind(c: PluginContext) {
       const stdio = new Map<string, StdioClientManager>();
       const clients = new Map<string, McpClientConfig>();
@@ -120,6 +121,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       });
       if (grants !== undefined) {
         c.onDispose(() => grants.clear());
+        c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
         if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
           c.logger.warn(
             `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file.`,
@@ -193,6 +195,13 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         if (!isStdioConfig(config) && callsAsCaller(config.auth)) {
           if (c.lookup(CREDENTIALS) === undefined) {
             disable(serverId, "no credential store is installed");
+            continue;
+          }
+          if (grants === undefined) {
+            disable(
+              serverId,
+              `it keeps one vendor account per caller, and no plugin provides ${MCP_BROWSER_IDENTITY.name} to say who is signing in`,
+            );
             continue;
           }
           clients.set(serverId, config);
@@ -316,8 +325,10 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
   }
 
   /**
-   * The per-caller grants, when a client calls as its caller: their sign-in
-   * page sits under the MCP path at the public resource URL.
+   * The per-caller grants, when a client calls as its caller: the vendor
+   * redirects back under the MCP path at the public resource URL, and a
+   * sign-in plugin says who is in the browser. Without either there are
+   * none, and each such client is disabled with the reason.
    */
   function callerGrants(
     c: PluginContext,
@@ -327,7 +338,10 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       (client) => !isStdioConfig(client) && callsAsCaller(client.auth),
     );
     const resource = options.resource?.url;
-    if (!perCaller || resource === undefined) return undefined;
+    const identity = c.lookup(MCP_BROWSER_IDENTITY);
+    if (!perCaller || resource === undefined || identity === undefined) {
+      return undefined;
+    }
     const base = new URL(
       `${normalizeMcpPath(options.path ?? "/mcp")}/connect`,
       resource.toString(),
@@ -335,6 +349,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     return new CallerGrants(
       {
         logger: c.logger,
+        authority: c.require(AUTHORITY),
         emit: (event, details) => c.emit(event, details),
         store: () => c.lookup(CREDENTIALS),
         client: (serverId) => {
@@ -356,6 +371,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         evict: (owner) => service().http.evictOwner(owner),
       },
       base,
+      identity,
     );
   }
 

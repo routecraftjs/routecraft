@@ -27,7 +27,7 @@ import type {
 export const DEFAULT_CREDENTIALS_DB_PATH = ".routecraft/credentials.db";
 
 const SQLITE_CONSUMER = "credential store (sqlite)";
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const BUSY_TIMEOUT_MS = 5_000;
 
 /** Index `n` migrates version `n` to `n + 1`. */
@@ -38,6 +38,10 @@ const MIGRATIONS: ReadonlyArray<string> = [
      version INTEGER NOT NULL,
      issued_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE retired_versions (
+     owner TEXT PRIMARY KEY,
+     version INTEGER NOT NULL
    )`,
 ];
 
@@ -155,14 +159,21 @@ export class SqliteCredentialStore implements CredentialStore {
   ): Promise<CredentialWrite> {
     const encoded = this.#encode(owner, value);
     const now = Date.now();
+    let version = (options.ifVersion ?? 0) + 1;
     const changed = this.#guard(`write the credential of "${owner}"`, () => {
       if (options.ifVersion === null) {
+        // A version is never issued twice for one owner: a write that read
+        // the record before it was removed must not pass against the next.
+        const retired = this.#db
+          .prepare(`SELECT version FROM retired_versions WHERE owner = ?`)
+          .get(owner) as { version: number } | undefined | null;
+        version = (retired?.version ?? 0) + 1;
         this.#db
           .prepare(
             `INSERT INTO credentials (owner, value, version, issued_at, updated_at)
-             VALUES (?, ?, 1, ?, ?) ON CONFLICT (owner) DO NOTHING`,
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (owner) DO NOTHING`,
           )
-          .run(owner, encoded, options.issuedAt ?? now, now);
+          .run(owner, encoded, version, options.issuedAt ?? now, now);
       } else {
         this.#db
           .prepare(
@@ -182,10 +193,7 @@ export class SqliteCredentialStore implements CredentialStore {
       return sqliteChanges(this.#db);
     });
     if (changed === 1) {
-      return {
-        written: true,
-        version: options.ifVersion === null ? 1 : options.ifVersion + 1,
-      };
+      return { written: true, version };
     }
     return { written: false, current: await this.get(owner) };
   }
@@ -194,17 +202,34 @@ export class SqliteCredentialStore implements CredentialStore {
     owner: string,
     options: { readonly ifVersion?: number } = {},
   ): Promise<boolean> {
-    const changed = this.#guard(`delete the credential of "${owner}"`, () => {
-      if (options.ifVersion === undefined) {
-        this.#db.prepare(`DELETE FROM credentials WHERE owner = ?`).run(owner);
-      } else {
-        this.#db
-          .prepare(`DELETE FROM credentials WHERE owner = ? AND version = ?`)
-          .run(owner, options.ifVersion);
+    return this.#guard(`delete the credential of "${owner}"`, () => {
+      this.#db.exec("BEGIN IMMEDIATE");
+      try {
+        const held = this.#db
+          .prepare(`SELECT version FROM credentials WHERE owner = ?`)
+          .get(owner) as { version: number } | undefined | null;
+        const removes =
+          held != null &&
+          (options.ifVersion === undefined ||
+            held.version === options.ifVersion);
+        if (removes) {
+          this.#db
+            .prepare(
+              `INSERT INTO retired_versions (owner, version) VALUES (?, ?)
+               ON CONFLICT (owner) DO UPDATE SET version = excluded.version`,
+            )
+            .run(owner, held.version);
+          this.#db
+            .prepare(`DELETE FROM credentials WHERE owner = ?`)
+            .run(owner);
+        }
+        this.#db.exec("COMMIT");
+        return removes;
+      } catch (error) {
+        this.#db.exec("ROLLBACK");
+        throw error;
       }
-      return sqliteChanges(this.#db);
     });
-    return changed === 1;
   }
 
   async list(): Promise<Array<StoredCredential & { readonly owner: string }>> {

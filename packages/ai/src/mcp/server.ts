@@ -167,7 +167,7 @@ const CONNECTIONS_TOOL: McpTool = Object.freeze({
   name: "connections",
   title: "Connections",
   description:
-    "List the services this gateway calls with the caller's own account, whether the caller is signed in to each, and a personal link to a page where they sign in or out. Use it when a tool asks the caller to sign in, or to connect every service ahead of use.",
+    "List the services this gateway calls with the caller's own account, whether the caller is signed in to each, and the address of the page where they sign in or out. Use it when a tool asks the caller to sign in, or to connect every service ahead of use.",
   inputSchema: { type: "object" as const, properties: {} },
   annotations: { readOnlyHint: true },
 });
@@ -662,12 +662,7 @@ export class McpServer {
     if (grants !== undefined) {
       claims.push(...grants.claims);
     }
-    // The sign-in pages post their own forms, so their origin is a browser
-    // origin of this mount or the ingress refuses every button on them.
-    const browserOrigins = [
-      ...(this.options.browserOrigins ?? []),
-      ...(grants !== undefined ? [grants.origin] : []),
-    ];
+    const browserOrigins = this.options.browserOrigins ?? [];
     this.unmountHttp = ingress.mountHttp({
       id: "mcp",
       requestValidation: {
@@ -682,8 +677,9 @@ export class McpServer {
       ...(mountAuth !== undefined ? { auth: mountAuth } : {}),
       claims: () => claims,
       handler: async (request, mountContext) => {
-        // A person's browser, not an MCP client: the flow id in the link is
-        // what admits it, so it is answered before any bearer check.
+        // A person's browser returning from the vendor, not an MCP client:
+        // the state and the sign-in's cookie admit it, so it is answered
+        // before any bearer check.
         const signIn = await grants?.handle(request);
         if (signIn !== undefined) return signIn;
         const pathname = new URL(request.url).pathname;
@@ -1514,7 +1510,7 @@ export class McpServer {
       }
       if (mount.segment === "connect" && this.service.grants !== undefined) {
         throw rcError("RC5003", undefined, {
-          message: `mcpPlugin: the sign-in page for per-caller credentials is served at the MCP path's /connect, where the mount "connect" would be`,
+          message: `mcpPlugin: the vendor's redirect for per-caller credentials is answered under the MCP path's /connect, where the mount "connect" would be`,
           suggestion: "Rename the client, or give the server another name.",
         });
       }
@@ -1869,8 +1865,8 @@ export class McpServer {
 
   /**
    * The answer of the built-in connections tool: where the caller stands
-   * with each per-caller client, and their personal link to the page that
-   * signs them in and out. `undefined` when the server has no such client.
+   * with each per-caller client, and the address of the sign-in plugin's
+   * connections screen. `undefined` when the server has no such client.
    */
   private async connectionsResult(
     principal: Principal | undefined,
@@ -1896,7 +1892,7 @@ export class McpServer {
       content: [
         {
           type: "text",
-          text: `${lines.join("\n")}\n\nTo sign in or out, the person opens this personal page, which works for ten minutes: ${found.url}`,
+          text: `${lines.join("\n")}\n\nTo sign in or out, the person opens their connections page and signs in to the gateway there: ${found.url}`,
         },
       ],
     };

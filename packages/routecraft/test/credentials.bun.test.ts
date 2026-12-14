@@ -138,6 +138,24 @@ describe.each(backends)("credential store (%s)", (_name, open) => {
   });
 
   /**
+   * @case A version is never issued twice for one owner
+   * @preconditions A record at version 1 is removed and the owner is written again, while another writer still holds version 1
+   * @expectedResult The new record lands at version 2, and the write and the delete that name version 1 are both refused
+   */
+  test("does not reuse a version after a delete", async () => {
+    const store = await open();
+    await store.put("mcp:mail", { n: 1 }, { ifVersion: null });
+    expect(await store.delete("mcp:mail")).toBe(true);
+    const again = await store.put("mcp:mail", { n: 2 }, { ifVersion: null });
+    expect(again).toEqual({ written: true, version: 2 });
+    const stale = await store.put("mcp:mail", { n: 3 }, { ifVersion: 1 });
+    expect(stale.written).toBe(false);
+    expect(await store.delete("mcp:mail", { ifVersion: 1 })).toBe(false);
+    expect((await store.get("mcp:mail"))?.value).toEqual({ n: 2 });
+    await store.close();
+  });
+
+  /**
    * @case Listing returns every owner
    * @preconditions Two records
    * @expectedResult Both owners are listed, in owner order

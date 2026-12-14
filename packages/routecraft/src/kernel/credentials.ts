@@ -113,7 +113,7 @@ export function callerCredentialOwner(
       throw rcError("RC5003", undefined, {
         message: `The caller of "${base}" (subject "${hop.subject}") has no issuer, so a credential kept for it could be claimed by the same subject at any issuer.`,
         suggestion:
-          "Admit callers through an authenticator that sets the issuer, such as jwks() or oidc().",
+          "Admit callers through an authenticator that sets the issuer, such as jwks().",
       });
     }
     chain.push([hop.issuer, hop.subject]);

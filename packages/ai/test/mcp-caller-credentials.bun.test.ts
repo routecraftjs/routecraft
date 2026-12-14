@@ -20,10 +20,13 @@ import { bootServer, testContext, type TestContext } from "@routecraft/testing";
 import {
   connect,
   consentUrlOf,
+  fixedBrowserIdentity,
   mcp,
   mcpPlugin,
   sameEmail,
+  type McpBrowserPerson,
   type McpConnectAuth,
+  type McpConnectionSource,
   type McpConnectOptions,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
@@ -40,6 +43,17 @@ import { pinMcpClients } from "../src/mcp/pin-command.ts";
 const URL_ = "https://remote.test/mcp";
 const GATEWAY = "https://gw.test/mcp";
 const IDP = "https://idp.test";
+const ORIGIN = "https://gw.test";
+const ALICE: McpBrowserPerson = {
+  issuer: IDP,
+  subject: "alice",
+  email: "alice@acme.test",
+};
+const BOB: McpBrowserPerson = {
+  issuer: IDP,
+  subject: "bob",
+  email: "bob@acme.test",
+};
 
 await useRealMcpSdk();
 
@@ -74,6 +88,9 @@ describe("connect(): per-caller credentials", () => {
   let t: TestContext | undefined;
   let server: ReturnType<typeof oauthRemote> | undefined;
   let events: Array<{ event: string; details: Record<string, unknown> }> = [];
+  /** Who the sign-in plugin stand-in says the browser is. */
+  let browser: McpBrowserPerson | undefined;
+  let sources: readonly McpConnectionSource[] = [];
 
   afterEach(async () => {
     if (t) await t.stop();
@@ -81,16 +98,31 @@ describe("connect(): per-caller credentials", () => {
     server?.restore();
     server = undefined;
     events = [];
+    browser = undefined;
+    sources = [];
   });
+
+  /** The connections the gateway registered with the sign-in plugin. */
+  function source(): McpConnectionSource {
+    expect(sources).toHaveLength(1);
+    return sources[0]!;
+  }
 
   async function start(
     store: CredentialStore,
     options: Partial<McpConnectOptions> = {},
+    signInPlugin = true,
   ): Promise<McpService> {
+    const identity = fixedBrowserIdentity({
+      person: () => browser,
+      origin: ORIGIN,
+    });
+    sources = identity.sources;
     t = await testContext()
       .with({
         servers: { default: { host: "127.0.0.1", port: 0 } },
         plugins: [
+          ...(signInPlugin ? [identity.plugin] : []),
           credentialsPlugin({ store }),
           agentPlugin(),
           mcpPlugin({
@@ -161,40 +193,60 @@ describe("connect(): per-caller credentials", () => {
     return url!;
   }
 
-  /**
-   * Play the person's browser through the sign-in: open the page, press
-   * continue, consent at the vendor as `account`, and come back.
-   */
+  function ticketOf(link: string): string {
+    return new URL(link).searchParams.get("ticket")!;
+  }
+
+  /** Confirm a ticket as `as`, the way the sign-in plugin's confirm screen does. */
+  async function begin(
+    link: string,
+    as: McpBrowserPerson,
+  ): Promise<{ authorize: URL; cookie: string }> {
+    const started = await source().begin(as, ticketOf(link));
+    if (!("location" in started)) {
+      throw new Error(`begin answered ${started.status}`);
+    }
+    return {
+      authorize: started.location,
+      cookie: started.setCookie.split(";")[0]!,
+    };
+  }
+
+  /** Consent at the vendor as `account` and follow the redirect back. */
+  async function comeBack(
+    service: McpService,
+    started: { authorize: URL; cookie: string },
+    account: RemoteAccount,
+    cookie = started.cookie,
+  ): Promise<string | null> {
+    const callback = new URL(
+      started.authorize.searchParams.get("redirect_uri")!,
+    );
+    callback.search = server!.consent(started.authorize, account).toString();
+    const done = (await service.grants!.handle(
+      new Request(callback, { headers: { cookie } }),
+    ))!;
+    expect(done.status).toBe(303);
+    const result = new URL(done.headers.get("location")!);
+    expect(result.pathname).toBe("/sign-in/result");
+    return result.searchParams.get("status");
+  }
+
+  /** The whole sign-in for the person in the browser: confirm, consent, return. */
   async function signIn(
     service: McpService,
     link: string,
+    as: McpBrowserPerson,
     account: RemoteAccount,
-    tamper: { cookie?: string } = {},
-  ): Promise<Response> {
-    const grants = service.grants!;
-    const page = await grants.handle(new Request(link));
-    expect(page?.status).toBe(200);
-    const started = await grants.handle(
-      new Request(link, {
-        method: "POST",
-        headers: { origin: "https://gw.test" },
-      }),
-    );
-    expect(started?.status).toBe(303);
-    const cookie = started!.headers.get("set-cookie")!.split(";")[0]!;
-    const authorize = new URL(started!.headers.get("location")!);
-    const back = server!.consent(authorize, account);
-    const callback = new URL(authorize.searchParams.get("redirect_uri")!);
-    callback.search = back.toString();
-    return (await grants.handle(
-      new Request(callback, { headers: { cookie: tamper.cookie ?? cookie } }),
-    ))!;
+  ): Promise<string | null> {
+    browser = as;
+    return comeBack(service, await begin(link, as), account);
   }
 
   /**
    * @case A caller with no credential is handed a sign-in link
    * @preconditions A per-caller client; Alice has never signed in
-   * @expectedResult AI2005 whose link opens the gateway's sign-in page, and the link is not in the message
+   * @expectedResult AI2005 whose link is the sign-in plugin's confirm screen for one ticket, and the link is not in the message
    */
   test("a caller with no credential gets a sign-in link", async () => {
     server = oauthRemote(URL_);
@@ -203,7 +255,7 @@ describe("connect(): per-caller credentials", () => {
     const error = await call(service, alice).catch((thrown: unknown) => thrown);
     expect(error).toMatchObject({ rc: "AI2005" });
     const link = consentUrlOf(error)!;
-    expect(link.startsWith(`${GATEWAY}/connect?flow=`)).toBe(true);
+    expect(link.startsWith(`${ORIGIN}/sign-in/connect?ticket=`)).toBe(true);
     expect((error as Error).message).not.toContain(link);
     expect(events.map((each) => each.event)).toEqual([
       "plugin:mcp:grant:required",
@@ -216,21 +268,26 @@ describe("connect(): per-caller credentials", () => {
 
   /**
    * @case A caller signs in and their calls use their own token
-   * @preconditions Alice signs in with her own verified email
-   * @expectedResult The grant is stored under Alice's owner key, and her next call reaches the remote with the token issued to her
+   * @preconditions Alice confirms her own ticket and consents at the vendor
+   * @expectedResult The confirm screen is told what it connects; the grant is stored under Alice's owner key with the vendor account's name; her next call reaches the remote with the token issued to her
    */
   test("signing in stores the caller's own grant and the call uses it", async () => {
     server = oauthRemote(URL_);
     const store = new MemoryCredentialStore();
     const service = await start(store);
     const alice = person("alice", "alice@acme.test");
-    const done = await signIn(service, await signInLink(service, alice), {
-      email: "alice@acme.test",
+    const link = await signInLink(service, alice);
+    expect(await source().describe(ALICE, ticketOf(link))).toEqual({
+      serverId: "drive",
+      holder: { issuer: IDP, subject: "alice", email: "alice@acme.test" },
+      via: [],
+      anyAccount: true,
     });
-    expect(done.status).toBe(200);
     expect(
-      await store.get(callerCredentialOwner("mcp:drive", alice)),
-    ).toBeDefined();
+      await signIn(service, link, ALICE, { email: "alice@acme.test" }),
+    ).toBe("connected");
+    const held = await store.get(callerCredentialOwner("mcp:drive", alice));
+    expect(held?.value).toMatchObject({ account: "alice@acme.test" });
     await call(service, alice);
     expect(server.accountOf(server.bearers.at(-1)!)).toEqual({
       email: "alice@acme.test",
@@ -238,6 +295,32 @@ describe("connect(): per-caller credentials", () => {
     expect(events.map((each) => each.event)).toContain(
       "plugin:mcp:grant:stored",
     );
+  });
+
+  /**
+   * @case A sign-in link is forwarded to someone else
+   * @preconditions Alice's link is opened by Bob, who is signed in to the gateway as himself
+   * @expectedResult Bob is told the ticket is not his and can start nothing; nothing is stored; Alice can still use her ticket afterwards
+   */
+  test("a forwarded link connects nothing, and stays usable for its owner", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const link = await signInLink(service, person("alice", "alice@acme.test"));
+    expect(await source().describe(BOB, ticketOf(link))).toEqual({
+      status: "not-you",
+    });
+    expect(await source().begin(BOB, ticketOf(link))).toEqual({
+      status: "not-you",
+    });
+    expect(await store.list()).toEqual([]);
+    expect(events.at(-1)).toMatchObject({
+      event: "plugin:mcp:grant:refused",
+      details: { reason: "other-person" },
+    });
+    expect(
+      await signIn(service, link, ALICE, { email: "alice@acme.test" }),
+    ).toBe("connected");
   });
 
   /**
@@ -255,7 +338,7 @@ describe("connect(): per-caller credentials", () => {
     );
     const service = await start(store);
     const alice = person("alice", "alice@acme.test");
-    await signIn(service, await signInLink(service, alice), {
+    await signIn(service, await signInLink(service, alice), ALICE, {
       email: "alice@acme.test",
     });
     const before = server.bearers.length;
@@ -285,176 +368,262 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
-   * @case The vendor account is someone else's
-   * @preconditions Alice's link is completed with Bob's vendor account
-   * @expectedResult 403, nothing stored, and a refused event naming the account rule
+   * @case A vendor account unrelated to the gateway login, with no account rule
+   * @preconditions connect() with no account option; Alice consents with a private vendor account
+   * @expectedResult The grant is stored, and the row on her connections screen names the account that was connected
    */
-  test("the default account rule refuses another person's account", async () => {
+  test("by default any vendor account is kept and the row names it", async () => {
     server = oauthRemote(URL_);
     const store = new MemoryCredentialStore();
     const service = await start(store);
     const alice = person("alice", "alice@acme.test");
-    const done = await signIn(service, await signInLink(service, alice), {
-      email: "bob@acme.test",
-    });
-    expect(done.status).toBe(403);
-    expect(await store.list()).toEqual([]);
-    expect(events.at(-1)).toMatchObject({
-      event: "plugin:mcp:grant:refused",
-      details: { reason: "account" },
-    });
-  });
-
-  /**
-   * @case A client whose vendor accounts are unrelated to the gateway's logins turns the rule off
-   * @preconditions account: false; Alice's link is completed with a private vendor account
-   * @expectedResult The grant is stored and her calls use it
-   */
-  test("account: false keeps whichever account the caller signed in with", async () => {
-    server = oauthRemote(URL_);
-    const store = new MemoryCredentialStore();
-    const service = await start(store, { account: false });
-    const alice = person("alice", "alice@acme.test");
-    const done = await signIn(service, await signInLink(service, alice), {
-      email: "alice@home.test",
-    });
-    expect(done.status).toBe(200);
-    expect((await store.list()).length).toBe(1);
+    expect(
+      await signIn(service, await signInLink(service, alice), ALICE, {
+        email: "alice@home.test",
+      }),
+    ).toBe("connected");
+    expect(await source().list(ALICE)).toEqual([
+      {
+        id: expect.any(String),
+        serverId: "drive",
+        method: "oauth",
+        connected: true,
+        holder: expect.objectContaining({ issuer: IDP, subject: "alice" }),
+        via: [],
+        account: "alice@home.test",
+      },
+    ]);
     await call(service, alice);
   });
 
   /**
-   * @case An unverified vendor email
-   * @preconditions Alice's own email, but the ID token says email_verified false
-   * @expectedResult 403 and nothing stored
+   * @case The vendor account's name survives a token refresh
+   * @preconditions Alice signed in; her access token then expires and the next call refreshes it
+   * @expectedResult The refreshed credential still carries the account name
    */
-  test("the default account rule refuses an unverified email", async () => {
+  test("a refresh keeps the connected account's name", async () => {
     server = oauthRemote(URL_);
     const store = new MemoryCredentialStore();
     const service = await start(store);
     const alice = person("alice", "alice@acme.test");
-    const done = await signIn(service, await signInLink(service, alice), {
-      email: "alice@acme.test",
-      verified: false,
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@home.test",
     });
-    expect(done.status).toBe(403);
+    await call(service, alice);
+    server.expireAccess();
+    await call(service, alice);
+    const held = await store.get(callerCredentialOwner("mcp:drive", alice));
+    expect(held?.version).toBeGreaterThan(1);
+    expect(held?.value).toMatchObject({ account: "alice@home.test" });
+  });
+
+  /**
+   * @case A client that opts in to the email rule
+   * @preconditions account: sameEmail(); Alice's link is completed with Bob's vendor account, then with her own unverified email
+   * @expectedResult Both end as wrong-account with nothing stored, a refused event names the account rule, and the confirm screen was told an account rule applies
+   */
+  test("an opted-in account rule refuses another or unverified account", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store, { account: sameEmail() });
+    const alice = person("alice", "alice@acme.test");
+    const link = await signInLink(service, alice);
+    expect(await source().describe(ALICE, ticketOf(link))).toMatchObject({
+      anyAccount: false,
+    });
+    expect(await signIn(service, link, ALICE, { email: "bob@acme.test" })).toBe(
+      "wrong-account",
+    );
+    expect(events.at(-1)).toMatchObject({
+      event: "plugin:mcp:grant:refused",
+      details: { reason: "account" },
+    });
+    expect(
+      await signIn(service, await signInLink(service, alice), ALICE, {
+        email: "alice@acme.test",
+        verified: false,
+      }),
+    ).toBe("wrong-account");
     expect(await store.list()).toEqual([]);
   });
 
   /**
    * @case A custom account rule reading the vendor's API, as GitHub needs
-   * @preconditions The rule compares GET /user's login with the caller's subject
-   * @expectedResult The matching login is stored, a different one is refused
+   * @preconditions The rule compares GET /user's login with the caller's subject; accountName reads the same login
+   * @expectedResult The matching login is stored under its login as the account name, a different one is refused
    */
   test("an account rule can read the vendor's API with the new token", async () => {
     server = oauthRemote(URL_);
     const store = new MemoryCredentialStore();
+    const login = async (upstream: {
+      json(url: string): Promise<unknown>;
+    }): Promise<string | undefined> => {
+      const me = (await upstream.json("https://as.test/user")) as {
+        login?: unknown;
+      };
+      return typeof me.login === "string" ? me.login : undefined;
+    };
     const service = await start(store, {
-      account: async (caller, upstream) => {
-        const me = (await upstream.json("https://as.test/user")) as {
-          login?: unknown;
-        };
-        return me.login === caller.subject;
-      },
+      account: async (caller, upstream) =>
+        (await login(upstream)) === caller.subject,
+      accountName: login,
     });
     const alice = person("alice", "alice@acme.test");
-    const wrong = await signIn(service, await signInLink(service, alice), {
-      login: "mallory",
-    });
-    expect(wrong.status).toBe(403);
-    const right = await signIn(service, await signInLink(service, alice), {
-      login: "alice",
-    });
-    expect(right.status).toBe(200);
-    expect(await store.list()).toHaveLength(1);
+    expect(
+      await signIn(service, await signInLink(service, alice), ALICE, {
+        login: "mallory",
+      }),
+    ).toBe("wrong-account");
+    expect(
+      await signIn(service, await signInLink(service, alice), ALICE, {
+        login: "alice",
+      }),
+    ).toBe("connected");
+    const [stored] = await store.list();
+    expect(stored?.value).toMatchObject({ account: "alice" });
   });
 
   /**
-   * @case The callback arrives in another browser
-   * @preconditions The cookie set when the sign-in started is replaced
-   * @expectedResult 403 and nothing stored
+   * @case The vendor's redirect arrives in another browser
+   * @preconditions The cookie set when the sign-in began is replaced; then the right browser returns
+   * @expectedResult The other browser is told not-you and stores nothing; the browser that began still completes
    */
-  test("a callback without the starting browser's cookie is refused", async () => {
+  test("a return without the starting browser's cookie is refused", async () => {
     server = oauthRemote(URL_);
     const store = new MemoryCredentialStore();
     const service = await start(store);
     const alice = person("alice", "alice@acme.test");
-    const done = await signIn(
-      service,
-      await signInLink(service, alice),
-      { email: "alice@acme.test" },
-      { cookie: "rc-connect=forged" },
+    browser = ALICE;
+    const started = await begin(await signInLink(service, alice), ALICE);
+    const callback = new URL(
+      started.authorize.searchParams.get("redirect_uri")!,
     );
-    expect(done.status).toBe(403);
+    callback.search = server
+      .consent(started.authorize, { email: "alice@acme.test" })
+      .toString();
+    const forged = (await service.grants!.handle(
+      new Request(callback, { headers: { cookie: "rc-connect=forged" } }),
+    ))!;
+    expect(
+      new URL(forged.headers.get("location")!).searchParams.get("status"),
+    ).toBe("not-you");
+    expect(await store.list()).toEqual([]);
+    const own = (await service.grants!.handle(
+      new Request(callback, { headers: { cookie: started.cookie } }),
+    ))!;
+    expect(
+      new URL(own.headers.get("location")!).searchParams.get("status"),
+    ).toBe("connected");
+  });
+
+  /**
+   * @case Who the browser is when the vendor sends it back
+   * @preconditions Alice begins; on return the browser is signed in as nobody, then (a second sign-in) as Bob
+   * @expectedResult A lapsed gateway sign-in still stores Alice's grant; a browser that is now Bob's stores nothing and is told not-you
+   */
+  test("the return leg refuses only another person", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    const lapsed = await begin(await signInLink(service, alice), ALICE);
+    browser = undefined;
+    expect(await comeBack(service, lapsed, { email: "alice@acme.test" })).toBe(
+      "connected",
+    );
+    await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id);
+    expect(await store.list()).toEqual([]);
+
+    const swapped = await begin(await signInLink(service, alice), ALICE);
+    browser = BOB;
+    expect(await comeBack(service, swapped, { email: "alice@acme.test" })).toBe(
+      "not-you",
+    );
     expect(await store.list()).toEqual([]);
   });
 
   /**
-   * @case A sign-in link is used twice
-   * @preconditions Alice completed the sign-in
-   * @expectedResult The page answers 410 afterwards
+   * @case A ticket is used twice
+   * @preconditions Alice completed the sign-in; then a fresh ticket is confirmed twice at once
+   * @expectedResult The spent ticket is expired; of two confirms of one ticket exactly one starts a sign-in
    */
-  test("a link works once", async () => {
+  test("a ticket works once", async () => {
     server = oauthRemote(URL_);
     const service = await start(new MemoryCredentialStore());
     const alice = person("alice", "alice@acme.test");
     const link = await signInLink(service, alice);
-    await signIn(service, link, { email: "alice@acme.test" });
-    expect((await service.grants!.handle(new Request(link)))?.status).toBe(410);
+    await signIn(service, link, ALICE, { email: "alice@acme.test" });
+    expect(await source().describe(ALICE, ticketOf(link))).toEqual({
+      status: "expired",
+    });
+    expect(await source().begin(ALICE, ticketOf(link))).toEqual({
+      status: "expired",
+    });
+
+    await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id);
+    const again = ticketOf(await signInLink(service, alice));
+    const both = await Promise.all([
+      source().begin(ALICE, again),
+      source().begin(ALICE, again),
+    ]);
+    expect(both.filter((each) => "location" in each)).toHaveLength(1);
+    expect(both.filter((each) => "status" in each)).toEqual([
+      { status: "expired" },
+    ]);
   });
 
   /**
-   * @case A start posted from another site
-   * @preconditions A POST to the sign-in page with a foreign Origin
-   * @expectedResult 403, and the flow is still usable from its own page
+   * @case The gateway's only browser address
+   * @preconditions A per-caller client with a sign-in plugin
+   * @expectedResult The vendor's return address answers GET only, and no other address under the mount is the gateway's
    */
-  test("refuses a start posted from another origin", async () => {
+  test("serves nothing to a browser but the vendor's return address", async () => {
     server = oauthRemote(URL_);
     const service = await start(new MemoryCredentialStore());
-    const link = await signInLink(service, person("alice", "alice@acme.test"));
-    const refused = await service.grants!.handle(
-      new Request(link, {
-        method: "POST",
-        headers: { origin: "https://evil.test" },
-      }),
+    const grants = service.grants!;
+    const posted = await grants.handle(
+      new Request(`${GATEWAY}/connect/callback`, { method: "POST" }),
     );
-    expect(refused?.status).toBe(403);
-    expect((await service.grants!.handle(new Request(link)))?.status).toBe(200);
+    expect(posted?.status).toBe(405);
+    for (const path of ["/connect", "/connect/disconnect", "/connect/start"]) {
+      expect(
+        await grants.handle(new Request(`${GATEWAY}${path}?flow=x`)),
+      ).toBeUndefined();
+    }
+    const stray = (await grants.handle(
+      new Request(`${GATEWAY}/connect/callback?state=nope&code=x`),
+    ))!;
+    expect(stray.status).toBe(303);
+    expect(stray.headers.get("location")).toBe(
+      `${ORIGIN}/sign-in/result?status=expired`,
+    );
   });
 
   /**
    * @case Two sign-ins are open in one browser at once
-   * @preconditions Alice's and Bob's links are both started, so the browser holds both cookies; each callback carries both
+   * @preconditions Alice's and Bob's tickets are both begun, so the browser holds both cookies; each return carries both, with the gateway sign-in lapsed
    * @expectedResult Both sign-ins complete: one does not overwrite the other's cookie
    */
   test("two sign-ins in one browser do not collide", async () => {
     server = oauthRemote(URL_);
     const service = await start(new MemoryCredentialStore());
-    const grants = service.grants!;
-    const begin = async (subject: string) => {
-      const email = `${subject}@acme.test`;
-      const link = await signInLink(service, person(subject, email));
-      const started = (await grants.handle(
-        new Request(link, { method: "POST" }),
-      ))!;
-      const authorize = new URL(started.headers.get("location")!);
-      const callback = new URL(authorize.searchParams.get("redirect_uri")!);
-      callback.search = server!.consent(authorize, { email }).toString();
-      return {
-        callback,
-        cookie: started.headers.get("set-cookie")!.split(";")[0]!,
-      };
-    };
-    const alice = await begin("alice");
-    const bob = await begin("bob");
+    const alice = await begin(
+      await signInLink(service, person("alice", "alice@acme.test")),
+      ALICE,
+    );
+    const bob = await begin(
+      await signInLink(service, person("bob", "bob@acme.test")),
+      BOB,
+    );
     expect(alice.cookie.split("=")[0]).not.toBe(bob.cookie.split("=")[0]);
-    const jar = { cookie: `${alice.cookie}; ${bob.cookie}` };
-    for (const each of [alice, bob]) {
-      const done = await grants.handle(
-        new Request(each.callback, { headers: jar }),
-      );
-      expect(done?.status).toBe(200);
-    }
+    const jar = `${alice.cookie}; ${bob.cookie}`;
+    browser = undefined;
+    expect(
+      await comeBack(service, alice, { email: "alice@acme.test" }, jar),
+    ).toBe("connected");
+    expect(await comeBack(service, bob, { email: "bob@acme.test" }, jar)).toBe(
+      "connected",
+    );
   });
 
   /**
@@ -488,11 +657,11 @@ describe("connect(): per-caller credentials", () => {
         );
     const mine = await run(person("alice", "alice@acme.test"));
     expect(mine?.rc).toBe("AI2005");
-    expect(mine?.message).toContain(`${GATEWAY}/connect?flow=`);
+    expect(mine?.message).toContain(`${ORIGIN}/sign-in/connect?ticket=`);
     expect(events[0]!.details).toMatchObject({ correlationId: "corr-1" });
     const nobody = await run(undefined);
     expect(nobody?.rc).toBe("AI2005");
-    expect(nobody?.message).not.toContain("/connect?flow=");
+    expect(nobody?.message).not.toContain("/sign-in/connect");
   });
 
   /**
@@ -544,7 +713,7 @@ describe("connect(): per-caller credentials", () => {
       },
     });
     const alice = person("alice", "alice@acme.test");
-    await signIn(service, await signInLink(service, alice), {
+    await signIn(service, await signInLink(service, alice), ALICE, {
       email: "alice@acme.test",
     });
     const agent = person("agent-1", "agent-1@agents.acme.test");
@@ -556,34 +725,129 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
-   * @case The default owner keys on the whole actor chain
-   * @preconditions Alice signed in herself; an agent calls on her behalf
-   * @expectedResult The agent's call needs its own sign-in
+   * @case An agent acting for a person holds its own grant, which that person connects
+   * @preconditions Alice signed in herself; an agent calls on her behalf and gets a ticket
+   * @expectedResult The agent's call needs its own sign-in; Alice sees the row with the agent it is used through and may connect it, Bob may not; once she does, the agent's call goes through
    */
-  test("by default an agent acting for a person needs its own grant", async () => {
+  test("an agent acting for a person needs its own grant, which she connects", async () => {
     server = oauthRemote(URL_);
     const service = await start(new MemoryCredentialStore());
     const alice = person("alice", "alice@acme.test");
-    await signIn(service, await signInLink(service, alice), {
+    await signIn(service, await signInLink(service, alice), ALICE, {
       email: "alice@acme.test",
     });
     const agent = person("agent-1", "agent-1@agents.acme.test");
     const delegated = authorityOf(t!.ctx).brand({ ...alice, actor: agent });
-    await expect(call(service, delegated)).rejects.toMatchObject({
-      rc: "AI2005",
+    const link = await signInLink(service, delegated);
+    expect(await source().describe(BOB, ticketOf(link))).toEqual({
+      status: "not-you",
     });
+    const rows = await source().list(ALICE);
+    expect(
+      rows.map((row) => [row.connected, row.via.map((hop) => hop.subject)]),
+    ).toEqual([
+      [true, []],
+      [false, ["agent-1"]],
+    ]);
+    expect(await source().list(BOB)).toEqual([
+      expect.objectContaining({ connected: false, via: [] }),
+    ]);
+    expect(
+      await signIn(service, link, ALICE, { email: "alice@acme.test" }),
+    ).toBe("connected");
+    await call(service, delegated);
+  });
+
+  /**
+   * @case An agent that calls as itself with its own vendor account
+   * @preconditions The agent is the caller; mayConnect admits a person with the role "admin"
+   * @expectedResult Alice, without the role, cannot use the agent's ticket and does not see its row; Carol, an admin, sees the row, connects it, and can disconnect it
+   */
+  test("mayConnect lets an admitted person connect an agent's own account", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store, {
+      mayConnect: (who) => who.roles?.includes("admin") === true,
+    });
+    const agent = person("agent-1", "agent-1@agents.acme.test");
+    const link = await signInLink(service, agent);
+    expect(await source().describe(ALICE, ticketOf(link))).toEqual({
+      status: "not-you",
+    });
+    expect(
+      (await source().list(ALICE)).map((row) => row.holder.subject),
+    ).toEqual(["alice"]);
+    const carol: McpBrowserPerson = {
+      issuer: IDP,
+      subject: "carol",
+      roles: ["admin"],
+    };
+    const pending = (await source().list(carol)).find(
+      (row) => row.holder.subject === "agent-1",
+    );
+    expect(pending).toMatchObject({ connected: false, via: [] });
+    expect(await source().ticket(carol, pending!.id)).toBe(ticketOf(link));
+    expect(
+      await signIn(service, link, carol, { email: "bot@vendor.test" }),
+    ).toBe("connected");
+    await call(service, agent);
+    const row = (await source().list(carol)).find(
+      (each) => each.holder.subject === "agent-1",
+    );
+    expect(row).toMatchObject({ connected: true, account: "bot@vendor.test" });
+    expect(await source().disconnect(ALICE, row!.id)).toBe(false);
+    expect(await source().disconnect(carol, row!.id)).toBe(true);
+    await expect(call(service, agent)).rejects.toMatchObject({ rc: "AI2005" });
+  });
+
+  /**
+   * @case A person connects and disconnects from their connections screen, with no failed call first
+   * @preconditions Alice has never called the client
+   * @expectedResult Her row is listed as not connected; its ticket starts a sign-in; after it the row is connected; disconnect removes the stored grant, emits a lost event, and a second disconnect removes nothing
+   */
+  test("a row can be connected and disconnected from the screen", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const [row] = await source().list(ALICE);
+    expect(row).toMatchObject({ serverId: "drive", connected: false });
+    expect(await source().ticket(ALICE, "no-such-row")).toBeUndefined();
+    const ticket = (await source().ticket(ALICE, row!.id))!;
+    browser = ALICE;
+    const started = await source().begin(ALICE, ticket);
+    if (!("location" in started)) throw new Error(started.status);
+    expect(
+      await comeBack(
+        service,
+        {
+          authorize: started.location,
+          cookie: started.setCookie.split(";")[0]!,
+        },
+        { email: "alice@acme.test" },
+      ),
+    ).toBe("connected");
+    const [connected] = await source().list(ALICE);
+    expect(connected).toMatchObject({ id: row!.id, connected: true });
+    expect(await source().disconnect(BOB, row!.id)).toBe(false);
+    expect(await source().disconnect(ALICE, row!.id)).toBe(true);
+    expect(await store.list()).toEqual([]);
+    expect(events.at(-1)).toMatchObject({
+      event: "plugin:mcp:grant:lost",
+      details: { reason: "signed-out" },
+    });
+    expect(await source().disconnect(ALICE, row!.id)).toBe(false);
   });
 
   /**
    * @case A caller's grant is revoked at the vendor
-   * @preconditions Alice and Bob signed in; every token then expires and every refresh token is revoked
+   * @preconditions Alice signed in; every token then expires and every refresh token is revoked
    * @expectedResult Alice's call is AI2005 with a new link and a lost event; the client stays enabled for everyone
    */
   test("a revoked grant asks only that caller to sign in again", async () => {
     server = oauthRemote(URL_);
     const service = await start(new MemoryCredentialStore());
     const alice = person("alice", "alice@acme.test");
-    await signIn(service, await signInLink(service, alice), {
+    await signIn(service, await signInLink(service, alice), ALICE, {
       email: "alice@acme.test",
     });
     await call(service, alice);
@@ -608,22 +872,45 @@ describe("connect(): per-caller credentials", () => {
     expect(service.tools.getTools().map((tool) => tool.name)).toEqual(["echo"]);
     expect(server.bearers).toEqual([]);
   });
+
+  /**
+   * @case A gateway with no sign-in plugin
+   * @preconditions A per-caller client and a shared one; nothing provides the browser identity
+   * @expectedResult The gateway starts; the per-caller client is switched off with a reason naming what is missing, and serves no browser address
+   */
+  test("without a sign-in plugin the per-caller client is switched off", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore(), {}, false);
+    expect(service.grants).toBeUndefined();
+    expect(service.clients.has("drive")).toBe(false);
+    expect(service.disabledClients.get("drive")).toContain(
+      "routecraft.ai.mcp.browser-identity",
+    );
+  });
 });
 
 describe("connect() options for per-caller credentials", () => {
   /**
    * @case The default owner
    * @preconditions connect() with no owner
-   * @expectedResult "caller", with sameEmail as the account rule and openid email added to the scopes
+   * @expectedResult "caller", with no account rule and the scopes as given; account: false means the same, and sameEmail() adds openid email
    */
-  test("defaults to the caller, with the email rule", () => {
+  test("defaults to the caller, with no account rule", () => {
     const auth = connect({
       clientId: "a",
       scopes: ["drive"],
     }) as McpConnectAuth;
     expect(auth.options.owner).toBe("caller");
-    expect(typeof auth.options.account).toBe("function");
-    expect(auth.options.scopes).toEqual(["drive", "openid", "email"]);
+    expect(auth.options.account).toBeUndefined();
+    expect(auth.options.scopes).toEqual(["drive"]);
+    const off = connect({ clientId: "a", account: false }) as McpConnectAuth;
+    expect(off.options.account).toBeUndefined();
+    const checked = connect({
+      clientId: "a",
+      scopes: ["drive"],
+      account: sameEmail(),
+    }) as McpConnectAuth;
+    expect(checked.options.scopes).toEqual(["drive", "openid", "email"]);
   });
 
   /**
@@ -721,13 +1008,40 @@ describe("per-caller credentials over the MCP door", () => {
   const AUDIENCE = "http://127.0.0.1/mcp";
   let t: TestContext | undefined;
   let server: ReturnType<typeof oauthRemote> | undefined;
+  let sources: readonly McpConnectionSource[] = [];
 
   afterEach(async () => {
     if (t) await t.stop();
     t = undefined;
     server?.restore();
     server = undefined;
+    sources = [];
   });
+
+  function source(): McpConnectionSource {
+    expect(sources).toHaveLength(1);
+    return sources[0]!;
+  }
+
+  /** Confirm a ticket as Alice, consent at the vendor, and return. */
+  async function signIn(service: McpService, ticket: string): Promise<void> {
+    const started = await source().begin(ALICE, ticket);
+    if (!("location" in started)) throw new Error(started.status);
+    const callback = new URL(
+      started.location.searchParams.get("redirect_uri")!,
+    );
+    callback.search = server!
+      .consent(started.location, { email: "alice@acme.test" })
+      .toString();
+    const done = await service.grants!.handle(
+      new Request(callback, {
+        headers: { cookie: started.setCookie.split(";")[0]! },
+      }),
+    );
+    expect(done?.headers.get("location")).toBe(
+      `${ORIGIN}/sign-in/result?client=drive&status=connected`,
+    );
+  }
 
   function token(subject: string, email: string): string {
     const part = (value: unknown) =>
@@ -743,11 +1057,17 @@ describe("per-caller credentials over the MCP door", () => {
   }
 
   async function start(): Promise<{ port: number; service: McpService }> {
+    const identity = fixedBrowserIdentity({
+      person: () => ALICE,
+      origin: ORIGIN,
+    });
+    sources = identity.sources;
     const booted = await bootServer((builder) =>
       builder
         .with({
           servers: { default: { host: "127.0.0.1", port: 0 } },
           plugins: [
+            identity.plugin,
             credentialsPlugin({ store: new MemoryCredentialStore() }),
             mcpPlugin({
               transport: "http",
@@ -837,7 +1157,9 @@ describe("per-caller credentials over the MCP door", () => {
     const request = result.inputRequests["signIn"];
     expect(request?.method).toBe("elicitation/create");
     expect(request?.params.mode).toBe("url");
-    expect(request?.params.url).toStartWith(`${AUDIENCE}/connect?flow=`);
+    expect(request?.params.url).toStartWith(
+      `${ORIGIN}/sign-in/connect?ticket=`,
+    );
   });
 
   /**
@@ -887,7 +1209,9 @@ describe("per-caller credentials over the MCP door", () => {
       }
     ).result;
     expect(result.isError).toBe(true);
-    expect(result.content[0]!.text).toContain(`${AUDIENCE}/connect?flow=`);
+    expect(result.content[0]!.text).toContain(
+      `${ORIGIN}/sign-in/connect?ticket=`,
+    );
   });
 
   /**
@@ -905,24 +1229,10 @@ describe("per-caller credentials over the MCP door", () => {
       content: Array<{ text: string }>;
     };
     expect(failed.isError).toBe(true);
-    const link = /(http:\/\/\S+\/connect\?flow=\S+)/
+    const link = /(https:\/\/\S+\/sign-in\/connect\?ticket=\S+)/
       .exec(failed.content[0]!.text)![1]!
       .replace(/[.,]$/, "");
-
-    const grants = service.grants!;
-    expect((await grants.handle(new Request(link)))?.status).toBe(200);
-    const started = (await grants.handle(
-      new Request(link, { method: "POST" }),
-    ))!;
-    const authorize = new URL(started.headers.get("location")!);
-    const back = server.consent(authorize, { email: "alice@acme.test" });
-    const callback = new URL(authorize.searchParams.get("redirect_uri")!);
-    callback.search = back.toString();
-    const cookie = started.headers.get("set-cookie")!.split(";")[0]!;
-    const done = await grants.handle(
-      new Request(callback, { headers: { cookie } }),
-    );
-    expect(done?.status).toBe(200);
+    await signIn(service, new URL(link).searchParams.get("ticket")!);
 
     const second = await callTool(port, inbound);
     expect((second["result"] as { isError?: boolean }).isError).not.toBe(true);
@@ -931,78 +1241,37 @@ describe("per-caller credentials over the MCP door", () => {
     for (const bearer of server.bearers) expect(bearer).toStartWith("access-");
   });
 
-  /** The text of the built-in connections tool for a caller, and the page link in it. */
-  async function connections(
-    port: number,
-    bearer: string,
-  ): Promise<{ text: string; link: string }> {
+  /** The text of the built-in connections tool for a caller. */
+  async function connections(port: number, bearer: string): Promise<string> {
     const answer = await callTool(port, bearer, {}, "connections");
-    const text = (answer["result"] as { content: Array<{ text: string }> })
+    return (answer["result"] as { content: Array<{ text: string }> })
       .content[0]!.text;
-    return {
-      text,
-      link: /(http:\/\/\S+\/connect\?session=\S+)/.exec(text)![1]!,
-    };
   }
 
   /**
-   * @case A caller connects a service from the connections page, then signs out there
-   * @preconditions A per-caller client; Alice asks the built-in tool for her page
-   * @expectedResult The tool and the page show "not signed in"; signing in from the page returns to it and both show "signed in"; signing out returns to it and the tool shows "not signed in"
+   * @case The connections tool points at the sign-in plugin's screen and reports each client
+   * @preconditions A per-caller client; Alice asks the built-in tool before and after connecting from the screen, then after disconnecting there
+   * @expectedResult The tool names the connections screen with nothing secret in the address, and reports "not signed in", "signed in", then "not signed in"
    */
-  test("the connections page signs a caller in and out", async () => {
+  test("the connections tool follows what the screen does", async () => {
     server = oauthRemote(URL_);
     const { port, service } = await start();
-    const grants = service.grants!;
     const bearer = token("alice", "alice@acme.test");
     const before = await connections(port, bearer);
-    expect(before.text).toContain("- drive: not signed in");
+    expect(before).toContain("- drive: not signed in");
+    expect(before).toContain(`${ORIGIN}/sign-in/connections`);
+    expect(before).not.toContain("session=");
 
-    const page = (await grants.handle(new Request(before.link)))!;
-    expect(page.status).toBe(200);
-    const html = await page.text();
-    expect(html).toContain("alice@acme.test");
-    expect(html).toContain("Not signed in");
-    const action = /action="([^"]+)"/.exec(html)![1]!.replaceAll("&amp;", "&");
-
-    const started = (await grants.handle(
-      new Request(new URL(action, before.link), { method: "POST" }),
-    ))!;
-    expect(started.status).toBe(303);
-    const authorize = new URL(started.headers.get("location")!);
-    const callback = new URL(authorize.searchParams.get("redirect_uri")!);
-    callback.search = server
-      .consent(authorize, { email: "alice@acme.test" })
-      .toString();
-    const cookie = started.headers.get("set-cookie")!.split(";")[0]!;
-    const returned = (await grants.handle(
-      new Request(callback, { headers: { cookie } }),
-    ))!;
-    expect(returned.status).toBe(303);
-    const overview = new URL(returned.headers.get("location")!, before.link);
-    expect(overview.searchParams.get("done")).toBe("drive");
-    const after = await (await grants.handle(new Request(overview)))!.text();
-    expect(after).toContain("Your account at drive is connected.");
-    expect(after).toContain("Sign out");
-    expect((await connections(port, bearer)).text).toContain(
-      "- drive: signed in",
-    );
+    const [row] = await source().list(ALICE);
+    await signIn(service, (await source().ticket(ALICE, row!.id))!);
+    expect(await connections(port, bearer)).toContain("- drive: signed in");
     expect(
       ((await callTool(port, bearer))["result"] as { isError?: boolean })
         .isError,
     ).not.toBe(true);
 
-    const signOut = /action="([^"]+)"/
-      .exec(after)![1]!
-      .replaceAll("&amp;", "&");
-    expect(signOut).toContain("/connect/disconnect?");
-    const out = (await grants.handle(
-      new Request(new URL(signOut, before.link), { method: "POST" }),
-    ))!;
-    expect(out.status).toBe(303);
-    expect((await connections(port, bearer)).text).toContain(
-      "- drive: not signed in",
-    );
+    expect(await source().disconnect(ALICE, row!.id)).toBe(true);
+    expect(await connections(port, bearer)).toContain("- drive: not signed in");
   });
 
   /**
@@ -1048,58 +1317,27 @@ describe("per-caller credentials over the MCP door", () => {
   });
 
   /**
-   * @case The page's actions refuse a post from another site and a link that is not live
-   * @preconditions Alice's connections page is open
-   * @expectedResult A sign-out posted with a foreign Origin answers 403 and removes nothing; an unknown session answers 410
+   * @case The running server answers a browser only at the vendor's return address
+   * @preconditions A per-caller client behind the HTTP door
+   * @expectedResult The return address redirects a stray visit to the result screen without a bearer token; the removed page addresses are not served as pages
    */
-  test("the connections page refuses a foreign post and a dead link", async () => {
-    server = oauthRemote(URL_);
-    const { port, service } = await start();
-    const grants = service.grants!;
-    const { link } = await connections(port, token("alice", "alice@acme.test"));
-    const disconnect = new URL(link);
-    disconnect.pathname += "/disconnect";
-    disconnect.searchParams.set("client", "drive");
-    const foreign = await grants.handle(
-      new Request(disconnect, {
-        method: "POST",
-        headers: { origin: "https://evil.test" },
-      }),
-    );
-    expect(foreign?.status).toBe(403);
-    const dead = new URL(link);
-    dead.searchParams.set("session", "nope");
-    expect((await grants.handle(new Request(dead)))?.status).toBe(410);
-  });
-
-  /**
-   * @case A person's browser presses the sign-in page's button on the running server
-   * @preconditions The link from a failed call; the page is fetched and its form posted over HTTP with the gateway's own Origin, then with a foreign one
-   * @expectedResult The page is served, the gateway's own post is redirected to the vendor, and the foreign post is refused before it starts anything
-   */
-  test("a browser can post the page's form through the server", async () => {
+  test("the server serves the return address and no page", async () => {
     server = oauthRemote(URL_);
     const { port } = await start();
-    const first = await callTool(port, token("alice", "alice@acme.test"));
-    const text = (first["result"] as { content: Array<{ text: string }> })
-      .content[0]!.text;
-    const link = new URL(
-      /(http:\/\/\S+\/connect\?flow=\S+)/.exec(text)![1]!.replace(/[.,]$/, ""),
+    const stray = await fetch(
+      `http://127.0.0.1:${port}/mcp/connect/callback?state=nope&code=x`,
+      { redirect: "manual" },
     );
-    const local = `http://127.0.0.1:${port}${link.pathname}${link.search}`;
-    expect((await fetch(local)).status).toBe(200);
-    const foreign = await fetch(local, {
-      method: "POST",
-      redirect: "manual",
-      headers: { origin: "https://evil.test" },
-    });
-    expect(foreign.status).toBe(403);
-    const own = await fetch(local, {
-      method: "POST",
-      redirect: "manual",
-      headers: { origin: link.origin },
-    });
-    expect(own.status).toBe(303);
-    expect(own.headers.get("location")).toStartWith("https://as.test/");
+    expect(stray.status).toBe(303);
+    expect(stray.headers.get("location")).toBe(
+      `${ORIGIN}/sign-in/result?status=expired`,
+    );
+    for (const path of ["/mcp/connect?flow=x", "/mcp/connect?session=x"]) {
+      const page = await fetch(`http://127.0.0.1:${port}${path}`, {
+        redirect: "manual",
+      });
+      expect(page.status).not.toBe(200);
+      expect(page.headers.get("content-type") ?? "").not.toContain("text/html");
+    }
   });
 });

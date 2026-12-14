@@ -92,19 +92,17 @@ export interface McpService {
   readonly http: McpHttpConnections;
   /**
    * The per-caller credentials of the clients that call as their caller,
-   * and the sign-in pages that obtain them. Absent when no client does.
+   * and the vendor sign-in that obtains them. Absent when no client does.
    */
   readonly grants?: McpCallerGrants | undefined;
 }
 
 /**
  * The per-caller credentials as the rest of the MCP plugin uses them: the
- * store owner a call runs on, and the sign-in pages.
+ * store owner a call runs on, and the vendor's redirect back.
  */
 export interface McpCallerGrants {
-  /** The origin the sign-in pages post their own forms from. */
-  readonly origin: string;
-  /** The paths and methods {@link McpCallerGrants.handle} answers. */
+  /** The path and method {@link McpCallerGrants.handle} answers. */
   readonly claims: readonly PathClaim[];
   /**
    * The store owner a call to a per-caller client uses.
@@ -124,11 +122,11 @@ export interface McpCallerGrants {
     caller: McpCaller | undefined,
     owner: string,
   ): Promise<Error | undefined>;
-  /** A caller's per-caller clients and the personal link to their page. */
+  /** A caller's per-caller clients and the address of their connections screen. */
   connections(
     caller: McpCaller | undefined,
   ): Promise<{ url: string; clients: McpConnection[] } | undefined>;
-  /** Answer a request to a sign-in page, or `undefined` when the path is not one. */
+  /** Answer the vendor's redirect back, or `undefined` when the path is not that one. */
   handle(request: Request): Promise<Response | undefined>;
 }
 

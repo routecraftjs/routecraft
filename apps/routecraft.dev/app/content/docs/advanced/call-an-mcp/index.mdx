@@ -182,45 +182,72 @@ The first time a caller reaches a tool of `mail`, the call does not run. The cal
 - An agent that calls the tool reads the link in the tool error, and passes it to the person it works for.
 - A route reads the link with `consentUrlOf(error)` in its `.error()` handler. The error is `AI2005`, and at the route the link is not in its message.
 
-The link opens a page on the gateway that names who the account is being connected for, then sends the browser to the vendor. After the login the gateway checks the account, seals the credential in the credential store under the caller's identity, and the call works when it runs again. From then on the gateway refreshes that caller's token on its own. A caller whose refresh the vendor refuses is asked to sign in again; nobody else is affected and the client stays enabled.
+Routecraft serves no page of its own. The link opens a confirm screen of your [sign-in plugin](#the-sign-in-plugin), which signs the person in to the gateway when needed, says whose account is about to be connected, and only then sends the browser to the vendor. A link is not a pass: it starts a sign-in only for the person it was made for, so a forwarded link connects nothing. After the login the gateway seals the credential in the credential store under the caller's identity, with the name of the vendor account that was connected, and the call works when it runs again. From then on the gateway refreshes that caller's token on its own. A caller whose refresh the vendor refuses is asked to sign in again; nobody else is affected and the client stays enabled.
 
-The server also adds a tool named `connections`. It lists every per-caller client with the caller's state for each, and gives a personal link to the connections page: one page with a sign-in or sign-out button per client, so a caller can connect everything before first use. An agent with accounts of its own uses the same page: a person opens the agent's link and signs in as the agent. Links work for ten minutes.
+The server also adds a tool named `connections`. It lists every per-caller client with the caller's state for each, and gives the address of the sign-in plugin's connections screen, where a person connects and disconnects each client. The address carries nothing secret: the screen asks the person to sign in. Links work for ten minutes.
 
 A call is never served on another credential. A call with no admitted caller (a timer, a `direct()` route nobody authenticated into) is refused with `AI2005` and no link, and the caller's inbound token is never sent to the vendor.
 
 What this needs:
 
-- `transport: 'http'` and `resource.url`, since the pages are served beside the MCP endpoint at `{resource.url}/connect`. Register `{resource.url}/connect/callback` as the redirect URI of the OAuth client.
+- `transport: 'http'` and `resource.url`. Register `{resource.url}/connect/callback` as the redirect URI of the OAuth client: it is the only address Routecraft answers a browser at.
+- A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
 - [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
 
+#### The sign-in plugin \{#the-sign-in-plugin}
+
+A browser carries no bearer token, so something has to say who is in it. That is the job of a plugin that provides the `routecraft.ai.mcp.browser-identity@1` port (`MCP_BROWSER_IDENTITY`): usually the plugin that already signs people in to your gateway. It answers who a browser request is signed in as, and gives the addresses of three screens it serves: the confirm screen for one sign-in, the result screen, and the person's connections screen.
+
+In return the gateway hands that plugin a `McpConnectionSource`: `list` a person's rows, get a `ticket` for a row, `describe` what a ticket would connect, `begin` the vendor sign-in once the person confirmed, and `disconnect` a row. Every method takes the person the plugin proved, and reaches only what that person holds or may connect. The identity it reports must carry the same issuer and subject the MCP door admits that person under.
+
+`fixedBrowserIdentity({ person, origin })` is a stand-in for tests and for a demo on your own machine. It names one fixed person for every browser and proves nothing, so never install it where anyone else can reach the gateway.
+
+#### Who may connect an account
+
+By default only the holder connects: a ticket made for a person, or for an agent acting for that person, is usable by that person alone. An agent that calls as itself has nobody who is it in a browser, so `mayConnect` names who connects for it:
+
+```ts skip="fragment: clientId is left to the reader"
+import { connect } from '@routecraft/ai'
+
+connect({
+  clientId,
+  // `person` is who is signed in to the browser, `holder` is whose account it would be.
+  mayConnect: (person, holder) => person.roles?.includes('admin') === true,
+})
+```
+
+Whoever `mayConnect` admits also sees and disconnects that holder's row on their connections screen.
+
 #### Which account is accepted
 
-`account` decides whether the vendor account a caller signed in with is theirs. A refused account is not stored.
+By default any vendor account a person signs in with is kept: vendor accounts are often unrelated to the gateway's logins. The connected account's name is stored with the credential and shown on the person's connections screen, so a wrong account is seen and disconnected. The name is the ID token's `email`, `preferred_username` or `name`; `accountName` reads it from the vendor's API for a vendor with no ID token.
 
-The default, `sameEmail()`, reads the vendor's ID token, so the vendor must issue one: `connect()` adds `openid` and `email` to the `scopes` you set. When you set no `scopes`, the vendor's own defaults are asked for, and a vendor that then returns no ID token has every sign-in refused; set `scopes`, or choose another rule. The caller's own email is taken as your identity provider gave it. `sameEmail({ strict: true })` also requires the caller's token to say `email_verified: true`, which is safer and fails with a provider that never sends that claim.
+`account` adds a rule the vendor account must pass before it is stored. A refused account is not stored.
 
 ```ts skip="fragment: three alternative connect() calls, with clientId and githubLoginOf left to the reader"
 import { connect, sameEmail } from '@routecraft/ai'
 
-// Default: the vendor's ID token must carry the caller's verified email.
+// Default: no rule. Any account is kept and its name is shown.
+connect({ clientId })
+
+// The vendor shares your identity provider: its ID token must carry the caller's verified email.
 connect({ clientId, account: sameEmail() })
 
-// A vendor whose accounts are unrelated to your logins: keep whichever account they chose.
-connect({ clientId, account: false })
-
-// Your own rule. `upstream.json()` calls the vendor with the new token.
+// Your own rule and name. `upstream.json()` calls the vendor with the new token.
 connect({
   clientId,
   account: async (caller, upstream) => {
     const me = (await upstream.json('https://api.github.com/user')) as { login?: string }
     return me.login === githubLoginOf(caller)
   },
+  accountName: async (upstream) =>
+    ((await upstream.json('https://api.github.com/user')) as { login?: string }).login,
 })
 ```
 
-The default asks for the `openid` and `email` scopes on top of yours. With `account: false`, whoever completes a sign-in link connects their account for the identity the page names, so the page says so in plain words; keep the default wherever the vendor shares your identity provider.
+`sameEmail()` reads the vendor's ID token, so the vendor must issue one: `connect()` then adds `openid` and `email` to the `scopes` you set. When you set no `scopes`, the vendor's own defaults are asked for, and a vendor that returns no ID token has every sign-in refused. The caller's own email is taken as your identity provider gave it. `sameEmail({ strict: true })` also requires the caller's token to say `email_verified: true`, which is safer and fails with a provider that never sends that claim.
 
 #### Operating it
 
@@ -231,7 +258,9 @@ The default asks for the `openid` and `email` scopes on top of yours. With `acco
 | Option | What it does |
 |---|---|
 | `owner` | `'caller'` (default), `'client'`, or a function from the caller to the identity whose credential to use. See the table above. |
-| `account` | Per-caller owners only: the rule a new sign-in's vendor account must pass, or `false` for none. Default `sameEmail()`. |
+| `account` | Per-caller owners only: a rule a new sign-in's vendor account must pass, such as `sameEmail()`. Default none: any account is kept and its name is shown. |
+| `accountName` | Per-caller owners only: reads the connected account's name for the person's connections screen, for a vendor whose ID token does not carry one. |
+| `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
 | `clientId` | The OAuth client id registered with the authorization server. Required: dynamic client registration is not used. |
 | `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
 | `scopes` | Scopes to request. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. |

@@ -237,7 +237,7 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
           options.resource?.url === undefined
         ) {
           throw invalidOption(
-            `mcpPlugin: client "${name}" calls with each caller's own credential, which a caller obtains by signing in on a page this server serves, so the plugin needs transport: "http" and resource.url, the public URL the sign-in link points at.`,
+            `mcpPlugin: client "${name}" calls with each caller's own credential, which a caller obtains by signing in at the vendor, so the plugin needs transport: "http" and resource.url, the public URL the vendor redirects back to.`,
             'Set transport: "http" and resource: { url: "https://<public host>/mcp" }, or declare the client owner: "client" for one shared account.',
           );
         }
@@ -249,7 +249,7 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
         }
         if (name === "connect") {
           throw invalidOption(
-            "mcpPlugin: no client may be named \"connect\" while a client calls with its callers' credentials: the sign-in page is served at {path}/connect, where that client's mount would be.",
+            "mcpPlugin: no client may be named \"connect\" while a client calls with its callers' credentials: the vendor's redirect is answered under {path}/connect, where that client's mount would be.",
             "Rename the client.",
           );
         }

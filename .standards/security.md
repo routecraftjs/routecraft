@@ -221,30 +221,36 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   (`callerCredentialOwner`), so a subject from another issuer, or an agent
   acting for a person, never reads the person's own credential unless the
   client's `owner` function says so.
-- **A sign-in link is a capability.** It is random, lives ten minutes, is
-  shown only to the caller it was made for (a tool error carries it only
-  when the admitted caller is the one the link is bound to), and a sign-in
-  completes only in the browser that started it. It stays out of the
-  `AI2005` message, logs and events at every door. The one place it is
-  written into an error's text is the tool error an agent's model reads,
-  because an agent cannot open a browser and must pass the link to its
-  person; that text is kept in the agent's thread like any tool output.
-- **The sign-in pages answer without the server's `auth`.** A browser
-  carries no bearer token, so the link is the credential. Each page forbids
-  framing, sends no referrer, is never cached, and loads nothing from
-  another origin; a form post is accepted only from the gateway's own
-  origin; the cookie that binds a sign-in to its browser is `HttpOnly`,
-  `SameSite=Lax`, and `Secure` with the `__Host-` prefix on https.
-- **The vendor account is checked before it is stored.** The client's
-  `account` rule runs on every new sign-in; the default requires the
-  vendor's verified email to be the caller's. `account: false` is the
-  developer's explicit choice, and the sign-in page then names who the
-  account is connected for, since whoever completes the link lends that
-  identity their account.
-- **The sign-in pages answer without the door's `auth`** because a browser
-  following a link has no bearer. They are the only unauthenticated paths
-  the plugin adds, they act only on a live link, and they refuse a form
-  post from another origin.
+- **A sign-in link is not a capability.** Its ticket is random and lives
+  ten minutes, but holding it proves nothing: a sign-in begins only for a
+  person the sign-in plugin proved (`MCP_BROWSER_IDENTITY`), and only when
+  that person is the holder, by issuer and subject, or the client's
+  `mayConnect` admits them. A ticket presented by anyone else is refused
+  and stays usable for its owner. The link still stays out of the `AI2005`
+  message, logs and events at every door; the one place it is written into
+  an error's text is the tool error an agent's model reads, because an
+  agent cannot open a browser and must pass the link to its person.
+- **The framework serves no page.** Every screen a person sees, and every
+  form a browser posts, belongs to the plugin that provides
+  `MCP_BROWSER_IDENTITY`; the connection source it is handed takes the
+  proven person on every call and reaches only what that person holds or
+  may connect. Without such a plugin a per-caller client is switched off
+  rather than served without knowing who is in the browser.
+- **The vendor's return address is the one unauthenticated path.** It
+  answers `GET` only and always with a redirect to the plugin's result
+  screen. A sign-in completes only in the browser that began it: the
+  cookie that binds them is `HttpOnly`, `SameSite=Lax`, and `Secure` with
+  the `__Host-` prefix on https. A gateway sign-in that lapsed meanwhile
+  does not lose the grant; a browser the plugin now names as another
+  person does.
+- **The connected account is named, and checked only on request.** There is
+  no account rule by default, because a vendor account is often unrelated
+  to the gateway's login; the account's name is stored with the credential
+  so the person sees what they connected. A client's `account` rule, such
+  as `sameEmail()`, runs before anything is stored when it is set.
+- **A stored version is never issued twice.** A credential store keeps the
+  last version of a removed owner, so a refresh that began before a
+  disconnect cannot overwrite the account connected after it.
 
 If an agent needs to thread user-specific data into an MCP tool call (e.g.
 "only fetch documents for tenant X"), do it as a regular tool argument: the
