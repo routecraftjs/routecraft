@@ -13,7 +13,7 @@ import {
 import { validateAdvertisedChoices } from "./advertised.ts";
 import { tools } from "./tools/index.ts";
 import type { ToolSelection } from "./tools/selection.ts";
-import type { BlockMode } from "../block/types.ts";
+import { isBlockMode, type BlockMode } from "../block/types.ts";
 import type { LlmModelId, LlmReasoningEffort } from "../llm/types.ts";
 import type { AgentRegisteredOptions } from "./types.ts";
 
@@ -232,6 +232,15 @@ export interface SkillRef {
 
 const SKILL_REF_KEYS = new Set(["ref", "mode"]);
 
+/** A YAML alias can make an entry refer to itself, which `JSON.stringify` cannot print. */
+function describeEntry(entry: unknown): string {
+  try {
+    return JSON.stringify(entry);
+  } catch {
+    return typeof entry;
+  }
+}
+
 /**
  * Read the `skills:` frontmatter list. Each entry is a ref string or a
  * `{ ref, mode? }` mapping; anything else is a malformed file and
@@ -251,7 +260,7 @@ function optionalSkillRefs(
     });
   }
   return value.map((entry: unknown, index): SkillRef => {
-    const where = `Markdown file "${source}": frontmatter "skills" entry ${index + 1} (${JSON.stringify(entry)})`;
+    const where = `Markdown file "${source}": frontmatter "skills" entry ${index + 1} (${describeEntry(entry)})`;
     if (typeof entry === "string") {
       if (entry.trim() === "") {
         throw rcError("RC5003", undefined, {
@@ -280,9 +289,9 @@ function optionalSkillRefs(
         message: `${where} needs a non-empty "ref".`,
       });
     }
-    if (mode !== "progressive" && mode !== "inject") {
+    if (!isBlockMode(mode)) {
       throw rcError("RC5003", undefined, {
-        message: `${where}: "mode" must be "progressive" or "inject".`,
+        message: `${where}: "mode" must be "inject" or "progressive" (got ${describeEntry(mode)}).`,
       });
     }
     return { ref, mode };
@@ -806,12 +815,12 @@ export async function loadAgentFiles(path: string): Promise<LoadedAgentFile[]> {
  *   - { ref: ../skills/trust-rules, mode: inject }  # always in the prompt
  * ```
  *
- * The list is validated and otherwise passed through: resolving a ref into blocks needs the house skill folder
- * and the bundle folder, neither of which this loader is given. A
- * direct `agents()` call therefore records the declaration and loads
- * no skills from it; `craft start` is what resolves and composes it.
- * Attach skills yourself with the `blocks` override when calling
- * `agents()` by hand.
+ * The list is validated and otherwise passed through: resolving a ref
+ * into blocks needs the house skill folder and the bundle folder,
+ * neither of which this loader is given. A direct `agents()` call
+ * therefore records the declaration and loads no skills from it;
+ * `craft start` is what resolves and composes it. Attach skills
+ * yourself with the `blocks` override when calling `agents()` by hand.
  *
  * Pass `overrides` keyed by agent name to replace any of
  * `description` / `model` / `models` / `reasoning` / `reasoningLevels` /

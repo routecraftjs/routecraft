@@ -24,6 +24,16 @@ export interface BlockContext extends PortLookup {
 export type BlockMode = "inject" | "progressive";
 
 /**
+ * Whether `value` is a {@link BlockMode}. Each caller keeps its own
+ * error code and wording; only the membership test is shared.
+ *
+ * @internal
+ */
+export function isBlockMode(value: unknown): value is BlockMode {
+  return value === "inject" || value === "progressive";
+}
+
+/**
  * Lifetime of a resolved block value.
  *
  * - `"dispatch"` (default): the resolver runs every time the agent

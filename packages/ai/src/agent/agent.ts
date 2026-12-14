@@ -15,7 +15,7 @@ import {
   isBlockGroup,
 } from "../block/resolve.ts";
 import { TOOL_NAME_MAX_LENGTH } from "../tool-name.ts";
-import type { BlockBody, Blocks } from "../block/types.ts";
+import { isBlockMode, type BlockBody, type Blocks } from "../block/types.ts";
 import { parseProviderModel } from "../llm/shared.ts";
 import type { AgentStream } from "./delta-stream.ts";
 import { AgentEnricherAdapter, type AgentByNameOverrides } from "./enricher.ts";
@@ -363,7 +363,7 @@ function validateBlocksLevel(
     state.seenNames.add(qualified);
     leafCount += 1;
     const b = body as BlockBody;
-    if (b.mode !== "inject" && b.mode !== "progressive") {
+    if (!isBlockMode(b.mode)) {
       throw rcError("AI1003", undefined, {
         message: `Agent block "${qualified}": "mode" must be "inject" or "progressive" (got ${JSON.stringify(b.mode)}).`,
       });

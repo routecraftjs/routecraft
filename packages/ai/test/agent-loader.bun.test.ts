@@ -252,11 +252,16 @@ Do it.
     [
       "an unknown mode",
       "{ ref: ./rules, mode: always }",
-      /"mode" must be "progressive" or "inject"/,
+      /"mode" must be "inject" or "progressive" \(got "always"\)/,
     ],
     ["a mapping without ref", "{ mode: inject }", /needs a non-empty "ref"/],
     ["an unknown key", "{ ref: ./rules, mod: inject }", /unknown key "mod"/],
     ["an empty string", '""', /is an empty ref/],
+    [
+      "a self-referencing alias",
+      "&a { ref: ./rules, self: *a }",
+      /unknown key "self"/,
+    ],
     ["a number", "42", /must be a ref string or a \{ ref, mode \} mapping/],
   ])("rejects a skills entry with %s", async (_label, entry, message) => {
     const dir = makeDir({

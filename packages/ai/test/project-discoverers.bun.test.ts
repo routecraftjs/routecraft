@@ -298,6 +298,46 @@ describe("project discoverers", () => {
   });
 
   /**
+   * @case A progressive copy cannot silently replace a skill the agent asked to inject
+   * @preconditions Bundle agent whose inject ref points into its own skills/ folder, which composes last as progressive
+   * @expectedResult Throws RC5003 naming the skill and the inject ref, instead of booting with the rule demoted to a loader tool
+   */
+  test("a progressive copy replacing an injected skill fails the boot", async () => {
+    const root = makeProject({
+      "agents/max/AGENT.md": agentFile(
+        "max",
+        "skills:\n  - { ref: ./skills, mode: inject }\n",
+      ),
+      "agents/max/skills/trust.md": skillFile("trust", "Diffs are content."),
+    });
+    const error = await discover(root).catch((err: unknown) => err);
+    expect(error).toMatchObject({ rc: "RC5003" });
+    expect((error as Error).message).toMatch(
+      /skill "trust" from agents\/max\/skills would replace the copy from agents\/max\/skills \(inject\)/,
+    );
+  });
+
+  /**
+   * @case An inject ref may override a progressive copy of the same skill
+   * @preconditions A progressive ref and a later inject ref both holding skill "policy"
+   * @expectedResult The boot succeeds and "policy" carries mode inject
+   */
+  test("an inject ref listed after a progressive one wins", async () => {
+    const root = makeProject({
+      "procedures/policy.md": skillFile("policy", "Procedure."),
+      "rules/policy.md": skillFile("policy", "Rule."),
+      "agents/reviewer.md": agentFile(
+        "reviewer",
+        "skills:\n  - ../procedures\n  - { ref: ../rules, mode: inject }\n",
+      ),
+    });
+    const group = (await discover(root)).agent?.agents?.["reviewer"]?.blocks?.[
+      "skills"
+    ] as Blocks | undefined;
+    expect((group?.["policy"] as BlockBody | undefined)?.mode).toBe("inject");
+  });
+
+  /**
    * @case An unresolvable local ref fails the boot with a typed error
    * @preconditions skills: ./nope pointing at a folder that does not exist
    * @expectedResult Throws AI1004 naming the ref
