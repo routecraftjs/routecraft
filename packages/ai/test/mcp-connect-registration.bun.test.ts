@@ -597,7 +597,6 @@ describe("a self-registered client's credential under a concurrent sign-in", () 
   ): CredentialStore {
     let reads = 0;
     return {
-      ...store,
       get: async (owner) => {
         const found = await store.get(owner);
         if (owner === OWNER && ++reads === 1) {
@@ -610,7 +609,8 @@ describe("a self-registered client's credential under a concurrent sign-in", () 
       put: (owner, value, options) => store.put(owner, value, options),
       delete: (owner, options) => store.delete(owner, options),
       list: () => store.list(),
-    } as CredentialStore;
+      close: () => store.close(),
+    };
   }
 
   /**
