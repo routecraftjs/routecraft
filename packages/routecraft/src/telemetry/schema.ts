@@ -1,3 +1,5 @@
+import type { DeferralOutcome } from "../kernel/continuation/types.ts";
+
 /**
  * SQLite DDL statements for the telemetry database.
  *
@@ -123,23 +125,48 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_error_code ON exchanges(error_code)`;
 export const CREATE_EXCHANGES_DEFERRAL_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_deferral_id ON exchanges(deferral_id)`;
 
-/**
- * A backfill reads the events of each exchange, so the events index on
- * `exchange_id` must exist before it runs; it is otherwise created after
- * every column is in place.
- */
-const EVENTS_BY_EXCHANGE = `CREATE INDEX IF NOT EXISTS idx_events_exchange_id ON events(exchange_id);`;
+/** Index on the snapshots' capture time, read as a date so either stored form orders. */
+export const CREATE_SNAPSHOTS_CAPTURED_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_snapshots_captured ON exchange_snapshots(julianday(captured_at))`;
 
-/** The details of the first event of one kind recorded for the row's exchange. */
-function eventOf(name: string, path: string): string {
-  return `(SELECT json_extract(e.details, '${path}') FROM events e
-     WHERE e.exchange_id = exchanges.id AND e.context_id = exchanges.context_id
-       AND e.event_name = '${name}' AND json_valid(e.details)
-     ORDER BY e.id LIMIT 1)`;
+/** The exchange lifecycle events that can carry the caller. */
+const CALLER_EVENTS = [
+  "route:exchange:started",
+  "route:exchange:deferred",
+  "route:exchange:completed",
+  "route:exchange:failed",
+  "route:exchange:dropped",
+]
+  .map((name) => `'${name}'`)
+  .join(", ");
+
+/**
+ * Fill each row from one event of its exchange, picked set-wise from the
+ * events side: a correlated lookup per row scans a whole context's events
+ * and takes hours on a full store. `pick` is MIN or MAX over the event id,
+ * and the bare columns read from that event.
+ */
+function fillFrom(
+  names: string,
+  pick: "MIN" | "MAX",
+  columns: Readonly<Record<string, string>>,
+  where: string,
+): string {
+  const selected = Object.entries(columns)
+    .map(([column, path]) => `json_extract(details, '${path}') AS ${column}`)
+    .join(", ");
+  const set = Object.keys(columns)
+    .map((column) => `${column} = e.${column}`)
+    .join(", ");
+  return `UPDATE exchanges SET ${set}
+    FROM (SELECT exchange_id, context_id, ${pick}(id), ${selected} FROM events
+          WHERE event_name IN (${names}) AND json_valid(details) AND ${where}
+          GROUP BY exchange_id, context_id) AS e
+    WHERE exchanges.id = e.exchange_id AND exchanges.context_id = e.context_id;`;
 }
 
 /** Moves a parked row to the outcome its deferral's event recorded. */
-function settledBy(outcome: "resumed" | "expired" | "denied"): string {
+function settledBy(outcome: DeferralOutcome["kind"]): string {
   return `UPDATE exchanges SET status = '${outcome}'
     WHERE status = 'deferred' AND deferral_id IN (
       SELECT json_extract(details, '$.deferralId') FROM events
@@ -157,7 +184,10 @@ export const ADDED_COLUMNS: ReadonlyArray<{
   readonly table: string;
   readonly column: string;
   readonly definition: string;
-  /** Fills the new column on the rows already stored, run once right after it is added. */
+  /**
+   * Fills the new column on the rows already stored, run once after every
+   * missing column is in place, so one backfill may fill its neighbours too.
+   */
   readonly backfill?: string;
 }> = [
   {
@@ -180,29 +210,31 @@ export const ADDED_COLUMNS: ReadonlyArray<{
     table: "exchanges",
     column: "principal_subject",
     definition: "TEXT",
-    backfill: `${EVENTS_BY_EXCHANGE}
-      UPDATE exchanges SET principal_subject = ${eventOf("route:exchange:started", "$.principal.subject")}`,
+    backfill: fillFrom(
+      CALLER_EVENTS,
+      "MIN",
+      {
+        principal_subject: "$.principal.subject",
+        principal_issuer: "$.principal.issuer",
+        actor_subject: "$.principal.actorSubject",
+      },
+      "json_type(details, '$.principal.subject') = 'text'",
+    ).concat(
+      " UPDATE exchanges SET actor_subject = NULL WHERE actor_subject = principal_subject;",
+    ),
   },
-  {
-    table: "exchanges",
-    column: "principal_issuer",
-    definition: "TEXT",
-    backfill: `UPDATE exchanges SET principal_issuer = ${eventOf("route:exchange:started", "$.principal.issuer")}
-      WHERE principal_subject IS NOT NULL`,
-  },
-  {
-    table: "exchanges",
-    column: "actor_subject",
-    definition: "TEXT",
-    backfill: `UPDATE exchanges SET actor_subject = ${eventOf("route:exchange:started", "$.principal.actorSubject")}
-      WHERE principal_subject IS NOT NULL`,
-  },
+  { table: "exchanges", column: "principal_issuer", definition: "TEXT" },
+  { table: "exchanges", column: "actor_subject", definition: "TEXT" },
   {
     table: "exchanges",
     column: "deferral_id",
     definition: "TEXT",
-    backfill: `${EVENTS_BY_EXCHANGE}
-      UPDATE exchanges SET deferral_id = ${eventOf("route:exchange:deferred", "$.deferralId")};
+    backfill: `${fillFrom(
+      "'route:exchange:deferred'",
+      "MAX",
+      { deferral_id: "$.deferralId" },
+      "json_type(details, '$.deferralId') = 'text'",
+    )}
       UPDATE exchanges SET status = 'deferred' WHERE deferral_id IS NOT NULL AND status = 'started';
       ${settledBy("resumed")} ${settledBy("expired")} ${settledBy("denied")}`,
   },
@@ -210,9 +242,12 @@ export const ADDED_COLUMNS: ReadonlyArray<{
     table: "exchanges",
     column: "error_code",
     definition: "TEXT",
-    backfill: `${EVENTS_BY_EXCHANGE}
-      UPDATE exchanges SET error_code = ${eventOf("route:exchange:failed", "$.error.rc")}
-      WHERE status = 'failed'`,
+    backfill: fillFrom(
+      "'route:exchange:failed'",
+      "MAX",
+      { error_code: "$.error.rc" },
+      "json_type(details, '$.error.rc') = 'text'",
+    ),
   },
   { table: "exchanges", column: "error_step", definition: "INTEGER" },
   { table: "exchanges", column: "error_attempt", definition: "INTEGER" },
@@ -226,6 +261,7 @@ export const POST_MIGRATION_DDL = [
   CREATE_EXCHANGES_PRINCIPAL_INDEX,
   CREATE_EXCHANGES_ERROR_CODE_INDEX,
   CREATE_EXCHANGES_DEFERRAL_INDEX,
+  CREATE_SNAPSHOTS_CAPTURED_INDEX,
 ] as const;
 
 /** All DDL statements in execution order. */

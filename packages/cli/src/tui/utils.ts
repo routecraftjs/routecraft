@@ -20,11 +20,12 @@ export function statusColor(status: string): string {
       return "green";
     case "failed":
     case "error":
-    case "denied":
+    case "refused":
       return "red";
     case "stopped":
     case "dropped":
     case "expired":
+    case "denied":
       return "yellow";
     case "deferred":
     case "resumed":

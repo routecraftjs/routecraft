@@ -5,13 +5,22 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { testContext, type TestContext } from "@routecraft/testing";
+import { z } from "zod";
+import { asDeferred } from "@routecraft/testing";
 import {
+  DEFERS,
   craft,
+  direct,
   noop,
   openTelemetryReader,
   rcError,
   simple,
   telemetryPlugin,
+  type DeferringAdapter,
+  type Enricher,
+  type Exchange,
+  type StepSignalContext,
+  type TelemetryExchangeStatus,
   type TelemetryReader,
   type TelemetrySqliteOptions,
 } from "@routecraft/routecraft";
@@ -64,6 +73,8 @@ async function writer(): Promise<SqliteSpanProcessor> {
   conn = (await SqliteConnection.open({ dbPath }))!;
   return new SqliteSpanProcessor(conn);
 }
+
+const Approval = z.object({ approved: z.boolean() });
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -200,8 +211,8 @@ describe("exchange row", () => {
     );
     reader = await openTelemetryReader({ dbPath });
     const [row] = reader.exchanges({ routeId: "gated" }).items;
-    expect(row).toMatchObject({ status: "denied", errorCode: "RC5012" });
-    expect(reader.exchanges({ status: "denied" }).total).toBe(1);
+    expect(row).toMatchObject({ status: "refused", errorCode: "RC5012" });
+    expect(reader.exchanges({ status: "refused" }).total).toBe(1);
     expect(reader.exchanges({ status: "failed" }).total).toBe(0);
   });
 
@@ -242,6 +253,116 @@ describe("exchange row", () => {
         deferralId: `d-${outcome}`,
       });
     }
+  });
+});
+
+describe("exchange row through the running plugin", () => {
+  /**
+   * @case A caller route whose callee refuses at its own authorize gate
+   * @preconditions Route "caller" sends to direct "callee", which has .authorize() and no principal arrives
+   * @expectedResult The callee reads refused; the caller, which has no gate of its own, reads failed with the same code
+   */
+  test("marks only the route whose gate refused", async () => {
+    await record(
+      {},
+      craft()
+        .id("caller")
+        .from(simple(["a"]))
+        .to(direct("callee")),
+      craft().id("callee").authorize().from(direct()).to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges({ routeId: "callee" }).items[0]).toMatchObject({
+      status: "refused",
+      errorCode: "RC5012",
+    });
+    expect(reader.exchanges({ routeId: "caller" }).items[0]).toMatchObject({
+      status: "failed",
+      errorCode: "RC5012",
+    });
+  });
+
+  /**
+   * @case A step-scope retry that runs out of attempts
+   * @preconditions .retry({ maxAttempts: 2 }) wrapping only the step that always throws
+   * @expectedResult The row records attempt 2, and the trace has the failed step at that attempt
+   */
+  test("records the attempt of a step-scope retry", async () => {
+    await record(
+      {},
+      craft()
+        .id("step-flaky")
+        .from(simple(["a"]))
+        .retry({ maxAttempts: 2, backoff: 1 })
+        .process(() => {
+          throw new Error("never");
+        })
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    const [row] = reader.exchanges({ routeId: "step-flaky" }).items;
+    expect(row).toMatchObject({ status: "failed", errorAttempt: 2 });
+    const failed = reader
+      .steps(row!.id)
+      .find(
+        (s) => s.index === row!.errorStep && s.attempt === row!.errorAttempt,
+      );
+    expect(failed?.outcome).toBe("failed");
+  });
+
+  /**
+   * @case A run parks at a real .defer() site, resumes in the same context and then fails
+   * @preconditions A defer-capable step between a transform and a step that throws; a resume ingress in the same application
+   * @expectedResult The row reads failed with the caller's deferral id kept, and its error step points at the failed step of the trace, counted across the park
+   */
+  test("keeps the step count across a resume in the same context", async () => {
+    const parks: Enricher<unknown, unknown> & DeferringAdapter = {
+      [DEFERS]: () => ({ revival: "this-step" }),
+      fetch: (_ex: Exchange<unknown>, ctx?: StepSignalContext) =>
+        ctx?.defer?.revived !== undefined
+          ? "resumed"
+          : ctx!.defer!({ input: Approval, ttl: "1h" }),
+    };
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          telemetryPlugin({ sqlite: { dbPath, eventFlushInterval: 20 } }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("parks")
+          .from(direct())
+          .transform((b) => b)
+          .enrich(parks)
+          .process(() => {
+            throw new Error("after resume");
+          }),
+        craft().id("answers").from(direct()).resume(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    const deferred = asDeferred(await t.client.sendDirect("parks", "work"));
+    await t.client
+      .sendDirect("answers", {
+        token: deferred.token,
+        input: { approved: true },
+      })
+      .catch(() => undefined);
+    await t.stop();
+    t = undefined;
+
+    reader = await openTelemetryReader({ dbPath });
+    const [row] = reader.exchanges({ routeId: "parks" }).items;
+    expect(row).toMatchObject({ status: "failed" });
+    expect(row!.deferralId).not.toBeNull();
+    const failed = reader
+      .steps(row!.id, row!.contextId)
+      .find(
+        (s) => s.index === row!.errorStep && s.attempt === row!.errorAttempt,
+      );
+    expect(failed?.outcome).toBe("failed");
   });
 });
 
@@ -338,7 +459,7 @@ describe("exchange query", () => {
   /**
    * @case Paging a filtered list
    * @preconditions Four rows, route "a" filter, one row per page
-   * @expectedResult Every page carries total 3, pages cover each row once, and a cursor replayed under another filter is refused with RC5059
+   * @expectedResult The first page carries total 3 and later pages none, pages cover each row once, and a cursor replayed under another filter is refused with RC5059
    */
   test("pages with a total, and refuses a cursor from another filter", async () => {
     await seed();
@@ -351,7 +472,7 @@ describe("exchange query", () => {
         limit: 1,
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      expect(page.total).toBe(3);
+      expect(page.total).toBe(cursor === undefined ? 3 : undefined);
       seen.push(...page.items.map((e) => e.id));
       cursor = page.next;
     } while (cursor !== undefined);
@@ -364,13 +485,19 @@ describe("exchange query", () => {
   });
 
   /**
-   * @case A time filter that is not a time
+   * @case A time filter that is not a time, one without a zone, and an unknown status
    * @preconditions A store with rows
    * @expectedResult RC5003 for exchanges and for events
    */
-  test("refuses a malformed time", async () => {
+  test("refuses a malformed time or status", async () => {
     await seed();
     reader = await openTelemetryReader({ dbPath });
+    expect(() => reader!.exchanges({ from: "2026-01-01T10:00:00" })).toThrow(
+      expect.objectContaining({ rc: "RC5003" }),
+    );
+    expect(() =>
+      reader!.exchanges({ status: "denyed" as TelemetryExchangeStatus }),
+    ).toThrow(expect.objectContaining({ rc: "RC5003" }));
     expect(() => reader!.exchanges({ from: "yesterday" })).toThrow(
       expect.objectContaining({ rc: "RC5003" }),
     );
@@ -414,8 +541,8 @@ describe("event query", () => {
 describe("retention by age", () => {
   /**
    * @case Pruning with a fixed clock
-   * @preconditions Exchanges 40 and 10 days old with events and snapshots, an unrelated event 40 days old, a snapshot 8 days old; ages 30d exchanges, 30d events, 7d snapshots
-   * @expectedResult The old exchange goes with its events and snapshot, the 40 day event goes, the 8 day snapshot goes, and every younger row stays
+   * @preconditions Exchanges 40 and 10 days old with events and snapshots, an unrelated event 40 days old, a snapshot 8 days old; a 40 day run that ended 5 days ago, a run parked 40 days ago, and the old id recorded again in a second context; ages 30d exchanges, 30d events, 7d snapshots
+   * @expectedResult The old exchange goes with its events and snapshot, the 40 day event goes, the 8 day snapshot goes; the long run, the parked run, the second context's row and its event stay, as does every younger row
    */
   test("removes rows older than their age, with what belongs to them", async () => {
     const now = Date.parse("2026-03-01T00:00:00.000Z");
@@ -430,7 +557,17 @@ describe("retention by age", () => {
     const insert = conn!.db.prepare(
       "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c', ?, '{}', ?)",
     );
+    w.writeExchange("long", "r", "c", "long", ago(40 * DAY));
+    w.completeExchange("long", "c", ago(5 * DAY), 35 * DAY);
+    w.writeExchange("parked", "r", "c", "parked", ago(40 * DAY));
+    w.deferExchange("parked", "c", ago(40 * DAY), "d1");
+    w.writeExchange("old", "r", "c2", "old2", ago(2 * DAY));
     insert.run(ago(29 * DAY), "route:step:started", "old");
+    conn!.db
+      .prepare(
+        "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c2', 'route:exchange:started', '{}', 'old')",
+      )
+      .run(ago(2 * DAY));
     insert.run(ago(40 * DAY), "context:started", null);
     insert.run(ago(10 * DAY), "route:exchange:started", "young");
 
@@ -445,19 +582,29 @@ describe("retention by age", () => {
         .exchanges()
         .items.map((e) => e.id)
         .sort(),
-    ).toEqual(["fresh", "young"]);
+    ).toEqual(["fresh", "long", "old", "parked", "young"]);
+    expect(reader.exchange("old", "c")).toBeNull();
+    expect(reader.exchange("old", "c2")).not.toBeNull();
     expect(reader.snapshot("old")).toBeNull();
     expect(reader.snapshot("young")).toBeNull();
     expect(reader.snapshot("fresh")).not.toBeNull();
-    expect(reader.events().items.map((e) => e.exchangeId)).toEqual(["young"]);
+    expect(
+      reader
+        .events()
+        .items.map((e) => `${e.exchangeId}@${e.contextId}`)
+        .sort(),
+    ).toEqual(["old@c2", "young@c"]);
   });
 
   /**
    * @case Retention options the store cannot honour, and the removed row caps
-   * @preconditions events longer than exchanges, snapshots kept for good under aged exchanges, and maxExchanges
-   * @expectedResult Each is refused with RC5003 when the plugin is created
+   * @preconditions events longer than exchanges, snapshots kept for good under aged exchanges, maxExchanges, and exchanges shorter than the unset defaults
+   * @expectedResult Each explicit contradiction is refused with RC5003 when the plugin is created; unset ages shrink to the exchanges age instead
    */
   test("refuses contradictory ages and the removed row caps", () => {
+    expect(() =>
+      telemetryPlugin({ sqlite: { retention: { exchanges: "1d" } } }),
+    ).not.toThrow();
     expect(() =>
       telemetryPlugin({
         sqlite: { retention: { exchanges: "7d", events: "30d" } },
@@ -543,5 +690,54 @@ describe("migration of an existing store", () => {
       error: "bad",
       errorStep: null,
     });
+  });
+
+  /**
+   * @case Migrating a store with many exchanges in one context
+   * @preconditions 5,000 exchanges in a single context, each with a started event carrying a principal and a failed event carrying an RC code
+   * @expectedResult The migration fills every row and finishes in seconds, not the quadratic minutes a per-row lookup takes
+   */
+  test("backfills a large store in one pass", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL, exchange_id TEXT, correlation_id TEXT, causation_id TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+    );
+    db.exec("CREATE INDEX idx_events_context_id ON events(context_id)");
+    db.exec(
+      "CREATE TABLE exchanges (id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL, correlation_id TEXT NOT NULL, causation_id TEXT, status TEXT NOT NULL DEFAULT 'started', started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT, PRIMARY KEY (id, context_id))",
+    );
+    const exchange = db.prepare(
+      "INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at) VALUES (?, 'r', 'c', ?, 'failed', '2026-01-01T00:00:00.000Z')",
+    );
+    const event = db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES ('2026-01-01T00:00:00.000Z', 'c', ?, ?, ?)",
+    );
+    const rows = 5_000;
+    db.transaction(() => {
+      for (let n = 0; n < rows; n++) {
+        const id = `x${n}`;
+        exchange.run(id, id);
+        event.run(
+          "route:exchange:started",
+          JSON.stringify({ principal: { subject: `u${n}` } }),
+          id,
+        );
+        event.run(
+          "route:exchange:failed",
+          JSON.stringify({ error: { rc: "RC5003" } }),
+          id,
+        );
+      }
+    })();
+    db.close();
+
+    const began = performance.now();
+    conn = (await SqliteConnection.open({ dbPath }))!;
+    expect(performance.now() - began).toBeLessThan(5_000);
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges({ errorCode: "RC5003", limit: 1 }).total).toBe(
+      rows,
+    );
+    expect(reader.exchange("x4999")!.principal?.subject).toBe("u4999");
   });
 });

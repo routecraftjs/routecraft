@@ -1,5 +1,6 @@
 import type { SqliteConnection } from "./sqlite-connection.ts";
 import type { Logger } from "../logger.ts";
+import type { DeferralOutcome } from "../kernel/continuation/types.ts";
 
 /**
  * Semantic attribute keys used by the telemetry plugin to tag spans.
@@ -67,7 +68,7 @@ export interface ExchangeFailure {
   readonly step?: number;
   /** Which attempt failed, counted from 1. */
   readonly attempt?: number;
-  /** An authorization refusal, recorded as `denied`. */
+  /** An authorization refusal at this route's gate, recorded as `refused`. */
   readonly refused: boolean;
 }
 
@@ -188,7 +189,8 @@ export class SqliteSpanProcessor {
     // By deferral id, not row key: the outcome can land in another context
     // than the one that parked, after a restart.
     this.settleDeferralStmt = connection.db.prepare(
-      `UPDATE exchanges SET status = ? WHERE deferral_id = ? AND status = 'deferred'`,
+      `UPDATE exchanges SET status = ?, error = COALESCE(?, error)
+       WHERE deferral_id = ? AND status = 'deferred'`,
     );
   }
 
@@ -304,7 +306,7 @@ export class SqliteSpanProcessor {
   ): void {
     try {
       this.updateExchangeFailedStmt.run(
-        failure.refused ? "denied" : "failed",
+        failure.refused ? "refused" : "failed",
         completedAt,
         durationMs,
         failure.message,
@@ -374,10 +376,11 @@ export class SqliteSpanProcessor {
   /** Move the run that parked under `deferralId` to how its deferral settled. */
   settleDeferral(
     deferralId: string,
-    outcome: "resumed" | "expired" | "denied",
+    outcome: DeferralOutcome["kind"],
+    reason?: string,
   ): void {
     try {
-      this.settleDeferralStmt.run(outcome, deferralId);
+      this.settleDeferralStmt.run(outcome, reason ?? null, deferralId);
     } catch (err) {
       this.logger?.warn(
         { err, deferralId },

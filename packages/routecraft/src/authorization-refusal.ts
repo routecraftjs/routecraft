@@ -158,6 +158,22 @@ export function isAuthorizationRefusal(
 }
 
 /**
+ * The route whose own gate raised `error`, or `undefined` when no
+ * `authorize()` gate raised it. A store recording a run uses it to tell a
+ * caller refused at this route's door from a refusal that surfaced from a
+ * route it called, which is the instance's fault.
+ *
+ * @param error - Any thrown value
+ * @returns The refused route's id, when one was bound
+ *
+ * @internal
+ */
+export function refusedRouteOf(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  return refusals.get(error)?.routeId;
+}
+
+/**
  * Read the {@link InsufficientAuthority} detail off a thrown value, or
  * `undefined` when it is not a scope refusal.
  *

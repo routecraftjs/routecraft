@@ -28,8 +28,6 @@ export interface SqliteConnectionOptions {
    * snapshot with it.
    */
   retention?: RetentionMs;
-  /** The clock pruning measures age against; defaults to `Date.now`. */
-  now?: () => number;
 }
 
 /** Row ages in milliseconds, per kind. */
@@ -44,6 +42,12 @@ export interface RetentionMs {
  * missing `better-sqlite3` reads which feature asked for it.
  */
 const SQLITE_CONSUMER = "telemetry (sqlite)";
+
+/** How long a write waits on another connection's lock. */
+const BUSY_TIMEOUT_MS = 5_000;
+
+/** Rows one prune statement removes before it yields the write lock. */
+const PRUNE_BATCH = 5_000;
 
 /**
  * Default prune interval in milliseconds (60 seconds).
@@ -124,6 +128,9 @@ export class SqliteConnection {
       if (walMode) {
         db.exec("PRAGMA journal_mode = WAL");
       }
+      // A second process migrating or pruning the same file waits for the
+      // lock instead of losing its sink.
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
 
       for (const ddl of ALL_DDL) {
         db.exec(ddl);
@@ -134,7 +141,7 @@ export class SqliteConnection {
       }
 
       const conn = new SqliteConnection(db, logger);
-      conn.startPruning(options?.retention ?? {}, options?.now ?? Date.now);
+      conn.startPruning(options?.retention ?? {});
       return conn;
     } catch (err) {
       logger?.warn({ err }, "Failed to open telemetry SQLite database");
@@ -151,22 +158,28 @@ export class SqliteConnection {
   /**
    * Run an initial prune and schedule periodic pruning if any age is set.
    */
-  private startPruning(retention: RetentionMs, now: () => number): void {
+  private startPruning(retention: RetentionMs): void {
     if (!(retention.exchanges || retention.events || retention.snapshots)) {
       return;
     }
-    this.prune(retention, now());
+    this.prune(retention, Date.now());
     this.pruneTimer = setInterval(
-      () => this.prune(retention, now()),
+      () => this.prune(retention, Date.now()),
       PRUNE_INTERVAL_MS,
     );
     this.pruneTimer.unref();
   }
 
   /**
-   * Delete rows older than their kind's age. An exchange takes its events
-   * and its snapshot with it; ages are compared with `julianday` where a
-   * column may hold either the ISO form or SQLite's own `datetime()` form.
+   * Delete rows older than their kind's age, in batches of
+   * {@link PRUNE_BATCH} so the writer never waits on one long transaction.
+   *
+   * An exchange's age runs from when it ended, so a long run is not dropped
+   * while it still writes, and a parked (`deferred`) exchange stays until it
+   * settles. It takes its events and snapshot with it, matched on the
+   * context too because exchange ids repeat across contexts. Capture times
+   * are compared with `julianday` since the column holds either the ISO form
+   * or SQLite's own `datetime()` form.
    *
    * @param retention - Ages in milliseconds; absent or `0` keeps that kind
    * @param nowMs - The moment ages are measured from
@@ -180,38 +193,22 @@ export class SqliteConnection {
     const events = cutoff(retention.events);
     const snapshots = cutoff(retention.snapshots);
     try {
-      this.db.exec("BEGIN IMMEDIATE");
-      if (exchanges !== undefined) {
-        this.db
-          .prepare(
-            `DELETE FROM events WHERE exchange_id IN (
-               SELECT id FROM exchanges WHERE started_at < ?)`,
-          )
-          .run(exchanges);
-        this.db
-          .prepare(
-            `DELETE FROM exchange_snapshots WHERE EXISTS (
-               SELECT 1 FROM exchanges x
-               WHERE x.id = exchange_snapshots.exchange_id
-                 AND x.context_id = exchange_snapshots.context_id
-                 AND x.started_at < ?)`,
-          )
-          .run(exchanges);
-        this.db
-          .prepare("DELETE FROM exchanges WHERE started_at < ?")
-          .run(exchanges);
-      }
+      if (exchanges !== undefined) this.pruneExchanges(exchanges);
       if (events !== undefined) {
-        this.db.prepare("DELETE FROM events WHERE timestamp < ?").run(events);
+        this.pruneBatches(
+          `DELETE FROM events WHERE id IN (
+             SELECT id FROM events WHERE timestamp < ? LIMIT ${PRUNE_BATCH})`,
+          events,
+        );
       }
       if (snapshots !== undefined) {
-        this.db
-          .prepare(
-            "DELETE FROM exchange_snapshots WHERE julianday(captured_at) < julianday(?)",
-          )
-          .run(snapshots);
+        this.pruneBatches(
+          `DELETE FROM exchange_snapshots WHERE rowid IN (
+             SELECT rowid FROM exchange_snapshots
+             WHERE julianday(captured_at) < julianday(?) LIMIT ${PRUNE_BATCH})`,
+          snapshots,
+        );
       }
-      this.db.exec("COMMIT");
     } catch (err) {
       try {
         this.db.exec("ROLLBACK");
@@ -219,6 +216,46 @@ export class SqliteConnection {
         // Nothing open to roll back.
       }
       this.logger?.warn({ err }, "Telemetry retention prune failed");
+    }
+  }
+
+  private pruneExchanges(cutoff: string): void {
+    this.db.exec(
+      "CREATE TEMP TABLE IF NOT EXISTS prune_exchanges (id TEXT NOT NULL, context_id TEXT NOT NULL)",
+    );
+    const pick = this.db.prepare(
+      `INSERT INTO prune_exchanges (id, context_id)
+       SELECT id, context_id FROM exchanges
+       WHERE started_at < ? AND status != 'deferred'
+         AND (completed_at IS NULL OR completed_at < ?)
+       LIMIT ${PRUNE_BATCH}`,
+    );
+    const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_exchanges");
+    const batch = "SELECT id, context_id FROM prune_exchanges";
+    for (;;) {
+      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("DELETE FROM prune_exchanges");
+      pick.run(cutoff, cutoff);
+      const { n } = picked.get() as { n: number };
+      this.db.exec(
+        `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
+         DELETE FROM exchange_snapshots WHERE (exchange_id, context_id) IN (${batch});
+         DELETE FROM exchanges WHERE (id, context_id) IN (${batch});`,
+      );
+      this.db.exec("COMMIT");
+      if (n < PRUNE_BATCH) return;
+    }
+  }
+
+  private pruneBatches(sql: string, cutoff: string): void {
+    const remove = this.db.prepare(sql);
+    const changed = this.db.prepare("SELECT changes() AS n");
+    for (;;) {
+      this.db.exec("BEGIN IMMEDIATE");
+      remove.run(cutoff);
+      const { n } = changed.get() as { n: number };
+      this.db.exec("COMMIT");
+      if (n < PRUNE_BATCH) return;
     }
   }
 
@@ -262,14 +299,16 @@ function addMissingColumns(db: TelemetryDatabase): void {
   // second ALTER would fail with a duplicate column and lose its sink.
   db.exec("BEGIN IMMEDIATE");
   try {
+    const backfills: string[] = [];
     for (const { table, column, definition, backfill } of ADDED_COLUMNS) {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
         name?: unknown;
       }>;
       if (columns.some((c) => c.name === column)) continue;
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-      if (backfill) db.exec(backfill);
+      if (backfill) backfills.push(backfill);
     }
+    for (const backfill of backfills) db.exec(backfill);
     db.exec("COMMIT");
   } catch (err) {
     try {

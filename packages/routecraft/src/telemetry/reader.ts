@@ -38,32 +38,27 @@ export interface TelemetryRouteSummary {
  * - `started`: running, or the process ended before it did.
  * - `completed`, `failed`, `dropped`: how the run ended.
  * - `deferred`: parked at a `.defer()`, waiting to be resumed.
- * - `resumed`, `expired`: how a parked run's deferral settled. A run
- *   resumed in the same context reads its continuation's outcome instead.
- * - `denied`: an `authorize()` gate refused the caller, or the parked
- *   run's deferral was denied (the row then carries `deferralId`).
+ * - `resumed`, `expired`, `denied`: how a parked run's deferral settled;
+ *   a denial carries its reason in `error`. A run resumed in the same
+ *   context reads its continuation's outcome instead.
+ * - `refused`: the route's own `authorize()` gate refused the caller. A
+ *   refusal deeper down, by a route it called, fails this one as `failed`.
  */
 export type TelemetryExchangeStatus =
-  | "started"
-  | "completed"
-  | "failed"
-  | "dropped"
-  | "deferred"
-  | "resumed"
-  | "expired"
-  | "denied";
+  (typeof TELEMETRY_EXCHANGE_STATUSES)[number];
 
 /** Every {@link TelemetryExchangeStatus}, for validating a filter read from outside. */
-export const TELEMETRY_EXCHANGE_STATUSES: readonly TelemetryExchangeStatus[] = [
+export const TELEMETRY_EXCHANGE_STATUSES = [
   "started",
   "completed",
   "failed",
+  "refused",
   "dropped",
   "deferred",
   "resumed",
   "expired",
   "denied",
-];
+] as const;
 
 /** Who an exchange ran as. */
 export interface TelemetryPrincipal {
@@ -158,9 +153,13 @@ export interface TelemetryPage<T> {
   readonly next?: string;
 }
 
-/** A page of exchanges, with how many rows the whole filter matches. */
+/**
+ * A page of exchanges. The first page (no cursor) also says how many rows
+ * the whole filter matches; later pages leave it out, so paging through a
+ * large store does not count it again on every page.
+ */
 export interface TelemetryExchangePage extends TelemetryPage<TelemetryExchangeRecord> {
-  readonly total: number;
+  readonly total?: number;
 }
 
 /**
@@ -256,16 +255,19 @@ export interface TelemetryTraffic {
 export interface TelemetryReader {
   /** Every route the store has seen, most recently registered first; `avgDurationMs` over the last `windowSeconds` (default 300). */
   routes(windowSeconds?: number): TelemetryRouteSummary[];
-  /** Exchanges, newest first, with the filter's total. */
+  /** Exchanges, newest first; the first page carries the filter's total. */
   exchanges(query?: TelemetryExchangeQuery): TelemetryExchangePage;
-  /** One exchange, or null when it is not recorded; the latest run when several contexts recorded the same id. */
-  exchange(id: string): TelemetryExchangeRecord | null;
+  /**
+   * One exchange, or null when it is not recorded. Without `contextId`, the
+   * latest run when several contexts recorded the same id.
+   */
+  exchange(id: string, contextId?: string): TelemetryExchangeRecord | null;
   /**
    * The steps of an exchange's run in the order they started; empty when
-   * the exchange or its step events are not stored. The latest run's
-   * context when several recorded the same id.
+   * the exchange or its step events are not stored. Without `contextId`,
+   * the latest run's context when several recorded the same id.
    */
-  steps(exchangeId: string): TelemetryStep[];
+  steps(exchangeId: string, contextId?: string): TelemetryStep[];
   /** Events, by id. */
   events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
   /** The highest event id stored, 0 when there are none. */
@@ -303,8 +305,8 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
   return {
     routes: (windowSeconds) => reader.routes(windowSeconds),
     exchanges: (query) => reader.exchanges(query),
-    exchange: (id) => reader.exchange(id),
-    steps: (exchangeId) => reader.steps(exchangeId),
+    exchange: (id, contextId) => reader.exchange(id, contextId),
+    steps: (exchangeId, contextId) => reader.steps(exchangeId, contextId),
     events: (query) => reader.events(query),
     lastEventId: () => reader.lastEventId(),
     snapshot: (exchangeId) => reader.snapshot(exchangeId),
@@ -416,6 +418,14 @@ export class SqliteTelemetryReader implements TelemetryReader {
   exchanges(query: TelemetryExchangeQuery = {}): TelemetryExchangePage {
     if (!this.shape.exchanges) return { items: [], total: 0 };
     const limit = pageLimit(query.limit);
+    if (
+      query.status !== undefined &&
+      !(TELEMETRY_EXCHANGE_STATUSES as readonly string[]).includes(query.status)
+    ) {
+      throw rcError("RC5003", undefined, {
+        message: `Telemetry filter "status": "${String(query.status)}" is not one of ${TELEMETRY_EXCHANGE_STATUSES.join(", ")}.`,
+      });
+    }
     const where: string[] = [];
     const params: unknown[] = [];
     const caller = this.shape.exchangeCaller;
@@ -461,11 +471,16 @@ export class SqliteTelemetryReader implements TelemetryReader {
       params.push(JSON.stringify(query.ids));
     }
     const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-    const total = (
-      this.db
-        .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
-        .get(...params) as { n: number }
-    ).n;
+    const counted =
+      query.cursor === undefined
+        ? {
+            total: (
+              this.db
+                .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
+                .get(...params) as { n: number }
+            ).n,
+          }
+        : {};
     const scope = exchangeScope(query);
     if (query.cursor !== undefined) {
       // (id, context_id) is the row key: one exchange id can recur in a
@@ -489,27 +504,35 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return rows.length > limit && last
       ? {
           items,
-          total,
+          ...counted,
           next: encodeCursor(
             JSON.stringify([last.startedAt, last.id, last.contextId]),
             scope,
           ),
         }
-      : { items, total };
+      : { items, ...counted };
   }
 
-  exchange(id: string): TelemetryExchangeRecord | null {
+  exchange(id: string, contextId?: string): TelemetryExchangeRecord | null {
     if (!this.shape.exchanges) return null;
-    const row = this.statement(
-      "exchange",
-      `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ?
-       ORDER BY started_at DESC LIMIT 1`,
-    ).get(id) as ExchangeRow | undefined;
+    const row = (
+      contextId === undefined
+        ? this.statement(
+            "exchange",
+            `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ?
+             ORDER BY started_at DESC LIMIT 1`,
+          ).get(id)
+        : this.statement(
+            "exchangeInContext",
+            `SELECT ${this.exchangeColumns()} FROM exchanges
+             WHERE id = ? AND context_id = ?`,
+          ).get(id, contextId)
+    ) as ExchangeRow | undefined;
     return row ? toExchangeRecord(row) : null;
   }
 
-  steps(exchangeId: string): TelemetryStep[] {
-    const run = this.exchange(exchangeId);
+  steps(exchangeId: string, contextId?: string): TelemetryStep[] {
+    const run = this.exchange(exchangeId, contextId);
     if (run === null || !this.shape.events) return [];
     const rows = this.statement(
       "steps",
@@ -786,7 +809,7 @@ interface StoreShape {
   /** events.exchange_id and events.correlation_id. */
   readonly eventIds: boolean;
   readonly exchangeCausation: boolean;
-  /** The caller, deferral and failure columns of #1032. */
+  /** The caller, deferral and failure columns. */
   readonly exchangeCaller: boolean;
 }
 
@@ -960,16 +983,21 @@ function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
   };
 }
 
+/** An ISO 8601 date-time that names its zone: `Z` or an offset. */
+const ZONED_TIME = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
+
 /**
  * A time filter as the stored form: ISO 8601 in UTC, which orders as text.
+ * A time without a zone is refused, since it would be read in the host's
+ * zone and shift the window by hours.
  *
- * @throws RC5003 when the value is not a time
+ * @throws RC5003 when the value is not a time with a zone
  */
 function isoTime(value: string, field: string): string {
-  const ms = Date.parse(value);
+  const ms = ZONED_TIME.test(value) ? Date.parse(value) : Number.NaN;
   if (Number.isNaN(ms)) {
     throw rcError("RC5003", undefined, {
-      message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time.`,
+      message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time with a zone (Z or an offset).`,
     });
   }
   return new Date(ms).toISOString();

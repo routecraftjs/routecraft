@@ -46,7 +46,8 @@ import {
 } from "./sqlite-processor.ts";
 import type { PrincipalRef } from "../kernel/continuation/types.ts";
 import { rcCodeOf } from "../brand.ts";
-import { isAuthorizationRefusal } from "../authorization-refusal.ts";
+import { refusedRouteOf } from "../authorization-refusal.ts";
+import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { OPS_TAG } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
@@ -94,8 +95,8 @@ const REMOVED_SQLITE_OPTIONS = {
 };
 
 /**
- * @throws RC5003 on a pre-0.7 `Ms`-suffixed name, or a duration that does
- *   not parse
+ * @throws RC5003 on a pre-0.7 `Ms`-suffixed name, a removed row cap, a
+ *   duration that does not parse, or retention ages that cannot hold
  */
 function resolveSettings(options: TelemetryOptions): TelemetrySettings {
   rejectStaleOptions(
@@ -126,11 +127,12 @@ function resolveSettings(options: TelemetryOptions): TelemetrySettings {
 }
 
 /**
- * Ages in milliseconds, `0` for a kind kept for good.
+ * Ages in milliseconds, `0` for a kind kept for good. An unset events or
+ * snapshots age never outlives the exchanges age: it shrinks to match.
  *
- * @throws RC5003 when an age does not parse, or events or snapshots would
- *   outlive the exchanges they belong to: removing an exchange removes them
- *   with it, so a longer age could never hold
+ * @throws RC5003 when an age does not parse, or an explicit events or
+ *   snapshots age outlives the exchanges age: removing an exchange removes
+ *   its events and snapshot with it, so a longer age could never hold
  */
 function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
   const age = (kind: keyof TelemetryRetention): number => {
@@ -139,22 +141,20 @@ function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
       ? 0
       : parseDuration(value, `telemetry.sqlite.retention.${kind}`);
   };
-  const resolved = {
-    exchanges: age("exchanges"),
-    events: age("events"),
-    snapshots: age("snapshots"),
+  const exchanges = age("exchanges");
+  const within = (kind: "events" | "snapshots"): number => {
+    const value = age(kind);
+    if (exchanges === 0 || (value !== 0 && value <= exchanges)) return value;
+    if (retention[kind] === undefined) return exchanges;
+    throw rcError("RC5003", undefined, {
+      message: `telemetry.sqlite.retention.${kind} (${String(retention[kind])}) outlives retention.exchanges. Removing an exchange removes its ${kind} with it, so they cannot be kept longer; shorten ${kind} or lengthen exchanges.`,
+    });
   };
-  for (const kind of ["events", "snapshots"] as const) {
-    if (
-      resolved.exchanges !== 0 &&
-      (resolved[kind] === 0 || resolved[kind] > resolved.exchanges)
-    ) {
-      throw rcError("RC5003", undefined, {
-        message: `telemetry.sqlite.retention.${kind} is longer than retention.exchanges. Removing an exchange removes its ${kind} with it, so they cannot be kept longer; shorten ${kind} or lengthen exchanges.`,
-      });
-    }
-  }
-  return resolved;
+  return {
+    exchanges,
+    events: within("events"),
+    snapshots: within("snapshots"),
+  };
 }
 
 /**
@@ -190,7 +190,14 @@ class TelemetryRun {
   private excludedExchanges = new Set<string>();
   // Steps and attempts of live exchanges, by `${exchangeId}:${contextId}`,
   // so a failure can name where it stopped
-  private progress = new Map<string, ExchangeProgress>();
+  /**
+   * Bounded because an exchange whose terminal event never arrives (a
+   * crash, a resume in another process) would otherwise hold its entry
+   * for good.
+   */
+  private progress = new LRUCache<string, ExchangeProgress>({
+    max: PROGRESS_HELD,
+  });
 
   // Track active spans for route lifecycle (long-lived)
   private routeSpans = new Map<string, Span>();
@@ -550,7 +557,6 @@ class TelemetryRun {
         };
       }) => {
         const { exchangeId, deferralId, principal } = payload.details;
-        this.progress.delete(`${exchangeId}:${payload.contextId}`);
         this.sinkFor(payload)?.deferExchange(
           exchangeId,
           payload.contextId,
@@ -563,11 +569,12 @@ class TelemetryRun {
     for (const outcome of ["resumed", "expired", "denied"] as const) {
       this.unsubscribers.push(
         ctx.observe(`route:exchange:${outcome}`, ((payload: {
-          details: { routeId: string; deferralId: string };
+          details: { routeId: string; deferralId: string; reason?: string };
         }) => {
           this.sinkFor(payload)?.settleDeferral(
             payload.details.deferralId,
             outcome,
+            payload.details.reason,
           );
         }) as EventHandler<EventName>),
       );
@@ -591,10 +598,6 @@ class TelemetryRun {
       if (entry === undefined) {
         entry = { steps: 0, routeAttempt: 1 };
         this.progress.set(key, entry);
-        if (this.progress.size > PROGRESS_HELD) {
-          const oldest = this.progress.keys().next().value;
-          if (oldest !== undefined) this.progress.delete(oldest);
-        }
       }
       return entry;
     };
@@ -633,6 +636,7 @@ class TelemetryRun {
           entry.routeAttempt = next;
           entry.steps = 0;
           delete entry.failedStep;
+          delete entry.failedAttempt;
         } else {
           entry.stepAttempt = next;
         }
@@ -791,12 +795,14 @@ class TelemetryRun {
           details: {
             exchangeId: string;
             duration: number;
+            routeId: string;
             error: unknown;
             principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, duration, error, principal } = payload.details;
+          const { exchangeId, routeId, duration, error, principal } =
+            payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           const errorStr =
@@ -817,8 +823,8 @@ class TelemetryRun {
               ...(progress?.failedStep !== undefined
                 ? { step: progress.failedStep }
                 : {}),
-              attempt: progress?.failedAttempt ?? 1,
-              refused: isAuthorizationRefusal(error),
+              attempt: progress?.failedAttempt ?? progress?.routeAttempt ?? 1,
+              refused: refusedRouteOf(error) === routeId,
             },
             callerOf(principal),
           );

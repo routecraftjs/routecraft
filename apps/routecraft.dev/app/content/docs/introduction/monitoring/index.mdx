@@ -137,7 +137,7 @@ export default defineProject({
 })
 ```
 
-`retention` keeps rows by age, per kind: exchanges by when they started, events by their timestamp, snapshots by when they were captured. The defaults are 30 days of exchanges and events and 7 days of snapshots. Rows older than their age are removed when the application starts and every minute after; removing an exchange removes its events and its snapshot with it, so `events` and `snapshots` may not be longer than `exchanges` (`RC5003`). `false` keeps a kind for good.
+`retention` keeps rows by age, per kind: exchanges by when they ended (a run still going, or parked at a `.defer()`, is kept), events by their timestamp, snapshots by when they were captured. The defaults are 30 days of exchanges and events and 7 days of snapshots. Rows older than their age are removed in small batches when the application starts and every minute after; removing an exchange removes its events and its snapshot with it, so an `events` or `snapshots` age you set may not be longer than `exchanges` (`RC5003`), and one you leave unset shrinks to match. `false` keeps a kind for good. Disk use follows traffic: a busy application keeps every row of the window, so size the volume for it, or shorten the ages.
 
 `exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (its `context:error` included), no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. By default routes tagged `ops` are left out, which is every [ops route](/docs/reference/plugins/opsplugin#ops-routes), so a dashboard polling the instance does not fill the store with its own reads; the default holds until you set `tags` yourself, so `tags: []` stores them again and other exclusions leave it in place.
 
@@ -153,9 +153,11 @@ const failed = reader.exchanges({ status: 'failed', from: '2026-12-01T00:00:00Z'
 console.log(`${failed.total} failures`)
 const first = failed.items[0]
 if (first) {
-  const steps = reader.steps(first.id)
+  const failedStep = reader
+    .steps(first.id, first.contextId)
+    .find((s) => s.index === first.errorStep && s.attempt === first.errorAttempt)
   const journey = reader.events({ correlationId: first.correlationId, order: 'asc' })
-  console.log(first.errorCode, steps[first.errorStep ?? 0]?.operation, journey.items.length)
+  console.log(first.errorCode, failedStep?.operation, journey.items.length)
 }
 reader.close()
 ```
@@ -164,15 +166,15 @@ Each exchange row says who ran it, how it ended and, for a failure, where:
 
 | Field | Holds |
 | --- | --- |
-| `status` | `started`, `completed`, `failed`, `dropped`, `deferred` (parked at a `.defer()`), `resumed` or `expired` (how a parked run's deferral settled), or `denied` (an `authorize()` gate refused the caller, or the deferral was denied) |
+| `status` | `started`, `completed`, `failed`, `dropped`, `refused` (the route's own `authorize()` gate refused the caller; a refusal by a route it called reads `failed`), `deferred` (parked at a `.defer()`), or `resumed`, `expired` or `denied` (how a parked run's deferral settled; a denial's reason is in `error`) |
 | `principal` | `{ subject, issuer, actor }` the exchange ran as, `actor` only when someone acted on the subject's behalf; `null` when anonymous |
 | `deferralId` | The deferral a parked run waits on |
 | `errorCode` | The failure's `RC` code, when the error carried one |
-| `errorStep` | Index of the step that failed, matching `steps()` |
+| `errorStep` | Index of the step that failed, matching a step's `index` in `steps()` (with `errorAttempt`, its `attempt`) |
 | `errorAttempt` | Which attempt failed, from 1 |
 | `error` | The failure's message or a drop's reason, kept apart from the code because a message can quote the data that failed |
 
-`exchanges()` filters by `routeId`, `status`, `from` and `to` (start time, ISO 8601, `to` exclusive), `correlationId`, `errorCode`, `principal` and `ids`, combined with AND, and every page carries `total`, the number of rows the whole filter matches. `events()` takes `from` and `to` too. `steps(exchangeId)` reads an exchange's steps in the order they started: index, operation, adapter, offset from the exchange's start, duration, attempt and outcome. A store an earlier version wrote gains the new columns when the application next opens it, filled from the stored events where they hold the answer.
+`exchanges()` filters by `routeId`, `status`, `from` and `to` (start time, ISO 8601 with `Z` or an offset, `to` exclusive), `correlationId`, `errorCode`, `principal` and `ids`, combined with AND; an unknown status or a time without a zone is `RC5003`. The first page carries `total`, the number of rows the whole filter matches; pages after it leave it out. `events()` takes `from` and `to` too. `exchange(id, contextId?)` and `steps(exchangeId, contextId?)` take the context to tell apart an id recorded by two runs of the application; without it they read the latest. `steps()` reads an exchange's steps in the order they started: index, operation, adapter, offset from the exchange's start, duration, attempt and outcome. A store an earlier version wrote gains the new columns when the application next opens it, filled from the stored events where they hold the answer; refusals it recorded keep the status `failed`.
 
 The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it.
 
