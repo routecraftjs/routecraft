@@ -274,8 +274,11 @@ hook answers with a recovery (a body, `recovery.drop`, `recovery.defer`) or
 `undefined` to pass, and the first answer decides. Inside a phase, hooks run in
 the order the application lists the plugins.
 
-A refusal throws `RC5068` naming the hook (or, for a route's own `.validate()` step answering `refuse()`, the step), its kind and its reason, which reaches the
-`error` slot like any failure.
+A refusal throws `RC5068` naming the hook (or, for a route's own `.validate()` step or a plugin step declared `step(fn, { refuses: true })` answering `refuse()`, the step's label), its kind and its reason, which reaches the
+`error` slot like any failure. Those are the three places a refusal is
+written for the caller; a refusal from any other step is an ordinary value
+or failure. A refusal is not retryable, so a refusing step throws an outage
+as a plain error to keep `.retry()` working.
 
 Two mutate hooks writing the same header in one slot: the later wins and the
 framework warns once per route naming both. A hook that declares `writes`
@@ -489,7 +492,9 @@ the values the route held.
 
 Only the kernel parks or revives. A step asks by declaring it and is handed
 the handle: `DEFERS` (`step(fn, { defers })`) gives it `ctx.defer`, `RESUMES`
-(`step(fn, { resumes: true })`) gives it `ctx.resume`. `"next-step"` is the
+(`step(fn, { resumes: true })`) gives it `ctx.resume`. `step(fn, { refuses:
+true })` is the third declaration: it turns a `refuse()` the callback throws
+or returns into `RC5068`, inside the step, so wrappers around it see the code. `"next-step"` is the
 shape of `.defer()`: the step always parks and a revival continues after it,
 with the payload validated against the declared `input` before the claim.
 `"this-step"` is the shape of the agent step: it may park, a revival runs it
@@ -638,7 +643,7 @@ The rows the design left open, decided:
 | RC1118 | a `bind` or `start` hook awaited `c.execution.whenStarted()`, which resolves only once every hook returned, so the hook was waiting on itself |
 | RC1119 | a `replaces` that displaces nobody while an installed plugin provides the same `owner.capability` at another version |
 | RC1120 | the command line read a `craft.config` whose default export is not a project, or a `craft run` file that still exports `craftConfig` |
-| RC5068 | a `validate` hook or a route's `.validate()` step refused the exchange with `refuse()`                                                                                                                                                             |
+| RC5068 | a `validate` hook, a route's `.validate()` step or a step declared `refuses: true` refused the exchange with `refuse()`                                                                                                                             |
 
 ## Related
 

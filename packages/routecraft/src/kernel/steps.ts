@@ -6,6 +6,7 @@ import { rcError } from "../error.ts";
 import { shippedPlugins } from "./defaults.ts";
 import { PROTOCOL_NAMES } from "./facets.ts";
 import { DefaultExchange, OperationType, type Exchange } from "../exchange.ts";
+import { isRefusal, stepRefusalError, type Refusal } from "./hooks.ts";
 import {
   toSignalContext,
   type Adapter,
@@ -76,10 +77,44 @@ interface CallbackAdapter<In, Out> extends Adapter {
  * `ctx.resume`. Both are how the kernel knows where a revival re-enters
  * and that the route needs a continuations provider.
  *
+ * A function-form step that may refuse the caller says so with
+ * `refuses: true`. A {@link Refusal} it throws or returns, built with
+ * `refuse()`, fails the run with `RC5068` naming the step's label, exactly
+ * as one from `.validate()` does, so the door that dispatched the route
+ * answers the caller with the kind and the reason. Any other error it
+ * throws is the instance's, as without the option, and `.retry()` still
+ * retries it; a refusal is never retried. Without `refuses: true` a
+ * refusal is no different from any other value or error.
+ *
  * @template In - The body the step accepts; the method exists only on a
  *   route whose body is assignable to it
  * @template Out - The body the route has after the step
  */
+export function step<
+  In,
+  Out,
+  const D extends DeferDeclaration = DeferDeclaration,
+>(
+  execute: (
+    exchange: Exchange<In>,
+    ctx: StepSignalContext & { readonly defer: DeferHandleFor<D> },
+  ) => Out | Refusal | Promise<Out | Refusal>,
+  options: StepOptions & { readonly refuses: true; readonly defers: D },
+): TypedStep<In, Out>;
+export function step<In, Out>(
+  execute: (
+    exchange: Exchange<In>,
+    ctx: StepSignalContext & { readonly resume: ResumeFn },
+  ) => Out | Refusal | Promise<Out | Refusal>,
+  options: StepOptions & { readonly refuses: true; readonly resumes: true },
+): TypedStep<In, Out>;
+export function step<In, Out>(
+  execute: (
+    exchange: Exchange<In>,
+    ctx: StepSignalContext,
+  ) => Out | Refusal | Promise<Out | Refusal>,
+  options: StepOptions & { readonly refuses: true },
+): TypedStep<In, Out>;
 export function step<
   In,
   Out,
@@ -124,20 +159,48 @@ export function step<In, Out>(
     adapterId: "routecraft.step",
     execute: run,
   };
-  return declared(
-    {
-      operation: OperationType.PROCESS,
-      adapter,
-      async execute(exchange, ctx) {
-        const body = await run(exchange as Exchange<In>, toSignalContext(ctx));
-        return {
-          kind: "continue",
-          exchange: DefaultExchange.rewrap<Out>(exchange, { body }),
-        };
-      },
+  const refuses =
+    (options as { readonly refuses?: true } | undefined)?.refuses === true;
+  const built: Step<Adapter> = {
+    operation: OperationType.PROCESS,
+    adapter,
+    async execute(exchange, ctx) {
+      const body = refuses
+        ? await runRefusing(built, run, exchange, ctx)
+        : await run(exchange as Exchange<In>, toSignalContext(ctx));
+      return {
+        kind: "continue",
+        exchange: DefaultExchange.rewrap<Out>(exchange, { body }),
+      };
     },
-    options,
-  );
+  };
+  return declared(built, options);
+}
+
+/**
+ * Run a `refuses: true` step's callback, turning a {@link Refusal} it
+ * throws or returns into the `RC5068` a door maps. The label is read here,
+ * at run time, because the builder stamps it after the factory returns.
+ */
+async function runRefusing<In, Out>(
+  built: Step<Adapter>,
+  run: (exchange: Exchange<In>, ctx: StepSignalContext) => Out | Promise<Out>,
+  exchange: Exchange,
+  ctx: Parameters<Step<Adapter>["execute"]>[1],
+): Promise<Out> {
+  let result: Out | Refusal;
+  try {
+    result = await run(exchange as Exchange<In>, toSignalContext(ctx));
+  } catch (error) {
+    if (isRefusal(error)) {
+      throw stepRefusalError(built.label ?? "step", exchange, error);
+    }
+    throw error;
+  }
+  if (isRefusal(result)) {
+    throw stepRefusalError(built.label ?? "step", exchange, result);
+  }
+  return result;
 }
 
 /** Options of {@link step}. */
