@@ -1144,7 +1144,7 @@ function assertUrl(value: string, field: string): void {
     !(url.protocol === "http:" && isLoopbackHostname(url.hostname))
   ) {
     throw rcError("RC5003", undefined, {
-      message: `${field} must be an https URL, got "${value}": credentials are sent to it.`,
+      message: `${field} must be an https URL, got "${value}": credentials pass through it.`,
     });
   }
 }

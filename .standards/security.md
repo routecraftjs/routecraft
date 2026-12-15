@@ -254,9 +254,10 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   and its grant settings. The registration request
   goes to the endpoint the authorization server's metadata names and
   carries no secret. The gateway refuses that endpoint unless it is https
-  or loopback: the SDK holds only the token endpoint to that, and a
-  vendor's metadata could otherwise aim a person's sign-in at an internal
-  http host. The gateway
+  or loopback. The SDK makes that https-or-loopback check on the token
+  endpoint only, so the gateway makes it on the registration endpoint:
+  a vendor's metadata could otherwise aim a person's sign-in at an
+  internal http host. The gateway
   registers as a public client: PKCE protects the code, and a secret it
   was issued unasked is kept with the credential, under the credential
   store's own protection, and never logged.
