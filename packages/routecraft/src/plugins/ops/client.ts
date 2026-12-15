@@ -36,6 +36,7 @@ import {
 import type {
   HealthComponent,
   HealthReport,
+  RouteHealthReport,
   OpsDeferralSummary,
   OpsDispatchOutcome,
   OpsPage,
@@ -220,6 +221,8 @@ export interface OpsHttpClient {
   readonly authenticated: boolean;
   health(): Promise<HealthReport>;
   ready(): Promise<HealthReport>;
+  /** Every route's component, the per-route view the aggregate leaves out. */
+  routesHealth(): Promise<RouteHealthReport>;
   routeHealth(id: string): Promise<HealthComponent>;
   indicatorHealth(name: string): Promise<HealthComponent>;
   listRoutes(filter?: OpsRouteFilter): Promise<OpsRouteSummary[]>;
@@ -533,6 +536,7 @@ export function createOpsHttpClient(
 
     health: () => call<HealthReport>("/health", DOWN_IS_AN_ANSWER),
     ready: () => call<HealthReport>("/health/ready", DOWN_IS_AN_ANSWER),
+    routesHealth: () => call<RouteHealthReport>("/health/routes"),
     routeHealth: (id: string) =>
       call<HealthComponent>(
         `/health/routes/${encodeURIComponent(id)}`,

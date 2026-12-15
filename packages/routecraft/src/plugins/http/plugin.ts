@@ -328,15 +328,15 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
               // validation and any other surface claiming the same path wins
               // silently on dispatch score instead of being refused.
               //
-              // The ops surface is the deliberate exception: its `/health` is
-              // a strict superset of the constant this one serves, so rather
-              // than refusing the most natural pair of config keys
-              // (`http: {}` alongside `ops: {}`) the built-in stands down and
-              // lets ops answer. Every other collision still fails at bind.
+              // The ops surface is the deliberate exception: its `/health`
+              // and `/ready` are strict supersets of the ones this serves, so
+              // rather than refusing the most natural pair of config keys
+              // (`http: {}` alongside `ops: {}`) the built-ins stand down and
+              // let ops answer. Every other collision still fails at bind.
               const opsOwnsHealth = ingress.hasMount("ops");
               for (const [path, enabled] of [
                 ["/health", isDefaultRoot && healthEnabled && !opsOwnsHealth],
-                ["/ready", isDefaultRoot && readyEnabled],
+                ["/ready", isDefaultRoot && readyEnabled && !opsOwnsHealth],
                 ["/openapi.json", isDefaultRoot && openapiEnabled],
               ] as const) {
                 if (enabled)

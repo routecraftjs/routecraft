@@ -1,9 +1,10 @@
 /**
  * Public types for the ops plugin's health surface.
  *
- * The status vocabulary and the report shape are the external contract an
- * uptime monitor and an orchestrator match against, so both are add-only:
- * fields may be added, never removed or repurposed.
+ * The status vocabulary and the report shapes are the external contract an
+ * uptime monitor and an orchestrator match against. A field is added without
+ * notice; removing or repurposing one is a stated break in the changelog, as
+ * moving `routes` off the aggregate into `GET /health/routes` was.
  */
 
 import type { TraceContextMode } from "../../trace-context.ts";
@@ -141,8 +142,11 @@ export interface HealthComponent extends Health {
 }
 
 /**
- * A report body. This shape is the external contract, so it is add-only:
- * fields may be added, never removed or repurposed.
+ * The body of `GET /health` and `GET /health/ready`: the overall status, the
+ * app's own lifecycle and the indicators, in the Spring Actuator shape. Every
+ * route still counts toward `status`, whatever its visibility, but per-route
+ * state is its own view ({@link RouteHealthReport}), so the aggregate stays
+ * short on an app with many routes.
  *
  * There is deliberately no separate `ready` flag. It would be exactly
  * `status !== "down"` on whichever view produced the report, and a derivable
@@ -161,8 +165,17 @@ export interface HealthReport {
   status: HealthStatus;
   /** The app's own serving lifecycle. Always present, always instance-domain. */
   context: HealthComponent;
-  routes: Record<string, HealthComponent>;
   indicators: Record<string, HealthComponent>;
+}
+
+/**
+ * The body of `GET /health/routes`: every tracked route's component, keyed by
+ * route id, hidden and plugin routes included because the aggregate counts
+ * them. Always answered 200: it is a drill-down, and the status code that
+ * pages is the aggregate's.
+ */
+export interface RouteHealthReport {
+  routes: Record<string, HealthComponent>;
 }
 
 /** The liveness body. Deliberately carries no component state. */

@@ -686,8 +686,9 @@ function opsOption<T extends import("commander").Command>(command: T): T {
 opsOption(
   ops
     .command("health")
-    .description("Operational health: every component, whatever its domain"),
-).action(async (options: Record<string, string>) => {
+    .description("Operational health: every component, whatever its domain")
+    .option("--routes", "Each route's health instead of the aggregate"),
+).action(async (options: Record<string, string> & { routes?: boolean }) => {
   const { healthCommand } = await import("./ops.js");
   settle(await healthCommand(options));
 });

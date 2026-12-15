@@ -6,6 +6,7 @@ import {
   noop,
   opsPlugin,
   type HealthReport,
+  type RouteHealthReport,
 } from "../src/index.ts";
 import { HealthState } from "../src/plugins/ops/state.ts";
 
@@ -38,11 +39,19 @@ describe("routes on standby", () => {
     return port;
   }
 
+  /** The aggregate, with the per-route view folded in under `routes`. */
   async function health(
     port: number,
-  ): Promise<{ status: number; body: HealthReport }> {
+  ): Promise<{ status: number; body: HealthReport & RouteHealthReport }> {
     const res = await fetch(`http://127.0.0.1:${port}/health`);
-    return { status: res.status, body: (await res.json()) as HealthReport };
+    const routes = await fetch(`http://127.0.0.1:${port}/health/routes`);
+    return {
+      status: res.status,
+      body: {
+        ...((await res.json()) as HealthReport),
+        ...((await routes.json()) as RouteHealthReport),
+      },
+    };
   }
 
   /**

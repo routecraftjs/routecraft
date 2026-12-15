@@ -21,6 +21,7 @@ import {
   renderIndicators,
   renderReport,
   renderRouteDetail,
+  renderRouteHealth,
   renderRoutes,
   type ViewNote,
 } from "./format.js";
@@ -63,12 +64,19 @@ async function read(
   }
 }
 
-/** `craft ops health`: the operational aggregate, never a routing signal. */
+/**
+ * `craft ops health`: the operational aggregate, never a routing signal.
+ * `--routes` reads the per-route view instead, which the aggregate leaves
+ * out so it stays short on an app with many routes.
+ */
 export function healthCommand(
-  overrides: SettingsOverrides = {},
+  overrides: SettingsOverrides & { routes?: boolean } = {},
 ): Promise<ExecResult> {
-  return read(overrides, async (client, format, view) =>
-    renderReport(await client.health(), format, view),
+  const { routes, ...settings } = overrides;
+  return read(settings, async (client, format, view) =>
+    routes === true
+      ? renderRouteHealth(await client.routesHealth(), format, view)
+      : renderReport(await client.health(), format, view),
   );
 }
 

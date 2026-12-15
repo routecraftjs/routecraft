@@ -552,4 +552,23 @@ describe("craft ops", () => {
     expect(result.code).toBe(EXEC_EXIT.ok);
     expect(result.output).toBe("up");
   });
+
+  /**
+   * @case The route view of health
+   * @preconditions An instance with one running route, read with --routes
+   * @expectedResult The per-route view, one line per route with its status, while the aggregate without the flag lists no routes
+   */
+  test("reads each route's health with --routes", async () => {
+    await start({});
+    const routes = await healthCommand({
+      url,
+      format: "raw",
+      routes: true,
+      ...isolated(),
+    });
+    expect(routes.code).toBe(EXEC_EXIT.ok);
+    expect((routes.output ?? "").split("\n")).toContain("greet up");
+    const pretty = await healthCommand({ url, ...isolated() });
+    expect(pretty.output).not.toContain("Routes");
+  });
 });

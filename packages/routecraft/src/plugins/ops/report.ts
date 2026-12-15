@@ -1,7 +1,7 @@
 /**
  * Turning ledger state into HTTP responses.
  *
- * The routing table is deliberately tiny and fully enumerated: five paths,
+ * The routing table is deliberately tiny and fully enumerated: seven paths,
  * everything else 404. Keeping it here rather than in the plugin leaves the
  * plugin as wiring and makes the response contract unit-testable without
  * binding a port.
@@ -15,6 +15,7 @@ import type {
   HealthDetailsExposure,
   HealthReport,
   LivenessReport,
+  RouteHealthReport,
 } from "./types";
 
 export interface HealthHandlerOptions {
@@ -64,27 +65,31 @@ function project(
       };
 }
 
+/** Strip `details` from every component of a map. */
+function projectMap(
+  components: Record<string, HealthComponent>,
+  withDetails: boolean,
+): Record<string, HealthComponent> {
+  if (withDetails) return components;
+  return Object.fromEntries(
+    Object.entries(components).map(([key, value]) => [
+      key,
+      project(value, false),
+    ]),
+  );
+}
+
 /** Strip `details` from every component of a report. */
 function projectReport(
   report: HealthReport,
   withDetails: boolean,
 ): HealthReport {
   if (withDetails) return report;
-  const map = (
-    components: Record<string, HealthComponent>,
-  ): Record<string, HealthComponent> =>
-    Object.fromEntries(
-      Object.entries(components).map(([key, value]) => [
-        key,
-        project(value, false),
-      ]),
-    );
   return {
     view: report.view,
     status: report.status,
     context: project(report.context, false),
-    routes: map(report.routes),
-    indicators: map(report.indicators),
+    indicators: projectMap(report.indicators, false),
   };
 }
 
@@ -141,15 +146,14 @@ function resolveComponent(
  * - `GET /health/ready`: readiness. Whether this instance can serve right now,
  *   which is mostly its own lifecycle plus any instance-domain component.
  *   Consumed by reverse proxies and orchestrators.
+ * - `GET /ready`: the readiness body again, at the path the http plugin's
+ *   built-in would answer, so a proxy configured for either finds it.
+ * - `GET /health/routes`: every route's component, the drill-down the
+ *   aggregate leaves out. Always 200.
  * - `GET /health/routes/<id>` and `GET /health/indicators/<name>`: one
  *   component with its own status code, for drill-down and targeted monitors.
  *   The `routes/` and `indicators/` prefixes keep component names from
  *   colliding with `live` and `ready` in the same path namespace.
- *
- * `/ops/*` is claimed by the same mount and answers 404 until the action
- * surface ships, so the paths cannot be taken by another surface in the
- * meantime. Every action there mutates and will require an authenticated
- * principal, which is the opposite posture to this read surface.
  */
 export function createHealthHandler(
   options: HealthHandlerOptions,
@@ -166,6 +170,8 @@ export function createHealthHandler(
       pathname === "/health" ||
       pathname === "/health/live" ||
       pathname === "/health/ready" ||
+      pathname === "/ready" ||
+      pathname === "/health/routes" ||
       pathname.startsWith("/health/routes/") ||
       pathname.startsWith("/health/indicators/");
 
@@ -185,11 +191,23 @@ export function createHealthHandler(
       return jsonResponse(body, { status: 200 });
     }
 
-    if (pathname === "/health" || pathname === "/health/ready") {
+    if (pathname === "/health/routes") {
+      const body: RouteHealthReport = {
+        routes: projectMap(
+          state.routeComponents(),
+          await servesDetails(details, context),
+        ),
+      };
+      return jsonResponse(body, { status: 200 });
+    }
+
+    if (
+      pathname === "/health" ||
+      pathname === "/health/ready" ||
+      pathname === "/ready"
+    ) {
       const withDetails = await servesDetails(details, context);
-      const report = state.report(
-        pathname === "/health/ready" ? "readiness" : "all",
-      );
+      const report = state.report(pathname === "/health" ? "all" : "readiness");
       return jsonResponse(projectReport(report, withDetails), {
         status: report.status === "down" ? 503 : 200,
       });

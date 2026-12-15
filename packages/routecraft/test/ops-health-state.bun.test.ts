@@ -78,8 +78,8 @@ describe("the health ledger", () => {
 
     const report = state.report();
     expect(report.status).toBe("up");
-    expect(report.routes["orders"]?.status).toBe("up");
-    expect(report.routes["orders"]?.details).toEqual({
+    expect(state.routeComponents()["orders"]?.status).toBe("up");
+    expect(state.routeComponents()["orders"]?.details).toEqual({
       lifecycle: "running",
       failures: 40,
     });
@@ -99,7 +99,7 @@ describe("the health ledger", () => {
 
     state.exchangeCompleted("orders");
 
-    expect(state.report().routes["orders"]?.details).toEqual({
+    expect(state.routeComponents()["orders"]?.details).toEqual({
       lifecycle: "running",
     });
   });
@@ -119,7 +119,7 @@ describe("the health ledger", () => {
     const report = state.report();
     expect(report.status).toBe("down");
     expect(report.status).toBe("down");
-    expect(report.routes["mail-intake"]).toMatchObject({
+    expect(state.routeComponents()["mail-intake"]).toMatchObject({
       status: "down",
       domain: "deployment",
       details: { lifecycle: "failed" },
@@ -141,13 +141,13 @@ describe("the health ledger", () => {
     const report = state.report();
     expect(report.status).toBe("degraded");
     expect(report.status).not.toBe("down");
-    expect(report.routes["invoice-sync"]).toMatchObject({
+    expect(state.routeComponents()["invoice-sync"]).toMatchObject({
       status: "degraded",
       details: { lifecycle: "running", circuit: "open", breakers: "route" },
     });
 
     state.circuitClosed("invoice-sync", "route");
-    expect(state.report().routes["invoice-sync"]?.status).toBe("up");
+    expect(state.routeComponents()["invoice-sync"]?.status).toBe("up");
   });
 
   /**
@@ -163,13 +163,13 @@ describe("the health ledger", () => {
     state.circuitOpened("sync", "fetch", "open");
     state.circuitOpened("sync", "push", "half-open");
 
-    expect(state.report().routes["sync"]?.details).toMatchObject({
+    expect(state.routeComponents()["sync"]?.details).toMatchObject({
       circuit: "open",
       breakers: "fetch,push",
     });
 
     state.circuitClosed("sync", "fetch");
-    expect(state.report().routes["sync"]).toMatchObject({
+    expect(state.routeComponents()["sync"]).toMatchObject({
       status: "degraded",
       details: { circuit: "half-open", breakers: "push" },
     });
@@ -190,13 +190,13 @@ describe("the health ledger", () => {
     const report = state.report();
     expect(report.status).toBe("degraded");
     expect(report.status).not.toBe("down");
-    expect(report.routes["nightly-export"]).toMatchObject({
+    expect(state.routeComponents()["nightly-export"]).toMatchObject({
       status: "degraded",
       details: { lifecycle: "offline" },
     });
 
     state.setRouteOffline("nightly-export", false);
-    expect(state.report().routes["nightly-export"]?.status).toBe("up");
+    expect(state.routeComponents()["nightly-export"]?.status).toBe("up");
   });
 
   /**
@@ -213,7 +213,7 @@ describe("the health ledger", () => {
     state.routeStopped("migrate");
 
     const report = state.report();
-    expect(report.routes["migrate"]).toMatchObject({
+    expect(state.routeComponents()["migrate"]).toMatchObject({
       status: "inactive",
       details: { lifecycle: "completed" },
     });
@@ -232,7 +232,7 @@ describe("the health ledger", () => {
 
     state.routeStopped("idle");
 
-    expect(state.report().routes["idle"]).toMatchObject({
+    expect(state.routeComponents()["idle"]).toMatchObject({
       status: "inactive",
       details: { lifecycle: "stopped" },
     });
@@ -251,7 +251,7 @@ describe("the health ledger", () => {
 
     state.routeStopped("mail-intake");
 
-    expect(state.report().routes["mail-intake"]?.status).toBe("down");
+    expect(state.routeComponents()["mail-intake"]?.status).toBe("down");
   });
 
   /**
@@ -266,10 +266,10 @@ describe("the health ledger", () => {
     state.sourceDied("mail-intake");
 
     state.exchangeCompleted("mail-intake");
-    expect(state.report().routes["mail-intake"]?.status).toBe("down");
+    expect(state.routeComponents()["mail-intake"]?.status).toBe("down");
 
     state.routeStopped("mail-intake");
-    expect(state.report().routes["mail-intake"]?.status).toBe("down");
+    expect(state.routeComponents()["mail-intake"]?.status).toBe("down");
     expect(state.report().status).toBe("down");
   });
 
@@ -287,7 +287,7 @@ describe("the health ledger", () => {
     state.setRouteOffline("nightly-export", true);
     state.setRouteOffline("nightly-export", false);
 
-    expect(state.report().routes["nightly-export"]?.status).toBe("down");
+    expect(state.routeComponents()["nightly-export"]?.status).toBe("down");
     expect(state.report().status).toBe("down");
   });
 
@@ -446,8 +446,8 @@ describe("the health ledger", () => {
     state.routeStarted("orders");
     state.sourceDied("orders");
 
-    expect(state.report().routes["orders"]?.domain).toBe("deployment");
-    expect(state.report("readiness").routes["orders"]).toBeUndefined();
+    expect(state.routeComponents()["orders"]?.domain).toBe("deployment");
+    expect(state.report("all").status).toBe("down");
     expect(state.report("readiness").status).not.toBe("down");
   });
 
@@ -533,7 +533,7 @@ describe("the health ledger", () => {
     );
 
     const report = state.report();
-    const disabled = report.routes["mail-inbound"];
+    const disabled = state.routeComponents()["mail-inbound"];
 
     expect(disabled?.status).toBe("inactive");
     expect(disabled?.details?.["lifecycle"]).toBe("disabled");
@@ -558,9 +558,9 @@ describe("the health ledger", () => {
 
     const report = state.report();
 
-    expect(report.routes["dormant"]?.status).toBe("inactive");
-    expect(report.routes["dead"]?.status).toBe("down");
-    expect(report.routes["derotated"]?.status).toBe("degraded");
+    expect(state.routeComponents()["dormant"]?.status).toBe("inactive");
+    expect(state.routeComponents()["dead"]?.status).toBe("down");
+    expect(state.routeComponents()["derotated"]?.status).toBe("degraded");
     // The dead source is the only thing that should be able to do this.
     expect(report.status).toBe("down");
   });

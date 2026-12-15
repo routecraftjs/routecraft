@@ -195,11 +195,11 @@ describe("outsider: a plugin's routes and their visibility", () => {
   /**
    * @case Health judges hidden and internal routes like any other
    * @preconditions The instance above
-   * @expectedResult `/health` lists the plugin's hidden and internal routes beside the application's: visibility decides who may find a route, never whether its failure counts
+   * @expectedResult `/health/routes` lists the plugin's hidden and internal routes beside the application's: visibility decides who may find a route, never whether its failure counts
    */
   test("health counts hidden and internal routes", async () => {
     await boot();
-    const res = await fetch(`${base}/health`);
+    const res = await fetch(`${base}/health/routes`);
     const health = (await res.json()) as {
       routes: Record<string, { status: string }>;
     };

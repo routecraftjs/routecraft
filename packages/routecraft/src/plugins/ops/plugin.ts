@@ -41,9 +41,15 @@ import type { Health, Indicator, OpsPluginOptions, OpsTiers } from "./types";
  * What ops's own mount answers. Health stays a mount of its own because it
  * must answer before any route runs and whether or not routes are healthy.
  * Claimed whole so the server's bind-time validation catches a collision
- * rather than letting dispatch order decide who owns `/health`.
+ * rather than letting dispatch order decide who owns `/health`. `/ready` is
+ * claimed exactly and answers the readiness view, so the http plugin's
+ * built-in stands down on this server and an application route there fails
+ * the boot instead of shadowing the routing signal.
  */
-const CLAIMS: readonly PathClaim[] = [{ kind: "prefix", path: "/health" }];
+const CLAIMS: readonly PathClaim[] = [
+  { kind: "prefix", path: "/health" },
+  { kind: "exact", path: "/ready", methods: ["GET", "HEAD"] },
+];
 
 /**
  * The http plugin ops brings along for its `/ops` mount, shared so every

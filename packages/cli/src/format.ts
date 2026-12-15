@@ -13,6 +13,7 @@ import type {
   CallerRefusal,
   HealthComponent,
   HealthReport,
+  RouteHealthReport,
   OpsDeferralSummary,
   OpsDispatchOutcome,
   OpsPage,
@@ -425,13 +426,6 @@ export function renderReport(
     "",
     `context  ${componentLine(report.context)}`,
   ];
-  const routes = Object.entries(report.routes);
-  if (routes.length > 0) {
-    lines.push("", "Routes");
-    for (const [id, component] of routes) {
-      lines.push(`  ${id}  ${componentLine(component)}`);
-    }
-  }
   const indicators = Object.entries(report.indicators);
   if (indicators.length > 0) {
     lines.push("", "Indicators");
@@ -439,6 +433,25 @@ export function renderReport(
       lines.push(`  ${name}  ${componentLine(component)}`);
     }
   }
+  lines.push("", viewNote(view));
+  return lines.join("\n");
+}
+
+/** Render the per-route health view. */
+export function renderRouteHealth(
+  report: RouteHealthReport,
+  format: OutputFormat,
+  view: ViewNote,
+): string {
+  if (format === "json") return asJson(report);
+  const entries = Object.entries(report.routes);
+  if (format === "raw") {
+    return entries.map(([id, c]) => `${id} ${c.status}`).join("\n");
+  }
+  if (entries.length === 0) return "No routes are tracked.";
+  const lines = entries.map(
+    ([id, component]) => `${id}  ${componentLine(component)}`,
+  );
   lines.push("", viewNote(view));
   return lines.join("\n");
 }

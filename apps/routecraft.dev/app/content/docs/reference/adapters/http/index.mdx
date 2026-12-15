@@ -419,7 +419,7 @@ Registered alongside user routes; user routes with the same path always win.
 
 <Callout type="note">
 
-These two never fail, so neither can tell an orchestrator to restart or derotate anything. For probes that answer from real route, breaker and dependency state, use the [ops plugin](/docs/reference/plugins/opsplugin), which serves `/health`, `/health/live` and `/health/ready`. Enabling it on the same server stands the `/health` built-in down and answers that path with the real report.
+These two never fail, so neither can tell an orchestrator to restart or derotate anything. For probes that answer from real route, breaker and dependency state, use the [ops plugin](/docs/reference/plugins/opsplugin), which serves `/health`, `/health/live` and `/health/ready`. Enabling it on the same server stands the `/health` and `/ready` built-ins down and answers both paths with the real report (`/ready` with the readiness view); an application route at `/ready` on that server is then refused at boot.
 
 </Callout>
 - `GET /openapi.json` -> OpenAPI 3.1 document built from the route registry. Only public routes are documented: a route declared [`.visibility('hidden')`](/docs/reference/operations/visibility) or `'internal'`, which includes every plugin route by default, still serves but is left out. Paths, methods, summaries, descriptions, and path params populate in v1; request/response body schemas are stubs until the Standard-Schema-to-JSON-Schema follow-up lands.
@@ -550,7 +550,7 @@ defineProject({
 })
 ```
 
-Two mounts may claim the same path on different listeners; the same path on one listener is refused at construction. The built-ins (`/health`, `/ready`, `/openapi.json`) serve from the mount named `default` at `/` and describe only routes on that mount's server, so an internal listener's inventory never leaks through the public OpenAPI document. The `/health` built-in also stands down for an ops mount on the same listener only; an ops surface on another listener leaves this mount's `/health` serving its own constant body.
+Two mounts may claim the same path on different listeners; the same path on one listener is refused at construction. The built-ins (`/health`, `/ready`, `/openapi.json`) serve from the mount named `default` at `/` and describe only routes on that mount's server, so an internal listener's inventory never leaks through the public OpenAPI document. The `/health` and `/ready` built-ins also stand down for an ops mount on the same listener only, and ops answers both; an ops surface on another listener leaves this mount's built-ins serving their own bodies.
 
 ### Signed webhooks
 

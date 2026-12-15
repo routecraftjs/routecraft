@@ -116,16 +116,13 @@ Do not bind that server to `127.0.0.1` and expect probes to reach it. A Kubernet
 
 ### `GET /health`
 
-The operational aggregate: every component, whatever its domain. 200 when nothing is `down`, 503 otherwise.
+The operational aggregate in the Spring Actuator shape: the overall `status`, the app's own `context` and the `indicators`. Every route counts toward `status`, whatever its [visibility](/docs/reference/operations/visibility), but per-route state is its own view at [`GET /health/routes`](#get-health-routes), so the body stays short on an app with many routes. 200 when nothing is `down`, 503 otherwise.
 
 ```json
 {
   "view": "all",
   "status": "up",
   "context": { "status": "up", "domain": "instance", "details": { "state": "started" } },
-  "routes": {
-    "leave-approval": { "status": "up", "domain": "deployment", "details": { "lifecycle": "running" } }
-  },
   "indicators": {
     "mail": { "status": "up", "domain": "deployment", "ageMs": 42133 }
   }
@@ -153,9 +150,21 @@ No response body ever carries an error message. `details` holds structural facts
 
 ### `GET /health/ready`
 
-The same shape as `/health`, with `view` set to `readiness` and the components filtered to the `context` component plus any `instance`-domain component.
+The same shape as `/health`, with `view` set to `readiness` and the components filtered to the `context` component plus any `instance`-domain component. `GET /ready` answers the same body on the server ops is mounted on, so the [http plugin's built-in `/ready`](/docs/reference/plugins/httpplugin) stands down there, and an application route at `/ready` on that server fails the boot with [`RC5003`](/docs/reference/errors#rc-5003) rather than taking the routing signal over.
 
 During boot the listener has not bound yet, so probes get connection refused, which every orchestrator reads as not-ready. At `context:stopping` readiness flips to 503 immediately while the listener stays up through the drain, which is the window that lets a load balancer stop sending work while in-flight exchanges finish.
+
+### `GET /health/routes`
+
+Every tracked route's component, keyed by route id, hidden and plugin routes included because the aggregate counts them. Always 200: it is a drill-down, and the status code that pages is the aggregate's. `details` follows the same gate as the aggregate.
+
+```json
+{
+  "routes": {
+    "leave-approval": { "status": "up", "domain": "deployment", "details": { "lifecycle": "running" } }
+  }
+}
+```
 
 ### `GET /health/routes/<id>` and `GET /health/indicators/<name>`
 

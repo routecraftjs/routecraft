@@ -248,6 +248,7 @@ export type {
   HealthDetailsExposure,
   HealthDetailValue,
   HealthReport,
+  RouteHealthReport,
   HealthStatus,
   HealthView,
   Indicator,
