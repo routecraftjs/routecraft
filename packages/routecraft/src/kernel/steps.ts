@@ -239,7 +239,7 @@ type NeedsSubst<T, D extends number = 4> = [D] extends [never]
     ? false
     : T extends Body
       ? true
-      : T extends (...args: infer A) => infer R
+      : T extends (...args: infer A extends readonly unknown[]) => infer R
         ? true extends NeedsSubst<A[number], Depth[D]> | NeedsSubst<R, Depth[D]>
           ? true
           : false
@@ -278,7 +278,7 @@ type SubstIn<T, B, F, D extends number> = [D] extends [never]
           Exchange<Subst<X, B, F, Depth[D]>> &
             Subst<Omit<T, keyof Exchange<X>>, B, F, Depth[D]> &
             F
-        : T extends (...args: infer A) => infer R
+        : T extends (...args: infer A extends readonly unknown[]) => infer R
           ? (...args: Subst<A, B, F, Depth[D]>) => Subst<R, B, F, Depth[D]>
           : T extends object
             ? { [K in keyof T]: Subst<T[K], B, F, Depth[D]> }
@@ -304,7 +304,7 @@ export type NamespaceOf<P> = P extends {
     : never;
 
 type StepMethod<F, S extends BuilderState, This> = F extends (
-  ...args: infer A
+  ...args: infer A extends readonly unknown[]
 ) => TypedStep<infer In, infer Out>
   ? S["body"] extends Subst<In, S["body"]>
     ? (
