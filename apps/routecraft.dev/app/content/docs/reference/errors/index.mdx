@@ -205,7 +205,7 @@ Give the plugin a different `namespace`.
 Hook broke its phase
 
 **Why it happens**  
-An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`exit` and `error` have no `validate`), or a `perAttempt` hook is not a wrapper.
+An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`, `routecraft.peer.address`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`exit` and `error` have no `validate`), or a `perAttempt` hook is not a wrapper.
 
 **Suggestion**  
 Return nothing from `observe`, change the exchange only in `mutate`, and decide only in `validate`. A `perAttempt` hook is `{ wrap(proceed, exchange, info) }` and calls `proceed()` exactly once; calling it twice is this error too.
@@ -405,7 +405,7 @@ Rate limited
 **Why it happens**  
 Service returned 429 or quota exceeded, or a `.throttle()` in `mode: 'reject'` refused the exchange.
 
-A route's own route-scope `.throttle()` (declared before `.from()`) is the caller's fault: every http door answers it with `429` and `Retry-After` in whole seconds, and an MCP tool call with the refusal and the wait. A step-scope throttle or an adapter relaying an upstream's limit stays the route's failure.
+A route's own route-scope `.throttle()` in `mode: 'reject'` (declared before `.from()`) is the caller's fault: every http door answers it with `429` and `Retry-After` in whole seconds, and an MCP tool call with the refusal and the wait. A step-scope throttle or an adapter relaying an upstream's limit stays the route's failure.
 
 **Suggestion**  
 Reduce request frequency or configure retry with backoff.

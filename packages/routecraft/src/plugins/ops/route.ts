@@ -96,7 +96,9 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * @param options - Id, tier, scope, path and method
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
- * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, or `path` starts with `routes` or `events`
+ * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, `path` does not
+ *   start with a literal segment, starts with `routes` or `events`, or names
+ *   a contributed management resource
  */
 export function opsRoute(
   c: Pick<PluginContext, "lookup" | "routes">,
@@ -109,6 +111,11 @@ export function opsRoute(
     });
   }
   const segment = options.path.replace(/^\/+/, "").split("/")[0] ?? "";
+  if (segment === "" || segment.startsWith(":")) {
+    throw rcError("RC5053", undefined, {
+      message: `Ops route "${options.id}": path "${options.path}" must start with a literal segment, because /ops itself and every other first segment belong to the management API.`,
+    });
+  }
   if (RESERVED_SEGMENTS.has(segment)) {
     throw rcError("RC5053", undefined, {
       message: `Ops route "${options.id}": path "${options.path}" is under /ops/${segment}, which the management API serves. Choose another first segment.`,
@@ -118,6 +125,7 @@ export function opsRoute(
   if (ops === undefined) return false;
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
+  ops.claimRouteSegment(segment, options.id);
   const start = startOpsRoute(
     ops.mount,
     tier === true ? undefined : tier,

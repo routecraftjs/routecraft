@@ -127,7 +127,7 @@ describe("ops wire parity", () => {
   /**
    * @case Every deferral path and refusal answers as it did before /ops became an http mount
    * @preconditions Two boots: one with the introspection tier open and two deferrals waiting; one with a jwt validator and the tier gated on `ops:introspection`
-   * @expectedResult Status, body, client-relevant headers and the discovery document equal the committed snapshot, and the OpsHttpClient deferral calls return the same pages and refusal codes
+   * @expectedResult Status, body, client-relevant headers and the discovery document equal the committed snapshot, and the OpsHttpClient deferral calls return the same pages and refusal codes; the two one-item pages hold the first two deferrals of the full list, in order
    */
   test("the deferral resource answers as pinned", async () => {
     const observed: Record<string, unknown> = {};
@@ -145,6 +145,17 @@ describe("ops wire parity", () => {
     observed["second page"] = await observe(
       base,
       `/ops/deferrals?limit=1&after=${encodeURIComponent(raw.nextCursor ?? "")}`,
+    );
+    const second = (await (
+      await fetch(
+        `${base}/ops/deferrals?limit=1&after=${encodeURIComponent(raw.nextCursor ?? "")}`,
+      )
+    ).json()) as { items: Array<{ id: string }> };
+    const all = (await (await fetch(`${base}/ops/deferrals`)).json()) as {
+      items: Array<{ id: string }>;
+    };
+    expect([...raw.items, ...second.items].map((item) => item.id)).toEqual(
+      all.items.slice(0, 2).map((item) => item.id),
     );
     observed["cursor under another filter"] = await observe(
       base,

@@ -14,6 +14,9 @@ import { JOINED_HEADER, TRACE_PARENT_HEADER } from "./journey-headers.ts";
  *   persist but lie about which route owns the exchange.
  * - `routecraft.source`: stamped at ingress with the admitting source; a
  *   write would let an exchange claim a door it did not come through.
+ * - `routecraft.peer.address`: stamped by a network door with the caller's
+ *   address; a write would let `byPeerAddress` and anything else reading it
+ *   count one caller as another.
  * - `routecraft.split_hierarchy`: maintained by split/aggregate to
  *   correlate children with their parent; a write corrupts joins.
  * - `routecraft.correlation_id` and `routecraft.causation_id`: the logger
@@ -77,6 +80,10 @@ const ENGINE_OWNED_HEADERS: ReadonlyMap<string, string> = new Map([
   [
     HeadersKeys.SOURCE,
     "The engine stamps which source admitted the exchange at every ingress; read it with sourceOf(exchange).",
+  ],
+  [
+    HeadersKeys.PEER_ADDRESS,
+    "A network door stamps the caller's address when it admits the exchange; read it with peerAddressOf(exchange).",
   ],
   [
     HeadersKeys.SPLIT_HIERARCHY,

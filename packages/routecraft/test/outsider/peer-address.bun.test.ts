@@ -87,8 +87,12 @@ describe("outsider: the caller's address on an http() exchange", () => {
    * @expectedResult The boot fails with RC5003 naming the option, both times
    */
   test("refuses a trustedProxies that is not a hop count", async () => {
-    await expect(boot(-1)).rejects.toThrow(/trustedProxies/);
-    await expect(boot(1.5)).rejects.toThrow(/trustedProxies/);
+    for (const hops of [-1, 1.5]) {
+      await expect(boot(hops)).rejects.toMatchObject({
+        rc: "RC5003",
+        message: expect.stringMatching(/trustedProxies/),
+      });
+    }
   });
   /**
    * @case A route dispatched through the ops management API

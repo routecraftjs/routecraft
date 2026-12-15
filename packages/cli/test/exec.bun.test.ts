@@ -569,6 +569,6 @@ describe("craft ops", () => {
     expect(routes.code).toBe(EXEC_EXIT.ok);
     expect((routes.output ?? "").split("\n")).toContain("greet up");
     const pretty = await healthCommand({ url, ...isolated() });
-    expect(pretty.output).not.toContain("Routes");
+    expect(pretty.output).not.toContain("greet");
   });
 });

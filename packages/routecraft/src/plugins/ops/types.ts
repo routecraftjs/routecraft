@@ -2,7 +2,7 @@
  * Public types for the ops plugin's health surface.
  *
  * The status vocabulary and the report shapes are the external contract an
- * uptime monitor and an orchestrator match against. A field is added without
+ * uptime monitor and an orchestrator match against. A field may be added without
  * notice; removing or repurposing one is a stated break in the changelog, as
  * moving `routes` off the aggregate into `GET /health/routes` was.
  */
@@ -143,9 +143,10 @@ export interface HealthComponent extends Health {
 
 /**
  * The body of `GET /health` and `GET /health/ready`: the overall status, the
- * app's own lifecycle and the indicators, in the Spring Actuator shape. Every
- * route still counts toward `status`, whatever its visibility, but per-route
- * state is its own view ({@link RouteHealthReport}), so the aggregate stays
+ * app's own lifecycle and the indicators, in the Spring Actuator shape. On
+ * `GET /health` every route still counts toward `status`, whatever its
+ * visibility; `GET /health/ready` counts only instance-domain components.
+ * Per-route state is its own view ({@link RouteHealthReport}), so the aggregate stays
  * short on an app with many routes.
  *
  * There is deliberately no separate `ready` flag. It would be exactly

@@ -104,13 +104,19 @@ export interface HttpMountContribution {
    * anonymous. A route that needs identity refuses through `.authorize()`.
    */
   readonly identify?: "optional";
-  /** This mount's inbound trace-context rule. */
+  /** This mount's inbound trace-context rule; unset takes the http plugin's `traceContext`. */
   readonly traceContext?: TraceContextMode;
   /** The scopes the mount's RFC 9728 metadata advertises. */
   readonly scopesSupported?: readonly string[];
   /**
    * Answers a request no route on the mount matches, in place of the 404.
    * A path a route serves under another method still answers 405.
+   *
+   * The mount's wall does not run first: the fallback owns its admission
+   * through `mount.authenticate`, and a streaming response claims its own
+   * slot with `mount.claimStreamingSlot` so `maxStreamingRequests` and the
+   * idle-timeout exemption hold. Its response emits
+   * `plugin:http:request:completed` like any other.
    */
   readonly fallback?: (
     request: Request,

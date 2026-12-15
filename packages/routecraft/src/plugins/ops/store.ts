@@ -80,10 +80,19 @@ export interface OpsService {
    */
   advertiseScope(scope: string): void;
   /**
+   * Claim the first path segment under `/ops` for an ops route, so a
+   * management resource cannot take the same name in either order. Ops
+   * routes share a segment freely. {@link opsRoute} calls it.
+   *
+   * @throws RC5053 when a contributed resource already holds the segment
+   */
+  claimRouteSegment(segment: string, routeId: string): void;
+  /**
    * Contribute a read-only resource to the management API. See
    * {@link OpsResource} for the contract and where it is served.
    *
    * @throws RC5053 on a reserved or malformed name, or a name already taken
+   *   by a resource or an ops route
    */
   registerResource<TItem>(resource: OpsResource<TItem>): void;
   /** Whether a resource by this name is already contributed. */
@@ -137,6 +146,7 @@ export class OpsContributions implements OpsService {
    * request time, so a route registered after the mount is still listed.
    */
   readonly scopes: string[] = [];
+  readonly #routeSegments = new Map<string, string>();
 
   constructor(
     readonly health: HealthLedger,
@@ -152,8 +162,25 @@ export class OpsContributions implements OpsService {
     if (!this.scopes.includes(scope)) this.scopes.push(scope);
   }
 
+  claimRouteSegment(segment: string, routeId: string): void {
+    if (this.resources.has(segment)) {
+      throw rcError("RC5053", undefined, {
+        message: `Ops route "${routeId}": /ops/${segment} is the management resource "${segment}". Choose another first segment.`,
+      });
+    }
+    if (!this.#routeSegments.has(segment)) {
+      this.#routeSegments.set(segment, routeId);
+    }
+  }
+
   registerResource<TItem>(resource: OpsResource<TItem>): void {
     assertResourceName(resource.name);
+    const route = this.#routeSegments.get(resource.name);
+    if (route !== undefined) {
+      throw rcError("RC5053", undefined, {
+        message: `Management resource "${resource.name}": /ops/${resource.name} is served by the ops route "${route}".`,
+      });
+    }
     if (this.resources.has(resource.name)) {
       throw rcError("RC5053", undefined, {
         message: `Management resource "${resource.name}" is already registered on this context. One contributor per name.`,

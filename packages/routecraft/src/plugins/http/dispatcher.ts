@@ -302,7 +302,16 @@ export function createDispatcher(
         });
         return response;
       }
-      if (fallback !== undefined) return fallback();
+      if (fallback !== undefined) {
+        const response = await fallback();
+        emitCompleted(opts, {
+          method: reported,
+          path: pathname,
+          status: response.status,
+          durationMs: ms(started),
+        });
+        return response;
+      }
       const response = jsonResponse(
         { error: "not found", path: pathname },
         { status: 404 },
@@ -694,6 +703,7 @@ export function createDispatcher(
           status: 400,
           durationMs: ms(started),
           routeId: entry.routeId,
+          principal: principal ? { subject: principal.subject } : undefined,
         });
         return jsonResponse(
           { error: "bad request", message: (err as Error).message },

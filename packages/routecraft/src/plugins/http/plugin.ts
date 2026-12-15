@@ -368,7 +368,11 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
       c.provide(HTTP, {
         mounts: mountRuntimes,
         contribute(contribution) {
-          const mount = resolveContribution(contribution, mounts);
+          const mount = resolveContribution(
+            contribution,
+            mounts,
+            traceContextModeOf(options.traceContext, "httpPlugin"),
+          );
           mountOne(mount, requireWebIngress(ingressMap, mount.server));
         },
       });
@@ -542,6 +546,7 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
 function resolveContribution(
   contribution: HttpMountContribution,
   existing: readonly ResolvedMount[],
+  defaultTraceContext: ResolvedMount["traceContext"],
 ): ResolvedMount {
   const { name } = contribution;
   const site = `http mount contribution "${name}"`;
@@ -583,7 +588,10 @@ function resolveContribution(
     path,
     server,
     auth: contribution.auth,
-    traceContext: traceContextModeOf(contribution.traceContext, site),
+    traceContext:
+      contribution.traceContext === undefined
+        ? defaultTraceContext
+        : traceContextModeOf(contribution.traceContext, site),
     ...(contribution.identify === "optional"
       ? { identifyOptionally: true }
       : {}),

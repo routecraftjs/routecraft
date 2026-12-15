@@ -450,7 +450,9 @@ opsRoute(
 )
 ```
 
-The paths `/routes` and `/events` belong to the management API, and an ops route whose path starts with either segment fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it.
+An ops route's path starts with a literal segment. The segments `routes` and `events` belong to the management API and a contributed resource owns its name, so a path starting with one of them, or with a `:param` that would match them, fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
+
+An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 
 A route a plugin registered is answered as the framework's door rather than an author's API: a failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header.
 

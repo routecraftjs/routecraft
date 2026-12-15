@@ -444,7 +444,7 @@ describe("the ops plugin", () => {
           .transform(() => ({ ok: true })),
       ])
       .build();
-    await expect(t.ctx.start()).rejects.toThrow(/RC5003|\/ready/);
+    await expect(t.ctx.start()).rejects.toMatchObject({ rc: "RC5003" });
   });
 
   /**
