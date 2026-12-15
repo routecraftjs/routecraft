@@ -150,7 +150,7 @@ No response body ever carries an error message. `details` holds structural facts
 
 ### `GET /health/ready`
 
-The same shape as `/health`, with `view` set to `readiness` and the components filtered to the `context` component plus any `instance`-domain component. `GET /ready` answers the same body on the server ops is mounted on, so the [http plugin's built-in `/ready`](/docs/reference/plugins/httpplugin) stands down there, and an application route at `/ready` on that server fails the boot with [`RC5003`](/docs/reference/errors#rc-5003) rather than taking the routing signal over.
+The same shape as `/health`, with `view` set to `readiness` and the components filtered to the `context` component plus any `instance`-domain component. `GET /ready` answers the same body on the server ops is mounted on, so the [http plugin's built-in `/ready`](/docs/reference/plugins/httpplugin) stands down there, and an application `GET` or `HEAD` route at `/ready` on that server fails the boot with [`RC5003`](/docs/reference/errors#rc-5003) rather than taking the routing signal over.
 
 During boot the listener has not bound yet, so probes get connection refused, which every orchestrator reads as not-ready. At `context:stopping` readiness flips to 503 immediately while the listener stays up through the drain, which is the window that lets a load balancer stop sending work while in-flight exchanges finish.
 
@@ -454,7 +454,7 @@ An ops route's path starts with a literal segment. The segments `routes` and `ev
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 
-A route a plugin registered is answered as the framework's door rather than an author's API: a failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header.
+A route a plugin registered is answered as the framework's door rather than an author's API: a caller-caused refusal answers as on any `http()` route (a route-scope throttle's 429 with `Retry-After` among them), any other failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header.
 
 ### Not built here
 
@@ -634,7 +634,7 @@ There is no per-endpoint kill switch for the health paths: a mount that answers 
 
 The http plugin serves its own `/health` and `/ready` built-ins when ops is absent, and they are constants: `/health` always says `ok` and `/ready` always answers 200, neither consulting lifecycle or component state.
 
-With ops configured, both stand down on the server ops is mounted on: this surface answers `/health` with its report and `/ready` with the readiness view, so a probe pointed at the familiar path gets the signal that can go red during boot and drain. `http.builtins.health` and `http.builtins.ready` are ignored there. `/openapi.json` is untouched. Any *other* surface claiming `/health` or `/ready` still fails at bind rather than silently taking the path.
+With ops configured, both stand down on the server ops is mounted on: this surface answers `/health` with its report and `/ready` with the readiness view, so a probe pointed at the familiar path gets the signal that can go red during boot and drain. `http.builtins.health` and `http.builtins.ready` are ignored there. `/openapi.json` is untouched. Any *other* surface claiming `/health`, or `GET` or `HEAD` on `/ready`, still fails at bind rather than silently taking the path.
 
 ## Related
 
