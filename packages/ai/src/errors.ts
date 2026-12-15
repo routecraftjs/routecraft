@@ -82,7 +82,8 @@ export type McpRemoteCall = {
 /**
  * The class of a refusal a proxy route gave its caller: what the route's
  * chain refused (`input`, `expired`, `insufficient_scope`, ...) or the
- * kind a validate hook or a `.validate()` step refused with.
+ * kind a validate hook or a refusing step (`.validate()`, `refuses: true`)
+ * refused with.
  */
 export type McpRemoteCallRefusal =
   Exclude<CallerRefusal["kind"], "refused"> | RefusalKind;
@@ -94,8 +95,9 @@ export type McpRemoteCallRefusal =
  *   route's own `.error()` handler recovering from a failure.
  * - `remote-error`: the remote answered with `isError` (`AI2003`) and
  *   nothing recovered from it.
- * - `refused`: the proxy route's `.input()`, `.authorize()` or a
- *   validate hook refused the caller; `refusal` names the class. The remote
+ * - `refused`: the proxy route's `.input()`, `.authorize()`, a validate
+ *   hook or a refusing step (`.validate()`, `refuses: true`) refused the
+ *   caller; `refusal` names the class. The remote
  *   was not reached by this call.
  * - `declined`: the proxy route dropped the exchange.
  * - `deferred`: the proxy route parked; the answer belongs to a later run.

@@ -128,7 +128,7 @@ function introspectionBlame(error: OpsClientError): string {
 const PAYLOAD_REFUSAL_CODES = new Set(["RC5065", "RC5068"]);
 
 /**
- * A validate hook's or a `.validate()` step's refusal. Answered with any
+ * A validate hook's or a refusing step's (`.validate()`, `refuses: true`) refusal. Answered with any
  * status but 400 it refused the caller rather than the payload, which is
  * exit 4 on `craft run` too. Its 409 is told apart from the door's own 409
  * (no dispatch door) by this code.

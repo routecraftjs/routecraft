@@ -254,7 +254,7 @@
   {
     "code": "RC5068",
     "category": "Runtime",
-    "message": "Refused by a validate hook or a validate step",
+    "message": "Refused by a validate hook or a step",
     "retryable": false
   },
   {

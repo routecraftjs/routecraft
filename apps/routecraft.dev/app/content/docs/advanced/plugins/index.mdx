@@ -479,6 +479,10 @@ A route that uses a plugin's step refuses to start unless that plugin is install
 
 The `.log()`, `.map()` and `.schema()` methods are ordinary builder methods. `.authenticate()` and `.delegate()` are the auth plugin's steps, and `.defer()` and `.resume()` are the deferral plugin's.
 
+### Steps that refuse the caller \{#steps-that-refuse-the-caller}
+
+A step that checks the caller, such as one that fetches the person's token for a provider and finds the grant missing, declares `refuses: true` and throws or returns `refuse(reason, { kind })`. Unless the route's `.error()` recovers, the caller gets the kind and the reason, as from [`.validate()`](/docs/reference/operations/validate), and `.provider()` in the route reads as the gate it is. Throw an outage as a plain error, so `.retry()` still applies: a refusal is never retried. See [refusing steps](/docs/reference/plugins#refusing-steps).
+
 ### Steps that defer or resume \{#steps-that-defer-or-resume}
 
 A plugin step can park the exchange and can be a resume door, on the same footing as the shipped `.defer()` and `.resume()`. It declares which, and the kernel hands it the handle:
@@ -619,7 +623,7 @@ export const tenant = definePlugin({
 
 In a route built with a project that installs `tenant`, `.transform((body, ex) => ex.tenant.id)` is typed. A facet named after an exchange field (`id`, `headers`, `body`, `logger`, `context`) or method is `RC1114`.
 
-The shipped facets follow the same rule. `ex.auth.principal` is the authenticated principal, provided by the auth plugin; `ex.deferral` is the deferral plugin's view. Code that holds a plain `Exchange` rather than a route's typed one, such as an adapter or a hook, reads the same values with `principalOf(exchange)` and `deferralOf(exchange)`.
+The shipped facets follow the same rule. `ex.auth.principal` is the authenticated principal, provided by the auth plugin; `ex.deferral` is the deferral plugin's view. Code that holds a plain `Exchange` rather than a route's typed one, such as an adapter, a hook or an adapter option callback like `http({ headers: (ex) => ... })`, reads the same values with `principalOf(exchange)` and `deferralOf(exchange)`. A plugin whose facet a route may need inside an adapter option exports the same view as `xxxOf(exchange)`: that function is the official way to read the plugin's state there.
 
 ## Registering routes from a plugin
 

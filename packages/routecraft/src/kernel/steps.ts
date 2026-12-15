@@ -6,6 +6,7 @@ import { rcError } from "../error.ts";
 import { shippedPlugins } from "./defaults.ts";
 import { PROTOCOL_NAMES } from "./facets.ts";
 import { DefaultExchange, OperationType, type Exchange } from "../exchange.ts";
+import { unlessRefused, type Refusal } from "./hooks.ts";
 import {
   toSignalContext,
   type Adapter,
@@ -76,10 +77,44 @@ interface CallbackAdapter<In, Out> extends Adapter {
  * `ctx.resume`. Both are how the kernel knows where a revival re-enters
  * and that the route needs a continuations provider.
  *
+ * A function-form step that may refuse the caller says so with
+ * `refuses: true`. A {@link Refusal} it throws or returns, built with
+ * `refuse()`, fails the run with `RC5068` naming the step's label, exactly
+ * as one from `.validate()` does, so the door that dispatched the route
+ * answers the caller with the kind and the reason. Any other error it
+ * throws is the instance's, as without the option, and `.retry()` still
+ * retries it; a refusal is never retried. Without `refuses: true` a
+ * refusal is no different from any other value or error.
+ *
  * @template In - The body the step accepts; the method exists only on a
  *   route whose body is assignable to it
  * @template Out - The body the route has after the step
  */
+export function step<
+  In,
+  Out,
+  const D extends DeferDeclaration = DeferDeclaration,
+>(
+  execute: (
+    exchange: Exchange<In>,
+    ctx: StepSignalContext & { readonly defer: DeferHandleFor<D> },
+  ) => Out | Refusal | Promise<Out | Refusal>,
+  options: StepOptions & { readonly refuses: true; readonly defers: D },
+): TypedStep<In, Out>;
+export function step<In, Out>(
+  execute: (
+    exchange: Exchange<In>,
+    ctx: StepSignalContext & { readonly resume: ResumeFn },
+  ) => Out | Refusal | Promise<Out | Refusal>,
+  options: StepOptions & { readonly refuses: true; readonly resumes: true },
+): TypedStep<In, Out>;
+export function step<In, Out>(
+  execute: (
+    exchange: Exchange<In>,
+    ctx: StepSignalContext,
+  ) => Out | Refusal | Promise<Out | Refusal>,
+  options: StepOptions & { readonly refuses: true },
+): TypedStep<In, Out>;
 export function step<
   In,
   Out,
@@ -107,7 +142,7 @@ export function step<In, Out>(
 ): TypedStep<In, Out>;
 export function step<In, Out>(
   raw: Step<Adapter>,
-  options?: StepOptions,
+  options?: StepOptions & { readonly refuses?: never },
 ): TypedStep<In, Out>;
 export function step<In, Out>(
   impl:
@@ -124,20 +159,24 @@ export function step<In, Out>(
     adapterId: "routecraft.step",
     execute: run,
   };
-  return declared(
-    {
-      operation: OperationType.PROCESS,
-      adapter,
-      async execute(exchange, ctx) {
-        const body = await run(exchange as Exchange<In>, toSignalContext(ctx));
-        return {
-          kind: "continue",
-          exchange: DefaultExchange.rewrap<Out>(exchange, { body }),
-        };
-      },
+  const refuses = options?.refuses === true;
+  const built: Step<Adapter> = {
+    operation: OperationType.PROCESS,
+    adapter,
+    async execute(exchange, ctx) {
+      // The label is read at run time: the builder stamps it after the factory returns.
+      const body = refuses
+        ? await unlessRefused(built.label ?? "step", exchange, () =>
+            run(exchange as Exchange<In>, toSignalContext(ctx)),
+          )
+        : await run(exchange as Exchange<In>, toSignalContext(ctx));
+      return {
+        kind: "continue",
+        exchange: DefaultExchange.rewrap<Out>(exchange, { body }),
+      };
     },
-    options,
-  );
+  };
+  return declared(built, options);
 }
 
 /** Options of {@link step}. */
@@ -153,6 +192,8 @@ export interface StepOptions {
   readonly defers?: DeferDeclaration;
   /** The step resumes deferred exchanges: the kernel hands it `ctx.resume`. */
   readonly resumes?: true;
+  /** Function form only: a `refuse()` the callback throws or returns fails the run with `RC5068`, which a door maps for its caller. */
+  readonly refuses?: true;
 }
 
 /** Stamp what the options declare onto the step, beside its identity. */
@@ -239,7 +280,7 @@ type NeedsSubst<T, D extends number = 4> = [D] extends [never]
     ? false
     : T extends Body
       ? true
-      : T extends (...args: infer A) => infer R
+      : T extends (...args: infer A extends readonly unknown[]) => infer R
         ? true extends NeedsSubst<A[number], Depth[D]> | NeedsSubst<R, Depth[D]>
           ? true
           : false
@@ -278,7 +319,7 @@ type SubstIn<T, B, F, D extends number> = [D] extends [never]
           Exchange<Subst<X, B, F, Depth[D]>> &
             Subst<Omit<T, keyof Exchange<X>>, B, F, Depth[D]> &
             F
-        : T extends (...args: infer A) => infer R
+        : T extends (...args: infer A extends readonly unknown[]) => infer R
           ? (...args: Subst<A, B, F, Depth[D]>) => Subst<R, B, F, Depth[D]>
           : T extends object
             ? { [K in keyof T]: Subst<T[K], B, F, Depth[D]> }
@@ -304,7 +345,7 @@ export type NamespaceOf<P> = P extends {
     : never;
 
 type StepMethod<F, S extends BuilderState, This> = F extends (
-  ...args: infer A
+  ...args: infer A extends readonly unknown[]
 ) => TypedStep<infer In, infer Out>
   ? S["body"] extends Subst<In, S["body"]>
     ? (

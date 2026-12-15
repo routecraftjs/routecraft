@@ -3,11 +3,14 @@ import { testContext, type TestContext } from "@routecraft/testing";
 import {
   craft,
   definePlugin,
+  defineProject,
   direct,
   noop,
   rcError,
   refuse,
+  step,
   type AnyRouteBuilder,
+  type Body,
   type Exchange,
   type Principal,
 } from "@routecraft/routecraft";
@@ -258,6 +261,47 @@ describe("MCP tool failure text", () => {
 
     expect(result.content[0]!.text).toBe(
       'Error: Tool "archive" refused the call (conflict, RC5068): already archived',
+    );
+  });
+
+  /**
+   * @case A plugin step declared refuses: true refuses the call
+   * @preconditions Tool route "archive" built with a project's craft() whose plugin step .guard() throws refuse(reason, { kind: "unauthenticated" }); called with an admitted principal
+   * @expectedResult The same refusal text a .validate() step gets, with the kind downgraded to forbidden because the caller already holds a credential, and never the step's name
+   */
+  test("answers a refusing plugin step as it answers a validate step", async () => {
+    const guard = definePlugin({
+      id: "test.guard",
+      steps: {
+        guard: () =>
+          step<Body, Body>(
+            () => {
+              throw refuse("Sign in again", { kind: "unauthenticated" });
+            },
+            { refuses: true },
+          ),
+      },
+    });
+    const project = defineProject({ plugins: [guard] });
+    t = await testContext()
+      .routes(
+        project
+          .craft()
+          .id("archive")
+          .description("Guarded")
+          .from(mcp())
+          .guard()
+          .to(noop()),
+      )
+      .with({ plugins: [mcpPort(), guard] })
+      .build();
+    await t.startAndWaitReady();
+    server = mcpServerFor(t.ctx);
+
+    const result = await callTool(server, "archive", {}, user());
+
+    expect(result.content[0]!.text).toBe(
+      'Error: Tool "archive" refused the call (forbidden, RC5068): Sign in again',
     );
   });
 

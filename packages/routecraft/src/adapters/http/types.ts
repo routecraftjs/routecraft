@@ -102,6 +102,14 @@ export type HttpRequestPayload =
  */
 export type HttpResponseBodyMode = "text" | "bytes";
 
+/**
+ * Options of an `http()` client. The `url`, `headers`, `query` and `body`
+ * callbacks receive a plain `Exchange`, also when written inline in a route:
+ * the adapter is built before the builder sees it, so a plugin's facet
+ * (`ex.auth`, `ex.<namespace>`) is not on their type. Read plugin state
+ * there through the plugin's exported helper, `principalOf(exchange)` for
+ * the principal.
+ */
 export interface HttpClientOptions<T = unknown> {
   method?: HttpMethod;
   url: string | ((exchange: Exchange<T>) => string);

@@ -834,9 +834,9 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
   },
   RC5068: {
     category: "Runtime",
-    message: "Refused by a validate hook or a validate step",
+    message: "Refused by a validate hook or a step",
     suggestion:
-      "A plugin's validate hook or the route's own .validate() step refused this exchange with refuse(); the message names which and its reason. A refusal reaches the error slot like any failure, so a route can answer it. If a hook's refusal is wrong for this route, the application can disable the hook by id with hooks.disable.",
+      "A plugin's validate hook, the route's own .validate() step or a step declared refuses: true refused this exchange with refuse(); the message names which and its reason. A refusal reaches the error slot like any failure, so a route can answer it. If a hook's refusal is wrong for this route, the application can disable the hook by id with hooks.disable.",
     docs: `${DOCS_BASE}#rc-5068`,
     retryable: false,
   },
