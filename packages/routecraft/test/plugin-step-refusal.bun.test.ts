@@ -13,6 +13,7 @@ import {
   type Body,
   type CraftConfig,
   type RefusalKind,
+  type TypedStep,
 } from "../src/index.ts";
 import { DefaultExchange, OperationType } from "../src/exchange.ts";
 import { anonymousOrigin as origin } from "./helpers/authority.ts";
@@ -329,13 +330,17 @@ describe("a plugin step that refuses the caller", () => {
         exchange.body.id === "" ? refuse("No id.") : exchange.body,
       { refuses: true },
     );
-    expectTypeOf(refusing).not.toBeNever();
+    expectTypeOf(refusing).toEqualTypeOf<
+      TypedStep<{ id: string }, { id: string }>
+    >();
 
     const deferring = step<{ id: string }, { id: string }>(
       (exchange) => (exchange.body.id === "" ? refuse("No.") : exchange.body),
       { refuses: true, defers: { revival: "this-step" } },
     );
-    expectTypeOf(deferring).not.toBeNever();
+    expectTypeOf(deferring).toEqualTypeOf<
+      TypedStep<{ id: string }, { id: string }>
+    >();
 
     const typeOnly = () => {
       // @ts-expect-error without refuses: true a refusal is not an Out

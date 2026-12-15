@@ -277,8 +277,8 @@ the order the application lists the plugins.
 A refusal throws `RC5068` naming the hook (or, for a route's own `.validate()` step or a plugin step declared `step(fn, { refuses: true })` answering `refuse()`, the step's label), its kind and its reason, which reaches the
 `error` slot like any failure. Those are the three places a refusal is
 written for the caller; a refusal from any other step is an ordinary value
-or failure. A refusal is not retryable, so a refusing step throws an outage
-as a plain error to keep `.retry()` working.
+or failure. A refusal is not retryable, so a refusing step should throw an
+outage as a plain error, which `.retry()` still retries.
 
 Two mutate hooks writing the same header in one slot: the later wins and the
 framework warns once per route naming both. A hook that declares `writes`

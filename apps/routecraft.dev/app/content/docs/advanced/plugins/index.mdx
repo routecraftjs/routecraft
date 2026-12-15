@@ -481,7 +481,7 @@ The `.log()`, `.map()` and `.schema()` methods are ordinary builder methods. `.a
 
 ### Steps that refuse the caller \{#steps-that-refuse-the-caller}
 
-A step that checks the caller, such as one that fetches the person's token for a provider and finds the grant missing, declares `refuses: true` and throws or returns `refuse(reason, { kind })`. The caller gets the kind and the reason, as from [`.validate()`](/docs/reference/operations/validate), and `.provider()` in the route reads as the gate it is. Throw an outage as a plain error, so `.retry()` still applies: a refusal is never retried. See [refusing steps](/docs/reference/plugins#refusing-steps).
+A step that checks the caller, such as one that fetches the person's token for a provider and finds the grant missing, declares `refuses: true` and throws or returns `refuse(reason, { kind })`. Unless the route's `.error()` recovers, the caller gets the kind and the reason, as from [`.validate()`](/docs/reference/operations/validate), and `.provider()` in the route reads as the gate it is. Throw an outage as a plain error, so `.retry()` still applies: a refusal is never retried. See [refusing steps](/docs/reference/plugins#refusing-steps).
 
 ### Steps that defer or resume \{#steps-that-defer-or-resume}
 
