@@ -16,12 +16,12 @@ import { rcCodeOf } from "../src/brand.ts";
 import { getExchangeRoute } from "../src/exchange.ts";
 
 /**
- * `direct({ internal: true })`: a trusting subroutine keeps its in-process
+ * `.visibility("internal")`: a trusting subroutine keeps its in-process
  * endpoint and closes both external doors (ops dispatch, agent tools). The
  * cases that matter are the two refusals naming internal-ness, and the
  * proof that composition from another route is untouched.
  */
-describe("direct({ internal: true })", () => {
+describe('.visibility("internal") on a direct route', () => {
   let t: TestContext | undefined;
 
   afterEach(async () => {
@@ -54,7 +54,8 @@ describe("direct({ internal: true })", () => {
         .routes([
           craft()
             .id("resolve-order")
-            .from(direct({ internal: true }))
+            .visibility("internal")
+            .from(direct())
             .transform((body) => ({ resolved: true, input: body })),
           craft().id("orders").from(direct()).to(direct("resolve-order")),
           craft()
@@ -115,29 +116,33 @@ describe("direct({ internal: true })", () => {
   });
 
   /**
-   * @case An internal route is absent from the capability registry and visible as not dispatchable
+   * @case An internal route is absent from the capability registry and from the listing
    * @preconditions The instance above, introspection open
-   * @expectedResult capabilities() lacks the subroutine while the listing still shows it with dispatchable false, and the dispatchable=false filter finds it alongside the cron route
+   * @expectedResult capabilities() and the route listing lack the subroutine, the dispatchable=false filter finds only the cron route, and the route is still described by id as not dispatchable
    */
-  test("skips the capability registry and reports dispatchable: false", async () => {
+  test("skips the capability registry and the listing", async () => {
     const port = await start();
     const endpoints = t!.ctx.capabilities().map((c) => c.endpoint);
     expect(endpoints).toContain("orders");
     expect(endpoints).not.toContain("resolve-order");
 
     const listing = await call<OpsPage<OpsRouteSummary>>(port, "/ops/routes");
-    const byId = new Map(listing.body.items.map((r) => [r.id, r]));
-    expect(byId.get("resolve-order")?.dispatchable).toBe(false);
-    expect(byId.get("orders")?.dispatchable).toBe(true);
+    const ids = listing.body.items.map((r) => r.id);
+    expect(ids).toContain("orders");
+    expect(ids).not.toContain("resolve-order");
 
     const filtered = await call<OpsPage<OpsRouteSummary>>(
       port,
       "/ops/routes?dispatchable=false",
     );
-    expect(filtered.body.items.map((r) => r.id).sort()).toEqual([
-      "nightly",
-      "resolve-order",
-    ]);
+    expect(filtered.body.items.map((r) => r.id)).toEqual(["nightly"]);
+
+    const described = await call<OpsRouteSummary>(
+      port,
+      "/ops/routes/resolve-order",
+    );
+    expect(described.status).toBe(200);
+    expect(described.body.dispatchable).toBe(false);
   });
 
   /**

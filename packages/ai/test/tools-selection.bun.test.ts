@@ -428,6 +428,42 @@ describe("tools() resolver - builder form", () => {
   });
 
   /**
+   * @case A hidden route is left out of the catalogue and still reached by name
+   * @preconditions One public and one hidden direct route, both described with an input schema
+   * @expectedResult catalog.routes lists only the public route, while Direct(<hidden id>) still resolves to its tool
+   */
+  test("catalog.routes leaves a hidden route out, Direct() still reaches it", async () => {
+    t = await testContext()
+      .with({ plugins: [agentPlugin()] })
+      .routes([
+        craft()
+          .id("read-thing")
+          .description("Read a thing.")
+          .input(z.object({}))
+          .from(direct())
+          .to(noop()),
+        craft()
+          .id("plumbing")
+          .description("A building block.")
+          .input(z.object({}))
+          .visibility("hidden")
+          .from(direct())
+          .to(noop()),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    let listed: string[] = [];
+    tools((catalog) => {
+      listed = catalog.routes.map((r) => r.id);
+      return [];
+    }).resolve(agentHostOf(t.ctx));
+    expect(listed).toEqual(["read-thing"]);
+
+    const named = tools(["Direct(plumbing)"]).resolve(agentHostOf(t.ctx));
+    expect(named.map((r) => r.name)).toEqual(["direct__plumbing"]);
+  });
+
+  /**
    * @case Builder that throws is wrapped in RC5003 with the original error chained
    * @preconditions Builder synchronously throws
    * @expectedResult resolve() throws with a message including the builder's error

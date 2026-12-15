@@ -1,6 +1,6 @@
 import type { CraftContext } from "../context.ts";
 import type { Exchange } from "../exchange.ts";
-import type { RouteDiscovery } from "../route.ts";
+import type { RouteDiscovery, RouteOrigin, RouteVisibility } from "../route.ts";
 import type { Adapter, Message } from "../types.ts";
 
 /**
@@ -33,6 +33,18 @@ export interface SourceMeta {
    * discard at shutdown. Sources that simply await `emit()` can ignore it.
    */
   bufferedConsumer?: boolean;
+  /**
+   * The route's level from `.visibility()`, as registration stamped it. An
+   * adapter that keeps a registry an enumerator lists (direct, http) mirrors
+   * it onto its entry; the source itself serves at every level.
+   */
+  visibility?: RouteVisibility;
+  /**
+   * Who registered the route. A registry that merges routes with other
+   * entries of the same name (the MCP server's proxied tools) lets a plugin
+   * route yield where an application route would win.
+   */
+  registeredBy?: RouteOrigin;
 }
 
 /**

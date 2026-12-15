@@ -72,7 +72,8 @@ describe("capability registration lifecycle", () => {
       .routes([
         craft()
           .id("subroutine")
-          .from(direct({ internal: true }))
+          .visibility("internal")
+          .from(direct())
           .to(noop()),
       ])
       .build();
@@ -138,15 +139,15 @@ describe("capability registration lifecycle", () => {
    * @expectedResult Neither registry gains an entry. The adapter returns before it subscribes a handler, so an entry written ahead of that check would describe a door that never opened and would have no unsubscribe to clean it up
    */
   test("registers nothing for a subscription that is already aborted", async () => {
-    for (const internal of [false, true]) {
+    for (const visibility of ["public", "internal"] as const) {
       const context = new CraftContext({});
       const controller = new AbortController();
       controller.abort();
 
-      await new DirectSourceAdapter({ internal }).subscribe({
+      await new DirectSourceAdapter().subscribe({
         context,
         signal: controller.signal,
-        meta: { routeId: "greet" },
+        meta: { routeId: "greet", visibility },
         emit: async () => undefined,
         ready: () => undefined,
       } as never);

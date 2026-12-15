@@ -99,6 +99,11 @@ export interface McpLocalToolEntry {
    */
   authorize?: readonly AuthorizeOptions[];
   /**
+   * A plugin registered the route behind this tool, so a proxied tool of the
+   * same exposed name takes its place instead of being dropped.
+   */
+  fromPlugin?: boolean;
+  /**
    * Invocation handler. Receives the request body and the tool/request/auth
    * headers the MCP server set, runs the route on its own exchange, and
    * returns that exchange once the route has processed it.

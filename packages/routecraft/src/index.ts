@@ -303,6 +303,8 @@ export {
   type RouteErrorOptions,
   type ForwardFn,
   type RouteDiscovery,
+  type RouteVisibility,
+  type RouteOrigin,
   type RouteSchemas,
   type KnownTag,
   type Tag,

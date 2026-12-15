@@ -6,6 +6,8 @@ import {
   rcCodeOf,
   type AnyRouteBuilder,
   type Exchange,
+  definePlugin,
+  type Plugin,
 } from "@routecraft/routecraft";
 import { deferring, testContext, type TestContext } from "@routecraft/testing";
 import type { McpServer } from "../src/mcp/server.ts";
@@ -152,6 +154,7 @@ describe("a route that proxies a remote MCP server", () => {
       registry?: McpToolRegistry;
       answer?: (toolName: string) => McpRawToolResult;
       server?: ConstructorParameters<typeof McpServer>[1];
+      plugins?: Plugin[];
     } = {},
   ): Promise<McpServer> {
     t = await testContext()
@@ -164,6 +167,7 @@ describe("a route that proxies a remote MCP server", () => {
             stdio: buildManagers(options.answer),
             clients: buildClients(),
           }),
+          ...(options.plugins ?? []),
         ],
       })
       .build();
@@ -554,6 +558,52 @@ describe("a route that proxies a remote MCP server", () => {
     const warned = t.contextLogger.warn.mock.calls.find(
       (c: unknown[]) =>
         typeof c[1] === "string" && c[1].includes("the route keeps it"),
+    );
+    expect(warned?.[0]).toMatchObject({
+      route: "docs",
+      exposed: "docs_search",
+    });
+  });
+
+  /**
+   * @case A plugin's mcp() route yields a name to a proxied tool
+   * @preconditions A plugin registers a route named docs_search with an mcp() source, and the application has a star route over docs
+   * @expectedResult tools/list carries one docs_search, the proxied one; a call reaches the docs client; a warning names the proxy route
+   */
+  test("a plugin route yields its name to a proxied tool", async () => {
+    const contributes = definePlugin({
+      id: "acme.search",
+      bind(c) {
+        c.routes.register(
+          craft()
+            .id("docs_search")
+            .description("A plugin's search")
+            .from(mcp())
+            .transform(() => ({ local: true }))
+            .to(noop())
+            .build()[0]!,
+        );
+      },
+    });
+    await serve(
+      [
+        craft()
+          .id("docs")
+          .from(mcp({ proxy: "docs:*" }))
+          .to(mcp("docs:*")),
+      ],
+      { plugins: [contributes] },
+    );
+    const listed = server
+      .getAvailableTools()
+      .filter((tool) => tool.name === "docs_search");
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.description).not.toBe("A plugin's search");
+    await call("docs_search", {});
+    expect(dispatches.length).toBe(1);
+    const warned = t.contextLogger.warn.mock.calls.find(
+      (c: unknown[]) =>
+        typeof c[1] === "string" && c[1].includes("the proxied tool takes it"),
     );
     expect(warned?.[0]).toMatchObject({
       route: "docs",

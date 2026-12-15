@@ -123,7 +123,8 @@ function turnRoutes(
     craft()
       .id(`${ACP_ROUTE_PREFIX}${name}`)
       .description(`Editor turns for the "${name}" agent`)
-      .from(direct({ internal: true }))
+      .visibility("internal")
+      .from(direct())
       .to(
         agent(name, {
           session: promptSessionOf,

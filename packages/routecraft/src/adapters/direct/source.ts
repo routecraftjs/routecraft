@@ -65,16 +65,22 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
     // channel map. An internal route registers its internal-ness INSTEAD
     // of a capability: the in-process endpoint below works unchanged,
     // while ops dispatch and directTool resolution find no capability and
-    // can refuse by name.
+    // can refuse by name. A hidden route is a capability like a public one,
+    // carrying its level so the listings leave it out.
     // The channel first: a configured `channelType` constructor can throw,
     // and a registry entry written before it would outlive a route that
     // never subscribed, which is the defect this whole path exists to stop.
     const channel = getDirectChannel<T>(context, endpoint, this.options);
 
     const unregister =
-      this.options.internal === true
+      meta.visibility === "internal"
         ? registerInternalEndpoint(context, meta.routeId)
-        : registerRoute(context, meta.routeId, meta.discovery);
+        : registerRoute(
+            context,
+            meta.routeId,
+            meta.discovery,
+            meta.visibility ?? "public",
+          );
 
     context.logger.debug(
       { endpoint, adapter: "direct" },

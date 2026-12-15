@@ -396,7 +396,7 @@ function readDirectRoute(
     // route id" would be a lie and "register it" wrong advice.
     if (host.hasRoute(routeId)) {
       throw rcError("RC5003", undefined, {
-        message: `directTool: route "${routeId}" exists but is not a discoverable direct() capability: it is declared internal (direct({ internal: true })), is disabled, or has no direct() source, so it cannot be exposed as a tool (referenced as fn "${fnId}"). Expose a boundary route carrying .input(), .description() and .authorize() instead, and point the tool at that.`,
+        message: `directTool: route "${routeId}" exists but is not a discoverable direct() capability: it is declared internal (.visibility("internal")), is disabled, or has no direct() source, so it cannot be exposed as a tool (referenced as fn "${fnId}"). Expose a boundary route carrying .input(), .description() and .authorize() instead, and point the tool at that.`,
       });
     }
     const known = capabilities.map((c) => c.endpoint).sort();

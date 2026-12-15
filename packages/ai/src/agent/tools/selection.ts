@@ -507,6 +507,8 @@ function buildCatalog(ctx: AgentHost): ToolsCatalog {
   // sanitised registry keys), so a builder that does `Direct(${r.id})`
   // resolves cleanly for ids containing `/`, `:`, etc.
   for (const meta of ctx.tools.capabilities()) {
+    // A hidden route is reached by naming it, never offered by enumeration.
+    if (meta.visibility === "hidden") continue;
     const tags =
       meta.tags && meta.tags.length > 0
         ? Object.freeze([...meta.tags])
@@ -1422,7 +1424,9 @@ function listKnownMcpClients(
 
 function listKnownNames(ctx: AgentHost): string[] {
   const fnNames = [...(ctx.lookup(AGENTS)?.functions.keys() ?? [])];
-  const capabilities = ctx.tools.capabilities();
-  const routeNames = capabilities.map((c) => `Direct(${c.endpoint})`);
+  const routeNames = ctx.tools
+    .capabilities()
+    .filter((c) => c.visibility !== "hidden")
+    .map((c) => `Direct(${c.endpoint})`);
   return [...fnNames, ...routeNames].sort();
 }

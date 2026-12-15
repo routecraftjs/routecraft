@@ -9,7 +9,13 @@ import {
 } from "./enablement.ts";
 import { randomUUID } from "node:crypto";
 import { BRAND, setBrand } from "./brand.ts";
-import { DefaultRoute, type Route, type RouteDefinition } from "./route.ts";
+import {
+  DefaultRoute,
+  type Route,
+  type RouteDefinition,
+  type RouteOrigin,
+  type RouteVisibility,
+} from "./route.ts";
 import { snapshotCapability, type Capability } from "./capabilities.ts";
 import { rcError, RC } from "./error.ts";
 import { isRoutecraftError } from "./brand.ts";
@@ -795,6 +801,8 @@ export class CraftContext {
     const client = new CraftClient(this);
     this.hostEnv = {
       logger: this.logger,
+      registerPluginRoutes: (plugin, definitions) =>
+        this.registerPluginRoutes(plugin, definitions),
       observe: <K extends EventName>(
         event: K | "*",
         handler: EventHandler<K>,
@@ -1418,34 +1426,72 @@ export class CraftContext {
    * ```
    */
   registerRoutes(...definitions: RouteDefinition[]): void {
-    // 1) Gather all IDs from the new route definitions
+    this.registerFrom({ kind: "app" }, definitions);
+  }
+
+  /**
+   * Register routes a plugin contributes, stamped as the plugin's. A plugin
+   * route defaults to `"hidden"`, and yields to an application route of the
+   * same id with a warning instead of failing the boot.
+   *
+   * @internal
+   */
+  registerPluginRoutes(
+    plugin: string,
+    definitions: readonly RouteDefinition[],
+  ): void {
+    this.registerFrom({ kind: "plugin", plugin }, definitions);
+  }
+
+  private registerFrom(
+    origin: RouteOrigin,
+    definitions: readonly RouteDefinition[],
+  ): void {
     const allIDs = definitions.map((def) => def.id);
-
-    // 2) Check for duplicates within the new route definitions
-    const hasInternalDuplicates = allIDs.some(
-      (id, idx) => allIDs.indexOf(id) !== idx,
-    );
-
-    // 3) Check for duplicates against existing routes
-    const conflictWithExistingRoutes = definitions.some((def) =>
-      this.routes.some((r) => r.definition.id === def.id),
-    );
-
-    // 4) If either case has duplicates, throw the error
-    if (hasInternalDuplicates || conflictWithExistingRoutes) {
-      // Identify any one duplicate ID
-      const duplicateId =
-        allIDs.find((id, idx) => allIDs.indexOf(id) !== idx) ??
-        definitions.find((def) =>
-          this.routes.some((r) => r.definition.id === def.id),
-        )?.id ??
-        "unknown";
-
+    const batchDuplicate = allIDs.find((id, idx) => allIDs.indexOf(id) !== idx);
+    if (batchDuplicate !== undefined) {
       throw rcError("RC1002", undefined, {
-        message: `${RC["RC1002"].message}: ${duplicateId}`,
+        message: `${RC["RC1002"].message}: ${batchDuplicate}`,
       });
     }
 
+    const accepted: RouteDefinition[] = [];
+    for (const definition of definitions) {
+      const held = this.routes.find((r) => r.definition.id === definition.id);
+      if (held === undefined) {
+        accepted.push(definition);
+        continue;
+      }
+      const heldOrigin = held.definition.registeredBy;
+      if (origin.kind === "app" && heldOrigin?.kind === "plugin") {
+        this.logger.warn(
+          { routeId: definition.id, plugin: heldOrigin.plugin },
+          "Plugin route yields to the application route of the same id",
+        );
+        this.routes = this.routes.filter((r) => r !== held);
+        this.controllers.delete(definition.id);
+        accepted.push(definition);
+        continue;
+      }
+      if (origin.kind === "plugin" && heldOrigin?.kind === "app") {
+        this.logger.warn(
+          { routeId: definition.id, plugin: origin.plugin },
+          "Plugin route yields to the application route of the same id",
+        );
+        continue;
+      }
+      throw rcError("RC1002", undefined, {
+        message: `${RC["RC1002"].message}: ${definition.id}`,
+      });
+    }
+
+    for (const definition of accepted) {
+      stampOrigin(definition, origin);
+    }
+    this.registerAccepted(accepted);
+  }
+
+  private registerAccepted(definitions: readonly RouteDefinition[]): void {
     // 5) Register each definition now that there's no duplication
     for (const definition of definitions) {
       if (
@@ -2310,11 +2356,19 @@ function withExchangeFacts<D>(
     !("source" in scoped)
       ? sourceOf(exchange)
       : undefined;
+  const origin =
+    event === "route:exchange:started" &&
+    typeof (details as { routeId?: unknown }).routeId === "string" &&
+    !("visibility" in scoped)
+      ? context.getRouteById((details as { routeId: string }).routeId)
+          ?.definition
+      : undefined;
   if (
     typeof cause !== "string" &&
     remoteParent === undefined &&
     principal === undefined &&
-    source === undefined
+    source === undefined &&
+    origin === undefined
   ) {
     return details;
   }
@@ -2324,6 +2378,12 @@ function withExchangeFacts<D>(
     ...(remoteParent !== undefined ? { remoteParent } : {}),
     ...(principal !== undefined ? { principal: principalRef(principal) } : {}),
     ...(source !== undefined ? { source } : {}),
+    ...(origin?.visibility !== undefined
+      ? { visibility: origin.visibility }
+      : {}),
+    ...(origin?.registeredBy !== undefined
+      ? { registeredBy: origin.registeredBy }
+      : {}),
   } as D;
 }
 
@@ -2379,4 +2439,19 @@ export function configuredHandlers(
           options: { snapshots: entry.snapshots === true },
         },
   );
+}
+
+/**
+ * Stamp who registered a definition and the level it defaults to. Written
+ * onto the definition, as the continuation sites are, so every reader of the
+ * definition sees it; what the caller handed in for `registeredBy` never
+ * survives.
+ */
+function stampOrigin(definition: RouteDefinition, origin: RouteOrigin): void {
+  const writable = definition as {
+    visibility?: RouteVisibility;
+    registeredBy?: RouteOrigin;
+  };
+  writable.registeredBy = origin;
+  writable.visibility ??= origin.kind === "app" ? "public" : "hidden";
 }

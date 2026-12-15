@@ -14,13 +14,14 @@ import { tagAdapter, factoryArgs } from "../shared/factory-tag";
 /**
  * Creates a direct adapter for synchronous, in-process inter-route messaging.
  *
- * - **Source (for `.from()`):** Call with channel options (`channelType`,
- *   `internal`) or with no arguments. The endpoint is always the route id;
+ * - **Source (for `.from()`):** Call with channel options (`channelType`)
+ *   or with no arguments. The endpoint is always the route id;
  *   discoverable metadata (title, description, input, output) lives on the
  *   route via `.title()`, `.description()`, `.input()`, `.output()`.
- *   `direct({ internal: true })` keeps the in-process endpoint and closes
- *   the external doors: not dispatchable through ops, not resolvable as an
- *   agent `directTool`; only composable from another route.
+ *   A route declared `.visibility("internal")` keeps the in-process
+ *   endpoint and closes the external doors: not dispatchable through ops,
+ *   not resolvable as an agent `directTool`; only composable from another
+ *   route.
  *   `direct<T>()` types the body without a schema. It is compile-time only:
  *   nothing validates the inbound body against `T`. A `.input({ body })`
  *   schema staged before `.from()` wins over it (the engine validates that

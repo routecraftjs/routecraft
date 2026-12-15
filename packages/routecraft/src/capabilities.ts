@@ -1,5 +1,5 @@
 import type { CraftContext } from "./context.ts";
-import type { RouteDiscovery } from "./route.ts";
+import type { RouteDiscovery, RouteVisibility } from "./route.ts";
 import { DIRECT } from "./kernel/direct.ts";
 
 /**
@@ -13,6 +13,13 @@ import { DIRECT } from "./kernel/direct.ts";
 export interface Capability extends RouteDiscovery {
   /** Raw endpoint / route id, exactly as passed to `.id(...)` / `direct(...)`. */
   endpoint: string;
+  /**
+   * The route's level. A `"hidden"` capability still answers dispatch by id
+   * and `directTool`; enumerators that list capabilities (the agent
+   * catalogue) leave it out. Absent means `"public"`. An internal route
+   * registers no capability at all.
+   */
+  visibility?: RouteVisibility;
 }
 
 /**
@@ -46,7 +53,7 @@ export function registerCapability(
  * deliberately absent from the capability registry. Called by adapters at
  * subscribe, alongside where they would otherwise register a capability.
  *
- * A `direct({ internal: true })` source registers here INSTEAD of the
+ * The direct source of a `.visibility("internal")` route registers here INSTEAD of the
  * capability registry: its in-process endpoint works unchanged, while the
  * two external doors (ops dispatch, agent `directTool` resolution) find no
  * capability, and their refusals can say "declared internal" instead of the

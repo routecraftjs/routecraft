@@ -724,7 +724,8 @@ describe("tool builders - a deferred tool is not a lesser tool", () => {
           .id("subroutine")
           .description("Trusting subroutine")
           .input({ body: z.object({ n: z.number() }) })
-          .from(direct({ internal: true }))
+          .visibility("internal")
+          .from(direct())
           .transform((body) => body),
       ])
       .build();

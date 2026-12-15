@@ -948,10 +948,7 @@ describe("the ops management API", () => {
     const port = await start({
       tiers: { dispatch: true },
       routes: [
-        craft()
-          .id("hidden")
-          .from(direct({ internal: true }))
-          .to(noop()),
+        craft().id("hidden").visibility("internal").from(direct()).to(noop()),
       ],
     });
     const { status, body } = await call<Record<string, unknown>>(

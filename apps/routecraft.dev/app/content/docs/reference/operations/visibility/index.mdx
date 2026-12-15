@@ -1,0 +1,33 @@
+---
+title: visibility
+---
+
+<Lead>
+[← All operations](/docs/reference/operations)
+</Lead>
+
+```ts skip="signature: a type signature, not a statement"
+visibility(level: 'public' | 'hidden' | 'internal'): RouteBuilder<Current>
+```
+
+Set who may find the next route and which implicit doors reach it. The levels are ordered:
+
+| Level | Listed by the ops route listing, OpenAPI and the agent catalogue | Ops dispatch by id and `directTool` |
+| --- | --- | --- |
+| `'public'` | yes | yes |
+| `'hidden'` | no | yes |
+| `'internal'` | no | no, only another route calls it |
+
+**Public means listed, not unauthenticated.** Credential walls are [`.authorize()`](/docs/reference/operations/authorize) and a mount's `auth`; visibility never replaces them. A source the route declares itself, such as `http()` or `mcp()`, serves at every level, and the health aggregate counts every route.
+
+Without `.visibility()`, a route the application registers is `'public'` and a route a plugin registers is `'hidden'`. The kernel also records who registered each route as `registeredBy`, which a plugin cannot set itself. A plugin route yields to an application route of the same id with a warning, and on an MCP server a proxied tool of the same name takes a plugin route's place.
+
+```ts skip="fragment: transcribe is illustrative"
+craft()
+  .id('transcribe-turn')
+  .visibility('internal')
+  .from(direct())
+  .to(transcribe)
+```
+
+`route:exchange:started` carries the route's `visibility` and `registeredBy`, so a sink or an event tail can leave building blocks out without a lookup.

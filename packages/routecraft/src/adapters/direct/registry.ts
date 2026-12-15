@@ -75,7 +75,7 @@ export function createDirectRegistry(
       // opened beside it.
       if (internal.has(capability.endpoint)) {
         throw rcError("RC5003", undefined, {
-          message: `Endpoint "${capability.endpoint}" is declared internal (direct({ internal: true })) and cannot also register as a discoverable capability. Declare the endpoint internal or dispatchable, not both.`,
+          message: `Endpoint "${capability.endpoint}" is declared internal (.visibility("internal")) and cannot also register as a discoverable capability. Declare the route internal or dispatchable, not both.`,
         });
       }
       const entry = snapshotCapability(capability);
@@ -91,7 +91,7 @@ export function createDirectRegistry(
       // the one that fails, so the contradiction is loud in any source order.
       if (capabilities.has(endpoint)) {
         throw rcError("RC5003", undefined, {
-          message: `Endpoint "${endpoint}" is already registered as a discoverable capability and cannot also declare direct({ internal: true }). Declare the endpoint internal or dispatchable, not both.`,
+          message: `Endpoint "${endpoint}" is already registered as a discoverable capability and cannot also be declared internal (.visibility("internal")). Declare the route internal or dispatchable, not both.`,
         });
       }
       const token = Symbol(endpoint);

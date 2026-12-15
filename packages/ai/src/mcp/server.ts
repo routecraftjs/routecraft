@@ -1611,6 +1611,27 @@ export class McpServer {
     }
     for (const proxied of this.resolveProxied().values()) {
       const name = proxied.entry.endpoint;
+      const local = served.get(name);
+      const servesHere =
+        !(mount.kind === "own" && proxied.registration.tool === "*") &&
+        this.passesToolsFilter(proxied.entry);
+      if (
+        servesHere &&
+        local !== undefined &&
+        local.entry.fromPlugin === true
+      ) {
+        this.reportProxyOnce(
+          `proxy:plugin-yields:${name}`,
+          "mcp({ proxy }): a proxied tool's exposed name is a plugin route's; the proxied tool takes it.",
+          {
+            route: proxied.registration.routeId,
+            server: proxied.registration.serverId,
+            tool: proxied.remote.name,
+            exposed: name,
+          },
+        );
+        served.delete(name);
+      }
       if (served.has(name)) {
         this.reportProxyOnce(
           `proxy:local-conflict:${name}`,
