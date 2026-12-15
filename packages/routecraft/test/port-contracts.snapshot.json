@@ -156,7 +156,8 @@
       "send": "(endpoint: string, exchange: Exchange) => Promise<Exchange>",
       "capability": "(endpoint: string) => Capability | undefined",
       "capabilities": "() => IterableIterator<Capability>",
-      "registerCapability": "(capability: Capability) => () => void"
+      "registerCapability": "(capability: Capability) => () => void",
+      "registerInternal": "(endpoint: string) => () => void"
     }
   },
   "routecraft.enforcement@1": {

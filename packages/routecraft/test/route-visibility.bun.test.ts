@@ -199,6 +199,95 @@ describe("route provenance and the yield rule", () => {
   });
 
   /**
+   * @case A capability on the endpoint of an internal route, in both orders
+   * @preconditions A started context with an internal direct route "vault"; then a capability for "vault". Separately, a capability for "ledger" registered before an internal route "ledger" starts
+   * @expectedResult RC5003 both times and no capability advertised for either endpoint
+   */
+  test("an internal route's endpoint refuses a capability in either order", async () => {
+    t = await testContext()
+      .routes(
+        craft().id("vault").visibility("internal").from(direct()).to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+    let error: unknown;
+    try {
+      registerCapability(t.ctx, { endpoint: "vault" });
+    } catch (caught: unknown) {
+      error = caught;
+    }
+    expect(rcCodeOf(error)).toBe("RC5003");
+    expect(t.ctx.capabilities().some((c) => c.endpoint === "vault")).toBe(
+      false,
+    );
+    await t.stop();
+
+    t = await testContext()
+      .routes(
+        craft().id("ledger").visibility("internal").from(direct()).to(noop()),
+      )
+      .build();
+    registerCapability(t.ctx, { endpoint: "ledger" });
+    let startError: unknown;
+    try {
+      await t.startAndWaitReady();
+    } catch (caught: unknown) {
+      startError = caught;
+    }
+    expect(rcCodeOf(startError)).toBe("RC5003");
+  });
+
+  /**
+   * @case An application route that would replace a plugin route cannot be prepared
+   * @preconditions A plugin route "orders"; the application registers an "orders" definition whose steps cannot be resolved
+   * @expectedResult The registration throws and the plugin's "orders" is still held
+   */
+  test("a replacement that fails to prepare keeps the plugin route", async () => {
+    const ctx = new CraftContext({ plugins: [registersRoute("orders")] });
+    await ctx.initPlugins();
+    const unresolvable = {
+      ...craft().id("orders").from(direct()).to(noop()).build()[0]!,
+      steps: null,
+    } as unknown as RouteDefinition;
+
+    expect(() => ctx.registerRoutes(unresolvable)).toThrow();
+    expect(held(ctx, "orders").registeredBy).toEqual({
+      kind: "plugin",
+      plugin: "acme.blocks",
+    });
+  });
+
+  /**
+   * @case A disabled plugin route is replaced by an application route without a predicate
+   * @preconditions A plugin route "orders" with a predicate that disables it, re-evaluated before start; then the application registers "orders" with no predicate
+   * @expectedResult The application's "orders" is enabled: the plugin route's verdict went with it
+   */
+  test("a replaced plugin route takes its enablement verdict with it", async () => {
+    const plugin = definePlugin({
+      id: "acme.blocks",
+      bind(c) {
+        c.routes.register(
+          craft()
+            .id("orders")
+            .enabled(() => "ORDERS_TOKEN is not set")
+            .from(direct())
+            .to(noop())
+            .build()[0]!,
+        );
+      },
+    });
+    const ctx = new CraftContext({ plugins: [plugin] });
+    await ctx.initPlugins();
+    await ctx.reevaluateEnablement("orders");
+    expect(ctx.isRouteEnabled("orders")).toBe(false);
+
+    ctx.registerRoutes(
+      craft().id("orders").from(direct()).to(noop()).build()[0]!,
+    );
+    expect(ctx.isRouteEnabled("orders")).toBe(true);
+  });
+
+  /**
    * @case A batch with an invalid route and a yielding clash
    * @preconditions A plugin route "orders"; the application registers its own "orders" together with a route that has no source
    * @expectedResult RC1001 and the plugin's "orders" is still held: a refused batch changes nothing

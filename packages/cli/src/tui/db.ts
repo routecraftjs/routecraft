@@ -403,11 +403,22 @@ export class TelemetryDb {
     }
     if (meta.length === 0) return [];
 
-    const found = this.reader.exchanges({
-      ids: meta.map((m) => m.exchangeId),
-      limit: meta.length,
-    }).items;
-    const foundById = new Map(found.map((e) => [e.id, e]));
+    // One id can hold a row per context after a restart, so read pages
+    // until every id has its newest row rather than stopping at a row count.
+    const foundById = new Map<string, TelemetryExchangeRecord>();
+    const ids = meta.map((m) => m.exchangeId);
+    let cursor: string | undefined;
+    do {
+      const page = this.reader.exchanges({
+        ids,
+        limit: ids.length,
+        ...cursorOf(cursor),
+      });
+      for (const row of page.items) {
+        if (!foundById.has(row.id)) foundById.set(row.id, row);
+      }
+      cursor = page.next;
+    } while (cursor !== undefined && foundById.size < ids.length);
 
     return meta.map(
       (m) =>

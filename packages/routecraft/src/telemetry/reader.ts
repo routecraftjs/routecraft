@@ -340,15 +340,20 @@ export class SqliteTelemetryReader implements TelemetryReader {
     }
     const scope = exchangeScope(query);
     if (query.cursor !== undefined) {
-      const [startedAt, id] = decodeExchangeCursor(query.cursor, scope);
-      where.push("(started_at < ? OR (started_at = ? AND id < ?))");
-      params.push(startedAt, startedAt, id);
+      // (id, context_id) is the row key: one exchange id can recur in a
+      // second context after a restart, at the same instant.
+      const [startedAt, id, contextId] = decodeExchangeCursor(
+        query.cursor,
+        scope,
+      );
+      where.push("(started_at, id, context_id) < (?, ?, ?)");
+      params.push(startedAt, id, contextId);
     }
     const rows = this.db
       .prepare(
         `SELECT ${this.exchangeColumns()} FROM exchanges
          ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-         ORDER BY started_at DESC, id DESC LIMIT ?`,
+         ORDER BY started_at DESC, id DESC, context_id DESC LIMIT ?`,
       )
       .all(...params, limit + 1) as TelemetryExchangeRecord[];
     const items = rows.slice(0, limit);
@@ -356,7 +361,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return rows.length > limit && last
       ? {
           items,
-          next: encodeCursor(JSON.stringify([last.startedAt, last.id]), scope),
+          next: encodeCursor(
+            JSON.stringify([last.startedAt, last.id, last.contextId]),
+            scope,
+          ),
         }
       : { items };
   }
@@ -712,7 +720,7 @@ function eventScope(query: TelemetryEventQuery): CursorScope {
 function decodeExchangeCursor(
   cursor: string,
   scope: CursorScope,
-): [string, string] {
+): [string, string, string] {
   const key = decodeCursor(cursor, scope);
   let parts: unknown;
   try {
@@ -722,10 +730,12 @@ function decodeExchangeCursor(
   }
   if (
     Array.isArray(parts) &&
+    parts.length === 3 &&
     typeof parts[0] === "string" &&
-    typeof parts[1] === "string"
+    typeof parts[1] === "string" &&
+    typeof parts[2] === "string"
   ) {
-    return [parts[0], parts[1]];
+    return [parts[0], parts[1], parts[2]];
   }
   return malformedCursor();
 }

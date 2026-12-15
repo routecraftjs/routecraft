@@ -287,6 +287,33 @@ describe("telemetry reader never writes", () => {
   });
 
   /**
+   * @case One exchange id recorded in two contexts at the same instant, paged one row at a time
+   * @preconditions An exchanges table holding "x" under contexts "a" and "b" with equal started_at
+   * @expectedResult Two pages, one row each, covering both contexts: the cursor keys on the context too
+   */
+  test("pages an exchange id held by two contexts", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE exchanges (id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL, correlation_id TEXT NOT NULL, causation_id TEXT, status TEXT NOT NULL DEFAULT 'started', started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT, PRIMARY KEY (id, context_id))",
+    );
+    const insert = db.prepare(
+      "INSERT INTO exchanges (id, route_id, context_id, correlation_id, started_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    insert.run("x", "r", "a", "x", "2026-01-01T00:00:00.000Z");
+    insert.run("x", "r", "b", "x", "2026-01-01T00:00:00.000Z");
+    db.close();
+
+    reader = await openTelemetryReader({ dbPath });
+    const first = reader.exchanges({ limit: 1 });
+    expect(first.next).toBeDefined();
+    const second = reader.exchanges({ limit: 1, cursor: first.next! });
+    expect(
+      [...first.items, ...second.items].map((e) => e.contextId).sort(),
+    ).toEqual(["a", "b"]);
+    expect(second.next).toBeUndefined();
+  });
+
+  /**
    * @case Opening a store that does not exist
    * @preconditions No file at the path
    * @expectedResult RC5014, and still no file

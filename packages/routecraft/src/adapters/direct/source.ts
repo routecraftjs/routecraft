@@ -4,6 +4,7 @@ import type { Source, Subscription } from "../../operations/from";
 import { rcError } from "../../error";
 import type { DirectServerOptions } from "./types";
 import { getDirectChannel, registerRoute, sanitizeEndpoint } from "./shared";
+import { DIRECT } from "../../kernel/direct";
 
 /**
  * DirectSourceAdapter implements the Source interface for the direct adapter.
@@ -66,10 +67,11 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
     const channel = getDirectChannel<T>(context, endpoint, this.options);
 
     // An internal route answers in-process but registers no capability, so
-    // no external door (ops dispatch, directTool) can find it.
+    // no external door (ops dispatch, directTool) can find it; its
+    // reservation keeps anyone else from registering one on its endpoint.
     const unregister =
       meta.visibility === "internal"
-        ? () => {}
+        ? context.require(DIRECT).registerInternal(meta.routeId)
         : registerRoute(
             context,
             meta.routeId,

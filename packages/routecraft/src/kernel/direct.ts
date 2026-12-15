@@ -72,9 +72,20 @@ export interface DirectRegistry {
    *
    * @returns A disposer that removes THIS registration while it still holds
    *   the endpoint, and nothing once another registration replaced it
-   * @throws RC5003 when the capability is declared internal
+   * @throws RC5003 when the capability is declared internal, or when an
+   *   internal route serves the endpoint
    */
   registerCapability(capability: Capability): () => void;
+  /**
+   * Reserve a raw endpoint for an internal route: composable in-process,
+   * never advertised. Whichever of a reservation and a capability on one
+   * endpoint registers second is refused, so neither order opens a door.
+   *
+   * @returns A disposer with the same ownership rule as
+   *   {@link DirectRegistry.registerCapability}'s
+   * @throws RC5003 when the endpoint is already an advertised capability
+   */
+  registerInternal(endpoint: string): () => void;
 }
 
 /** The direct endpoint registry of an application. */

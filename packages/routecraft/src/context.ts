@@ -1445,7 +1445,7 @@ export class CraftContext {
 
   /**
    * Register definitions under one origin. A plugin route and an
-   * application route of the same id resolve while the plugins bind: the
+   * application route of the same id resolve until routes compile: the
    * application route stays, the plugin route yields with a warning. Once
    * routes compile every clash is `RC1002`, since a running route cannot
    * be swapped out from under its subscriptions. The batch is
@@ -1497,6 +1497,13 @@ export class CraftContext {
       });
     }
 
+    // Built before anything changes: site resolution (RC5051) or the route
+    // constructor can still refuse, and a refusal must leave a held plugin
+    // route in place.
+    const prepared = accepted.map((definition) =>
+      this.prepareRoute(stampOrigin(definition, origin)),
+    );
+
     for (const entry of yielded) {
       this.logger.warn(
         entry,
@@ -1507,32 +1514,35 @@ export class CraftContext {
       this.routes = this.routes.filter((r) => !displaced.includes(r));
       for (const route of displaced) {
         this.controllers.delete(route.definition.id);
+        this.enablement.forget(route.definition.id);
       }
     }
-    this.registerAccepted(accepted.map((d) => stampOrigin(d, origin)));
+    for (const { route, controller } of prepared) {
+      this.controllers.set(route.definition.id, controller);
+      this.routes.push(route);
+    }
+    for (const { route } of prepared) {
+      this.emit("route:registered", { routeId: route.definition.id, route });
+    }
   }
 
-  private registerAccepted(definitions: readonly RouteDefinition[]): void {
-    for (const definition of definitions) {
-      // Where a park could land, for a definition that did not come from
-      // `craft().build()`. A hand-written `RouteDefinition` is a supported
-      // shape (this method takes definitions, not builders), and without
-      // this a context handler could not park those routes at all: the
-      // executor would find no site and refuse with RC5051, contradicting
-      // the whole reason the sites are resolved for every route rather than
-      // only for one that declares a `.defer()`.
-      if (resolvedSitesOf(definition) === undefined) {
-        applyResolvedSites(definition);
-      }
-
-      // Binder injection removed
-
-      const controller = new AbortController();
-      this.controllers.set(definition.id, controller);
-      const route = new DefaultRoute(this, definition, controller);
-      this.routes.push(route);
-      this.emit("route:registered", { routeId: definition.id, route });
+  private prepareRoute(definition: RouteDefinition): {
+    route: Route;
+    controller: AbortController;
+  } {
+    // Where a park could land, for a definition that did not come from
+    // `craft().build()`. A hand-written `RouteDefinition` is a supported
+    // shape (this method takes definitions, not builders), and without
+    // this a context handler could not park those routes at all: the
+    // executor would find no site and refuse with RC5051, contradicting
+    // the whole reason the sites are resolved for every route rather than
+    // only for one that declares a `.defer()`.
+    if (resolvedSitesOf(definition) === undefined) {
+      applyResolvedSites(definition);
     }
+    const controller = new AbortController();
+    const route = new DefaultRoute(this, definition, controller);
+    return { route, controller };
   }
 
   /**
