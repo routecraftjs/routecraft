@@ -450,7 +450,7 @@ opsRoute(
 )
 ```
 
-An ops route's path starts with a literal segment. The segments `routes` and `events` belong to the management API and a contributed resource owns its name, so a path starting with one of them, or with a `:param` that would match them, fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
+An ops route's path starts with a literal segment: a path whose first segment is any `:param`, `routes` or `events` (the management API), or the name of a contributed resource fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 
