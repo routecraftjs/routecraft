@@ -84,64 +84,70 @@ describe("dispatch over a dropped connection", () => {
   /**
    * @case A connection lost after the request was sent is not retryable; one that never opened is
    * @preconditions A stand-in instance that serves its route inventory over keep-alive and, on dispatch, reads the body and drops the reused socket without answering; then the same instance gone entirely
-   * @expectedResult The dropped dispatch fails `interrupted`; the dispatch against the closed port fails `unreachable`. The execution counter stays at one throughout, which is the half the runtime owns: a runtime that re-sends a non-idempotent POST on a fresh connection runs the route twice and tells the caller once
+   * @expectedResult The dropped dispatch fails `interrupted`; the dispatch against the closed port fails `unreachable`. The execution counter stays at one throughout, which is the half the runtime owns: a runtime that re-sends a non-idempotent POST on a fresh connection runs the route twice and tells the caller once. Run with the replay workaround on and off, so the guarded path is covered whatever the runtime's version
    */
-  test("runs a dispatch once when its connection drops", async () => {
-    let executions = 0;
-    const summary = {
-      id: "hello",
-      sources: ["direct"],
-      dispatchable: true,
-      enabled: true,
-      requiresPrincipal: false,
-    };
-    const fake = createServer((req, res) => {
-      if (req.method === "POST") {
-        req.on("data", () => undefined);
-        req.on("end", () => {
-          executions += 1;
-          res.destroy();
-        });
-        return;
-      }
-      // Keep-alive on purpose, so a pooled socket is there for the dispatch
-      // to reuse; closing every response would let the test pass without the fix.
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ items: [summary] }));
-    });
-    await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
-    let closed = false;
-    const closeFake = () =>
-      new Promise<void>((resolve) => {
-        if (closed) return resolve();
-        closed = true;
-        fake.closeAllConnections();
-        fake.close(() => resolve());
+  test.each([false, true])(
+    "runs a dispatch once when its connection drops (workaround %p)",
+    async (replaysDroppedRequests) => {
+      let executions = 0;
+      const summary = {
+        id: "hello",
+        sources: ["direct"],
+        dispatchable: true,
+        enabled: true,
+        requiresPrincipal: false,
+      };
+      const fake = createServer((req, res) => {
+        if (req.method === "POST") {
+          req.on("data", () => undefined);
+          req.on("end", () => {
+            executions += 1;
+            res.destroy();
+          });
+          return;
+        }
+        // Keep-alive on purpose, so a pooled socket is there for the dispatch
+        // to reuse; closing every response would let the test pass without the fix.
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ items: [summary] }));
       });
-    const port = (fake.address() as AddressInfo).port;
-    const client = createOpsHttpClient({
-      url: `http://127.0.0.1:${String(port)}`,
-    });
-
-    try {
-      expect(await client.listRoutes()).toHaveLength(1);
-      const dropped = await client.dispatch("hello", { name: "x" }).then(
-        () => undefined,
-        (error: unknown) => error,
+      await new Promise<void>((resolve) =>
+        fake.listen(0, "127.0.0.1", resolve),
       );
-      expect(dropped).toBeInstanceOf(OpsClientError);
-      expect((dropped as OpsClientError).kind).toBe("interrupted");
-      expect(executions).toBe(1);
+      let closed = false;
+      const closeFake = () =>
+        new Promise<void>((resolve) => {
+          if (closed) return resolve();
+          closed = true;
+          fake.closeAllConnections();
+          fake.close(() => resolve());
+        });
+      const port = (fake.address() as AddressInfo).port;
+      const client = createOpsHttpClient({
+        url: `http://127.0.0.1:${String(port)}`,
+        replaysDroppedRequests,
+      });
 
-      await closeFake();
-      const refused = await client.dispatch("hello", { name: "x" }).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      expect((refused as OpsClientError).kind).toBe("unreachable");
-      expect(executions).toBe(1);
-    } finally {
-      await closeFake();
-    }
-  });
+      try {
+        expect(await client.listRoutes()).toHaveLength(1);
+        const dropped = await client.dispatch("hello", { name: "x" }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(dropped).toBeInstanceOf(OpsClientError);
+        expect((dropped as OpsClientError).kind).toBe("interrupted");
+        expect(executions).toBe(1);
+
+        await closeFake();
+        const refused = await client.dispatch("hello", { name: "x" }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect((refused as OpsClientError).kind).toBe("unreachable");
+        expect(executions).toBe(1);
+      } finally {
+        await closeFake();
+      }
+    },
+  );
 });

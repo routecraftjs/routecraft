@@ -604,7 +604,7 @@ craft().id("team").from(mcp({ proxy: "team:*" })).to(mcp("team:*"))
 | `Direct(lab:hello)`, `Remote(lab)` in an agent's tools | `MCP(lab:hello)`, `MCP(lab)` |
 | `craft exec lab:hello` on the importing instance | `craft exec hello` against the instance that defines it |
 | The remote's bearer as one service identity | `auth: { token }` for the same, or `auth: connect()` for each caller's own account |
-| `RC5062`, `RC5063`, `RC5064` | The MCP client's wire failures and `AI2003`, see the [mcp adapter](/docs/reference/adapters/mcp) |
+| `RC5062`, `RC5063`, `RC5064` | The MCP client's codes from [section 8](#8-mcp-proxy-route): `RC5010` or `RC5011` for an unreachable or timed-out server, `RC5012`, `RC5015` or `RC5014` for a 401, 403 or 404 at the remote's door, and `AI2003` for an `isError` result, which is how a remote route's own `.authorize()` refusal arrives |
 | A `source.remote` rule in the agent tool policy | An `mcp` rule on `tool.source.server` |
 | `remote.<name>` health indicators | None shipped; an indicator of your own can probe the client |
 

@@ -39,7 +39,7 @@ export default defineProject({
 
 ```ts skip="fragment: findOverdue is the capability's own step"
 // capabilities/find-overdue-invoices/route.ts, on the team harness
-craft()
+export default craft()
   .id("find-overdue-invoices")
   .description("List invoices past their due date")
   .input({ body: z.object({ days: z.number().int().min(1) }) })
@@ -74,13 +74,13 @@ export default defineProject({
 
 ```ts
 // capabilities/team/route.ts, on your laptop
-craft()
+export default craft()
   .id("team")
   .from(mcp({ proxy: "team:*" }))
   .to(mcp("team:*"));
 ```
 
-The proxy route is what makes the team's tools part of your laptop's MCP server: an editor connected to your local harness lists them as `team_<tool>` beside your own. It is also where policy goes, since every call runs through its chain and steps. The [mcp adapter reference](/docs/reference/adapters/mcp#proxying-a-remote-server) has the options (`prefix`, `exclude`, an exact route per tool).
+The proxy route is what makes the team's tools part of your laptop's MCP server: an editor connected to your local harness lists them as `team_<tool>` beside your own. A tool whose exposed name collides with a local tool or is not a valid tool name is skipped with a warning. It is also where policy goes, since every call runs through its chain and steps. The [mcp adapter reference](/docs/reference/adapters/mcp#proxying-a-remote-server) has the options (`prefix`, `exclude`, an exact route per tool).
 
 ## 3. Call what the team harness has
 
@@ -88,7 +88,7 @@ The proxy route is what makes the team's tools part of your laptop's MCP server:
 craft()
   .id("weekly-report")
   .from(cron("0 8 * * 1"))
-  .enrich(mcp("team:find-overdue-invoices"))
+  .enrich(mcp("team:find-overdue-invoices", { args: () => ({ days: 7 }) }))
   .log("info", "Done", (ex) => ({ result: ex.body }));
 ```
 
@@ -110,7 +110,7 @@ While both copies exist they are two tools, your local `find-overdue-invoices` a
 
 ## When the team harness is down
 
-A call that cannot complete fails with a code that says what went wrong on the wire, so `.retry()` and `.circuitBreaker()` on the proxy route can act on it. The [mcp adapter reference](/docs/reference/adapters/mcp) maps each one.
+A call that cannot complete fails with a code that says what went wrong on the wire, so `.retry()` and `.circuitBreaker()` can act on it: on the proxy route for calls that enter through it, and on the calling route or step for a direct call such as the `.enrich()` above. The [mcp adapter reference](/docs/reference/adapters/mcp) maps each one.
 
 ---
 
