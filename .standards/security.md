@@ -240,9 +240,31 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   rather than served without knowing who is in the browser. The shipped
   stand-in, `fixedBrowserIdentity()`, proves nothing and so binds only in a
   named development or test environment, per § 6a.
-- **The vendor's return address is the one unauthenticated path.** It
-  answers `GET` only and always with a redirect to the plugin's result
-  screen. A sign-in completes only in the browser that began it: the
+- **The vendor's return address is the one unauthenticated path a browser
+  is sent to.** It answers `GET` only and always with a redirect to the
+  plugin's result screen.
+- **A client with no `clientId` registers the gateway at the vendor, at a
+  person's sign-in and never before.** A configured `clientId` always wins.
+  Otherwise the gateway names its client metadata document where the
+  authorization server takes one, and registers dynamically where it does
+  not; a server offering neither refuses the sign-in. The document is the
+  second unauthenticated path: `GET` only, served only behind an https
+  `resource.url`, built from configuration and never from the request, and
+  holding only public client metadata: the gateway's name, its callback
+  and its grant settings. The registration request
+  goes to the endpoint the authorization server's metadata names and
+  carries no secret. The gateway refuses that endpoint unless it is https,
+  or loopback and named by an authorization server that is itself
+  loopback. The SDK makes that https-or-loopback check on the token
+  endpoint only, so the gateway makes it on the registration endpoint:
+  a vendor's metadata could otherwise aim a person's sign-in at an
+  internal http host. The gateway
+  registers as a public client: PKCE protects the code, and a secret it
+  was issued unasked is kept with the credential, under the credential
+  store's own protection, and never logged.
+  Every credential names the client its tokens were issued to, so one
+  caller's refused client removes at most the stored registration that is
+  that same client, and never another caller's grant. A sign-in completes only in the browser that began it: the
   cookie that binds them is `HttpOnly`, `SameSite=Lax`, and `Secure` with
   the `__Host-` prefix on https. A gateway sign-in that lapsed meanwhile
   does not lose the grant; a browser the plugin now names as another

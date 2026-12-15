@@ -6,6 +6,7 @@ import {
   type CredentialLogin,
   type CredentialStore,
   type Principal,
+  type StoredCredential,
 } from "@routecraft/routecraft";
 import type {
   AuthProvider,
@@ -23,11 +24,17 @@ const CONNECT = Symbol.for("routecraft.ai.mcp.connect");
 /** How a named MCP client obtains its credential with {@link connect}. */
 export interface McpConnectOptions {
   /**
-   * The OAuth client id registered with the authorization server. Required:
-   * an authorization server that offers dynamic client registration is not
-   * relied on, because the providers this targets first offer none.
+   * The OAuth client id registered by hand with the authorization server.
+   * Always used when set. Left out, the gateway registers itself at the
+   * first sign-in: by its client metadata document where the authorization
+   * server accepts one (served at `{path}/connect/client.json`, so only
+   * behind an https `resource.url`), by dynamic client registration
+   * otherwise. A server that offers neither refuses the sign-in with an
+   * error naming this option. `craft connect` and `craft mcp pin` have no
+   * public address and register dynamically only. Each stored credential
+   * names the client its tokens were issued to and refreshes with it.
    */
-  clientId: string;
+  clientId?: string;
   /**
    * The client secret, for an authorization server that issues one even to
    * an app that runs on the user's machine. Sent in the token request body.
@@ -265,10 +272,19 @@ export interface McpConnectAuth {
  * ```
  */
 export function connect(options: McpConnectOptions): McpConnectAuth {
-  if (typeof options?.clientId !== "string" || options.clientId.trim() === "") {
+  if (
+    options?.clientId !== undefined &&
+    (typeof options.clientId !== "string" || options.clientId.trim() === "")
+  ) {
     throw rcError("RC5003", undefined, {
       message:
-        "connect() needs a clientId: the OAuth client id registered with the authorization server.",
+        "connect({ clientId }) must be the OAuth client id registered with the authorization server, or left out for the gateway to register itself.",
+    });
+  }
+  if (options?.clientId === undefined && options?.clientSecret !== undefined) {
+    throw rcError("RC5003", undefined, {
+      message:
+        "connect({ clientSecret }) belongs to a clientId registered by hand; set both, or neither for the gateway to register itself.",
     });
   }
   if (options.authorizationServer !== undefined) {
@@ -415,6 +431,82 @@ export function connectOwnerClient(owner: string): string | undefined {
   return owner.startsWith("mcp:") ? owner.slice("mcp:".length) : undefined;
 }
 
+/**
+ * The store owner the client a gateway registered for itself is kept under,
+ * one per configured client: every caller's grant was issued to it.
+ *
+ * @internal
+ */
+export function connectRegistrationOwner(serverId: string): string {
+  return `mcp-registration:${serverId}`;
+}
+
+/**
+ * How the gateway describes itself to an authorization server it registers
+ * at, by dynamic registration or by its client metadata document: a public
+ * client, since a secret it registered for itself proves nothing PKCE does not.
+ *
+ * @internal
+ */
+export function publicClientMetadata(
+  clientName: string,
+  redirectUrl: string,
+): OAuthClientMetadata {
+  return {
+    client_name: clientName,
+    redirect_uris: [redirectUrl],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  };
+}
+
+/**
+ * The name the gateway registers under at a vendor, which the vendor shows
+ * the person at sign-in.
+ *
+ * @internal
+ */
+export function gatewayClientName(options: {
+  readonly title?: string | undefined;
+  readonly name?: string | undefined;
+}): string {
+  return options.title ?? options.name ?? "Routecraft";
+}
+
+/**
+ * The redirect a registration names. A loopback address is named without
+ * its port: an authorization server accepts any port on one (RFC 8252
+ * section 7.3), so every `craft connect` run fits the one registration.
+ */
+function registrationRedirect(redirectUrl: string): string {
+  const url = new URL(redirectUrl);
+  if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) {
+    return redirectUrl;
+  }
+  url.port = "";
+  return url.href;
+}
+
+/** A client the gateway registered for itself, and the redirect it named. */
+interface ConnectRegistration {
+  readonly client: StoredOAuthClientInformation;
+  readonly redirectUrl: string;
+}
+
+function asConnectRegistration(
+  value: unknown,
+): ConnectRegistration | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { client, redirectUrl } = value as Partial<ConnectRegistration>;
+  return typeof redirectUrl === "string" &&
+    typeof client === "object" &&
+    client !== null &&
+    typeof client.client_id === "string"
+    ? { client, redirectUrl }
+    : undefined;
+}
+
 /** The command that obtains a client's credential, for messages. */
 export function connectHint(serverId: string): string {
   return `run \`craft connect ${serverId}\``;
@@ -427,6 +519,11 @@ export interface ConnectCredential {
   readonly discovery?: OAuthDiscoveryState;
   /** The vendor account a caller connected, as the vendor names it. */
   readonly account?: string;
+  /**
+   * The client the gateway registered for itself and these tokens were
+   * issued to. A refresh presents this one, whatever was registered since.
+   */
+  readonly client?: StoredOAuthClientInformation;
 }
 
 /**
@@ -455,6 +552,13 @@ export interface StoreOAuthProviderOptions {
   readonly options: Readonly<McpConnectOptions>;
   readonly store: CredentialStore;
   /**
+   * Where the client the gateway registered for itself is kept, when a
+   * login writes its tokens somewhere else first. Default {@link store}.
+   */
+  readonly registrations?: CredentialStore;
+  /** The name an authorization server shows the person. Default "Routecraft". */
+  readonly clientName?: string;
+  /**
    * Set for a login: where the authorization server redirects, and what to
    * do with the URL the person must open. Unset for an application, which
    * never opens a browser: a refresh that fails reports through
@@ -463,6 +567,8 @@ export interface StoreOAuthProviderOptions {
   readonly login?: {
     readonly redirectUrl: string;
     readonly onAuthorizationUrl: (url: URL) => void | Promise<void>;
+    /** Where this gateway serves its client metadata document, when it has a public https address. */
+    readonly clientMetadataUrl?: string;
   };
   /** The stored credential is missing, revoked or refused a refresh. */
   readonly onLoginRequired?: (reason: string) => void;
@@ -495,11 +601,25 @@ export class StoreOAuthProvider implements OAuthClientProvider {
   #account: string | undefined;
   #codeVerifier: string | undefined;
   #state: string | undefined;
+  /**
+   * The self-registered client in use: the one a login registered or
+   * reused, or the one the stored tokens were issued to.
+   */
+  #client: StoredOAuthClientInformation | undefined;
+  /** The record an auth run read its client from, for that run's token read. */
+  #runRead: StoredCredential | undefined;
 
   constructor(config: StoreOAuthProviderOptions) {
     this.#config = config;
     this.#owner = config.owner ?? connectOwner(config.serverId);
     this.#discovery = this.#configuredDiscovery();
+    if (config.options.clientId === undefined) {
+      // Defined only without a configured client: the SDK registers through
+      // this hook, and with it would re-stamp a configured one on every run.
+      this.saveClientInformation = (client) => this.#saveRegistration(client);
+      const document = config.login?.clientMetadataUrl;
+      if (document !== undefined) this.clientMetadataUrl = document;
+    }
     if (config.options.resourceIndicator === false) {
       // Defined only when off: the SDK treats the hook's presence as a
       // say over the parameter, and its absence as the default.
@@ -511,6 +631,13 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     serverUrl: string | URL,
     resource?: string,
   ) => Promise<URL | undefined>;
+
+  saveClientInformation?: (
+    client: StoredOAuthClientInformation,
+  ) => Promise<void>;
+
+  /** Offered to an authorization server that takes a client by its metadata document. */
+  clientMetadataUrl?: string;
 
   /**
    * A login's loopback address. An application has none, and still answers
@@ -526,12 +653,13 @@ export class StoreOAuthProvider implements OAuthClientProvider {
   get clientMetadata(): OAuthClientMetadata {
     const { scopes, clientSecret } = this.#config.options;
     return {
-      client_name: "Routecraft",
-      redirect_uris: [this.redirectUrl],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method:
-        clientSecret === undefined ? "none" : "client_secret_post",
+      ...publicClientMetadata(
+        this.#config.clientName ?? "Routecraft",
+        registrationRedirect(this.redirectUrl),
+      ),
+      ...(clientSecret !== undefined
+        ? { token_endpoint_auth_method: "client_secret_post" }
+        : {}),
       ...(scopes && scopes.length > 0 ? { scope: scopes.join(" ") } : {}),
     };
   }
@@ -565,12 +693,104 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     return asked.join(" ");
   }
 
-  clientInformation(): StoredOAuthClientInformation {
+  /** The client id in use, once one is known: configured, registered or read with the tokens. */
+  get clientId(): string | undefined {
+    return this.#config.options.clientId ?? this.#client?.client_id;
+  }
+
+  /**
+   * The SDK's hook, and its only caller: the configured client, or the one
+   * the gateway registered for itself. An application answers the client
+   * its stored tokens were issued to, and gives the credential up when it
+   * names none. A login answers the stored registration for its redirect,
+   * or `undefined`, which makes the SDK register.
+   *
+   * @throws RC5003 when an application's credential names no client, or the
+   *   authorization server offers a login no way to register, or names a
+   *   registration endpoint that is neither https nor loopback
+   */
+  async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
     const { clientId, clientSecret } = this.#config.options;
-    return {
-      client_id: clientId,
-      ...(clientSecret !== undefined ? { client_secret: clientSecret } : {}),
+    if (clientId !== undefined) {
+      return {
+        client_id: clientId,
+        ...(clientSecret !== undefined ? { client_secret: clientSecret } : {}),
+      };
+    }
+    const login = this.#config.login;
+    if (login === undefined) {
+      const stored = await this.#config.store.get(this.#owner);
+      this.#client = asConnectCredential(stored?.value)?.client;
+      if (this.#client === undefined) {
+        return this.#loginRequired(
+          stored === undefined
+            ? "it has no stored credential"
+            : "its stored credential names no client the gateway registered for itself",
+          stored,
+        );
+      }
+      // The same run's token read takes this record, so the client and the
+      // refresh token it presents come from one credential.
+      this.#runRead = stored;
+      return this.#client;
+    }
+    if (this.#client !== undefined) return this.#client;
+    const stored = await this.#registrations.get(
+      connectRegistrationOwner(this.#config.serverId),
+    );
+    const registration = asConnectRegistration(stored?.value);
+    // Only for the redirect it named: the authorization server refuses any other.
+    if (registration?.redirectUrl === registrationRedirect(login.redirectUrl)) {
+      this.#client = registration.client;
+      return registration.client;
+    }
+    const metadata = this.#discovery?.authorizationServerMetadata;
+    if (
+      metadata === undefined ||
+      (metadata.client_id_metadata_document_supported === true &&
+        login.clientMetadataUrl !== undefined)
+    ) {
+      return undefined;
+    }
+    if (metadata.registration_endpoint === undefined) {
+      throw rcError("RC5003", undefined, {
+        message: `MCP client "${this.#config.serverId}": its authorization server offers no way for the gateway to register itself here. Register an OAuth app with the vendor by hand and set connect({ clientId }).`,
+      });
+    }
+    // The SDK holds the token endpoint to https and not this one. Plain
+    // http only where the authorization server is itself on this machine.
+    const field = `MCP client "${this.#config.serverId}": the registration endpoint its authorization server names`;
+    assertUrl(metadata.registration_endpoint, field);
+    if (
+      new URL(metadata.registration_endpoint).protocol === "http:" &&
+      !isLoopbackHostname(new URL(metadata.issuer).hostname)
+    ) {
+      throw rcError("RC5003", undefined, {
+        message: `${field} must be an https URL, got "${metadata.registration_endpoint}": only an authorization server on this machine may name a loopback one.`,
+      });
+    }
+    return undefined;
+  }
+
+  get #registrations(): CredentialStore {
+    return this.#config.registrations ?? this.#config.store;
+  }
+
+  async #saveRegistration(client: StoredOAuthClientInformation): Promise<void> {
+    const login = this.#config.login;
+    if (login === undefined) return;
+    this.#client = client;
+    const owner = connectRegistrationOwner(this.#config.serverId);
+    const current = await this.#registrations.get(owner);
+    const registration: ConnectRegistration = {
+      client,
+      redirectUrl: registrationRedirect(login.redirectUrl),
     };
+    // A write lost to a sign-in registering at the same moment is left lost:
+    // each credential names the client its own tokens were issued to.
+    await this.#registrations.put(owner, registration, {
+      ifVersion: current?.version ?? null,
+    });
   }
 
   /**
@@ -581,7 +801,9 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     // A login starts from nothing: offered stored tokens, the SDK would
     // refresh them instead of asking the person to log in again.
     if (this.#config.login && this.#version === null) return undefined;
-    const stored = await this.#config.store.get(this.#owner);
+    const held = ctx !== undefined ? this.#runRead : undefined;
+    this.#runRead = undefined;
+    const stored = held ?? (await this.#config.store.get(this.#owner));
     const credential = asConnectCredential(stored?.value);
     if (stored === undefined || credential === undefined) {
       this.#version = null;
@@ -594,6 +816,9 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       this.#discovery = credential.discovery;
     }
     this.#account = credential.account;
+    // Only a refresh run's own read: a per-request read that lands late
+    // must not put another credential's client on the tokens this run saves.
+    if (ctx !== undefined) this.#client = credential.client;
     return credential.tokens;
   }
 
@@ -602,6 +827,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       tokens,
       ...(this.#discovery !== undefined ? { discovery: this.#discovery } : {}),
       ...(this.#account !== undefined ? { account: this.#account } : {}),
+      ...(this.#client !== undefined ? { client: this.#client } : {}),
     };
     if (this.#config.login) {
       // A login replaces whatever was there, and starts a new issue time.
@@ -654,21 +880,42 @@ export class StoreOAuthProvider implements OAuthClientProvider {
         message: `MCP client "${this.#config.serverId}" could not refresh its credential: the authorization server did not answer. The next call tries again.`,
       });
     }
+    return this.#loginRequired(
+      stored !== undefined && held === undefined
+        ? "its stored credential is not one this build can read"
+        : "its stored credential was refused or has no refresh token",
+      stored,
+    );
+  }
+
+  /**
+   * Give up on the stored credential: the client is disabled, or the caller
+   * offered a sign-in.
+   *
+   * @param judged - The record found unusable. A caller's is removed only
+   *   at that version, so a sign-in that replaced it meanwhile is kept.
+   */
+  async #loginRequired(
+    why: string,
+    judged: StoredCredential | undefined,
+  ): Promise<never> {
     const hint =
       this.#config.owner === undefined
         ? connectHint(this.#config.serverId)
         : "the caller is asked to sign in again on their next call";
-    const reason =
-      stored !== undefined && held === undefined
-        ? `its stored credential is not one this build can read; ${hint}`
-        : `its stored credential was refused or has no refresh token; ${hint}`;
+    const reason = `${why}; ${hint}`;
     // A caller is offered a sign-in only while nothing is stored for them.
-    if (this.#config.owner !== undefined && stored !== undefined) {
-      await this.#config.store.delete(this.#owner, {
-        ifVersion: stored.version,
+    if (this.#config.owner !== undefined && judged !== undefined) {
+      const removed = await this.#config.store.delete(this.#owner, {
+        ifVersion: judged.version,
       });
       this.#refreshFrom = null;
       this.#version = null;
+      if (!removed) {
+        throw rcError("RC5003", undefined, {
+          message: `MCP client "${this.#config.serverId}": the caller's credential was replaced while it was being refreshed. The next call uses the new one.`,
+        });
+      }
     }
     this.#config.onLoginRequired?.(reason);
     throw rcError("RC5003", undefined, {
@@ -707,7 +954,26 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       this.#refreshFrom = null;
       this.#version = null;
     }
-    // "client": the client id is configuration, not something to forget.
+    // Only a self-registered client is forgotten; a configured clientId is configuration.
+    if (
+      (scope === "client" || scope === "all") &&
+      this.#config.options.clientId === undefined
+    ) {
+      const refused = this.#client;
+      this.#client = undefined;
+      if (refused === undefined) return;
+      // The stored registration goes only when it is the client just
+      // refused: the next sign-in registers again, and nobody else's does.
+      const owner = connectRegistrationOwner(this.#config.serverId);
+      const stored = await this.#registrations.get(owner);
+      if (
+        stored !== undefined &&
+        asConnectRegistration(stored.value)?.client.client_id ===
+          refused.client_id
+      ) {
+        await this.#registrations.delete(owner, { ifVersion: stored.version });
+      }
+    }
   }
 
   saveDiscoveryState(state: OAuthDiscoveryState): void {
@@ -799,19 +1065,29 @@ export function connectLogin(
   serverId: string,
   url: string,
   auth: McpConnectAuth,
-  options: { allowHttp?: boolean | undefined } = {},
+  options: {
+    allowHttp?: boolean | undefined;
+    /** The name a vendor shows for a client this login registers. */
+    clientName?: string | undefined;
+  } = {},
 ): CredentialLogin {
   return {
     id: serverId,
     owner: connectOwner(serverId),
     description: url,
     ...(callsAsCaller(auth) ? { callers: true as const } : {}),
+    ...(auth.options.clientId === undefined
+      ? { keeps: [connectRegistrationOwner(serverId)] }
+      : {}),
     async login(store, io) {
       const sdk = await loadMcpClientSdk("craft connect");
       const provider = new StoreOAuthProvider({
         serverId,
         options: auth.options,
         store,
+        ...(options.clientName !== undefined
+          ? { clientName: options.clientName }
+          : {}),
         login: {
           redirectUrl: io.redirectUrl,
           onAuthorizationUrl: (authorizationUrl) =>
@@ -861,7 +1137,7 @@ export function connectLogin(
 
 /**
  * An absolute https URL. Plain http is accepted for a loopback host only,
- * because the client secret and the tokens travel to this server.
+ * because a client secret, tokens or the gateway's registration travel to it.
  */
 function assertUrl(value: string, field: string): void {
   let url: URL;
@@ -877,7 +1153,7 @@ function assertUrl(value: string, field: string): void {
     !(url.protocol === "http:" && isLoopbackHostname(url.hostname))
   ) {
     throw rcError("RC5003", undefined, {
-      message: `${field} must be an https URL, got "${value}": the client secret and the tokens are sent to it.`,
+      message: `${field} must be an https URL, got "${value}": credentials pass through it.`,
     });
   }
 }

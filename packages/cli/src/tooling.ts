@@ -239,7 +239,9 @@ export async function runToolingCommand(
         output: `Usage: craft ${namespace} ${key}${usageOf(command)}\n\n${command.summary}`,
       };
     }
-    const owners = new Set(owner.logins.map((login) => login.owner));
+    const owners = new Set(
+      owner.logins.flatMap((login) => [login.owner, ...(login.keeps ?? [])]),
+    );
     return await command.run(args, {
       root,
       logger: config.logger ?? core.defaultLogger(),

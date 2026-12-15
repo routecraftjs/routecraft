@@ -30,6 +30,7 @@ import {
   chooseCaller,
   connectOwner,
   connectOwnerClient,
+  publicClientMetadata,
   StoreOAuthProvider,
   type ConnectCredential,
   type McpConnectAuth,
@@ -40,6 +41,11 @@ import type { McpCallerGrants } from "./port.ts";
 import type { McpClientHttpConfig } from "./types.ts";
 
 const CALLBACK = "/callback";
+const CLIENT_METADATA = "/client.json";
+
+function getOnly(): Response {
+  return new Response(null, { status: 405, headers: { allow: "GET" } });
+}
 
 /** How long a ticket stays usable. */
 const FLOW_TTL_MS = 10 * 60_000;
@@ -159,6 +165,8 @@ export interface CallerGrantsHost {
   client(
     serverId: string,
   ): (McpClientHttpConfig & { auth: McpConnectAuth }) | undefined;
+  /** The name a vendor shows a person signing in to a client the gateway registered for itself. */
+  readonly clientName: string;
   /** The ids of the clients that call as their caller, in declaration order. */
   callerClients(): readonly string[];
   /** Drop the connection a caller's grant is open on, so the next call reads the store again. */
@@ -214,8 +222,9 @@ interface Flow {
  * credential. The gateway serves no page. The plugin proves who is in the
  * browser, shows what is about to be connected and for whom, and asks this
  * class to begin; the vendor then redirects back to
- * `{path}/connect/callback`, the one address answered here, where the grant
- * is checked and stored.
+ * `{path}/connect/callback`, the one address a browser is answered at
+ * here, where the grant is checked and stored. A vendor that takes a client
+ * by its metadata document fetches `{path}/connect/client.json`.
  *
  * A ticket is not a capability: only the holder's own person, or one the
  * client's `mayConnect` admits, can describe or begin it, so a forwarded
@@ -253,15 +262,22 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     return `${this.#base.href}${CALLBACK}`;
   }
 
-  /** The path {@link handle} answers, for the ingress to route. */
+  /**
+   * Where the gateway's client metadata document is served, for a vendor
+   * that takes a client by one; `undefined` off https, where no vendor
+   * would fetch it.
+   */
+  get clientMetadataUrl(): string | undefined {
+    return this.#secure ? `${this.#base.href}${CLIENT_METADATA}` : undefined;
+  }
+
+  /** The paths {@link handle} answers, for the ingress to route. */
   get claims(): readonly PathClaim[] {
-    return [
-      {
-        kind: "exact",
-        path: `${this.#base.pathname}${CALLBACK}`,
-        methods: ["GET"],
-      },
-    ];
+    return [CALLBACK, CLIENT_METADATA].map((path) => ({
+      kind: "exact" as const,
+      path: `${this.#base.pathname}${path}`,
+      methods: ["GET"],
+    }));
   }
 
   /**
@@ -461,11 +477,16 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       serverId: flow.serverId,
       options: client.auth.options,
       store: memory,
+      registrations: this.#requireStore(flow.serverId),
+      clientName: this.#host.clientName,
       login: {
         redirectUrl: this.redirectUrl,
         onAuthorizationUrl: (authorizationUrl) => {
           redirect = authorizationUrl;
         },
+        ...(this.clientMetadataUrl !== undefined
+          ? { clientMetadataUrl: this.clientMetadataUrl }
+          : {}),
       },
     });
     try {
@@ -534,16 +555,17 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   }
 
   /**
-   * Answer the vendor's redirect back, or `undefined` when the path is not
-   * that one. Every answer is a redirect to the sign-in plugin's result
-   * screen.
+   * Answer the vendor's redirect back, always with a redirect to the
+   * sign-in plugin's result screen, or serve the client metadata document.
+   * `undefined` when the path is neither.
    */
   async handle(request: Request): Promise<Response | undefined> {
     const url = new URL(request.url);
-    if (url.pathname !== `${this.#base.pathname}${CALLBACK}`) return undefined;
-    if (request.method !== "GET") {
-      return new Response(null, { status: 405, headers: { allow: "GET" } });
+    if (url.pathname === `${this.#base.pathname}${CLIENT_METADATA}`) {
+      return this.#clientMetadata(request);
     }
+    if (url.pathname !== `${this.#base.pathname}${CALLBACK}`) return undefined;
+    if (request.method !== "GET") return getOnly();
     try {
       return await this.#callback(request, url);
     } catch (error) {
@@ -557,6 +579,24 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         });
       }
     }
+  }
+
+  /**
+   * The client metadata document a vendor fetches to learn who is asking:
+   * one for every client the gateway registers by it, so it names no scope.
+   */
+  #clientMetadata(request: Request): Response {
+    if (request.method !== "GET") return getOnly();
+    if (this.clientMetadataUrl === undefined) {
+      return new Response(null, { status: 404 });
+    }
+    return Response.json(
+      {
+        client_id: this.clientMetadataUrl,
+        ...publicClientMetadata(this.#host.clientName, this.redirectUrl),
+      },
+      { headers: { "cache-control": "public, max-age=3600" } },
+    );
   }
 
   async #callback(request: Request, url: URL): Promise<Response> {
@@ -617,6 +657,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const code = url.searchParams.get("code");
     const client = this.#host.client(flow.serverId);
     let credential: ConnectCredential | undefined;
+    let clientId: string | undefined;
     try {
       if (code === null || client === undefined) {
         throw new Error("no authorization code came back");
@@ -631,6 +672,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       const held = await started.memory.get(connectOwner(flow.serverId));
       credential = asConnectCredential(held?.value);
       if (credential === undefined) throw new Error("no tokens came back");
+      clientId = started.provider.clientId;
+      if (clientId === undefined) throw new Error("no client was in use");
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: flow.serverId, phase: "exchange" },
@@ -645,7 +688,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const { account: rule, accountName } = client!.auth.options;
     const upstream = upstreamAccount(
       credential,
-      client!.auth.options.clientId,
+      clientId!,
       started.provider.discoveryState()?.authorizationServerMetadata?.issuer,
       client!.allowHttp === true,
     );

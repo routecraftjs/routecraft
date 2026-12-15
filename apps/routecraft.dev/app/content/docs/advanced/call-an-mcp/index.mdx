@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -190,9 +190,9 @@ A call is never served on another credential. A call with no admitted caller (a 
 
 What this needs:
 
-- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at.
+- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
-- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too.
+- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
 
@@ -254,6 +254,39 @@ connect({
 
 `craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. `--subject` matches the subject at any issuer and at any hop of an actor chain, so it also removes the grants of an agent acting for that person and of a same-named subject from another issuer. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.
 
+### Without registering an app by hand
+
+Leave `clientId` out and the gateway registers itself at the vendor on the first sign-in, where the vendor offers a way to (see the table below), so no one creates an OAuth app by hand:
+
+```ts skip="fragment: two alternative connect() calls, with clientId left to the reader"
+import { connect } from '@routecraft/ai'
+
+// The gateway registers itself with the vendor.
+connect({ scopes: ['read'] })
+
+// An app registered by hand. Always wins when set.
+connect({ clientId, scopes: ['read'] })
+```
+
+Which way it registers depends on what the vendor's authorization server advertises:
+
+| The vendor offers | What the gateway does |
+|---|---|
+| Client ID metadata documents | Names its own document, `{path}/connect/client.json` on the origin of `resource.url`, as the client id. Nothing is registered at the vendor. Needs an https `resource.url`; without one the sign-in is refused, as under Neither. |
+| Dynamic client registration | Registers once as a public client with its callback, and keeps the result in the credential store for every later sign-in and every restart. |
+| Both | The metadata document behind an https `resource.url`, dynamic registration otherwise. |
+| Neither | The sign-in is refused. `craft connect` fails with an error that names `clientId`; a per-caller sign-in shows the person the sign-in plugin's failed result, and the log names `clientId`. Register an app by hand. |
+
+The vendor shows the person the plugin's `title`, its `name` when no title is set, and `Routecraft` when neither is. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down. A registration endpoint that is not https also refuses the sign-in, with an `RC5003` that says the endpoint must be an https URL. The one exception is a loopback endpoint named by an authorization server that is itself on a loopback host, for local development.
+
+Each credential of a self-registered client names the client its tokens were issued to, and refreshes with that one. So a credential carried to a server by [`--export`](#getting-the-credential-to-a-server) needs nothing else, and two sign-ins that registered at the same moment both keep working.
+
+When a vendor drops a registration and answers the next token refresh with `invalid_client` or `unauthorized_client`, the gateway removes the stale registration. A per-caller client hands the caller a sign-in link, and that sign-in registers again; other callers sign in again the same way when their own tokens expire. A shared `owner: 'client'` client is disabled with the reason `run craft connect <client>`, and that login registers again.
+
+A vendor can also refuse a dropped registration on its own sign-in page, or answer the refresh with `invalid_grant`, or issue no refresh token at all. The gateway never learns the registration is gone in those cases, and every new sign-in is sent to the vendor with the dead client. `craft connect --list` shows the stored registration under its client with the date it was made. Remove it by hand and the next sign-in registers again: `craft disconnect <client>` does it for a shared login, together with the credential, and `craft disconnect mcp-registration:<client>` for a per-caller client, leaving every caller's credential in place.
+
+With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a per-caller client have no public address to serve a document from, so they register dynamically only. A client at a vendor that accepts only metadata documents therefore still needs a `clientId` for a shared login or to be [pinned](#pinning-a-servers-tools). `craft connect` registers once, with the loopback address `http://127.0.0.1/callback` and no port. That pin sign-in keeps nothing, so each run leaves one more registration at the vendor; pinning a shared `owner: 'client'` client reads the credential `craft connect` stored and registers nothing.
+
 ### Options
 
 | Option | What it does |
@@ -262,7 +295,7 @@ connect({
 | `account` | Per-caller owners only: a rule a new sign-in's vendor account must pass, such as `sameEmail()`. Default none: any account is kept and its name is shown. |
 | `accountName` | Per-caller owners only: reads the connected account's name for the person's connections screen, for a vendor whose ID token does not carry one. |
 | `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
-| `clientId` | The OAuth client id registered with the authorization server. Required: dynamic client registration is not used. |
+| `clientId` | The OAuth client id registered by hand with the authorization server. Always used when set. Left out, [the gateway registers itself](#without-registering-an-app-by-hand). |
 | `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
 | `scopes` | Scopes to request. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. |
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |

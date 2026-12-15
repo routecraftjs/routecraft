@@ -18,6 +18,7 @@ const logins = () => [
     id: "demo",
     owner: "test:demo",
     description: "https://demo.test/mcp",
+    keeps: ["test-registration:demo"],
     async login(store, io) {
       await io.openUrl(new URL("https://as.test/authorize"));
       // A request without an authorization response must not end the wait.
@@ -170,6 +171,69 @@ describe("craft connect", () => {
     expect(result.code).toBe(1);
     expect(result.error).toContain("--all");
     expect(await stored()).toBeUndefined();
+  });
+
+  /**
+   * @case A record a declared login keeps beside its credential
+   * @preconditions The store holds test-registration:demo, which the login "demo" names in keeps
+   * @expectedResult --list shows it under its login with the command that removes it, not as left behind
+   */
+  test("lists a record a login keeps with its remove command", async () => {
+    const store = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      await store.put(
+        "test-registration:demo",
+        { id: "c" },
+        { ifVersion: null },
+      );
+    } finally {
+      await store.close();
+    }
+    const listed = await connectCommand(undefined, { list: true });
+    expect(listed.output).toContain(
+      'test-registration:demo  kept for "demo" since',
+    );
+    expect(listed.output).toContain("craft disconnect test-registration:demo");
+    expect(listed.output).not.toContain("no longer declared");
+
+    const removed = await disconnectCommand("test-registration:demo");
+    expect(removed.code).toBe(0);
+    expect(removed.output).toContain('which "demo" kept beside');
+    expect(removed.output).not.toContain("Disconnected");
+    const after = await connectCommand(undefined, { list: true });
+    expect(after.output).not.toContain("test-registration:demo");
+  });
+
+  /**
+   * @case Disconnecting a client whose login keeps a second record
+   * @preconditions demo connected; the store also holds test-registration:demo, which the login names in keeps
+   * @expectedResult craft disconnect demo removes both records
+   */
+  test("disconnect removes what the login keeps beside the credential", async () => {
+    await connectCommand("demo", { open: false, stderr: quiet });
+    const store = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      await store.put(
+        "test-registration:demo",
+        { id: "c" },
+        { ifVersion: null },
+      );
+    } finally {
+      await store.close();
+    }
+    expect((await disconnectCommand("demo")).code).toBe(0);
+    const after = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      expect(await after.list()).toEqual([]);
+    } finally {
+      await after.close();
+    }
   });
 
   /**

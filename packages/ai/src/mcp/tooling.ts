@@ -1,5 +1,5 @@
 import type { CredentialLogin, PluginTooling } from "@routecraft/routecraft";
-import { connectLogin, isConnectAuth } from "./connect.ts";
+import { connectLogin, gatewayClientName, isConnectAuth } from "./connect.ts";
 import { mcpPinCommand } from "./pin-command.ts";
 import type { McpPluginOptions } from "./types.ts";
 
@@ -24,6 +24,7 @@ export function mcpTooling(options: McpPluginOptions): PluginTooling {
           logins.push(
             connectLogin(serverId, client.url, client.auth, {
               allowHttp: client.allowHttp,
+              clientName: gatewayClientName(options),
             }),
           );
         }

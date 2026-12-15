@@ -203,6 +203,16 @@ export async function disconnectCommand(
       return { code: 1, error: unknownClient(session.logins, client) };
     }
     const removed = await session.store.delete(owner);
+    // What the login kept beside the credential goes with it, so the next
+    // login starts from nothing.
+    for (const kept of login?.keeps ?? []) await session.store.delete(kept);
+    const keeper = session.logins.find((each) => each.keeps?.includes(owner));
+    if (removed && login === undefined && keeper !== undefined) {
+      return {
+        code: 0,
+        output: `Removed "${client}", which "${keeper.id}" kept beside its credentials. Those credentials are untouched.`,
+      };
+    }
     return {
       code: 0,
       output: removed
@@ -386,8 +396,19 @@ async function list(session: Session): Promise<CommandResult> {
         : `connected, logged in ${new Date(held.issuedAt).toISOString()}, last refreshed ${new Date(held.updatedAt).toISOString()}`;
     lines.push(`${login.id}  ${login.description}  ${state}`);
   }
+  for (const login of session.logins) {
+    for (const kept of login.keeps ?? []) {
+      const held = stored.find((each) => each.owner === kept);
+      if (held === undefined) continue;
+      lines.push(
+        `  ${kept}  kept for "${login.id}" since ${new Date(held.issuedAt).toISOString()}; remove with \`craft disconnect ${kept}\``,
+      );
+    }
+  }
   // Credentials no declared client claims any more, so they can be removed.
-  const claimed = new Set(session.logins.map((login) => login.owner));
+  const claimed = new Set(
+    session.logins.flatMap((login) => [login.owner, ...(login.keeps ?? [])]),
+  );
   for (const held of stored) {
     if (claimed.has(held.owner)) continue;
     const base = parseCallerCredentialOwner(held.owner)?.base;

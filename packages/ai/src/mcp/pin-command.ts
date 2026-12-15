@@ -14,6 +14,7 @@ import {
 import {
   callsAsCaller,
   connectLogin,
+  gatewayClientName,
   isConnectAuth,
   storedAuthProvider,
 } from "./connect.ts";
@@ -144,7 +145,12 @@ export async function pinMcpClients(
     const before = clients[id]?.tools;
     try {
       const tools = lockTools(
-        await listClient(id, configured.get(id)!, request),
+        await listClient(
+          id,
+          configured.get(id)!,
+          request,
+          gatewayClientName(options),
+        ),
         before,
       );
       clients[id] = { tools };
@@ -208,6 +214,7 @@ async function listClient(
   id: string,
   client: McpClientServerConfig,
   request: McpPinRequest,
+  clientName: string,
 ): Promise<McpTool[]> {
   if (client.enabled !== undefined) {
     const state = await evaluateEnablementOnce(
@@ -239,6 +246,7 @@ async function listClient(
     await request.signIn(
       connectLogin(id, client.url, client.auth, {
         allowHttp: client.allowHttp,
+        clientName,
       }),
       once,
     );
