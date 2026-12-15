@@ -27,6 +27,7 @@ export {
   type McpConnectStatus,
   type McpConnectView,
 } from "./browser-identity.ts";
+export { MCP_STEP_UP, type McpStepUp } from "./step-up.ts";
 export type { OAuthFactoryOptions, OAuthVerifier } from "./oauth.ts";
 export type { UserinfoFn, UserinfoOption } from "./userinfo.ts";
 export type { McpCorsOptions, McpCorsOriginResolver } from "./cors.ts";

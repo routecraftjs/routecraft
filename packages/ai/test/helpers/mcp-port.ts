@@ -10,6 +10,7 @@ import { declaredExactProxies } from "../../src/mcp/proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "../../src/mcp/runtime.ts";
 import { McpServer } from "../../src/mcp/server.ts";
 import type { McpPluginOptions } from "../../src/mcp/types.ts";
+import type { McpStepUp } from "../../src/mcp/step-up.ts";
 
 /** What a test seeds the MCP service with. */
 export type McpSeed = Parameters<typeof createMcpService>[0];
@@ -47,6 +48,7 @@ export function mcpService(ctx: CraftContext): McpService {
 export function mcpServerFor(
   ctx: CraftContext,
   options: McpPluginOptions = {},
+  stepUp?: McpStepUp,
 ): McpServer {
   return new McpServer(
     {
@@ -57,6 +59,7 @@ export function mcpServerFor(
       ingress: ctx,
       authority: authorityOf(ctx),
       enforcement: () => ctx.lookup(ENFORCEMENT),
+      ...(stepUp !== undefined ? { stepUp: () => stepUp } : {}),
     },
     options,
   );
