@@ -449,7 +449,16 @@ A plugin's `facet` is readable as `ex.<namespace>` in route callables, typed in 
 | `ex.auth.principal` | `routecraft.auth` | `principalOf(exchange)` |
 | `ex.deferral` | `routecraft.deferral` | `deferralOf(exchange)` |
 
-Code that holds a plain `Exchange` rather than a route's typed one (an adapter, a hook, a helper) uses the library function.
+Code that holds a plain `Exchange` rather than a route's typed one (an adapter, a hook, a helper) uses the library function. That includes an adapter option callback written inline in a route, such as `http()`'s `url`, `headers`, `query` or `body`, or `llm()`'s `user`: the adapter is built before the builder sees it, so its callbacks get a plain `Exchange`.
+
+```ts
+.enrich(http({
+  url: 'https://api.example.com/me',
+  headers: (ex) => ({ 'x-user': principalOf(ex)?.subject ?? '' }),
+}))
+```
+
+A plugin whose facet a route may need inside an adapter option exports the same view as a function of the exchange, `xxxOf(exchange)`, as `principalOf` and `deferralOf` do. That function is the official way to read a plugin's state there.
 
 ## Tooling \{#tooling}
 

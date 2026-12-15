@@ -413,7 +413,11 @@ computed from body and headers on every read, never stored. The kernel defines
 the getter; the exchange's own fields (`id`, `headers`, `body`, `logger`,
 `context`) and its prototype's members are reserved (`RC1114`).
 `ex.principal` is removed: it is `ex.auth.principal`, and library code reads
-`principalOf(exchange)`.
+`principalOf(exchange)`. An adapter option callback (`http()`'s `headers`,
+`llm()`'s `user`) gets a plain `Exchange` even when written inline in a
+route, because the adapter is built before the builder sees it; it reads a
+plugin's state through the plugin's exported `xxxOf(exchange)`, which a
+plugin offering a facet such a callback needs must export.
 
 `registerDsl` and the `StepBuilderBase` augmentation are removed. The sugar
 `.log()`, `.map()` and `.schema()` are ordinary builder methods.
