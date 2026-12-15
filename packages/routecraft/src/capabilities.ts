@@ -1,5 +1,5 @@
 import type { CraftContext } from "./context.ts";
-import type { RouteDiscovery } from "./route.ts";
+import type { RouteDiscovery, RouteVisibility } from "./route.ts";
 import { DIRECT } from "./kernel/direct.ts";
 
 /**
@@ -13,6 +13,13 @@ import { DIRECT } from "./kernel/direct.ts";
 export interface Capability extends RouteDiscovery {
   /** Raw endpoint / route id, exactly as passed to `.id(...)` / `direct(...)`. */
   endpoint: string;
+  /**
+   * The route's level. A `"hidden"` capability still answers dispatch by id
+   * and `directTool`; enumerators that list capabilities (the agent
+   * catalogue) leave it out. Absent means `"public"`. An internal route
+   * registers no capability at all.
+   */
+  visibility?: RouteVisibility;
 }
 
 /**
@@ -31,7 +38,6 @@ export interface Capability extends RouteDiscovery {
  *   name. An unconditional delete would erase
  *   a later registration of the same endpoint, such as a restarted route
  *   whose subscription ran before the old one finished tearing down.
- * @throws RC5003 when the endpoint declared itself internal
  * @throws RC1104 when the context has not installed its plugins
  */
 export function registerCapability(
@@ -39,42 +45,6 @@ export function registerCapability(
   capability: Capability,
 ): () => void {
   return context.require(DIRECT).registerCapability(capability);
-}
-
-/**
- * Record that an endpoint declared itself internal: composable in-process,
- * deliberately absent from the capability registry. Called by adapters at
- * subscribe, alongside where they would otherwise register a capability.
- *
- * A `direct({ internal: true })` source registers here INSTEAD of the
- * capability registry: its in-process endpoint works unchanged, while the
- * two external doors (ops dispatch, agent `directTool` resolution) find no
- * capability, and their refusals can say "declared internal" instead of the
- * wrong advice "add `.from(direct())`" for a route that has one.
- *
- * @returns A disposer with the same ownership rule as
- *   {@link registerCapability}'s: it clears the marker only while this
- *   registration still holds it.
- * @throws RC5003 when the endpoint is already a discoverable capability
- * @throws RC1104 when the context has not installed its plugins
- */
-export function registerInternalEndpoint(
-  context: CraftContext,
-  endpoint: string,
-): () => void {
-  return context.require(DIRECT).registerInternal(endpoint);
-}
-
-/**
- * Whether an endpoint declared itself internal. Read by the external doors
- * (ops dispatch, agent tool resolution) to refuse by name rather than with
- * advice that does not apply.
- */
-export function isInternalEndpoint(
-  context: CraftContext,
-  endpoint: string,
-): boolean {
-  return context.lookup(DIRECT)?.isInternal(endpoint) ?? false;
 }
 
 /**

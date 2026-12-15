@@ -234,6 +234,26 @@ export interface RouteDiscovery {
 }
 
 /**
+ * Who may find a route and which implicit doors reach it, set with
+ * `.visibility()`. The levels are ordered:
+ *
+ * - `"public"`: listed by the ops route listing, OpenAPI and the agent
+ *   catalogue, and reachable by ops dispatch and `directTool`.
+ * - `"hidden"`: not listed; ops dispatch by id and `directTool` still reach it.
+ * - `"internal"`: not listed and no implicit door; only another route calls it.
+ *
+ * Public means listed, not unauthenticated: credential walls are
+ * `.authorize()` and a mount's `auth`. A source the route declares itself
+ * serves at every level.
+ */
+export type RouteVisibility = "public" | "hidden" | "internal";
+
+/** Who registered a route: the application, or a plugin by id. */
+export type RouteOrigin =
+  | { readonly kind: "app" }
+  | { readonly kind: "plugin"; readonly plugin: string };
+
+/**
  * Configuration for a route: source, steps, and consumer.
  *
  * Describes how data flows from a source through processing steps to destinations.
@@ -328,6 +348,21 @@ export type RouteDefinition<T = unknown> = {
    * which is every route that does not declare one.
    */
   readonly enablement?: RouteEnablement;
+
+  /**
+   * The route's level from `.visibility()`. Absent on a definition the
+   * builder made without one; registration stamps the default for whoever
+   * registered it (`"public"` for the application, `"hidden"` for a plugin),
+   * so a registered route always carries one.
+   */
+  readonly visibility?: RouteVisibility;
+
+  /**
+   * Who registered the route. Stamped by the context at registration and
+   * never read from what the caller handed in, so a plugin cannot claim to
+   * be the application.
+   */
+  readonly registeredBy?: RouteOrigin;
 
   /**
    * True when the route declares a route-entry `.authorize()`. Mirrored to
@@ -1150,6 +1185,10 @@ export class DefaultRoute implements Route {
         ? { discovery: this.definition.discovery }
         : {}),
       ...(this.definition.requiresPrincipal ? { requiresPrincipal: true } : {}),
+      visibility: this.definition.visibility ?? "public",
+      ...(this.definition.registeredBy
+        ? { registeredBy: this.definition.registeredBy }
+        : {}),
       ...(this.definition.consumer.type.buffers === true
         ? { bufferedConsumer: true }
         : {}),

@@ -1,6 +1,7 @@
 import type { ApplicationKey } from "./application.ts";
 import type { Continuations } from "./continuation/facade.ts";
 import type { Logger } from "../logger.ts";
+import type { RouteDefinition } from "../route.ts";
 import { isReservedFacet } from "./facets.ts";
 import { rcError } from "../error.ts";
 import {
@@ -27,7 +28,13 @@ import type {
  */
 export interface HostEnvironment {
   readonly logger: Logger;
-  readonly routes: PluginRoutes;
+  /** The route views; registration goes through {@link registerPluginRoutes}. */
+  readonly routes: Omit<PluginRoutes, "register">;
+  /** Register a plugin's routes, stamped as that plugin's. */
+  registerPluginRoutes(
+    plugin: string,
+    definitions: readonly RouteDefinition[],
+  ): void;
   readonly execution: Execution;
   readonly application: ApplicationKey;
   readonly continuations: Continuations;
@@ -772,7 +779,7 @@ export class PluginHost {
       routes: {
         register(...definitions) {
           refuseWhenFrozen("register routes");
-          env.routes.register(...definitions);
+          env.registerPluginRoutes(id, definitions);
         },
         list: () => env.routes.list(),
         get: (routeId) => env.routes.get(routeId),

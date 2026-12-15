@@ -1,0 +1,522 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { Database } from "bun:sqlite";
+import { testContext, type TestContext } from "@routecraft/testing";
+import {
+  craft,
+  definePlugin,
+  direct,
+  noop,
+  openTelemetryReader,
+  simple,
+  TELEMETRY,
+  telemetryPlugin,
+  type TelemetryReader,
+  type TelemetrySqliteOptions,
+  type TelemetryStore,
+} from "@routecraft/routecraft";
+import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
+
+let testDir: string;
+let dbPath: string;
+let t: TestContext | undefined;
+let reader: TelemetryReader | undefined;
+
+beforeEach(() => {
+  testDir = resolve(tmpdir(), `routecraft-telemetry-reader-${randomUUID()}`);
+  mkdirSync(testDir, { recursive: true });
+  dbPath = resolve(testDir, "telemetry.db");
+});
+
+afterEach(async () => {
+  reader?.close();
+  reader = undefined;
+  await t?.stop();
+  t = undefined;
+  rmSync(testDir, { recursive: true, force: true });
+});
+
+async function record(
+  sqlite: Omit<TelemetrySqliteOptions, "dbPath">,
+  ...routes: Parameters<ReturnType<typeof testContext>["routes"]>
+): Promise<void> {
+  t = await testContext()
+    .with({
+      plugins: [
+        telemetryPlugin({
+          sqlite: { dbPath, eventFlushInterval: 20, ...sqlite },
+        }),
+      ],
+    })
+    .routes(...routes)
+    .build();
+  await t.test();
+  await t.stop();
+  t = undefined;
+}
+
+/** Everything a database holds besides its rows: tables and indexes. */
+function schemaOf(path: string): string[] {
+  const db = new Database(path, { readonly: true });
+  const names = (
+    db.prepare("SELECT type, name FROM sqlite_master ORDER BY name").all() as {
+      type: string;
+      name: string;
+    }[]
+  ).map((r) => `${r.type}:${r.name}`);
+  db.close();
+  return names;
+}
+
+describe("telemetry reader over a store the sink wrote", () => {
+  /**
+   * @case The reader lists routes, exchanges, events and snapshots the real sink recorded
+   * @preconditions Two routes run under the telemetry plugin with snapshot capture on
+   * @expectedResult Routes carry their counts, exchanges and events read back with their ids, and the snapshot is there
+   */
+  test("reads routes, exchanges, events and snapshots", async () => {
+    await record(
+      { captureSnapshots: true },
+      craft()
+        .id("orders")
+        .from(simple(["a", "b", "c"]))
+        .to(noop()),
+      craft()
+        .id("refunds")
+        .from(simple(["x"]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+
+    const routes = reader.routes();
+    expect(routes.map((r) => r.id).sort()).toEqual(["orders", "refunds"]);
+    expect(routes.find((r) => r.id === "orders")!.completedExchanges).toBe(3);
+
+    const orders = reader.exchanges({ routeId: "orders" }).items;
+    expect(orders).toHaveLength(3);
+    expect(orders.every((e) => e.status === "completed")).toBe(true);
+
+    const one = orders[0]!;
+    expect(reader.exchange(one.id)).toEqual(one);
+    expect(reader.exchange("missing")).toBeNull();
+
+    const events = reader.events({ exchangeId: one.id, order: "asc" }).items;
+    expect(events.map((e) => e.eventName)).toContain("route:exchange:started");
+    expect(events.every((e) => e.exchangeId === one.id)).toBe(true);
+
+    const journey = reader.events({ correlationId: one.correlationId }).items;
+    expect(journey.length).toBeGreaterThanOrEqual(events.length);
+
+    expect(reader.snapshot(one.id)).not.toBeNull();
+    expect(reader.lastEventId()).toBeGreaterThan(0);
+    expect(reader.metrics().totalExchanges).toBe(4);
+    expect(reader.traffic().counts.reduce((a, b) => a + b, 0)).toBe(4);
+  });
+
+  /**
+   * @case Keyset pages walk every row exactly once
+   * @preconditions Seven exchanges recorded; pages of three
+   * @expectedResult Three pages of 3, 3 and 1 rows with no repeat, the last page without a cursor
+   */
+  test("pages exchanges and events by cursor", async () => {
+    await record(
+      {},
+      craft()
+        .id("many")
+        .from(simple([1, 2, 3, 4, 5, 6, 7]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    const sizes: number[] = [];
+    do {
+      const page = reader.exchanges({
+        limit: 3,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      sizes.push(page.items.length);
+      seen.push(...page.items.map((e) => e.id));
+      cursor = page.next;
+    } while (cursor !== undefined);
+    expect(sizes).toEqual([3, 3, 1]);
+    expect(new Set(seen).size).toBe(7);
+
+    const first = reader.events({ limit: 5, order: "asc" });
+    const second = reader.events({
+      limit: 5,
+      order: "asc",
+      cursor: first.next!,
+    });
+    expect(second.items[0]!.id).toBeGreaterThan(first.items[4]!.id);
+
+    const tail = reader.events({ after: reader.lastEventId() });
+    expect(tail.items).toEqual([]);
+  });
+
+  /**
+   * @case Event filters by name and by a detail field
+   * @preconditions Two routes recorded
+   * @expectedResult names, namePrefix and details narrow the events to the matching rows only; an unsafe detail key, a garbled cursor and a cursor replayed under another filter are refused
+   */
+  test("filters events by name and by a detail field", async () => {
+    await record(
+      {},
+      craft()
+        .id("alpha")
+        .from(simple([1]))
+        .to(noop()),
+      craft()
+        .id("beta")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+
+    const started = reader.events({ names: ["route:exchange:started"] }).items;
+    expect(started).toHaveLength(2);
+
+    const alpha = reader.events({
+      namePrefix: "route:exchange:",
+      details: { routeId: "alpha" },
+    }).items;
+    expect(alpha.length).toBeGreaterThan(0);
+    expect(alpha.every((e) => e.details.includes('"alpha"'))).toBe(true);
+
+    expect(() =>
+      reader!.events({ details: { "routeId') OR 1=1 --": "x" } }),
+    ).toThrow(/plain field name/);
+    expect(() => reader!.exchanges({ cursor: "not-a-cursor" })).toThrow(
+      /cursor is malformed/,
+    );
+    const first = reader.events({ namePrefix: "route:", limit: 1 });
+    expect(first.next).toBeDefined();
+    expect(() =>
+      reader!.events({ namePrefix: "context:", cursor: first.next! }),
+    ).toThrow(/different filter/);
+  });
+});
+
+describe("telemetry reader never writes", () => {
+  /**
+   * @case A store an older version created: no snapshot table, no later columns, no indexes
+   * @preconditions Bare events, routes and exchanges tables without exchange_id, correlation_id or causation_id
+   * @expectedResult Every method answers, and the schema is the same afterwards
+   */
+  test("a read creates no table, column or index", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL)",
+    );
+    db.exec(
+      "CREATE TABLE routes (id TEXT NOT NULL, context_id TEXT NOT NULL, registered_at TEXT NOT NULL, status TEXT NOT NULL)",
+    );
+    db.exec(
+      "CREATE TABLE exchanges (id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL, correlation_id TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT)",
+    );
+    db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
+    ).run(
+      "2026-01-01T00:00:00.000Z",
+      "c",
+      "route:exchange:started",
+      '{"exchangeId":"e1"}',
+    );
+    const insert = db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
+    );
+    insert.run(
+      "2026-01-01T00:00:01.000Z",
+      "c",
+      "route:exchange:started",
+      '{"exchangeId":"e10"}',
+    );
+    insert.run("2026-01-01T00:00:02.000Z", "c", "context:error", "not json");
+    db.close();
+    const before = schemaOf(dbPath);
+
+    reader = await openTelemetryReader({ dbPath });
+    reader.routes();
+    reader.exchanges();
+    reader.exchange("e1");
+    expect(reader.events({ exchangeId: "e1" }).items).toHaveLength(1);
+    expect(reader.events({ correlationId: "e1" }).items).toHaveLength(1);
+    expect(reader.snapshot("e1")).toBeNull();
+    reader.metrics();
+    reader.traffic();
+    reader.close();
+    reader = undefined;
+
+    expect(schemaOf(dbPath)).toEqual(before);
+  });
+
+  /**
+   * @case A store that has a routes table and no exchanges table
+   * @preconditions Only events and routes tables, one registered route
+   * @expectedResult routes() lists the route with zero counts, and metrics() counts it
+   */
+  test("answers routes and metrics without an exchanges table", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL)",
+    );
+    db.exec(
+      "CREATE TABLE routes (id TEXT NOT NULL, context_id TEXT NOT NULL, registered_at TEXT NOT NULL, status TEXT NOT NULL)",
+    );
+    db.prepare(
+      "INSERT INTO routes (id, context_id, registered_at, status) VALUES (?, ?, ?, ?)",
+    ).run("only", "c", "2026-01-01T00:00:00.000Z", "started");
+    db.close();
+
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.routes()).toEqual([
+      expect.objectContaining({
+        id: "only",
+        status: "started",
+        totalExchanges: 0,
+      }),
+    ]);
+    expect(reader.metrics()).toMatchObject({
+      totalRoutes: 1,
+      totalExchanges: 0,
+    });
+  });
+
+  /**
+   * @case One exchange id recorded in two contexts at the same instant, paged one row at a time
+   * @preconditions An exchanges table holding "x" under contexts "a" and "b" with equal started_at
+   * @expectedResult Two pages, one row each, covering both contexts: the cursor keys on the context too
+   */
+  test("pages an exchange id held by two contexts", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE exchanges (id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL, correlation_id TEXT NOT NULL, causation_id TEXT, status TEXT NOT NULL DEFAULT 'started', started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT, PRIMARY KEY (id, context_id))",
+    );
+    const insert = db.prepare(
+      "INSERT INTO exchanges (id, route_id, context_id, correlation_id, started_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    insert.run("x", "r", "a", "x", "2026-01-01T00:00:00.000Z");
+    insert.run("x", "r", "b", "x", "2026-01-01T00:00:00.000Z");
+    db.close();
+
+    reader = await openTelemetryReader({ dbPath });
+    const first = reader.exchanges({ limit: 1 });
+    expect(first.next).toBeDefined();
+    const second = reader.exchanges({ limit: 1, cursor: first.next! });
+    expect(
+      [...first.items, ...second.items].map((e) => e.contextId).sort(),
+    ).toEqual(["a", "b"]);
+    expect(second.next).toBeUndefined();
+  });
+
+  /**
+   * @case Opening a store that does not exist
+   * @preconditions No file at the path
+   * @expectedResult RC5014, and still no file
+   */
+  test("refuses a missing store without creating one", async () => {
+    const missing = resolve(testDir, "none.db");
+    await expect(openTelemetryReader({ dbPath: missing })).rejects.toThrow(
+      /No telemetry store/,
+    );
+    expect(existsSync(missing)).toBe(false);
+  });
+
+  /**
+   * @case The writer brings an older events table up to date
+   * @preconditions An events table without exchange_id and correlation_id
+   * @expectedResult Opening the writer adds both columns and their indexes, and fills them on the rows already stored so the reader's id filters find old events
+   */
+  test("the writer backfills the events id columns", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+    );
+    db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
+    ).run(
+      "2026-01-01T00:00:00.000Z",
+      "ctx",
+      "route:exchange:started",
+      JSON.stringify({ exchangeId: "old-ex", correlationId: "old-corr" }),
+    );
+    db.close();
+
+    const conn = await SqliteConnection.open({ dbPath });
+    conn!.close();
+
+    const schema = schemaOf(dbPath);
+    expect(schema).toContain("index:idx_events_exchange_id");
+    expect(schema).toContain("index:idx_events_correlation_id");
+    const check = new Database(dbPath, { readonly: true });
+    const columns = (
+      check.prepare("PRAGMA table_info(events)").all() as { name: string }[]
+    ).map((c) => c.name);
+    check.close();
+    expect(columns).toEqual(
+      expect.arrayContaining(["exchange_id", "correlation_id", "causation_id"]),
+    );
+
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.events({ exchangeId: "old-ex" }).items).toHaveLength(1);
+    expect(reader.events({ correlationId: "old-corr" }).items).toHaveLength(1);
+  });
+});
+
+describe("telemetry sink exclusion", () => {
+  /**
+   * @case Exchanges of excluded routes are not recorded
+   * @preconditions One route per exclusion fact (internal visibility, plugin registration, tag) beside ordinary routes; the tagged route and one ordinary route throw
+   * @expectedResult Only the ordinary routes have exchanges and exchange events; the ordinary route's `context:error` is recorded and the excluded one's is not, though it carries only the exchange id; the excluded app routes are still listed
+   */
+  test("leaves out exchanges by visibility, plugin and tag", async () => {
+    const helper = definePlugin({
+      id: "acme.helpers",
+      bind(c) {
+        c.routes.register(
+          craft()
+            .id("from-plugin")
+            .from(simple([1]))
+            .to(noop())
+            .build()[0]!,
+        );
+      },
+    });
+    t = await testContext()
+      .with({
+        plugins: [
+          helper,
+          telemetryPlugin({
+            sqlite: {
+              dbPath,
+              eventFlushInterval: 20,
+              exclude: {
+                visibility: ["internal"],
+                plugins: ["acme.helpers"],
+                tags: ["ops"],
+              },
+            },
+          }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("kept")
+          .from(simple([1]))
+          .to(noop()),
+        craft()
+          .id("quiet")
+          .visibility("internal")
+          .from(simple([1]))
+          .to(noop()),
+        craft()
+          .id("polled")
+          .tag("ops")
+          .from(simple([1]))
+          .transform(() => {
+            throw new Error("boom");
+          })
+          .to(noop()),
+        craft()
+          .id("kept-fails")
+          .from(simple([1]))
+          .transform(() => {
+            throw new Error("boom");
+          })
+          .to(noop()),
+      )
+      .build();
+    await t.test();
+    await t.stop();
+    t = undefined;
+
+    reader = await openTelemetryReader({ dbPath });
+    const kept = reader.exchanges().items;
+    expect(new Set(kept.map((e) => e.routeId))).toEqual(
+      new Set(["kept", "kept-fails"]),
+    );
+    const exchangeEvents = reader
+      .events({ namePrefix: "route:exchange:", limit: 1000 })
+      .items.map((e) => JSON.parse(e.details) as { routeId?: string });
+    expect(new Set(exchangeEvents.map((d) => d.routeId))).toEqual(
+      new Set(["kept", "kept-fails"]),
+    );
+    const keptIds = new Set(kept.map((e) => e.id));
+    const errors = reader.events({ names: ["context:error"] }).items;
+    const failedId = kept.find((e) => e.routeId === "kept-fails")!.id;
+    expect(errors.some((e) => e.exchangeId === failedId)).toBe(true);
+    expect(
+      errors.every((e) => e.exchangeId != null && keptIds.has(e.exchangeId)),
+    ).toBe(true);
+    expect(reader.routes().map((r) => r.id)).toEqual(
+      expect.arrayContaining(["kept", "polled", "quiet"]),
+    );
+  });
+});
+
+describe("TELEMETRY port", () => {
+  function consumer(seen: { store?: TelemetryStore }) {
+    return definePlugin({
+      id: "acme.reader",
+      requires: [TELEMETRY],
+      bind(c) {
+        seen.store = c.require(TELEMETRY);
+      },
+    });
+  }
+
+  /**
+   * @case Code in the application reads the store through the port
+   * @preconditions The telemetry plugin with its SQLite sink, and a plugin requiring TELEMETRY
+   * @expectedResult The port carries a reader that sees the recorded exchange
+   */
+  test("provides a reader while the SQLite sink is on", async () => {
+    const seen: { store?: TelemetryStore } = {};
+    t = await testContext()
+      .with({
+        plugins: [
+          telemetryPlugin({ sqlite: { dbPath, eventFlushInterval: 20 } }),
+          consumer(seen),
+        ],
+      })
+      .routes(
+        craft()
+          .id("ported")
+          .from(simple([1]))
+          .to(noop()),
+        craft().id("keeps-running").from(direct()).to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+    const deadline = Date.now() + 2000;
+    while (
+      seen.store!.reader!.exchanges({ routeId: "ported" }).items.length === 0 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(
+      seen.store!.reader!.exchanges({ routeId: "ported" }).items,
+    ).toHaveLength(1);
+  });
+
+  /**
+   * @case The port without a SQLite sink
+   * @preconditions disableSqlite: true
+   * @expectedResult The port is provided and its reader is undefined
+   */
+  test("carries no reader when the sink is off", async () => {
+    const seen: { store?: TelemetryStore } = {};
+    t = await testContext()
+      .with({
+        plugins: [telemetryPlugin({ disableSqlite: true }), consumer(seen)],
+      })
+      .build();
+    await t.ctx.start();
+    expect(seen.store).toEqual({ reader: undefined });
+  });
+});

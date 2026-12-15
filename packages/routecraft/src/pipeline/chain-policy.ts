@@ -45,7 +45,11 @@ type NonChainField =
   // route runs at all, and is evaluated when the route starts rather than
   // when an exchange arrives. A detached run only happens inside a route
   // that is already running, so the predicate has nothing to say about it.
-  | "enablement";
+  | "enablement"
+  // Listing and door metadata stamped at registration, read by the
+  // enumerators and the implicit doors, never a chain position.
+  | "visibility"
+  | "registeredBy";
 
 /** A pre-from filter chain position, as carried on the route definition. */
 type ChainField = Exclude<keyof RouteDefinition, NonChainField>;

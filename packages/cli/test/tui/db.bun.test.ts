@@ -69,6 +69,42 @@ describe("TelemetryDb agents/tools derivation", () => {
   });
 
   /**
+   * @case An exchange id recorded in two contexts does not crowd out an older run
+   * @preconditions researcher ran in ex1 and in an older ex9; ex1 also holds a newer row in a second context; two runs asked for
+   * @expectedResult Both runs come back from the exchanges table, ex9 as completed rather than a synthesised started row
+   */
+  test("getAgentRuns resolves every run when one id spans two contexts", () => {
+    const seed = new Database(dbPath);
+    seed
+      .prepare(
+        "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "2026-06-05T09:00:00.000Z",
+        "ctx",
+        "route:agent:started",
+        JSON.stringify({
+          routeId: "r1",
+          exchangeId: "ex9",
+          agentName: "researcher",
+        }),
+        "ex9",
+      );
+    const ex = seed.prepare(
+      "INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    ex.run("ex1", "r1", "ctx2", "ex1", "completed", "2026-06-05T10:05:00.000Z");
+    ex.run("ex9", "r1", "ctx", "ex9", "completed", "2026-06-05T09:00:00.000Z");
+    seed.close();
+
+    const runs = db.getAgentRuns("researcher", "registered", 2);
+    const byId = new Map(runs.map((r) => [r.id, r]));
+    expect([...byId.keys()].sort()).toEqual(["ex1", "ex9"]);
+    expect(byId.get("ex9")!.status).toBe("completed");
+    expect(byId.get("ex1")!.contextId).toBe("ctx2");
+  });
+
+  /**
    * @case getAgentRunInfo summarises model, finish reason and tokens
    * @preconditions ex1 has started + finished events
    * @expectedResult Finished status with model and token counts

@@ -124,13 +124,15 @@ craft()
 
 **Source options (adapter-specific only):**
 - `channelType` - Custom direct channel implementation (default: in-memory). Per-route override of the context-level default.
-- `internal` - Close the route's external doors (default: `false`). An internal route keeps its in-process endpoint, so `direct('id')` enrichers and `forward()` compose against it unchanged, but it skips the capability registry: it is not dispatchable through the [ops management API](/docs/reference/plugins/opsplugin#management-api) (the listing shows `dispatchable: false`, a dispatch refuses with [`RC5060`](/docs/reference/errors#rc-5060) naming the declaration) and a `directTool` naming it fails `context.start()` with the remedy. Declare it on a trusting subroutine whose boundary route carries `.input()`, `.description()` and `.authorize()` for it:
+
+**Closing the external doors.** A route declared [`.visibility('internal')`](/docs/reference/operations/visibility) keeps its in-process endpoint, so `direct('id')` enrichers and `forward()` compose against it unchanged, but it skips the capability registry: it is left out of the [ops route listing](/docs/reference/plugins/opsplugin#management-api), a dispatch refuses with [`RC5060`](/docs/reference/errors#rc-5060) naming the declaration, and a `directTool` naming it fails `context.start()` with the remedy. Declare it on a trusting subroutine whose boundary route carries `.input()`, `.description()` and `.authorize()` for it. A `'hidden'` route is left out of the listings too, while dispatch by id and `directTool` still reach it:
 
 ```ts skip="fragment: resolveOrder is illustrative"
 // The boundary owns validation and authorization; the subroutine trusts it.
 craft()
   .id('resolve-order')
-  .from(direct({ internal: true }))
+  .visibility('internal')
+  .from(direct())
   .process(resolveOrder)
 
 craft()

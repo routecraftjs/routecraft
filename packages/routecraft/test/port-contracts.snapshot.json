@@ -153,7 +153,7 @@
       "close": "() => Promise<void>"
     }
   },
-  "routecraft.direct@2": {
+  "routecraft.direct@3": {
     "export": "DIRECT",
     "value": "DirectRegistry",
     "members": {
@@ -164,8 +164,7 @@
       "capability": "(endpoint: string) => Capability | undefined",
       "capabilities": "() => IterableIterator<Capability>",
       "registerCapability": "(capability: Capability) => () => void",
-      "registerInternal": "(endpoint: string) => () => void",
-      "isInternal": "(endpoint: string) => boolean"
+      "registerInternal": "(endpoint: string) => () => void"
     }
   },
   "routecraft.enforcement@1": {
@@ -213,6 +212,13 @@
       "retry": "(options: ResolvedRetryOptions) => Position",
       "timeout": "(options: ResolvedTimeoutOptions) => Position",
       "concurrency": "(options: ResolvedConcurrencyOptions) => Position"
+    }
+  },
+  "routecraft.telemetry@1": {
+    "export": "TELEMETRY",
+    "value": "TelemetryStore",
+    "members": {
+      "reader": "TelemetryQueries | undefined"
     }
   },
   "routecraft.trace.spans@1": {

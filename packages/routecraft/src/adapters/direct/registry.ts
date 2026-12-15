@@ -70,12 +70,14 @@ export function createDirectRegistry(
       for (const held of capabilities.values()) yield snapshotCapability(held);
     },
     registerCapability(capability) {
-      // Loud, not last-writer-wins: a capability is an external door, and an
-      // endpoint that declared itself internal must not have one quietly
-      // opened beside it.
+      if (capability.visibility === "internal") {
+        throw rcError("RC5003", undefined, {
+          message: `Capability "${capability.endpoint}" is declared internal; an internal route registers no capability.`,
+        });
+      }
       if (internal.has(capability.endpoint)) {
         throw rcError("RC5003", undefined, {
-          message: `Endpoint "${capability.endpoint}" is declared internal (direct({ internal: true })) and cannot also register as a discoverable capability. Declare the endpoint internal or dispatchable, not both.`,
+          message: `Endpoint "${capability.endpoint}" is served by an internal route and cannot also register as a capability.`,
         });
       }
       const entry = snapshotCapability(capability);
@@ -87,11 +89,9 @@ export function createDirectRegistry(
       };
     },
     registerInternal(endpoint) {
-      // Whichever half of a contradictory declaration registers second is
-      // the one that fails, so the contradiction is loud in any source order.
       if (capabilities.has(endpoint)) {
         throw rcError("RC5003", undefined, {
-          message: `Endpoint "${endpoint}" is already registered as a discoverable capability and cannot also declare direct({ internal: true }). Declare the endpoint internal or dispatchable, not both.`,
+          message: `Endpoint "${endpoint}" is already registered as a capability and cannot also be served by an internal route.`,
         });
       }
       const token = Symbol(endpoint);
@@ -100,6 +100,5 @@ export function createDirectRegistry(
         if (internal.get(endpoint) === token) internal.delete(endpoint);
       };
     },
-    isInternal: (endpoint) => internal.has(endpoint),
   };
 }

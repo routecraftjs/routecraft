@@ -24,6 +24,12 @@
     "description": "Gate the route on a predicate; a false route is registered but not started, and not offered as a tool."
   },
   {
+    "name": "visibility",
+    "category": "Route",
+    "signature": ".visibility(level)",
+    "description": "Who may find the route: public, hidden from listings, or internal with no implicit door."
+  },
+  {
     "name": "input",
     "category": "Route",
     "signature": ".input({ body, headers })",

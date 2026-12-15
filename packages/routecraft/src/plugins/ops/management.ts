@@ -133,8 +133,6 @@ export interface ManagementHost {
   readonly routes: Pick<PluginRoutes, "list" | "get" | "hooksOf">;
   readonly execution: Pick<Execution, "capabilities" | "deliver">;
   observe: PluginContext["observe"];
-  /** Whether an endpoint declared itself internal (`direct({ internal: true })`). */
-  isInternalEndpoint(endpoint: string): boolean;
   /** A contributed resource by name. */
   resource(name: string): OpsResource | undefined;
 }
@@ -161,10 +159,12 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
       host.execution.capabilities().map((entry) => [entry.endpoint, entry]),
     );
 
+  /** Only public routes are listed; a hidden one is still described and dispatched by id. */
   const summaries = (): OpsRouteSummary[] => {
     const capabilities = capabilityIndex();
     return host.routes
       .list()
+      .filter((route) => (route.definition.visibility ?? "public") === "public")
       .map((route) => summarise(route, capabilities))
       .sort((left, right) => compareCodeUnits(left.id, right.id));
   };
@@ -310,7 +310,7 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
         return {
           outcome: "refused",
           reason: "not-dispatchable",
-          message: notDispatchable(host, route),
+          message: notDispatchable(route),
         };
       }
 
@@ -353,17 +353,16 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
 /**
  * Why a route that exists cannot take a dispatch, phrased as the remedy.
  *
- * Three refusals behind one absent capability. A route that declared
- * `direct({ internal: true })` HAS a direct source, so telling its caller
- * to add one would be wrong advice; the internal registry remembers the
- * difference. A route with a direct source and no capability is stopped or
+ * Three refusals behind one absent capability. A route declared
+ * `.visibility("internal")` may well have a direct source, so telling its
+ * caller to add one would be wrong advice. A route with a direct source and no capability is stopped or
  * disabled, since the capability lives exactly as long as the subscription.
  * Only the rest genuinely lack the door.
  */
-function notDispatchable(host: ManagementHost, route: RouteView): string {
+function notDispatchable(route: RouteView): string {
   const { id } = route;
-  if (host.isInternalEndpoint(id)) {
-    return `Route "${id}" is declared internal (direct({ internal: true })) and not dispatchable. It is only composable from another route; dispatch to a boundary route that fronts it instead.`;
+  if (route.definition.visibility === "internal") {
+    return `Route "${id}" is declared internal (.visibility("internal")) and not dispatchable. It is only composable from another route; dispatch to a boundary route that fronts it instead.`;
   }
   const kinds = sourceKinds(route.definition);
   if (kinds.includes("direct")) {

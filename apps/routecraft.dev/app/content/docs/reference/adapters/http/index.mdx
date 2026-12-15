@@ -421,7 +421,7 @@ Registered alongside user routes; user routes with the same path always win.
 These two never fail, so neither can tell an orchestrator to restart or derotate anything. For probes that answer from real route, breaker and dependency state, use the [ops plugin](/docs/reference/plugins/opsplugin), which serves `/health`, `/health/live` and `/health/ready`. Enabling it on the same server stands the `/health` built-in down and answers that path with the real report.
 
 </Callout>
-- `GET /openapi.json` -> OpenAPI 3.1 document built from the route registry. Paths, methods, summaries, descriptions, and path params populate in v1; request/response body schemas are stubs until the Standard-Schema-to-JSON-Schema follow-up lands.
+- `GET /openapi.json` -> OpenAPI 3.1 document built from the route registry. Only public routes are documented: a route declared [`.visibility('hidden')`](/docs/reference/operations/visibility) or `'internal'`, which includes every plugin route by default, still serves but is left out. Paths, methods, summaries, descriptions, and path params populate in v1; request/response body schemas are stubs until the Standard-Schema-to-JSON-Schema follow-up lands.
 
 #### Configuring built-ins
 

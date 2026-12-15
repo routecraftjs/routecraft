@@ -35,8 +35,9 @@ What changed between Routecraft 0.7 and 0.8, and how to update.
 24. **`craft exec` exits `2` for a payload the route refused.** A refused payload was exit `1`, and a caller a validate hook refused is exit `4`. [Section 24](#24-exec-exit-codes).
 25. **Option and filesystem errors carry a code.** An invalid `mcpPlugin()` or `llmPlugin()` option is `RC5003` where it was a `TypeError`, and a missing or unreadable path is `RC5014` or `RC5015`. [Section 25](#25-coded-errors).
 26. **`remotes` is removed.** One instance reaches another over MCP: an MCP client and a proxy route. [Section 26](#26-remotes).
+27. **`direct({ internal: true })` is `.visibility('internal')`, and plugin routes are hidden.** A route a plugin registers is left out of the ops listing, OpenAPI and the agent catalogue unless it declares `.visibility('public')`. [Section 27](#27-visibility).
 
-Projects that write no plugin of their own typically need sections 2, 17 and 19 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install `mailauth` or `@ai-sdk/openai-compatible`, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, and section 26 if the project configures `remotes`. [Section 27](#27-what-is-new-in-080) lists what is new, for context.
+Projects that write no plugin of their own typically need sections 2, 17 and 19 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install `mailauth` or `@ai-sdk/openai-compatible`, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, and section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing. [Section 28](#28-what-is-new-in-080) lists what is new, for context.
 
 ---
 
@@ -76,7 +77,7 @@ export const audit = definePlugin({
 | `apply(ctx)` | `bind(c)` |
 | `teardown(ctx, info)` | `stop(c, info)`; or register releases with `c.onDispose(fn)` |
 | `TeardownInfo` | `StopInfo` |
-| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 27](#27-what-is-new-in-080)) |
+| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 28](#28-what-is-new-in-080)) |
 | `route:error-handler:*` events with `scope: "context"` and `handlerIndex` | `scope: "slot"` and `hook` (the `pluginId/hookId`), `recoveryStrategy: "error-slot-hook"` |
 | `ctx.on(event, handler)` | `c.observe(event, handler)` |
 | `ctx.emit(event, details)` | `c.emit(event, details)` |
@@ -581,7 +582,7 @@ A path below a regular file, which the system reports as `ENOTDIR`, counts as mi
 
 ## 26. `remotes` is removed \{#26-remotes}
 
-`defineProject({ remotes })`, `remotesPlugin`, the `REMOTES` port, the `Remote(<name>)` agent tool reference and the error codes `RC5062`, `RC5063` and `RC5064` are gone, with the exported types `RemotesConfig`, `RemotesPluginOptions`, `RemoteDefinition`, `RemoteRoute` and `Remotes`. The `OPS` port is `routecraft.ops@2`: `contributeRemoteRoutes` is removed, the ops route summary no longer carries `remote`, the listing's `remote` source filter is gone, and the `remote.<name>` health indicators with it. The `DIRECT` port is `routecraft.direct@2`: the registry's `install` and `uninstall` are removed, and a capability no longer carries `remote`. An agent's `tools()` catalogue entries no longer carry `remote` either.
+`defineProject({ remotes })`, `remotesPlugin`, the `REMOTES` port, the `Remote(<name>)` agent tool reference and the error codes `RC5062`, `RC5063` and `RC5064` are gone, with the exported types `RemotesConfig`, `RemotesPluginOptions`, `RemoteDefinition`, `RemoteRoute` and `Remotes`. The `OPS` port is `routecraft.ops@2`: `contributeRemoteRoutes` is removed, the ops route summary no longer carries `remote`, the listing's `remote` source filter is gone, and the `remote.<name>` health indicators with it. The `DIRECT` port's registry loses `install` and `uninstall` (the port is `routecraft.direct@3` in 0.8, see [section 27](#27-visibility)), and a capability no longer carries `remote`. An agent's `tools()` catalogue entries no longer carry `remote` either.
 
 One instance reaches another over MCP instead. The other instance serves the capabilities it shares as tools (a route with an `mcp()` source), and this one registers it as an MCP client and proxies its tools with one route:
 
@@ -616,7 +617,32 @@ Three things change shape on the way:
 
 [Connecting harnesses](/docs/advanced/connecting-harnesses) has the full setup.
 
-## 27. What is new in 0.8.0 \{#27-what-is-new-in-080}
+## 27. Route visibility \{#27-visibility}
+
+`direct({ internal: true })` is removed, and passing it to `direct()` throws `RC5003` at once rather than quietly opening the route. A route says who may find it with one method, on any source:
+
+```ts skip="fragment: resolveOrder is illustrative"
+// 0.7
+craft().id('resolve-order').from(direct({ internal: true })).process(resolveOrder)
+
+// 0.8
+craft().id('resolve-order').visibility('internal').from(direct()).process(resolveOrder)
+```
+
+| Level | Ops listing, OpenAPI, agent catalogue | Ops dispatch by id, `directTool` |
+| --- | --- | --- |
+| `'public'` | listed | open |
+| `'hidden'` | left out | open |
+| `'internal'` | left out | closed |
+
+Two defaults change with it:
+
+- **A route a plugin registers through `c.routes.register()` is `'hidden'`.** A plugin that wants its route listed declares `.visibility('public')`; one whose route only another route should call declares `'internal'`.
+- **An internal route is left out of `GET /ops/routes`.** In 0.7 it was listed with `dispatchable: false`. `GET /ops/routes/{id}` still describes it.
+
+A plugin route whose id an application route also declares now yields to the application route with a warning, where 0.7 failed the boot with `RC1002`. The yield holds until routes compile, so an application route registered after `initPlugins()` but before start still replaces a plugin route; once routes compile, the same clash fails with `RC1002`. `route:exchange:started` carries the route's `visibility` and `registeredBy`. The `DIRECT` port is `routecraft.direct@3`: `isInternal` is removed, a capability carries `visibility`, `registerCapability` refuses an internal capability with `RC5003`, and an internal route reserves its endpoint through `registerInternal`, so a capability on that endpoint is refused in either order. See [visibility](/docs/reference/operations/visibility).
+
+## 28. What is new in 0.8.0 \{#28-what-is-new-in-080}
 
 - **Ports.** Plugins share anything through `port<T>()`, with `requires`, `optional`, `provides` and `replaces`.
 - **Replaceable positions.** `.authorize()` and the resilience operations are unchanged on the builder, and the default plugins fill them through `ENFORCEMENT` and `RESILIENCE`. A plugin may replace one, and the replacement fills the same methods placed after `.from()` too. Both ports are provisional in 0.8: they are due to be reshaped, so a replacement pins the minor it was written against.

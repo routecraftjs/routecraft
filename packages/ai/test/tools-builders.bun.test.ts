@@ -709,7 +709,7 @@ describe("tool builders - a deferred tool is not a lesser tool", () => {
 
   /**
    * @case A tool naming an internal route fails the boot with the boundary-route guidance
-   * @preconditions A route with direct({ internal: true }) carrying .description() and .input(), and a directTool naming it
+   * @preconditions A route declared .visibility("internal") on a direct() source, carrying .description() and .input(), and a directTool naming it
    * @expectedResult context.start() rejects naming internal-ness and the boundary-route remedy, not the "unknown route id" advice: the route exists and adding metadata would not make it a tool
    */
   test("a tool naming an internal route fails startup with the boundary guidance", async () => {
@@ -724,7 +724,8 @@ describe("tool builders - a deferred tool is not a lesser tool", () => {
           .id("subroutine")
           .description("Trusting subroutine")
           .input({ body: z.object({ n: z.number() }) })
-          .from(direct({ internal: true }))
+          .visibility("internal")
+          .from(direct())
           .transform((body) => body),
       ])
       .build();

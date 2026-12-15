@@ -1,3 +1,8 @@
+import type {
+  TelemetryMetrics,
+  TelemetrySnapshotRecord,
+} from "@routecraft/routecraft";
+
 export type NavItem =
   "capabilities" | "agents" | "tools" | "exchanges" | "errors" | "events";
 
@@ -57,24 +62,11 @@ export interface EventRecord {
   details: string;
 }
 
-export interface Metrics {
-  totalRoutes: number;
-  totalExchanges: number;
-  completedExchanges: number;
-  failedExchanges: number;
-  droppedExchanges: number;
-  errorRate: number;
-  avgDurationMs: number | null;
-  p90DurationMs: number | null;
-  p95DurationMs: number | null;
-  p99DurationMs: number | null;
-}
+/** The store-wide figures the dashboard header shows. */
+export type Metrics = TelemetryMetrics;
 
-export interface ExchangeSnapshot {
-  headers: string;
-  body: string | null;
-  truncated: boolean;
-}
+/** An exchange's captured headers and body. */
+export type ExchangeSnapshot = TelemetrySnapshotRecord;
 
 export interface RouteActivity {
   throughput: number[];

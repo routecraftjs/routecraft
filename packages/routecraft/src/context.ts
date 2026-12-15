@@ -9,7 +9,13 @@ import {
 } from "./enablement.ts";
 import { randomUUID } from "node:crypto";
 import { BRAND, setBrand } from "./brand.ts";
-import { DefaultRoute, type Route, type RouteDefinition } from "./route.ts";
+import {
+  DefaultRoute,
+  type Route,
+  type RouteDefinition,
+  type RouteOrigin,
+  type RouteVisibility,
+} from "./route.ts";
 import { snapshotCapability, type Capability } from "./capabilities.ts";
 import { rcError, RC } from "./error.ts";
 import { isRoutecraftError } from "./brand.ts";
@@ -498,6 +504,8 @@ export class CraftContext {
 
   /** The in-flight start, so concurrent `start()` calls join one boot. */
   private startInFlight: Promise<void> | undefined;
+  /** Set once the plugins are bound and routes compile; from then on a route id clash is `RC1002`. */
+  private routesSealed = false;
 
   /**
    * The plugin lifecycle hook currently awaiting, so a `stop()` that lands
@@ -795,6 +803,8 @@ export class CraftContext {
     const client = new CraftClient(this);
     this.hostEnv = {
       logger: this.logger,
+      registerPluginRoutes: (plugin, definitions) =>
+        this.registerPluginRoutes(plugin, definitions),
       observe: <K extends EventName>(
         event: K | "*",
         handler: EventHandler<K>,
@@ -813,8 +823,6 @@ export class CraftContext {
         exchange?: Exchange,
       ) => this.emit(event, details, exchange),
       routes: {
-        register: (...definitions: RouteDefinition[]) =>
-          this.registerRoutes(...definitions),
         list: () => this.routes.map(view),
         get: (id: string) => {
           const route = this.getRouteById(id);
@@ -1406,7 +1414,7 @@ export class CraftContext {
    * Register routes with this context.
    *
    * @param definitions Route definitions to register
-   * @throws {RoutecraftError} If there are duplicate route IDs or invalid route definitions
+   * @throws {RoutecraftError} RC1002 when an id is already taken; before start a plugin route yields to the application route instead
    *
    * @example
    * ```typescript
@@ -1418,67 +1426,123 @@ export class CraftContext {
    * ```
    */
   registerRoutes(...definitions: RouteDefinition[]): void {
-    // 1) Gather all IDs from the new route definitions
+    this.registerFrom({ kind: "app" }, definitions);
+  }
+
+  /**
+   * Register routes a plugin contributes, stamped as the plugin's. A plugin
+   * route defaults to `"hidden"`, and yields to an application route of the
+   * same id with a warning instead of failing the boot.
+   *
+   * @internal
+   */
+  registerPluginRoutes(
+    plugin: string,
+    definitions: readonly RouteDefinition[],
+  ): void {
+    this.registerFrom({ kind: "plugin", plugin }, definitions);
+  }
+
+  /**
+   * Register definitions under one origin. A plugin route and an
+   * application route of the same id resolve until routes compile: the
+   * application route stays, the plugin route yields with a warning. Once
+   * routes compile every clash is `RC1002`, since a running route cannot
+   * be swapped out from under its subscriptions. The batch is
+   * checked whole before anything changes.
+   *
+   * Each accepted definition is copied with the kernel's stamp, so neither
+   * `registeredBy` nor the default level can be set or changed later
+   * through the object the caller handed in.
+   */
+  private registerFrom(
+    origin: RouteOrigin,
+    definitions: readonly RouteDefinition[],
+  ): void {
     const allIDs = definitions.map((def) => def.id);
-
-    // 2) Check for duplicates within the new route definitions
-    const hasInternalDuplicates = allIDs.some(
-      (id, idx) => allIDs.indexOf(id) !== idx,
-    );
-
-    // 3) Check for duplicates against existing routes
-    const conflictWithExistingRoutes = definitions.some((def) =>
-      this.routes.some((r) => r.definition.id === def.id),
-    );
-
-    // 4) If either case has duplicates, throw the error
-    if (hasInternalDuplicates || conflictWithExistingRoutes) {
-      // Identify any one duplicate ID
-      const duplicateId =
-        allIDs.find((id, idx) => allIDs.indexOf(id) !== idx) ??
-        definitions.find((def) =>
-          this.routes.some((r) => r.definition.id === def.id),
-        )?.id ??
-        "unknown";
-
+    const batchDuplicate = allIDs.find((id, idx) => allIDs.indexOf(id) !== idx);
+    if (batchDuplicate !== undefined) {
       throw rcError("RC1002", undefined, {
-        message: `${RC["RC1002"].message}: ${duplicateId}`,
+        message: `${RC["RC1002"].message}: ${batchDuplicate}`,
       });
     }
 
-    // 5) Register each definition now that there's no duplication
+    // Every refusal before any change, so a refused batch leaves the
+    // context as it was.
+    for (const definition of definitions) assertHasSources(definition);
+
+    const canYield = !this.routesSealed;
+    const accepted: RouteDefinition[] = [];
+    const displaced: Route[] = [];
+    const yielded: Array<{ routeId: string; plugin: string }> = [];
     for (const definition of definitions) {
-      if (
-        !Array.isArray(definition.sources) ||
-        definition.sources.length === 0 ||
-        definition.sources.some(
-          (source) => !source || typeof source.subscribe !== "function",
-        )
-      ) {
-        throw rcError("RC1001", undefined, {
-          message: `${RC["RC1001"].message}: ${definition.id}`,
-        });
+      const held = this.routes.find((r) => r.definition.id === definition.id);
+      if (held === undefined) {
+        accepted.push(definition);
+        continue;
       }
-
-      // Where a park could land, for a definition that did not come from
-      // `craft().build()`. A hand-written `RouteDefinition` is a supported
-      // shape (this method takes definitions, not builders), and without
-      // this a context handler could not park those routes at all: the
-      // executor would find no site and refuse with RC5051, contradicting
-      // the whole reason the sites are resolved for every route rather than
-      // only for one that declares a `.defer()`.
-      if (resolvedSitesOf(definition) === undefined) {
-        applyResolvedSites(definition);
+      const heldOrigin = held.definition.registeredBy;
+      if (canYield && origin.kind === "app" && heldOrigin?.kind === "plugin") {
+        yielded.push({ routeId: definition.id, plugin: heldOrigin.plugin });
+        displaced.push(held);
+        accepted.push(definition);
+        continue;
       }
-
-      // Binder injection removed
-
-      const controller = new AbortController();
-      this.controllers.set(definition.id, controller);
-      const route = new DefaultRoute(this, definition, controller);
-      this.routes.push(route);
-      this.emit("route:registered", { routeId: definition.id, route });
+      if (canYield && origin.kind === "plugin" && heldOrigin?.kind === "app") {
+        yielded.push({ routeId: definition.id, plugin: origin.plugin });
+        continue;
+      }
+      throw rcError("RC1002", undefined, {
+        message: `${RC["RC1002"].message}: ${definition.id}`,
+      });
     }
+
+    // Built before anything changes: site resolution (RC5051) or the route
+    // constructor can still refuse, and a refusal must leave a held plugin
+    // route in place.
+    const prepared = accepted.map((definition) =>
+      this.prepareRoute(stampOrigin(definition, origin)),
+    );
+
+    for (const entry of yielded) {
+      this.logger.warn(
+        entry,
+        "Plugin route yields to the application route of the same id",
+      );
+    }
+    if (displaced.length > 0) {
+      this.routes = this.routes.filter((r) => !displaced.includes(r));
+      for (const route of displaced) {
+        this.controllers.delete(route.definition.id);
+        this.enablement.forget(route.definition.id);
+      }
+    }
+    for (const { route, controller } of prepared) {
+      this.controllers.set(route.definition.id, controller);
+      this.routes.push(route);
+    }
+    for (const { route } of prepared) {
+      this.emit("route:registered", { routeId: route.definition.id, route });
+    }
+  }
+
+  private prepareRoute(definition: RouteDefinition): {
+    route: Route;
+    controller: AbortController;
+  } {
+    // Where a park could land, for a definition that did not come from
+    // `craft().build()`. A hand-written `RouteDefinition` is a supported
+    // shape (this method takes definitions, not builders), and without
+    // this a context handler could not park those routes at all: the
+    // executor would find no site and refuse with RC5051, contradicting
+    // the whole reason the sites are resolved for every route rather than
+    // only for one that declares a `.defer()`.
+    if (resolvedSitesOf(definition) === undefined) {
+      applyResolvedSites(definition);
+    }
+    const controller = new AbortController();
+    const route = new DefaultRoute(this, definition, controller);
+    return { route, controller };
   }
 
   /**
@@ -1667,6 +1731,7 @@ export class CraftContext {
       // was a clean shutdown.
       if (!this.hasStopped) {
         this.assertDeferralConfigured();
+        this.routesSealed = true;
         for (const route of this.routes) route.compile();
       }
     } catch (err) {
@@ -2310,11 +2375,18 @@ function withExchangeFacts<D>(
     !("source" in scoped)
       ? sourceOf(exchange)
       : undefined;
+  const origin =
+    event === "route:exchange:started" &&
+    typeof (details as { routeId?: unknown }).routeId === "string"
+      ? context.getRouteById((details as { routeId: string }).routeId)
+          ?.definition
+      : undefined;
   if (
     typeof cause !== "string" &&
     remoteParent === undefined &&
     principal === undefined &&
-    source === undefined
+    source === undefined &&
+    origin === undefined
   ) {
     return details;
   }
@@ -2324,6 +2396,12 @@ function withExchangeFacts<D>(
     ...(remoteParent !== undefined ? { remoteParent } : {}),
     ...(principal !== undefined ? { principal: principalRef(principal) } : {}),
     ...(source !== undefined ? { source } : {}),
+    ...(origin?.visibility !== undefined
+      ? { visibility: origin.visibility }
+      : {}),
+    ...(origin?.registeredBy !== undefined
+      ? { registeredBy: origin.registeredBy }
+      : {}),
   } as D;
 }
 
@@ -2379,4 +2457,34 @@ export function configuredHandlers(
           options: { snapshots: entry.snapshots === true },
         },
   );
+}
+
+/** @throws RC1001 when a definition has no usable source */
+function assertHasSources(definition: RouteDefinition): void {
+  if (
+    !Array.isArray(definition.sources) ||
+    definition.sources.length === 0 ||
+    definition.sources.some(
+      (source) => !source || typeof source.subscribe !== "function",
+    )
+  ) {
+    throw rcError("RC1001", undefined, {
+      message: `${RC["RC1001"].message}: ${definition.id}`,
+    });
+  }
+}
+
+/**
+ * The definition as the context holds it: a copy carrying who registered it
+ * and the level it defaults to. Copied rather than written onto the caller's
+ * object, so the caller cannot change either afterwards and one definition
+ * registered in two contexts is stamped in each.
+ */
+function stampOrigin(
+  definition: RouteDefinition,
+  origin: RouteOrigin,
+): RouteDefinition {
+  const visibility: RouteVisibility =
+    definition.visibility ?? (origin.kind === "app" ? "public" : "hidden");
+  return { ...definition, registeredBy: origin, visibility };
 }

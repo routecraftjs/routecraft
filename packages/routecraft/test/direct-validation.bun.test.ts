@@ -1436,6 +1436,7 @@ describe("Direct adapter validation", () => {
         description: "Ingest test data",
         input: { body: expect.any(Object) },
         output: { body: expect.any(Object) },
+        visibility: "public",
       });
     });
 

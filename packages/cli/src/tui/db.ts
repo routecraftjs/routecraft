@@ -1,38 +1,26 @@
-/// <reference types="bun-types" />
-import type {
-  SqliteDatabase,
-  SqliteDatabaseConstructor,
-  SqliteStatement,
-  TelemetryEvent,
+import {
+  openTelemetryReader,
+  type TelemetryEventQuery,
+  type TelemetryEventRecord,
+  type TelemetryExchangeQuery,
+  type TelemetryExchangeRecord,
+  type TelemetryPage,
+  type TelemetryReader,
 } from "@routecraft/routecraft";
 import type {
   AgentSummary,
   ToolSummary,
   AgentRunInfo,
   ToolCallRow,
+  ExchangeSnapshot,
+  Metrics,
 } from "./types.js";
 
-/** Exchange row shape from the telemetry SQLite database. */
-interface TelemetryExchange {
-  id: string;
-  routeId: string;
-  contextId: string;
-  correlationId: string;
-  status: string;
-  startedAt: string;
-  completedAt: string | null;
-  durationMs: number | null;
-  error: string | null;
-}
-
-/** Raw event row used by the agent/tool derivation queries. */
-interface EventRow {
-  id: number;
-  timestamp: string;
-  eventName: string;
-  details: string;
-  exchangeId: string | null;
-}
+const AGENT_LIFECYCLE = [
+  "route:agent:started",
+  "route:agent:finished",
+  "route:agent:error",
+] as const;
 
 /** Parse an event `details` JSON string, returning {} on failure. */
 function parseDetails(raw: string): Record<string, unknown> {
@@ -69,7 +57,7 @@ function snapshotField(
  * Correlate a time-ordered list of `agent:tool:*` events into one row per
  * `toolCallId`, merging the invoked event with its later result/error.
  */
-function correlateToolCalls(rows: EventRow[]): ToolCallRow[] {
+function correlateToolCalls(rows: TelemetryEventRecord[]): ToolCallRow[] {
   const byCall = new Map<string, ToolCallRow>();
   const order: string[] = [];
   for (const row of rows) {
@@ -154,135 +142,23 @@ interface ToolAcc {
 }
 
 /**
- * The TUI reads the telemetry database through the framework's shared
- * minimal surface, which is exactly what it uses. Declaring it here again
- * is what let the three copies drift in the first place.
- */
-type Database = SqliteDatabase;
-type Statement = SqliteStatement;
-type DatabaseConstructor = SqliteDatabaseConstructor;
-
-/**
- * Read-only accessor for the telemetry SQLite database.
- * Used by the TUI to query historical data without affecting the running engine.
+ * The TUI's view of the telemetry store: the framework's read-only
+ * {@link TelemetryReader} plus the Agents and Tools tabs, which the TUI
+ * derives from the event stream itself.
  *
  * Use the static `open()` factory instead of the constructor directly.
  */
-/** Escape LIKE metacharacters so they match literally. */
-function escapeLike(s: string): string {
-  return s.replace(/[%_\\]/g, "\\$&");
-}
-
 export class TelemetryDb {
-  private db: Database;
-  private stmtCache = new Map<string, Statement>();
   /** Incremental Agents-tab aggregation: only events with id > lastId are parsed per poll. */
   private agentAgg = { lastId: 0, agents: new Map<string, AgentAcc>() };
   /** Incremental Tools-tab aggregation: only events with id > lastId are parsed per poll. */
   private toolAgg = { lastId: 0, tools: new Map<string, ToolAcc>() };
 
-  private constructor(db: Database) {
-    this.db = db;
-  }
+  private constructor(private readonly reader: TelemetryReader) {}
 
-  /** Prepare and cache a statement by key. Avoids re-parsing on every call. */
-  private stmt(key: string, sql: string): Statement {
-    let s = this.stmtCache.get(key);
-    if (!s) {
-      s = this.db.prepare(sql);
-      this.stmtCache.set(key, s);
-    }
-    return s;
-  }
-
-  /**
-   * Open a telemetry database in read-only mode.
-   *
-   * Uses dynamic `import("bun:sqlite")` so the module resolves at runtime
-   * (the CLI is Bun-only; `bun:sqlite` is a Bun built-in and is not a
-   * resolvable spec under Node).
-   */
+  /** Open a telemetry database read-only. */
   static async open(dbPath: string): Promise<TelemetryDb> {
-    let Database: DatabaseConstructor;
-    try {
-      const mod = await import("bun:sqlite");
-      Database = mod.Database as unknown as DatabaseConstructor;
-    } catch {
-      throw new Error(
-        "bun:sqlite is not available. The craft CLI requires Bun >= 1.1.0.",
-      );
-    }
-
-    const db = new Database(dbPath, { readonly: true });
-    try {
-      db.exec("PRAGMA journal_mode = WAL");
-    } catch {
-      // Read-only connection cannot change journal mode; safe to ignore
-    }
-
-    // Ensure indexes exist for TUI query performance.
-    // If the DB was created before indexes were added, create them now
-    // using a separate writable connection.
-    {
-      const wdb = new Database(dbPath);
-      try {
-        wdb
-          .prepare(
-            "CREATE INDEX IF NOT EXISTS idx_exchanges_started_at ON exchanges(started_at)",
-          )
-          .run();
-        wdb
-          .prepare(
-            "CREATE INDEX IF NOT EXISTS idx_exchanges_route_started ON exchanges(route_id, started_at)",
-          )
-          .run();
-        wdb
-          .prepare(
-            "CREATE INDEX IF NOT EXISTS idx_exchanges_correlation_id ON exchanges(correlation_id)",
-          )
-          .run();
-        // Add exchange_id/correlation_id columns to events table if missing
-        const cols = wdb.prepare("PRAGMA table_info(events)").all() as Array<{
-          name: string;
-        }>;
-        if (!cols.some((c) => c.name === "exchange_id")) {
-          wdb.prepare("ALTER TABLE events ADD COLUMN exchange_id TEXT").run();
-          wdb
-            .prepare("ALTER TABLE events ADD COLUMN correlation_id TEXT")
-            .run();
-        }
-        wdb
-          .prepare(
-            "CREATE INDEX IF NOT EXISTS idx_events_exchange_id ON events(exchange_id)",
-          )
-          .run();
-        wdb
-          .prepare(
-            "CREATE INDEX IF NOT EXISTS idx_events_correlation_id ON events(correlation_id)",
-          )
-          .run();
-        // Ensure exchange_snapshots table exists for older databases
-        wdb
-          .prepare(
-            `CREATE TABLE IF NOT EXISTS exchange_snapshots (
-              exchange_id TEXT NOT NULL,
-              context_id TEXT NOT NULL,
-              headers TEXT NOT NULL,
-              body TEXT,
-              truncated INTEGER NOT NULL DEFAULT 0,
-              captured_at TEXT NOT NULL DEFAULT (datetime('now')),
-              PRIMARY KEY (exchange_id, context_id)
-            )`,
-          )
-          .run();
-      } catch {
-        // Best-effort; the writer will create them on next restart
-      } finally {
-        wdb.close();
-      }
-    }
-
-    return new TelemetryDb(db);
+    return new TelemetryDb(await openTelemetryReader({ dbPath }));
   }
 
   /**
@@ -299,431 +175,97 @@ export class TelemetryDb {
     droppedExchanges: number;
     avgDurationMs: number | null;
   }> {
-    const s = this.stmt(
-      "routeSummary",
-      `WITH unique_routes AS (
-        SELECT
-          id,
-          MAX(registered_at) AS registered_at,
-          (SELECT r2.status FROM routes r2
-           WHERE r2.id = r.id
-           ORDER BY r2.registered_at DESC LIMIT 1) AS status
-        FROM routes r
-        GROUP BY id
-      ),
-      exchange_counts AS (
-        SELECT
-          route_id,
-          COUNT(*) AS total,
-          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
-          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-          SUM(CASE WHEN status = 'dropped' THEN 1 ELSE 0 END) AS dropped
-        FROM exchanges
-        GROUP BY route_id
-      ),
-      recent_avg AS (
-        SELECT route_id, AVG(duration_ms) AS avgDur
-        FROM exchanges
-        WHERE started_at >= datetime('now', '-5 minutes')
-        GROUP BY route_id
-      )
-      SELECT
-        ur.id,
-        ur.status,
-        COALESCE(ec.total, 0) AS totalExchanges,
-        COALESCE(ec.completed, 0) AS completedExchanges,
-        COALESCE(ec.failed, 0) AS failedExchanges,
-        COALESCE(ec.dropped, 0) AS droppedExchanges,
-        ra.avgDur AS avgDurationMs
-      FROM unique_routes ur
-      LEFT JOIN exchange_counts ec ON ur.id = ec.route_id
-      LEFT JOIN recent_avg ra ON ur.id = ra.route_id
-      ORDER BY ur.registered_at DESC`,
-    );
-    return s.all() as Array<{
-      id: string;
-      status: string;
-      totalExchanges: number;
-      completedExchanges: number;
-      failedExchanges: number;
-      droppedExchanges: number;
-      avgDurationMs: number | null;
-    }>;
+    return this.reader.routes();
+  }
+
+  /** Exchanges of one route, most recent first; a negative limit reads them all. */
+  getExchangesByRoute(routeId: string, limit = -1): TelemetryExchangeRecord[] {
+    return this.exchangeList({ routeId }, limit);
+  }
+
+  /** Exchanges across all routes, most recent first. */
+  getAllExchanges(limit = -1): TelemetryExchangeRecord[] {
+    return this.exchangeList({}, limit);
   }
 
   /**
-   * Get exchanges for a specific route, ordered by most recent first.
+   * Failed exchanges across all routes, most recent first, child exchanges
+   * from split and multicast included.
    */
-  getExchangesByRoute(routeId: string, limit = -1): TelemetryExchange[] {
-    const s = this.stmt(
-      "exchangesByRoute",
-      `SELECT
-        id,
-        route_id AS routeId,
-        context_id AS contextId,
-        correlation_id AS correlationId,
-        status,
-        started_at AS startedAt,
-        completed_at AS completedAt,
-        duration_ms AS durationMs,
-        error
-      FROM exchanges
-      WHERE route_id = ?
-      ORDER BY started_at DESC
-      LIMIT ?`,
-    );
-    return s.all(routeId, limit) as TelemetryExchange[];
+  getFailedExchanges(limit = -1): TelemetryExchangeRecord[] {
+    return this.exchangeList({ status: "failed" }, limit);
   }
 
-  /**
-   * Get all exchanges across all routes, ordered by most recent first.
-   */
-  getAllExchanges(limit = -1): TelemetryExchange[] {
-    const s = this.stmt(
-      "allExchanges",
-      `SELECT
-        id,
-        route_id AS routeId,
-        context_id AS contextId,
-        correlation_id AS correlationId,
-        status,
-        started_at AS startedAt,
-        completed_at AS completedAt,
-        duration_ms AS durationMs,
-        error
-      FROM exchanges
-      ORDER BY started_at DESC
-      LIMIT ?`,
-    );
-    return s.all(limit) as TelemetryExchange[];
+  /** One exchange by id, or null when it is not (yet) recorded. */
+  getExchangeById(id: string): TelemetryExchangeRecord | null {
+    return this.reader.exchange(id);
   }
 
-  /**
-   * Get all failed exchanges across all routes, ordered by most recent first.
-   * Shows every failed exchange including child exchanges from split/multicast,
-   * without deduplication by correlation chain.
-   */
-  getFailedExchanges(limit = -1): TelemetryExchange[] {
-    const s = this.stmt(
-      "failedExchanges",
-      `SELECT
-        id,
-        route_id AS routeId,
-        context_id AS contextId,
-        correlation_id AS correlationId,
-        status,
-        started_at AS startedAt,
-        completed_at AS completedAt,
-        duration_ms AS durationMs,
-        error
-      FROM exchanges
-      WHERE status = 'failed'
-      ORDER BY started_at DESC
-      LIMIT ?`,
-    );
-    return s.all(limit) as TelemetryExchange[];
-  }
-
-  /**
-   * Get one exchange by id, or null when it is not (yet) recorded.
-   * Used by the live detail views to refresh status/duration while the
-   * exchange is open.
-   */
-  getExchangeById(id: string): TelemetryExchange | null {
-    const s = this.stmt(
-      "exchangeById",
-      `SELECT
-        id,
-        route_id AS routeId,
-        context_id AS contextId,
-        correlation_id AS correlationId,
-        status,
-        started_at AS startedAt,
-        completed_at AS completedAt,
-        duration_ms AS durationMs,
-        error
-      FROM exchanges
-      WHERE id = ?
-      LIMIT 1`,
-    );
-    return (s.get(id) as TelemetryExchange | undefined) ?? null;
-  }
-
-  /**
-   * Get events for an exchange and all related exchanges sharing the
-   * same correlation ID. Uses indexed exchange_id/correlation_id columns
-   * with a fallback to details LIKE for databases created before the
-   * column migration.
-   */
+  /** Events of an exchange and every exchange sharing its correlation id, oldest first. */
   getEventsByExchange(
     exchangeId: string,
     correlationId: string,
-  ): TelemetryEvent[] {
-    const searchId = correlationId || exchangeId;
-
-    // Try indexed column lookup first (fast path)
-    const hasColumns = this.hasEventIdColumns();
-    if (hasColumns) {
-      const s = this.stmt(
-        "eventsByExchangeIndexed",
-        `SELECT
-          id,
-          timestamp,
-          context_id AS contextId,
-          event_name AS eventName,
-          details
-        FROM events
-        WHERE exchange_id = ? OR correlation_id = ?
-        ORDER BY id ASC`,
-      );
-      return s.all(searchId, searchId) as TelemetryEvent[];
-    }
-
-    // Fallback: full-text LIKE scan for older databases
-    const s = this.stmt(
-      "eventsByExchangeFallback",
-      `SELECT
-        id,
-        timestamp,
-        context_id AS contextId,
-        event_name AS eventName,
-        details
-      FROM events
-      WHERE details LIKE '%' || ? || '%' ESCAPE '\\'
-      ORDER BY id ASC`,
+  ): TelemetryEventRecord[] {
+    return this.eventList(
+      { correlationId: correlationId || exchangeId, order: "asc" },
+      -1,
     );
-    return s.all(escapeLike(searchId)) as TelemetryEvent[];
   }
 
-  /** Check whether the events table has the exchange_id column. */
-  private hasEventIdColumns(): boolean {
-    if (this._hasEventIdColumns !== undefined) return this._hasEventIdColumns;
-    try {
-      const info = this.db.prepare("PRAGMA table_info(events)").all() as Array<{
-        name: string;
-      }>;
-      this._hasEventIdColumns = info.some((col) => col.name === "exchange_id");
-    } catch {
-      this._hasEventIdColumns = false;
-    }
-    return this._hasEventIdColumns;
-  }
-  private _hasEventIdColumns: boolean | undefined;
-
-  /**
-   * Get recent events, optionally filtered by event name pattern or route ID.
-   */
+  /** Recent events, newest first, optionally filtered by event name or route id. */
   getRecentEvents(options?: {
     limit?: number;
     eventNameFilter?: string;
     routeIdFilter?: string;
     sinceId?: number;
-  }): TelemetryEvent[] {
-    const limit = options?.limit ?? 100;
-    const sinceId = options?.sinceId ?? 0;
-
-    let sql = `
-      SELECT
-        id,
-        timestamp,
-        context_id AS contextId,
-        event_name AS eventName,
-        details
-      FROM events
-      WHERE id > ?
-    `;
-    const params: unknown[] = [sinceId];
-
-    if (options?.eventNameFilter) {
-      sql += " AND event_name LIKE ? ESCAPE '\\'";
-      params.push(`%${escapeLike(options.eventNameFilter)}%`);
-    }
-
-    if (options?.routeIdFilter) {
-      sql +=
-        " AND (event_name LIKE ? ESCAPE '\\' OR details LIKE ? ESCAPE '\\')";
-      const escaped = escapeLike(options.routeIdFilter);
-      params.push(`%${escaped}%`, `%${escaped}%`);
-    }
-
-    sql += " ORDER BY id DESC LIMIT ?";
-    params.push(limit);
-
-    const stmt = this.db.prepare(sql);
-    return stmt.all(...params) as TelemetryEvent[];
+  }): TelemetryEventRecord[] {
+    return this.eventList(
+      {
+        ...(options?.sinceId !== undefined ? { after: options.sinceId } : {}),
+        ...(options?.eventNameFilter
+          ? { nameContains: options.eventNameFilter }
+          : {}),
+        ...(options?.routeIdFilter ? { text: options.routeIdFilter } : {}),
+      },
+      options?.limit ?? 100,
+    );
   }
 
-  /**
-   * Get aggregated metrics for the dashboard, including duration percentiles.
-   * Percentiles are computed over exchanges from the last 5 minutes.
-   */
-  getMetrics(): import("./types.js").Metrics {
-    const s = this.stmt(
-      "metrics",
-      `SELECT
-        (SELECT COUNT(DISTINCT id) FROM routes) AS totalRoutes,
-        (SELECT COUNT(*) FROM exchanges) AS totalExchanges,
-        (SELECT COUNT(*) FROM exchanges WHERE status = 'completed') AS completedExchanges,
-        (SELECT COUNT(*) FROM exchanges WHERE status = 'failed') AS failedExchanges,
-        (SELECT COUNT(*) FROM exchanges WHERE status = 'dropped') AS droppedExchanges,
-        (SELECT AVG(duration_ms) FROM exchanges
-         WHERE started_at >= datetime('now', '-5 minutes')) AS avgDurationMs`,
-    );
-    const row = s.get() as {
-      totalRoutes: number;
-      totalExchanges: number;
-      completedExchanges: number;
-      failedExchanges: number;
-      droppedExchanges: number;
-      avgDurationMs: number | null;
-    };
-
-    // Compute percentiles from recent exchanges with non-null durations
-    const pctStmt = this.stmt(
-      "percentiles",
-      `SELECT duration_ms
-       FROM exchanges
-       WHERE duration_ms IS NOT NULL
-         AND started_at >= datetime('now', '-5 minutes')
-       ORDER BY duration_ms ASC`,
-    );
-    const durations = (pctStmt.all() as Array<{ duration_ms: number }>).map(
-      (r) => r.duration_ms,
-    );
-
-    return {
-      ...row,
-      errorRate:
-        row.totalExchanges > 0 ? row.failedExchanges / row.totalExchanges : 0,
-      p90DurationMs: percentile(durations, 0.9),
-      p95DurationMs: percentile(durations, 0.95),
-      p99DurationMs: percentile(durations, 0.99),
-    };
+  /** Aggregated metrics for the dashboard, percentiles over the last five minutes. */
+  getMetrics(): Metrics {
+    return this.reader.metrics();
   }
 
-  /**
-   * Get exchange counts for a rolling window using fine-grained buckets.
-   * Default: 60 buckets of 5 seconds = 5-minute rolling window.
-   * Returns values oldest-first for sparkline rendering.
-   */
+  /** Exchange counts in a rolling window, oldest first, for the sparkline. */
   getLiveTrafficBuckets(bucketCount = 60, bucketWidthSec = 5): number[] {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const snapped = Math.floor(nowSec / bucketWidthSec) * bucketWidthSec;
-    const windowStart = snapped - (bucketCount - 1) * bucketWidthSec;
-
-    const s = this.stmt(
-      "liveTraffic",
-      `SELECT
-        CAST((CAST(strftime('%s', started_at) AS INTEGER) - ?) / ? AS INTEGER) AS bucket,
-        COUNT(*) AS cnt
-      FROM exchanges
-      WHERE CAST(strftime('%s', started_at) AS INTEGER) >= ?
-        AND CAST(strftime('%s', started_at) AS INTEGER) <= ?
-      GROUP BY bucket`,
-    );
-    const rows = s.all(
-      windowStart,
-      bucketWidthSec,
-      windowStart,
-      snapped + bucketWidthSec,
-    ) as Array<{ bucket: number; cnt: number }>;
-
-    const result = new Array(bucketCount).fill(0) as number[];
-    for (const row of rows) {
-      if (row.bucket >= 0 && row.bucket < bucketCount) {
-        result[row.bucket] += row.cnt;
-      }
-    }
-    return result;
+    return this.reader.traffic({
+      buckets: bucketCount,
+      bucketSeconds: bucketWidthSec,
+    }).counts;
   }
 
-  /**
-   * Get activity data for a single route: throughput sparkline + recent error count.
-   */
+  /** Throughput sparkline and recent error count for one route. */
   getSingleRouteActivity(
     routeId: string,
     bucketCount = 12,
     bucketWidthSec = 5,
   ): { throughput: number[]; recentErrors: number } {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const snapped = Math.floor(nowSec / bucketWidthSec) * bucketWidthSec;
-    const windowStart = snapped - (bucketCount - 1) * bucketWidthSec;
-
-    const tStmt = this.stmt(
-      "singleRouteActivity",
-      `SELECT
-        CAST((CAST(strftime('%s', started_at) AS INTEGER) - ?) / ? AS INTEGER) AS bucket,
-        COUNT(*) AS cnt
-      FROM exchanges
-      WHERE route_id = ?
-        AND CAST(strftime('%s', started_at) AS INTEGER) >= ?
-      GROUP BY bucket`,
-    );
-    const tRows = tStmt.all(
-      windowStart,
-      bucketWidthSec,
+    const { counts, failed } = this.reader.traffic({
       routeId,
-      windowStart,
-    ) as Array<{ bucket: number; cnt: number }>;
-
-    const eStmt = this.stmt(
-      "singleRouteErrors",
-      `SELECT COUNT(*) AS cnt
-      FROM exchanges
-      WHERE route_id = ?
-        AND status = 'failed'
-        AND CAST(strftime('%s', started_at) AS INTEGER) >= ?`,
-    );
-    const eRow = eStmt.get(routeId, windowStart) as { cnt: number } | undefined;
-
-    const throughput = new Array(bucketCount).fill(0) as number[];
-    for (const row of tRows) {
-      if (row.bucket >= 0 && row.bucket < bucketCount) {
-        throughput[row.bucket] = row.cnt;
-      }
-    }
-
-    return { throughput, recentErrors: eRow?.cnt ?? 0 };
+      buckets: bucketCount,
+      bucketSeconds: bucketWidthSec,
+    });
+    return { throughput: counts, recentErrors: failed };
   }
 
-  /**
-   * Get the maximum event ID (for tailing/polling).
-   */
+  /** The highest event id, for tailing. */
   getMaxEventId(): number {
-    const stmt = this.db.prepare(
-      "SELECT COALESCE(MAX(id), 0) AS maxId FROM events",
-    );
-    const row = stmt.get() as { maxId: number };
-    return row.maxId;
+    return this.reader.lastEventId();
   }
 
-  /**
-   * Get the exchange snapshot (headers and body) for a given exchange.
-   * Returns null if no snapshot was captured.
-   */
-  getExchangeSnapshot(
-    exchangeId: string,
-  ): import("./types.js").ExchangeSnapshot | null {
-    try {
-      const s = this.stmt(
-        "exchangeSnapshot",
-        `SELECT headers, body, truncated
-         FROM exchange_snapshots
-         WHERE exchange_id = ?
-         LIMIT 1`,
-      );
-      const row = s.get(exchangeId) as
-        { headers: string; body: string | null; truncated: number } | undefined;
-      if (!row) return null;
-      return {
-        headers: row.headers,
-        body: row.body,
-        truncated: row.truncated !== 0,
-      };
-    } catch {
-      // Table may not exist in very old databases
-      return null;
-    }
+  /** The stored headers and body of an exchange, or null when none was captured. */
+  getExchangeSnapshot(exchangeId: string): ExchangeSnapshot | null {
+    return this.reader.snapshot(exchangeId);
   }
 
   // -- Agents tab --
@@ -739,22 +281,14 @@ export class TelemetryDb {
    * stays cheap regardless of how large the events table has grown.
    */
   getAgents(): AgentSummary[] {
-    // Agent/tool telemetry postdates the exchange_id column migration, so
-    // a legacy database that could not be migrated (read-only file) has
-    // no agent events either; degrade to empty instead of erroring on
-    // the missing column.
-    if (!this.hasEventIdColumns()) return [];
-    const rows = this.stmt(
-      "agentLifecycle",
-      `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-       FROM events
-       WHERE id > ?
-         AND (event_name = 'agent:registered'
-          OR event_name = 'route:agent:started'
-          OR event_name = 'route:agent:finished'
-          OR event_name = 'route:agent:error')
-       ORDER BY id ASC`,
-    ).all(this.agentAgg.lastId) as EventRow[];
+    const rows = this.eventList(
+      {
+        after: this.agentAgg.lastId,
+        names: ["agent:registered", ...AGENT_LIFECYCLE],
+        order: "asc",
+      },
+      -1,
+    );
 
     const map = this.agentAgg.agents;
     const ensure = (key: string, source: "registered" | "inline"): AgentAcc => {
@@ -825,49 +359,27 @@ export class TelemetryDb {
   }
 
   /**
-   * Get the exchanges in which a given agent ran, most recent first.
-   * Resolves run exchange ids from `agent:started` events, then joins the
-   * `exchanges` table (synthesising a minimal row when the dispatching
-   * exchange was not separately recorded).
+   * The exchanges in which an agent ran, most recent first, synthesising a
+   * minimal row when the dispatching exchange was not separately recorded.
    */
   getAgentRuns(
     agentKey: string,
     source: "registered" | "inline",
     limit = 50,
-  ): TelemetryExchange[] {
-    // Agent/tool telemetry postdates the exchange_id column migration, so
-    // a legacy database that could not be migrated (read-only file) has
-    // no agent events either; degrade to empty instead of erroring on
-    // the missing column.
-    if (!this.hasEventIdColumns()) return [];
-    // The agent filter runs in SQL (json_extract) so only the selected
-    // agent's started events are transferred and parsed. ORDER BY id DESC
-    // walks the primary key from the newest row and stops at the LIMIT,
-    // so cost tracks recent activity rather than table size. The LIMIT
-    // is doubled to absorb duplicate started events for one exchange
-    // (deduped below) while still returning `limit` distinct runs.
-    const rows = (
-      source === "registered"
-        ? this.stmt(
-            "agentStartedByName",
-            `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-             FROM events
-             WHERE event_name = 'route:agent:started'
-               AND json_extract(details, '$.agentName') = ?
-             ORDER BY id DESC
-             LIMIT ?`,
-          )
-        : this.stmt(
-            "agentStartedInline",
-            `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-             FROM events
-             WHERE event_name = 'route:agent:started'
-               AND json_extract(details, '$.agentName') IS NULL
-               AND json_extract(details, '$.routeId') = ?
-             ORDER BY id DESC
-             LIMIT ?`,
-          )
-    ).all(agentKey, limit * 2) as EventRow[];
+  ): TelemetryExchangeRecord[] {
+    if (limit < 1) return [];
+    // Doubled to absorb duplicate started events for one exchange, which
+    // are deduped below, while still returning `limit` distinct runs.
+    const rows = this.eventList(
+      {
+        names: ["route:agent:started"],
+        details:
+          source === "registered"
+            ? { agentName: agentKey }
+            : { agentName: null, routeId: agentKey },
+      },
+      limit * 2,
+    );
 
     const seen = new Set<string>();
     const meta: Array<{
@@ -878,13 +390,12 @@ export class TelemetryDb {
     }> = [];
     for (const row of rows) {
       const d = parseDetails(row.details);
-      const routeId = asString(d["routeId"]) ?? "";
       const exId = row.exchangeId ?? asString(d["exchangeId"]);
       if (!exId || seen.has(exId)) continue;
       seen.add(exId);
       meta.push({
         exchangeId: exId,
-        routeId,
+        routeId: asString(d["routeId"]) ?? "",
         correlationId: asString(d["correlationId"]) ?? "",
         timestamp: row.timestamp,
       });
@@ -892,152 +403,84 @@ export class TelemetryDb {
     }
     if (meta.length === 0) return [];
 
-    const placeholders = meta.map(() => "?").join(",");
-    const found = this.db
-      .prepare(
-        `SELECT id, route_id AS routeId, context_id AS contextId,
-                correlation_id AS correlationId, status,
-                started_at AS startedAt, completed_at AS completedAt,
-                duration_ms AS durationMs, error
-         FROM exchanges WHERE id IN (${placeholders})`,
-      )
-      .all(...meta.map((m) => m.exchangeId)) as TelemetryExchange[];
-    const foundById = new Map(found.map((e) => [e.id, e]));
+    // One id can hold a row per context after a restart, so read pages
+    // until every id has its newest row rather than stopping at a row count.
+    const foundById = new Map<string, TelemetryExchangeRecord>();
+    const ids = meta.map((m) => m.exchangeId);
+    let cursor: string | undefined;
+    do {
+      const page = this.reader.exchanges({
+        ids,
+        limit: ids.length,
+        ...cursorOf(cursor),
+      });
+      for (const row of page.items) {
+        if (!foundById.has(row.id)) foundById.set(row.id, row);
+      }
+      cursor = page.next;
+    } while (cursor !== undefined && foundById.size < ids.length);
 
-    return meta.map((m) => {
-      const hit = foundById.get(m.exchangeId);
-      if (hit) return hit;
-      return {
-        id: m.exchangeId,
-        routeId: m.routeId,
-        contextId: "",
-        correlationId: m.correlationId,
-        status: "started",
-        startedAt: m.timestamp,
-        completedAt: null,
-        durationMs: null,
-        error: null,
-      };
-    });
+    return meta.map(
+      (m) =>
+        foundById.get(m.exchangeId) ?? {
+          id: m.exchangeId,
+          routeId: m.routeId,
+          contextId: "",
+          correlationId: m.correlationId,
+          causationId: null,
+          status: "started",
+          startedAt: m.timestamp,
+          completedAt: null,
+          durationMs: null,
+          error: null,
+        },
+    );
   }
 
   /**
    * Batch variant of {@link getAgentRunInfo}: per-run model, finish reason
-   * and token usage for a set of run exchanges in one query, keyed by
-   * exchange id. Used by the agent runs list to render model/token
-   * columns without one query per visible row.
+   * and token usage for a set of run exchanges, keyed by exchange id.
    */
   getAgentRunInfos(exchangeIds: string[]): Map<string, AgentRunInfo> {
     const result = new Map<string, AgentRunInfo>();
-    // See getAgents: legacy databases without the exchange_id column
-    // cannot contain agent events; degrade to empty.
-    if (!this.hasEventIdColumns()) return result;
     if (exchangeIds.length === 0) return result;
-    const placeholders = exchangeIds.map(() => "?").join(",");
-    const rows = this.db
-      .prepare(
-        `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-         FROM events
-         WHERE exchange_id IN (${placeholders})
-           AND (event_name = 'route:agent:started'
-             OR event_name = 'route:agent:finished'
-             OR event_name = 'route:agent:error')
-         ORDER BY id ASC`,
-      )
-      .all(...exchangeIds) as EventRow[];
-
+    const rows = this.eventList(
+      { exchangeId: exchangeIds, names: AGENT_LIFECYCLE, order: "asc" },
+      -1,
+    );
     for (const row of rows) {
       const exId = row.exchangeId;
       if (!exId) continue;
       let info = result.get(exId);
       if (!info) {
-        info = {
-          exchangeId: exId,
-          model: null,
-          finishReason: null,
-          inputTokens: null,
-          outputTokens: null,
-          totalTokens: null,
-          status: "running",
-        };
+        info = emptyRunInfo(exId);
         result.set(exId, info);
       }
-      const d = parseDetails(row.details);
-      const suffix = row.eventName.split(":").pop();
-      info.model = asString(d["model"]) ?? info.model;
-      if (suffix === "finished") {
-        info.status = info.status === "error" ? "error" : "finished";
-        info.finishReason = asString(d["finishReason"]) ?? info.finishReason;
-        info.inputTokens = asNumber(d["inputTokens"]) ?? info.inputTokens;
-        info.outputTokens = asNumber(d["outputTokens"]) ?? info.outputTokens;
-        info.totalTokens = asNumber(d["totalTokens"]) ?? info.totalTokens;
-      } else if (suffix === "error") {
-        info.status = "error";
-      }
+      applyRunEvent(info, row);
     }
     return result;
   }
 
   /** Per-run agent detail (model, finish reason, tokens) for an exchange. */
   getAgentRunInfo(exchangeId: string): AgentRunInfo | null {
-    // Agent/tool telemetry postdates the exchange_id column migration, so
-    // a legacy database that could not be migrated (read-only file) has
-    // no agent events either; degrade to empty instead of erroring on
-    // the missing column.
-    if (!this.hasEventIdColumns()) return null;
-    const rows = this.stmt(
-      "agentRunInfo",
-      `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-       FROM events
-       WHERE exchange_id = ?
-         AND (event_name = 'route:agent:started'
-           OR event_name = 'route:agent:finished'
-           OR event_name = 'route:agent:error')
-       ORDER BY id ASC`,
-    ).all(exchangeId) as EventRow[];
+    const rows = this.eventList(
+      { exchangeId, names: AGENT_LIFECYCLE, order: "asc" },
+      -1,
+    );
     if (rows.length === 0) return null;
-
-    const info: AgentRunInfo = {
-      exchangeId,
-      model: null,
-      finishReason: null,
-      inputTokens: null,
-      outputTokens: null,
-      totalTokens: null,
-      status: "running",
-    };
-    for (const row of rows) {
-      const d = parseDetails(row.details);
-      const suffix = row.eventName.split(":").pop();
-      info.model = asString(d["model"]) ?? info.model;
-      if (suffix === "finished") {
-        info.status = info.status === "error" ? "error" : "finished";
-        info.finishReason = asString(d["finishReason"]) ?? info.finishReason;
-        info.inputTokens = asNumber(d["inputTokens"]) ?? info.inputTokens;
-        info.outputTokens = asNumber(d["outputTokens"]) ?? info.outputTokens;
-        info.totalTokens = asNumber(d["totalTokens"]) ?? info.totalTokens;
-      } else if (suffix === "error") {
-        info.status = "error";
-      }
-    }
+    const info = emptyRunInfo(exchangeId);
+    for (const row of rows) applyRunEvent(info, row);
     return info;
   }
 
   /** Ordered tool calls made during a single agent run (exchange). */
   getAgentRunToolCalls(exchangeId: string): ToolCallRow[] {
-    // Agent/tool telemetry postdates the exchange_id column migration, so
-    // a legacy database that could not be migrated (read-only file) has
-    // no agent events either; degrade to empty instead of erroring on
-    // the missing column.
-    if (!this.hasEventIdColumns()) return [];
-    const rows = this.stmt(
-      "agentRunToolCalls",
-      `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-       FROM events
-       WHERE exchange_id = ? AND event_name LIKE 'route:agent:tool:%'
-       ORDER BY id ASC`,
-    ).all(exchangeId) as EventRow[];
-    return correlateToolCalls(rows);
+    return correlateToolCalls(
+      this.eventList(
+        { exchangeId, namePrefix: "route:agent:tool:", order: "asc" },
+        -1,
+      ),
+    );
   }
 
   // -- Tools tab --
@@ -1050,21 +493,18 @@ export class TelemetryDb {
    * parses events newer than the previous call's high-water mark.
    */
   getTools(): ToolSummary[] {
-    // Agent/tool telemetry postdates the exchange_id column migration, so
-    // a legacy database that could not be migrated (read-only file) has
-    // no agent events either; degrade to empty instead of erroring on
-    // the missing column.
-    if (!this.hasEventIdColumns()) return [];
-    const rows = this.stmt(
-      "toolLifecycle",
-      `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-       FROM events
-       WHERE id > ?
-         AND (event_name = 'agent:tool:registered'
-          OR event_name = 'route:agent:tool:invoked'
-          OR event_name = 'route:agent:tool:error')
-       ORDER BY id ASC`,
-    ).all(this.toolAgg.lastId) as EventRow[];
+    const rows = this.eventList(
+      {
+        after: this.toolAgg.lastId,
+        names: [
+          "agent:tool:registered",
+          "route:agent:tool:invoked",
+          "route:agent:tool:error",
+        ],
+        order: "asc",
+      },
+      -1,
+    );
 
     const map = this.toolAgg.tools;
     const ensure = (
@@ -1113,54 +553,92 @@ export class TelemetryDb {
   }
 
   /**
-   * Invocation history for a single tool, most recent call first.
-   *
-   * The tool filter runs in SQL (json_extract) and the scan walks the
-   * primary key from the newest row, stopping at the LIMIT, so cost
-   * tracks the tool's recent activity rather than table size. The LIMIT
-   * is tripled because each call spans up to three events (invoked,
-   * result, error) that the correlation step merges into one row.
+   * Invocation history for a single tool, most recent call first. Each call
+   * spans up to three events (invoked, result, error), hence three times
+   * the limit in events.
    */
   getToolCalls(toolName: string, limit = 100): ToolCallRow[] {
-    // Agent/tool telemetry postdates the exchange_id column migration, so
-    // a legacy database that could not be migrated (read-only file) has
-    // no agent events either; degrade to empty instead of erroring on
-    // the missing column.
-    if (!this.hasEventIdColumns()) return [];
-    const rows = this.stmt(
-      "toolCalls",
-      `SELECT id, timestamp, event_name AS eventName, details, exchange_id AS exchangeId
-       FROM events
-       WHERE event_name LIKE 'route:agent:tool:%'
-         AND json_extract(details, '$.toolName') = ?
-       ORDER BY id DESC
-       LIMIT ?`,
-    ).all(toolName, limit * 3) as EventRow[];
-    // Correlation expects chronological order; the query returned newest
-    // first so the LIMIT keeps the most recent events.
+    const rows = this.eventList(
+      { namePrefix: "route:agent:tool:", details: { toolName } },
+      limit * 3,
+    );
+    // Correlation expects chronological order; the newest-first page is
+    // what keeps the most recent events under the limit.
     rows.reverse();
     const calls = correlateToolCalls(rows);
     calls.reverse();
     return calls.slice(0, limit);
   }
 
-  /**
-   * Close the database connection.
-   */
+  /** Close the database connection. */
   close(): void {
-    this.db.close();
+    this.reader.close();
+  }
+
+  private exchangeList(
+    query: TelemetryExchangeQuery,
+    limit: number,
+  ): TelemetryExchangeRecord[] {
+    return collect(
+      (cursor) =>
+        this.reader.exchanges({ ...query, ...cursorOf(cursor), limit }),
+      limit,
+    );
+  }
+
+  private eventList(
+    query: TelemetryEventQuery,
+    limit: number,
+  ): TelemetryEventRecord[] {
+    return collect(
+      (cursor) => this.reader.events({ ...query, ...cursorOf(cursor), limit }),
+      limit,
+    );
   }
 }
 
-/**
- * Compute a percentile from a sorted array of numbers using linear interpolation.
- * Returns null if the array is empty.
- */
-function percentile(sorted: number[], p: number): number | null {
-  if (sorted.length === 0) return null;
-  const idx = p * (sorted.length - 1);
-  const lo = Math.floor(idx);
-  const hi = Math.ceil(idx);
-  if (lo === hi) return sorted[lo]!;
-  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (idx - lo);
+function cursorOf(cursor: string | undefined): { cursor?: string } {
+  return cursor !== undefined ? { cursor } : {};
+}
+
+/** Read pages until `limit` rows are in hand; a negative limit reads every page. */
+function collect<T>(
+  page: (cursor: string | undefined) => TelemetryPage<T>,
+  limit: number,
+): T[] {
+  const rows: T[] = [];
+  let cursor: string | undefined;
+  do {
+    const next = page(cursor);
+    rows.push(...next.items);
+    cursor = next.next;
+  } while (cursor !== undefined && (limit < 0 || rows.length < limit));
+  return limit < 0 ? rows : rows.slice(0, limit);
+}
+
+function emptyRunInfo(exchangeId: string): AgentRunInfo {
+  return {
+    exchangeId,
+    model: null,
+    finishReason: null,
+    inputTokens: null,
+    outputTokens: null,
+    totalTokens: null,
+    status: "running",
+  };
+}
+
+function applyRunEvent(info: AgentRunInfo, row: TelemetryEventRecord): void {
+  const d = parseDetails(row.details);
+  const suffix = row.eventName.split(":").pop();
+  info.model = asString(d["model"]) ?? info.model;
+  if (suffix === "finished") {
+    info.status = info.status === "error" ? "error" : "finished";
+    info.finishReason = asString(d["finishReason"]) ?? info.finishReason;
+    info.inputTokens = asNumber(d["inputTokens"]) ?? info.inputTokens;
+    info.outputTokens = asNumber(d["outputTokens"]) ?? info.outputTokens;
+    info.totalTokens = asNumber(d["totalTokens"]) ?? info.totalTokens;
+  } else if (suffix === "error") {
+    info.status = "error";
+  }
 }
