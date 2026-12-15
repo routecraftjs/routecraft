@@ -43,6 +43,7 @@ import {
   type McpConnectAuth,
 } from "./connect.ts";
 import { CallerGrants } from "./consent.ts";
+import { connectionsRoute, MCP_PLUGIN_ID } from "./connections-route.ts";
 import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
 import { MCP_STEP_UP } from "./step-up.ts";
 import { assertRemoteUrl } from "./sdk.ts";
@@ -82,7 +83,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
   const lateStarts = new WeakMap<PluginContext, Promise<void>>();
 
   return {
-    id: "routecraft.ai.mcp",
+    id: MCP_PLUGIN_ID,
     tooling: mcpTooling(options),
     provides: [MCP],
     requires: [AUTHORITY],
@@ -130,6 +131,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       if (grants !== undefined) {
         c.onDispose(() => grants.clear());
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
+        c.routes.register(connectionsRoute(service, c.require(AUTHORITY)));
         if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
           c.logger.warn(
             `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file, and a store of your own must protect them itself.`,
