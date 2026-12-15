@@ -10,7 +10,7 @@ title: opsPlugin
 import { opsPlugin } from '@routecraft/routecraft'
 ```
 
-Serves the operational surface: liveness, readiness, and operational health over HTTP. Health is its first capability; the `/ops` namespace is reserved for the action surface (taking a route offline, resetting a breaker) and answers 404 until that ships.
+Serves the operational surface: liveness, readiness, and operational health over HTTP. Health is its first capability. The `/ops` namespace carries the management API, which is off until a tier is enabled, and the capabilities plugins add as [ops routes](#ops-routes).
 
 Most of what it reports needs no application code. Route lifecycle, circuit-breaker position, and the context's own serving state are all derived from events the framework already emits. Indicators are the one thing an app adds by hand, for dependencies the framework cannot see.
 
@@ -432,7 +432,25 @@ export const queuesPlugin = definePlugin({
 })
 ```
 
-Each capability names its own scope, `ops:<area>:<verb>` in lowercase, and any other shape fails the boot with [`RC5053`](/docs/reference/errors#rc-5053). The tier keeps its meaning for the route: a scope string admits a caller carrying either the capability's scope or the tier's, so an operator can hand a dashboard `ops:queues:read` without the whole introspection tier while a tier token keeps working; `true` admits anonymous callers; unset or `false` registers nothing, so the path answers 404. A scope-gated capability's scope is listed in the `/ops` discovery document beside the tier scopes. The route is [`hidden`](/docs/reference/operations/visibility), tagged `ops` (and `read-only` for a `GET`), and the telemetry store leaves `ops`-tagged exchanges out by default.
+Each capability names its own scope, `ops:<area>:<verb>` in lowercase, and any other shape fails the boot with [`RC5053`](/docs/reference/errors#rc-5053). The tier keeps its meaning for the route: a scope string admits a caller carrying either the capability's scope or the tier's, so an operator can hand a dashboard `ops:queues:read` without the whole introspection tier while a tier token keeps working; `true` admits anonymous callers; unset or `false` registers nothing, so the path answers 404. A scope-gated capability's scope is listed in the `/ops` discovery document beside the tier scopes. The route is [`hidden`](/docs/reference/operations/visibility), tagged `ops` (and `read-only` for a `GET`), and the telemetry store leaves `ops`-tagged exchanges out unless `telemetry.sqlite.exclude.tags` is set.
+
+Route-scope operations go in `prepare`, which receives the route before its `.authorize()` and `.from()` are added, so `.throttle()`, `.timeout()` or `.circuitBreaker()` apply to the capability as to any route:
+
+```ts skip="fragment: queues is illustrative"
+opsRoute(
+  c,
+  {
+    id: 'acme.queues.list',
+    tier: 'introspection',
+    scope: 'ops:queues:read',
+    path: '/queues',
+    prepare: (route) => route.throttle({ rate: 10, per: 'second', mode: 'reject' }),
+  },
+  (route) => route.transform(() => queues.list()),
+)
+```
+
+The paths `/routes` and `/events` belong to the management API, and an ops route whose path starts with either segment fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it.
 
 A route a plugin registered is answered as the framework's door rather than an author's API: a failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header.
 
@@ -612,11 +630,9 @@ There is no per-endpoint kill switch for the health paths: a mount that answers 
 
 ## Coexisting with the http built-ins
 
-The http plugin still serves its own `/health` and `/ready` built-ins, which are constants: `/health` always says `ok` and `/ready` always answers 200, neither consulting lifecycle or component state. They are unchanged by this plugin.
+The http plugin serves its own `/health` and `/ready` built-ins when ops is absent, and they are constants: `/health` always says `ok` and `/ready` always answers 200, neither consulting lifecycle or component state.
 
-They coexist on one server. When both are configured, the http `/health` built-in stands down and this surface answers that path instead, because the report is a strict superset of the constant. The http `/ready` and `/openapi.json` are untouched, since this mount claims only `/health` and `/ops`.
-
-Point probes at the ops paths. The http built-ins cannot go red, including during boot and drain, which is the failure this surface exists to prevent. Disable them with `http: { builtins: { health: { enabled: false }, ready: { enabled: false } } }` if you would rather not serve both, and note that any *other* surface claiming `/health` still fails at bind rather than silently taking the path.
+With ops configured, both stand down on the server ops is mounted on: this surface answers `/health` with its report and `/ready` with the readiness view, so a probe pointed at the familiar path gets the signal that can go red during boot and drain. `http.builtins.health` and `http.builtins.ready` are ignored there. `/openapi.json` is untouched. Any *other* surface claiming `/health` or `/ready` still fails at bind rather than silently taking the path.
 
 ## Related
 

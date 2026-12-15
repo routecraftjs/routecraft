@@ -71,6 +71,7 @@ export interface ManagementApi {
     body: unknown,
     principal: Principal | undefined,
     trace?: AdoptedTraceHeaders,
+    peerAddress?: string,
   ): Promise<OpsDispatchOutcome | OpsDispatchRefusal>;
   tailEvents(signal: AbortSignal): AsyncIterable<OpsEventTailItem>;
   /**
@@ -300,6 +301,7 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
       body: unknown,
       principal: Principal | undefined,
       trace: AdoptedTraceHeaders = {},
+      peerAddress?: string,
     ): Promise<OpsDispatchOutcome | OpsDispatchRefusal> {
       const capabilities = capabilityIndex();
       const route = host.routes.get(id);
@@ -326,6 +328,9 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
         ...(principal === undefined
           ? {}
           : { [HeadersKeys.AUTH_PRINCIPAL]: principal }),
+        ...(peerAddress === undefined
+          ? {}
+          : { [HeadersKeys.PEER_ADDRESS]: peerAddress }),
       } as ExchangeHeaders;
 
       try {

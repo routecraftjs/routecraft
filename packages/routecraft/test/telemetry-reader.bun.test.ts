@@ -480,13 +480,25 @@ describe("telemetry sink exclusion", () => {
   });
 
   /**
-   * @case Setting exclude replaces the default, so ops-tagged exchanges are recorded again
-   * @preconditions The SQLite sink with an empty exclude; one route tagged ops
-   * @expectedResult The tagged route's exchange is recorded
+   * @case Setting tags replaces the ops default, while other exclusions keep it
+   * @preconditions One route tagged ops; first an exclude by visibility only, then `tags: []`
+   * @expectedResult With visibility only the ops route is still left out; with an empty tag list it is recorded
    */
-  test("an explicit exclude replaces the ops default", async () => {
+  test("only an explicit tags list replaces the ops default", async () => {
     await record(
-      { exclude: {} },
+      { exclude: { visibility: ["internal"] } },
+      craft()
+        .id("probe")
+        .tag("ops")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges().items).toEqual([]);
+    reader.close();
+    rmSync(dbPath, { force: true });
+    await record(
+      { exclude: { tags: [] } },
       craft()
         .id("probe")
         .tag("ops")

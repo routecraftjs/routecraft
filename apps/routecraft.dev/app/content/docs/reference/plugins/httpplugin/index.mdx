@@ -32,7 +32,7 @@ export default defineProject({
 | --- | --- | --- | --- | --- |
 | `server` | `string` | `default` | No | Single-mount sugar: named server for the lone `default` mount. Mutually exclusive with `mounts`. |
 | `auth` | `HttpAuth \| false` | inherited | No | Single-mount sugar: the wall for a lone `default` mount at `/`. Omit to inherit server auth, `false` to remove the wall (the inherited validator stays reachable for `.authorize()`). Mutually exclusive with `mounts`. |
-| `mounts` | `Record<string, { path, server?, auth?, traceContext? }>` | one `default` mount at `/` | No | Named path-scoped surfaces, each a complete self-description: path, server, auth, trace context. See [Mounts and authentication](/docs/reference/adapters/http#mounts-and-authentication) and [Mounts and servers](/docs/reference/adapters/http#mounts-and-servers). |
+| `mounts` | `Record<string, { path, server?, auth?, traceContext? }>` | one `default` mount at `/` | No | Named path-scoped surfaces, each a complete self-description: path, server, auth, trace context. `mounts: {}` declares none, for an app whose only mounts are contributed by plugins. See [Mounts and authentication](/docs/reference/adapters/http#mounts-and-authentication) and [Mounts and servers](/docs/reference/adapters/http#mounts-and-servers). |
 | `maxBodySize` | `number` | `10485760` (10 MB) | No | Maximum request body in bytes. Larger requests get `413`. |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | No | Whether a request's W3C trace context (`traceparent`, `tracestate`) joins the exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation). `'authenticated'` adopts it only from a caller the mount verified, `'always'` from any caller, `'never'` from none. The default for every mount; a mount's own `traceContext` wins. |
 | `events` | `{ perRequest?: boolean }` | `{ perRequest: true }` | No | Toggle the `plugin:http:request:completed` event. |
@@ -65,6 +65,30 @@ const healthPlugin = definePlugin({
 Claims are thunks evaluated once during startup validation. This lets plugins register dynamic routes during route startup while still detecting cross-mount conflicts before the listener binds.
 
 A mount whose responses stream or stay quiet indefinitely (SSE, MCP-style channels) declares `longLived: true`; the ingress then exempts its requests from the listener's idle timeout while every other connection keeps the bounded default.
+
+## Contributing a mount from a plugin
+
+A plugin that serves routes, rather than a raw handler, contributes an http mount through the `HTTP` port. Its routes then get the same door as an app's: the mount's auth, 405 on a wrong method, `/ready` and OpenAPI reporting.
+
+```ts
+import { definePlugin, HTTP } from '@routecraft/routecraft'
+
+export const consolePlugin = definePlugin({
+  id: 'acme.console',
+  requires: [HTTP],
+  bind(c) {
+    c.require(HTTP).contribute({
+      name: 'console',
+      path: '/console',
+      server: 'default',
+      identify: 'optional',
+      scopesSupported: ['console:read'],
+    })
+  },
+})
+```
+
+Routes select it with `http({ mount: 'console', path })`. `auth` and `traceContext` mean what they mean on a configured mount; `identify: 'optional'` names every caller the validator admits without walling the mount, so a route that needs identity refuses through `.authorize()`; `fallback` answers a request no route matches in place of the 404. A name, or a server and path, that is already taken, an unknown server, or a contribution after the server has validated its mounts fails with [`RC5003`](/docs/reference/errors#rc-5003).
 
 ## Lifecycle
 

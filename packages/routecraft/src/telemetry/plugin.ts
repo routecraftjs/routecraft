@@ -145,7 +145,7 @@ class TelemetryRun {
     this.flushIntervalMs = settings.flushIntervalMs;
     this.captureSnapshots = settings.captureSnapshots;
     this.maxSnapshotBytes = settings.maxSnapshotBytes;
-    this.exclude = options.sqlite?.exclude ?? DEFAULT_EXCLUDE;
+    this.exclude = withOpsDefault(options.sqlite?.exclude);
   }
 
   async bind(ctx: PluginContext): Promise<void> {
@@ -835,20 +835,24 @@ function excludes(
 }
 
 /**
- * A second, read-only connection on the store the writer just opened, so
- * code reading through the port cannot write by mistake. An in-memory store
- * is private to the writer's connection and has no reader.
+ * The ops routes read this store, and recording their reads would fill it
+ * with its own polling, so their tag is excluded unless `tags` is set: other
+ * exclusions keep the default, and `tags: []` records ops routes again.
  */
-/** The ops routes read this store; recording their reads would fill it with its own polling. */
-const DEFAULT_EXCLUDE: TelemetryExclude = { tags: [OPS_TAG] };
+function withOpsDefault(
+  exclude: TelemetryExclude | undefined,
+): TelemetryExclude {
+  return { ...exclude, tags: exclude?.tags ?? [OPS_TAG] };
+}
 
 /** How many excluded exchange ids the event filter remembers. */
 const EXCLUDED_EXCHANGES_HELD = 10_000;
 
 /**
- * The plugin's own reader over the store it writes. A store private to the
- * writer (`:memory:`) has nothing to share, and a reader that fails to open
- * costs the readers, never the sink.
+ * The plugin's own reader over the store it writes: a second, read-only
+ * connection, so code reading through the port cannot write by mistake. A
+ * store private to the writer (`:memory:`) has nothing to share, and a reader
+ * that fails to open costs the readers, never the sink.
  */
 async function openReadOnly(
   dbPath: string | undefined,

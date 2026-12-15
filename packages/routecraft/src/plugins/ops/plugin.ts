@@ -56,7 +56,10 @@ const CLAIMS: readonly PathClaim[] = [
  * ops install brings the same descriptor and the host installs it once. An
  * application that configures `http` itself lists its own, which wins.
  */
-const OPS_HTTP = httpPlugin({ mounts: {} });
+const OPS_HTTP = httpPlugin({
+  mounts: {},
+  builtins: { openapi: { enabled: false } },
+});
 
 /**
  * The name of the http mount ops contributes at `/ops` on `server`, which
@@ -378,7 +381,7 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
       // the whole route chain. The management API answers every path no
       // route claims, through the same tiers as before; the mount only
       // identifies callers, because a tier decides per path who may pass.
-      for (const scope of tierScopes) contributions.advertise(scope);
+      for (const scope of tierScopes) contributions.advertiseScope(scope);
       c.require(HTTP).contribute({
         name: opsMountName(serverName),
         path: "/ops",

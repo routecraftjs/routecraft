@@ -36,8 +36,9 @@ What changed between Routecraft 0.7 and 0.8, and how to update.
 25. **Option and filesystem errors carry a code.** An invalid `mcpPlugin()` or `llmPlugin()` option is `RC5003` where it was a `TypeError`, and a missing or unreadable path is `RC5014` or `RC5015`. [Section 25](#25-coded-errors).
 26. **`remotes` is removed.** One instance reaches another over MCP: an MCP client and a proxy route. [Section 26](#26-remotes).
 27. **`direct({ internal: true })` is `.visibility('internal')`, and plugin routes are hidden.** A route a plugin registers is left out of the ops listing, OpenAPI and the agent catalogue unless it declares `.visibility('public')`. [Section 27](#27-visibility).
+28. **Health is slim, `/ops` is an http mount, and a throttle answers 429.** `/health` no longer lists routes (they moved to `/health/routes`), ops answers `/ready`, and ops brings the http plugin. [Section 28](#28-ops-mount).
 
-Projects that write no plugin of their own typically need sections 2, 17 and 19 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install `mailauth` or `@ai-sdk/openai-compatible`, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, and section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing. [Section 28](#28-what-is-new-in-080) lists what is new, for context.
+Projects that write no plugin of their own typically need sections 2, 17 and 19 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install `mailauth` or `@ai-sdk/openai-compatible`, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing, and section 28 if anything parses `/health`, serves `/ready` beside ops, or provides the `OPS` or `HTTP` port. [Section 29](#29-what-is-new-in-080) lists what is new, for context.
 
 ---
 
@@ -77,7 +78,7 @@ export const audit = definePlugin({
 | `apply(ctx)` | `bind(c)` |
 | `teardown(ctx, info)` | `stop(c, info)`; or register releases with `c.onDispose(fn)` |
 | `TeardownInfo` | `StopInfo` |
-| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 28](#28-what-is-new-in-080)) |
+| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 29](#29-what-is-new-in-080)) |
 | `route:error-handler:*` events with `scope: "context"` and `handlerIndex` | `scope: "slot"` and `hook` (the `pluginId/hookId`), `recoveryStrategy: "error-slot-hook"` |
 | `ctx.on(event, handler)` | `c.observe(event, handler)` |
 | `ctx.emit(event, details)` | `c.emit(event, details)` |
@@ -642,7 +643,30 @@ Two defaults change with it:
 
 A plugin route whose id an application route also declares now yields to the application route with a warning, where 0.7 failed the boot with `RC1002`. The yield holds until routes compile, so an application route registered after `initPlugins()` but before start still replaces a plugin route; once routes compile, the same clash fails with `RC1002`. `route:exchange:started` carries the route's `visibility` and `registeredBy`. The `DIRECT` port is `routecraft.direct@3`: `isInternal` is removed, a capability carries `visibility`, `registerCapability` refuses an internal capability with `RC5003`, and an internal route reserves its endpoint through `registerInternal`, so a capability on that endpoint is refused in either order. See [visibility](/docs/reference/operations/visibility).
 
-## 28. What is new in 0.8.0 \{#28-what-is-new-in-080}
+## 28. Health, the `/ops` mount and 429 \{#28-ops-mount}
+
+`GET /health` and `GET /health/ready` answer `{ view, status, context, indicators }`. Every route still counts toward `status`, but the per-route list is gone from both: read it from `GET /health/routes`, which always answers 200, or with `craft ops health --routes`.
+
+```json
+{ "view": "all", "status": "up", "context": { "status": "up", "domain": "instance" }, "indicators": {} }
+```
+
+On the server ops is mounted on, ops answers `GET /ready` with the readiness body. The http plugin's built-in `/ready` stands down there, `http.builtins.ready` is ignored, and an application route at `/ready` fails the boot with `RC5003`.
+
+Ops now requires the `HTTP` port and contributes `/ops` as an http mount named `ops` (or `ops@<server>`), bringing the http plugin with `mounts: {}` when the application configures none. An application mount named `ops` fails the boot with `RC5003`.
+
+A plugin that provides or reads these, written against a 0.8 canary, follows them:
+
+| Port or type | Change |
+| --- | --- |
+| `OPS` | `routecraft.ops@3`, adding `mount`, `tier()` and `advertiseScope()` |
+| `HTTP` | `routecraft.http@2`, adding `contribute()` |
+| `HttpMountContext` | requires `peerAddress` |
+| `HealthLedger` | requires `routeComponents()` |
+
+A route-scope `.throttle()` in reject mode is the caller's fault: the `http()` source and ops dispatch answer `429` with `Retry-After` where 0.7 answered `500`. A wrong method on an ops route's path answers 405 with `{ error, allowed }`, and a failure on a route a plugin registered answers 500 carrying its RC code. The `/ops` discovery document lists each capability's scope in `scopes_supported` beside the tier scopes. The telemetry store leaves exchanges of routes tagged `ops` out unless `telemetry.sqlite.exclude.tags` is set; `tags: []` records them again.
+
+## 29. What is new in 0.8.0 \{#29-what-is-new-in-080}
 
 - **Ports.** Plugins share anything through `port<T>()`, with `requires`, `optional`, `provides` and `replaces`.
 - **Replaceable positions.** `.authorize()` and the resilience operations are unchanged on the builder, and the default plugins fill them through `ENFORCEMENT` and `RESILIENCE`. A plugin may replace one, and the replacement fills the same methods placed after `.from()` too. Both ports are provisional in 0.8: they are due to be reshaped, so a replacement pins the minor it was written against.

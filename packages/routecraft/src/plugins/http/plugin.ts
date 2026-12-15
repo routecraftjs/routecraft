@@ -182,8 +182,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           path: mount.path,
           registry: new Map(),
         };
-        mountRuntimes.set(mount.name, runtime);
-        mounts.push(mount);
         const mountId =
           mount.name === "default" ? "http" : `http:${mount.name}`;
 
@@ -292,77 +290,75 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           logger: c.logger,
         });
         const fallback = mount.fallback;
-        unmounts.push(
-          ingress.mountHttp({
-            id: mountId,
-            // Forwarded verbatim, `false` included (see the plugin JSDoc).
-            ...(mount.auth !== undefined ? { auth: mount.auth } : {}),
-            ...(mount.identifyOptionally === true
-              ? { enforcesWall: false }
-              : {}),
-            ...(mount.scopesSupported !== undefined
-              ? {
-                  resourceMetadata: {
-                    scopesSupported: mount.scopesSupported,
-                  },
-                }
-              : {}),
-            claims: () => {
-              // Routes that demand identity on an unwalled mount need a
-              // validator in scope; with none anywhere the route can never
-              // serve, so refuse at bind rather than 401 every request.
-              if (!walled && !mountAuth.configured) {
-                for (const entry of runtime.registry.values()) {
-                  if (entry.requiresPrincipal) {
-                    throw rcError("RC5003", undefined, {
-                      message: `http mount "${mount.name}": route "${entry.routeId}" declares .authorize() but no validator is in scope. Set auth on the mount or on servers.${mount.server}.auth.`,
-                    });
-                  }
-                }
+        const unmount = ingress.mountHttp({
+          id: mountId,
+          // Forwarded verbatim, `false` included (see the plugin JSDoc).
+          ...(mount.auth !== undefined ? { auth: mount.auth } : {}),
+          ...(mount.identifyOptionally === true ? { enforcesWall: false } : {}),
+          ...(mount.scopesSupported !== undefined
+            ? {
+                resourceMetadata: {
+                  scopesSupported: mount.scopesSupported,
+                },
               }
-              const claims: PathClaim[] = [
-                { kind: "prefix", path: mount.path },
-              ];
-              // Built-ins are answered inside this mount's dispatcher, so
-              // without an explicit claim they are invisible to bind-time
-              // validation and any other surface claiming the same path wins
-              // silently on dispatch score instead of being refused.
-              //
-              // The ops surface is the deliberate exception: its `/health`
-              // and `/ready` are strict supersets of the ones this serves, so
-              // rather than refusing the most natural pair of config keys
-              // (`http: {}` alongside `ops: {}`) the built-ins stand down and
-              // let ops answer. Every other collision still fails at bind.
-              const opsOwnsHealth = ingress.hasMount("ops");
-              for (const [path, enabled] of [
-                ["/health", isDefaultRoot && healthEnabled && !opsOwnsHealth],
-                ["/ready", isDefaultRoot && readyEnabled && !opsOwnsHealth],
-                ["/openapi.json", isDefaultRoot && openapiEnabled],
-              ] as const) {
-                if (enabled)
-                  claims.push({ kind: "exact", path, methods: ["GET"] });
-              }
+            : {}),
+          claims: () => {
+            // Routes that demand identity on an unwalled mount need a
+            // validator in scope; with none anywhere the route can never
+            // serve, so refuse at bind rather than 401 every request.
+            if (!walled && !mountAuth.configured) {
               for (const entry of runtime.registry.values()) {
-                claims.push({
-                  kind: "pattern",
-                  matcher: entry.matcher,
-                  staticPrefix: staticPathPrefix(entry.matcher.pattern),
-                  methods: [entry.method],
-                });
+                if (entry.requiresPrincipal) {
+                  throw rcError("RC5003", undefined, {
+                    message: `http mount "${mount.name}": route "${entry.routeId}" declares .authorize() but no validator is in scope. Set auth on the mount or on servers.${mount.server}.auth.`,
+                  });
+                }
               }
-              return claims;
-            },
-            handler: (request, mountContext) =>
-              dispatcher(request, {
-                authenticate: mountContext.authenticate,
-                claimStreamingSlot: mountContext.claimStreamingSlot,
-                peerAddress: mountContext.peerAddress,
-                ...(fallback === undefined
-                  ? {}
-                  : { fallback: () => fallback(request, mountContext) }),
-              }),
-          }),
-        );
+            }
+            const claims: PathClaim[] = [{ kind: "prefix", path: mount.path }];
+            // Built-ins are answered inside this mount's dispatcher, so
+            // without an explicit claim they are invisible to bind-time
+            // validation and any other surface claiming the same path wins
+            // silently on dispatch score instead of being refused.
+            //
+            // The ops surface is the deliberate exception: its `/health`
+            // and `/ready` are strict supersets of the ones this serves, so
+            // rather than refusing the most natural pair of config keys
+            // (`http: {}` alongside `ops: {}`) the built-ins stand down and
+            // let ops answer. Every other collision still fails at bind.
+            const opsOwnsHealth = ingress.hasMount("ops");
+            for (const [path, enabled] of [
+              ["/health", isDefaultRoot && healthEnabled && !opsOwnsHealth],
+              ["/ready", isDefaultRoot && readyEnabled && !opsOwnsHealth],
+              ["/openapi.json", isDefaultRoot && openapiEnabled],
+            ] as const) {
+              if (enabled)
+                claims.push({ kind: "exact", path, methods: ["GET"] });
+            }
+            for (const entry of runtime.registry.values()) {
+              claims.push({
+                kind: "pattern",
+                matcher: entry.matcher,
+                staticPrefix: staticPathPrefix(entry.matcher.pattern),
+                methods: [entry.method],
+              });
+            }
+            return claims;
+          },
+          handler: (request, mountContext) =>
+            dispatcher(request, {
+              authenticate: mountContext.authenticate,
+              claimStreamingSlot: mountContext.claimStreamingSlot,
+              peerAddress: mountContext.peerAddress,
+              ...(fallback === undefined
+                ? {}
+                : { fallback: () => fallback(request, mountContext) }),
+            }),
+        });
+        // Recorded only once the ingress took it: a refused mount leaves nothing behind.
+        mountRuntimes.set(mount.name, runtime);
+        mounts.push(mount);
+        unmounts.push(unmount);
       };
 
       for (const mount of mountsResolved) {

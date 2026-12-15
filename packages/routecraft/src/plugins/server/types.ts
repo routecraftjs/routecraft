@@ -61,9 +61,10 @@ export interface HttpServerDefinition {
    * With `n`, the caller is the `n`-th address from the right of
    * `X-Forwarded-For`: the client the outermost trusted proxy saw. Entries
    * left of it were supplied by the client and are never read. A request
-   * without the header reached the listener directly and keeps the socket
-   * peer. Set it to the real number of hops: one too many lets a client
-   * pick its own address.
+   * without the header keeps the socket peer. Set it only when the listener
+   * is reachable solely through those proxies, since a client that reaches
+   * it directly writes the header itself, and set it to the real number of
+   * hops: one too many lets a client pick its own address.
    */
   trustedProxies?: number;
 }

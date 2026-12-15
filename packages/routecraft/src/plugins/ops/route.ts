@@ -1,10 +1,10 @@
-import { craft } from "../../builder.ts";
+import { craft, type PreFromBuilder, type RootState } from "../../builder.ts";
 import { http } from "../../adapters/http/index.ts";
 import type { HttpMethod } from "../../adapters/http/types.ts";
 import { rcError } from "../../error.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { RouteDefinition } from "../../route.ts";
-import { OPS, OpsContributions } from "./store.ts";
+import { OPS } from "./store.ts";
 import { OPS_TAG } from "./tag.ts";
 import type { OpsTiers } from "./types.ts";
 
@@ -25,7 +25,21 @@ export interface OpsRouteOptions {
   path: string;
   /** Default `GET`. A `GET` or `HEAD` route is tagged `read-only`. */
   method?: HttpMethod;
+  /**
+   * Route-scope operations, declared before the source as on any route:
+   * `.throttle()`, `.cache()`, `.timeout()` and the rest of the chain.
+   */
+  prepare?: (route: OpsRoutePrepare) => OpsRoutePrepare;
 }
+
+/** The route before its source, as {@link OpsRouteOptions.prepare} sees it. */
+export type OpsRoutePrepare = PreFromBuilder<RootState>;
+
+/**
+ * The management API's own first path segments under `/ops`. A route there
+ * would answer before the management handler and under another tier.
+ */
+const RESERVED_SEGMENTS = new Set(["routes", "events"]);
 
 /**
  * The start of an ops route: `craft()` with the id, `hidden` visibility, the
@@ -40,11 +54,15 @@ function startOpsRoute(
   const method = options.method ?? "GET";
   const tags =
     method === "GET" || method === "HEAD" ? [OPS_TAG, "read-only"] : [OPS_TAG];
-  const base = craft().id(options.id).visibility("hidden").tag(tags);
+  const base: OpsRoutePrepare = craft()
+    .id(options.id)
+    .visibility("hidden")
+    .tag(tags);
+  const prepared = options.prepare ? options.prepare(base) : base;
   const gated =
     tierScope === undefined
-      ? base
-      : base.authorize({ anyScope: [options.scope, tierScope] });
+      ? prepared
+      : prepared.authorize({ anyScope: [options.scope, tierScope] });
   return gated.from(http({ mount, path: options.path, method }));
 }
 
@@ -78,7 +96,7 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * @param options - Id, tier, scope, path and method
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
- * @throws RC5053 when `scope` is not `ops:<area>:<verb>`
+ * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, or `path` starts with `routes` or `events`
  */
 export function opsRoute(
   c: Pick<PluginContext, "lookup" | "routes">,
@@ -88,6 +106,12 @@ export function opsRoute(
   if (!OPS_SCOPE.test(options.scope)) {
     throw rcError("RC5053", undefined, {
       message: `Ops route "${options.id}": scope "${options.scope}" must read ops:<area>:<verb>, lowercase, such as "ops:deferrals:read".`,
+    });
+  }
+  const segment = options.path.replace(/^\/+/, "").split("/")[0] ?? "";
+  if (RESERVED_SEGMENTS.has(segment)) {
+    throw rcError("RC5053", undefined, {
+      message: `Ops route "${options.id}": path "${options.path}" is under /ops/${segment}, which the management API serves. Choose another first segment.`,
     });
   }
   const ops = c.lookup(OPS);
@@ -100,8 +124,6 @@ export function opsRoute(
     options,
   );
   c.routes.register(...finish(start).build());
-  if (tier !== true && ops instanceof OpsContributions) {
-    ops.advertise(options.scope);
-  }
+  if (tier !== true) ops.advertiseScope(options.scope);
   return true;
 }

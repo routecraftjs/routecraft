@@ -143,7 +143,8 @@ export const HeadersKeys = {
   /**
    * The caller's network address as the door that admitted the exchange
    * resolved it: the socket's peer, or the client a trusted proxy names
-   * when the server declares `trustedProxies`. Absent where no network
+   * when the server declares `trustedProxies`. Set by the `http()` source
+   * and ops dispatch; absent on MCP and ACP calls and where no network
    * caller exists. Read it with {@link peerAddressOf}.
    */
   PEER_ADDRESS: "routecraft.peer.address",

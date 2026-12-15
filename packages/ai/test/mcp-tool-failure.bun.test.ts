@@ -391,6 +391,29 @@ describe("MCP tool failure text", () => {
   });
 
   /**
+   * @case The tool's own route-scope .throttle() refuses in reject mode
+   * @preconditions Tool route declares .throttle({ rate: 1, per: "minute", mode: "reject" }); called twice
+   * @expectedResult The second call answers the rate-limited text with RC5013 and a wait in whole seconds
+   */
+  test("answers a route-scope throttle refusal with the wait", async () => {
+    const srv = await serve([
+      craft()
+        .id("limited")
+        .description("One call a minute")
+        .throttle({ rate: 1, per: "minute", mode: "reject" })
+        .from(mcp())
+        .to(noop()),
+    ]);
+
+    await callTool(srv, "limited", {});
+    const result = await callTool(srv, "limited", {});
+
+    expect(result.content[0]!.text).toMatch(
+      /^Error: Tool "limited" refused the call: rate limit exceeded \(RC5013\)\. Retry after \d+s\.$/,
+    );
+  });
+
+  /**
    * @case The admitted credential expired before the tool's .authorize() ran
    * @preconditions Tool route declares .authorize(); principal's expiresAt is an hour in the past
    * @expectedResult The expired text telling the agent to refresh, not the generic failure

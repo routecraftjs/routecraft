@@ -229,6 +229,83 @@ describe("outsider: an ops capability as a route", () => {
   });
 
   /**
+   * @case An ops route path under a segment the management API serves
+   * @preconditions A plugin registering an ops route at /routes/mine
+   * @expectedResult The boot fails with RC5053 naming the segment, rather than the route answering a management path under its own tier
+   */
+  test("refuses a path under routes or events", async () => {
+    const squatter = definePlugin({
+      id: "acme.squatter",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.squatter",
+            tier: "events",
+            scope: "ops:squat:read",
+            path: "/routes/mine",
+          },
+          (route) => route.transform(() => ({})),
+        );
+      },
+    });
+    await expect(
+      bootServer((builder) =>
+        builder
+          .with({
+            servers: { default: { port: 0, host: "127.0.0.1" } },
+            ops: { tiers: { events: true } },
+            plugins: [squatter],
+          } as CraftConfig)
+          .routes([]),
+      ),
+    ).rejects.toThrow(/management API/);
+  });
+
+  /**
+   * @case An ops route declares a route-scope throttle through prepare
+   * @preconditions Open introspection tier; an ops route with `prepare` adding a reject-mode throttle of one call per minute
+   * @expectedResult The first call is 200, the second 429 with Retry-After and RC5013, as on any route
+   */
+  test("runs route-scope operations declared in prepare", async () => {
+    const limited = definePlugin({
+      id: "acme.limited",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.limited",
+            tier: "introspection",
+            scope: "ops:limited:read",
+            path: "/limited",
+            prepare: (route) =>
+              route.throttle({ rate: 1, per: "minute", mode: "reject" }),
+          },
+          (route) => route.transform(() => ({ ok: true })),
+        );
+      },
+    });
+    const booted = await bootServer((builder) =>
+      builder
+        .with({
+          servers: { default: { port: 0, host: "127.0.0.1" } },
+          ops: { tiers: { introspection: true } },
+          plugins: [limited],
+        } as CraftConfig)
+        .routes([]),
+    );
+    t = booted.ctx;
+    const base = `http://127.0.0.1:${String(booted.port)}`;
+    expect((await fetch(`${base}/ops/limited`)).status).toBe(200);
+    const second = await fetch(`${base}/ops/limited`);
+    expect(second.status).toBe(429);
+    expect(second.headers.get("retry-after")).not.toBeNull();
+    expect(await second.json()).toMatchObject({ code: "RC5013" });
+  });
+
+  /**
    * @case The ops surface lives on a named server other than default
    * @preconditions Servers "default" and "admin"; `ops: { server: "admin" }` with the introspection tier open; the queues plugin
    * @expectedResult The capability route and the built-in listing answer on the admin server and not on the default one

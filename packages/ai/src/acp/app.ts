@@ -446,6 +446,13 @@ export class AcpConnection implements AgentSurfaceConnection {
         reason: refusal.reason,
       });
     }
+    if (refusal.kind === "rate_limited") {
+      return new this.sdk.RequestError(
+        REFUSED,
+        "Too many requests; retry later",
+        { code, kind: refusal.kind, retryAfterMs: refusal.retryAfterMs },
+      );
+    }
     return new this.sdk.RequestError(
       REFUSED,
       refusal.kind === "refused" ? refusal.reason : "The request was refused",

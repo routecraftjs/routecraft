@@ -7,7 +7,7 @@ import {
   type ExchangeHeaders,
   HeadersKeys,
 } from "../../exchange";
-import { isRoutecraftError } from "../../brand";
+import { isRoutecraftError, rcCodeOf } from "../../brand";
 import { rcError } from "../../error";
 import { isDeferred } from "../../kernel/continuation/deferred";
 import { principalExpirySignal } from "../../auth/expiry.ts";
@@ -161,6 +161,13 @@ export interface DispatchRequest {
   fallback?: () => Response | Promise<Response>;
   /** The caller's address as the listener resolved it. */
   peerAddress?: string | undefined;
+  /**
+   * The method completion events name, when it differs from the request's:
+   * a `HEAD` served by running the `GET` is reported as the `HEAD` it was.
+   *
+   * @internal
+   */
+  reportAs?: HttpMethod;
 }
 
 /**
@@ -182,6 +189,7 @@ export function createDispatcher(
     const started = performance.now();
     const url = new URL(req.url);
     const method = req.method.toUpperCase() as HttpMethod;
+    const reported = request.reportAs ?? method;
     const pathname = url.pathname;
     // The ingress-supplied thunk memoizes per request and emits the auth
     // events at its single resolution, so calling it from more than one
@@ -218,7 +226,7 @@ export function createDispatcher(
           headers: req.headers,
           signal: req.signal,
         }),
-        request,
+        { ...request, reportAs: "HEAD" },
       );
       await answer.body?.cancel();
       return new Response(null, {
@@ -287,7 +295,7 @@ export function createDispatcher(
           { status: 405, headers: { Allow: pathMatchMethods.join(", ") } },
         );
         emitCompleted(opts, {
-          method,
+          method: reported,
           path: pathname,
           status: 405,
           durationMs: ms(started),
@@ -300,7 +308,7 @@ export function createDispatcher(
         { status: 404 },
       );
       emitCompleted(opts, {
-        method,
+        method: reported,
         path: pathname,
         status: 404,
         durationMs: ms(started),
@@ -329,7 +337,7 @@ export function createDispatcher(
         // authorize() (RC5012) rather than silently 500ing here.
       } else if (result.kind === "reject") {
         emitCompleted(opts, {
-          method,
+          method: reported,
           path: entry.matcher.pattern,
           status: result.response.status,
           durationMs: ms(started),
@@ -340,7 +348,7 @@ export function createDispatcher(
         safeNotify(() => opts.onAuthAbsent?.(result.scheme));
         const response = missingCredentialResponse(result.scheme, req.url);
         emitCompleted(opts, {
-          method,
+          method: reported,
           path: entry.matcher.pattern,
           status: response.status,
           durationMs: ms(started),
@@ -391,7 +399,7 @@ export function createDispatcher(
           { status: err.httpStatus },
         );
         emitCompleted(opts, {
-          method,
+          method: reported,
           path: entry.matcher.pattern,
           status: err.httpStatus,
           durationMs: ms(started),
@@ -409,7 +417,7 @@ export function createDispatcher(
         { status },
       );
       emitCompleted(opts, {
-        method,
+        method: reported,
         path: entry.matcher.pattern,
         status,
         durationMs: ms(started),
@@ -483,7 +491,7 @@ export function createDispatcher(
             { status: 503, headers: { "retry-after": "5" } },
           );
           emitCompleted(opts, {
-            method,
+            method: reported,
             path: entry.matcher.pattern,
             status: 503,
             durationMs: ms(started),
@@ -544,7 +552,7 @@ export function createDispatcher(
           cancelUnreadBody();
           const response = serialiseDescriptor(descriptor);
           emitCompleted(opts, {
-            method,
+            method: reported,
             path: entry.matcher.pattern,
             status: response.status,
             durationMs: ms(started),
@@ -573,7 +581,7 @@ export function createDispatcher(
             { status: 503, headers: { "retry-after": "5" } },
           );
           emitCompleted(opts, {
-            method,
+            method: reported,
             path: entry.matcher.pattern,
             status: 503,
             durationMs: ms(started),
@@ -618,7 +626,7 @@ export function createDispatcher(
               );
             }
             emitCompleted(opts, {
-              method,
+              method: reported,
               path: entry.matcher.pattern,
               status: plan.status,
               durationMs: ms(started),
@@ -643,7 +651,7 @@ export function createDispatcher(
       }
       const response = serialiseResponse(exchange.body, exchange.headers);
       emitCompleted(opts, {
-        method,
+        method: reported,
         path: entry.matcher.pattern,
         status: response.status,
         durationMs: ms(started),
@@ -664,7 +672,7 @@ export function createDispatcher(
           "http source: route refused the caller",
         );
         emitCompleted(opts, {
-          method,
+          method: reported,
           path: entry.matcher.pattern,
           status: refused.status,
           durationMs: ms(started),
@@ -674,14 +682,14 @@ export function createDispatcher(
         return refused;
       }
       const framework = entry.registeredBy.kind === "plugin";
-      const code = isRoutecraftError(err) ? err.rc : undefined;
+      const code = rcCodeOf(err);
       if (framework && code === "RC5059") {
         log.debug(
           { err, routeId: entry.routeId, method, path: pathname },
           "http source: route refused the caller's page query",
         );
         emitCompleted(opts, {
-          method,
+          method: reported,
           path: entry.matcher.pattern,
           status: 400,
           durationMs: ms(started),
@@ -705,7 +713,7 @@ export function createDispatcher(
         { status: 500 },
       );
       emitCompleted(opts, {
-        method,
+        method: reported,
         path: entry.matcher.pattern,
         status: 500,
         durationMs: ms(started),

@@ -217,6 +217,7 @@ export { OPS_TAG } from "./plugins/ops/tag.ts";
 export {
   opsRoute,
   type OpsRouteOptions,
+  type OpsRoutePrepare,
   type OpsRouteStart,
   type OpsScope,
 } from "./plugins/ops/route.ts";

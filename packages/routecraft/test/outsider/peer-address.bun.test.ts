@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   byPeerAddress,
   craft,
+  direct,
   http,
   peerAddressOf,
 } from "@routecraft/routecraft";
@@ -88,5 +89,39 @@ describe("outsider: the caller's address on an http() exchange", () => {
   test("refuses a trustedProxies that is not a hop count", async () => {
     await expect(boot(-1)).rejects.toThrow(/trustedProxies/);
     await expect(boot(1.5)).rejects.toThrow(/trustedProxies/);
+  });
+  /**
+   * @case A route dispatched through the ops management API
+   * @preconditions Open dispatch tier; a direct route echoing its peer address and throttled per address in reject mode
+   * @expectedResult The first dispatch sees the caller's loopback address; the second answers 429 with Retry-After, as on the http() source
+   */
+  test("carries the address and the 429 through ops dispatch", async () => {
+    const booted = await bootServer((builder) =>
+      builder
+        .with({
+          servers: { default: { port: 0, host: "127.0.0.1" } },
+          ops: { tiers: { dispatch: true } },
+        })
+        .routes(
+          craft()
+            .id("echo")
+            .throttle({
+              rate: 1,
+              per: "minute",
+              mode: "reject",
+              key: byPeerAddress,
+            })
+            .from(direct())
+            .transform((_body, ex) => ({ peer: peerAddressOf(ex) ?? null })),
+        ),
+    );
+    t = booted.ctx;
+    const url = `http://127.0.0.1:${String(booted.port)}/ops/routes/echo/exchanges`;
+    const first = await fetch(url, { method: "POST", body: "{}" });
+    expect(first.status).toBe(200);
+    expect(JSON.stringify(await first.json())).toContain("127.0.0.1");
+    const second = await fetch(url, { method: "POST", body: "{}" });
+    expect(second.status).toBe(429);
+    expect(second.headers.get("retry-after")).not.toBeNull();
   });
 });

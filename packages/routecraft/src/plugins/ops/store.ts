@@ -73,6 +73,13 @@ export interface OpsService {
    */
   tier(name: keyof OpsTiers): OpsTier | undefined;
   /**
+   * List a capability scope in the `/ops` discovery document's
+   * `scopes_supported`, once. {@link opsRoute} calls it for a scope-gated
+   * capability; the document reads the list per request, so a scope added
+   * after the mount is still listed.
+   */
+  advertiseScope(scope: string): void;
+  /**
    * Contribute a read-only resource to the management API. See
    * {@link OpsResource} for the contract and where it is served.
    *
@@ -141,8 +148,7 @@ export class OpsContributions implements OpsService {
     return this.tiers[name];
   }
 
-  /** Lists `scope` in the discovery document, once. */
-  advertise(scope: string): void {
+  advertiseScope(scope: string): void {
     if (!this.scopes.includes(scope)) this.scopes.push(scope);
   }
 

@@ -135,4 +135,4 @@ export interface HttpMounts {
  * The http plugin's mount table. An `http()` source resolves its mount here
  * at subscribe time and registers its route in that mount's registry.
  */
-export const HTTP = port<HttpMounts>("routecraft.http@1");
+export const HTTP = port<HttpMounts>("routecraft.http@2");
