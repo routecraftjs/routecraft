@@ -84,9 +84,13 @@ describe("dispatch over a dropped connection", () => {
   /**
    * @case A connection lost after the request was sent is not retryable; one that never opened is
    * @preconditions A stand-in instance that serves its route inventory over keep-alive and, on dispatch, reads the body and drops the reused socket without answering; then the same instance gone entirely
-   * @expectedResult The dropped dispatch fails `interrupted`; the dispatch against the closed port fails `unreachable`. The execution counter stays at one throughout, which is the half the runtime owns: a runtime that re-sends a non-idempotent POST on a fresh connection runs the route twice and tells the caller once. Run with the replay workaround on and off, so the guarded path is covered whatever the runtime's version
+   * @expectedResult The dropped dispatch fails `interrupted`; the dispatch against the closed port fails `unreachable`. The execution counter stays at one throughout, which is the half the runtime owns: a runtime that re-sends a non-idempotent POST on a fresh connection runs the route twice and tells the caller once. Run with the replay workaround on, and also off where the runtime does not replay a dropped POST
    */
-  test.each([false, true])(
+  // On a runtime that replays a dropped POST, turning the workaround off is
+  // the bug itself, so only the guarded case runs there.
+  const modes = runtimeReplaysDroppedRequests() ? [true] : [false, true];
+
+  test.each(modes)(
     "runs a dispatch once when its connection drops (workaround %p)",
     async (replaysDroppedRequests) => {
       let executions = 0;
