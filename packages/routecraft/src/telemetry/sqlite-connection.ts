@@ -23,17 +23,20 @@ export interface SqliteConnectionOptions {
   /** Enable WAL mode (defaults to `true`). */
   walMode?: boolean;
   /**
-   * Maximum number of exchange rows to retain.
-   * Older rows are pruned on startup and periodically.
-   * Set to `0` to disable exchange pruning. Defaults to `0` (disabled).
+   * How long rows are kept, in milliseconds, per kind; absent or `0` keeps
+   * that kind for good. Removing an exchange removes its events and
+   * snapshot with it.
    */
-  maxExchanges?: number;
-  /**
-   * Maximum number of event rows to retain.
-   * Older rows are pruned on startup and periodically.
-   * Set to `0` to disable event pruning. Defaults to `0` (disabled).
-   */
-  maxEvents?: number;
+  retention?: RetentionMs;
+  /** The clock pruning measures age against; defaults to `Date.now`. */
+  now?: () => number;
+}
+
+/** Row ages in milliseconds, per kind. */
+export interface RetentionMs {
+  readonly exchanges?: number;
+  readonly events?: number;
+  readonly snapshots?: number;
 }
 
 /**
@@ -76,11 +79,11 @@ export class SqliteConnection {
   /**
    * Open (or create) the telemetry database.
    *
-   * When `maxExchanges` or `maxEvents` are greater than 0, the connection
-   * prunes on startup and schedules periodic pruning automatically.
+   * When any retention age is set, the connection prunes on startup and
+   * schedules periodic pruning automatically.
    * The timer is stopped when {@link close} is called.
    *
-   * @param options - Database path and retention limits.
+   * @param options - Database path and retention ages.
    * @param logger - Optional telemetry logger for the failure paths.
    * @param loaders - Driver loader injection point for tests.
    * @returns A connection, or `null` when no driver resolved or the
@@ -131,7 +134,7 @@ export class SqliteConnection {
       }
 
       const conn = new SqliteConnection(db, logger);
-      conn.startPruning(options?.maxExchanges ?? 0, options?.maxEvents ?? 0);
+      conn.startPruning(options?.retention ?? {}, options?.now ?? Date.now);
       return conn;
     } catch (err) {
       logger?.warn({ err }, "Failed to open telemetry SQLite database");
@@ -146,51 +149,76 @@ export class SqliteConnection {
   }
 
   /**
-   * Run an initial prune and schedule periodic pruning if limits are set.
+   * Run an initial prune and schedule periodic pruning if any age is set.
    */
-  private startPruning(maxExchanges: number, maxEvents: number): void {
-    if (maxExchanges <= 0 && maxEvents <= 0) return;
-
-    this.prune(maxExchanges, maxEvents);
+  private startPruning(retention: RetentionMs, now: () => number): void {
+    if (!(retention.exchanges || retention.events || retention.snapshots)) {
+      return;
+    }
+    this.prune(retention, now());
     this.pruneTimer = setInterval(
-      () => this.prune(maxExchanges, maxEvents),
+      () => this.prune(retention, now()),
       PRUNE_INTERVAL_MS,
     );
     this.pruneTimer.unref();
   }
 
   /**
-   * Delete old rows beyond the configured retention limits.
-   * Uses ROWID ordering for efficient deletion without scanning timestamps.
+   * Delete rows older than their kind's age. An exchange takes its events
+   * and its snapshot with it; ages are compared with `julianday` where a
+   * column may hold either the ISO form or SQLite's own `datetime()` form.
+   *
+   * @param retention - Ages in milliseconds; absent or `0` keeps that kind
+   * @param nowMs - The moment ages are measured from
+   *
+   * @internal
    */
-  private prune(maxExchanges: number, maxEvents: number): void {
+  prune(retention: RetentionMs, nowMs: number): void {
+    const cutoff = (ms: number | undefined): string | undefined =>
+      ms ? new Date(nowMs - ms).toISOString() : undefined;
+    const exchanges = cutoff(retention.exchanges);
+    const events = cutoff(retention.events);
+    const snapshots = cutoff(retention.snapshots);
     try {
-      if (maxExchanges > 0) {
+      this.db.exec("BEGIN IMMEDIATE");
+      if (exchanges !== undefined) {
         this.db
           .prepare(
-            `DELETE FROM exchanges WHERE ROWID <= (
-              SELECT ROWID FROM exchanges ORDER BY ROWID DESC LIMIT 1 OFFSET ?
-            )`,
+            `DELETE FROM events WHERE exchange_id IN (
+               SELECT id FROM exchanges WHERE started_at < ?)`,
           )
-          .run(maxExchanges);
-
-        // Remove orphaned snapshots whose exchange was pruned
-        this.db.exec(
-          `DELETE FROM exchange_snapshots
-           WHERE exchange_id NOT IN (SELECT id FROM exchanges)`,
-        );
-      }
-      if (maxEvents > 0) {
+          .run(exchanges);
         this.db
           .prepare(
-            `DELETE FROM events WHERE id <= (
-              SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?
-            )`,
+            `DELETE FROM exchange_snapshots WHERE EXISTS (
+               SELECT 1 FROM exchanges x
+               WHERE x.id = exchange_snapshots.exchange_id
+                 AND x.context_id = exchange_snapshots.context_id
+                 AND x.started_at < ?)`,
           )
-          .run(maxEvents);
+          .run(exchanges);
+        this.db
+          .prepare("DELETE FROM exchanges WHERE started_at < ?")
+          .run(exchanges);
       }
-    } catch {
-      // Pruning is best-effort; do not disrupt the running application
+      if (events !== undefined) {
+        this.db.prepare("DELETE FROM events WHERE timestamp < ?").run(events);
+      }
+      if (snapshots !== undefined) {
+        this.db
+          .prepare(
+            "DELETE FROM exchange_snapshots WHERE julianday(captured_at) < julianday(?)",
+          )
+          .run(snapshots);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Nothing open to roll back.
+      }
+      this.logger?.warn({ err }, "Telemetry retention prune failed");
     }
   }
 

@@ -23,7 +23,9 @@ import type {
   TelemetryExclude,
   TelemetryOptions,
   TelemetryEvent,
+  TelemetryRetention,
 } from "./types.ts";
+import { rcError } from "../error.ts";
 import {
   openTelemetryReader,
   queriesOf,
@@ -32,10 +34,19 @@ import {
 } from "./reader.ts";
 import {
   DEFAULT_TELEMETRY_DB_PATH,
+  type RetentionMs,
   SqliteConnection,
 } from "./sqlite-connection.ts";
 import { resolveDatabasePath } from "../shared/sqlite/database.ts";
-import { SqliteSpanProcessor, ATTR, SPAN_KIND } from "./sqlite-processor.ts";
+import {
+  SqliteSpanProcessor,
+  ATTR,
+  SPAN_KIND,
+  type ExchangeCaller,
+} from "./sqlite-processor.ts";
+import type { PrincipalRef } from "../kernel/continuation/types.ts";
+import { rcCodeOf } from "../brand.ts";
+import { isAuthorizationRefusal } from "../authorization-refusal.ts";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { OPS_TAG } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
@@ -50,15 +61,12 @@ const DEFAULT_BATCH_SIZE = 50;
  */
 const DEFAULT_FLUSH_INTERVAL_MS = 1000;
 
-/**
- * Default maximum exchange rows for pruning.
- */
-const DEFAULT_MAX_EXCHANGES = 50_000;
-
-/**
- * Default maximum event rows for pruning.
- */
-const DEFAULT_MAX_EVENTS = 100_000;
+/** Default ages per kind of row: what a console's history window needs. */
+const DEFAULT_RETENTION = {
+  exchanges: "30d",
+  events: "30d",
+  snapshots: "7d",
+} as const satisfies Required<TelemetryRetention>;
 
 /**
  * Default maximum snapshot body size in bytes.
@@ -71,14 +79,30 @@ interface TelemetrySettings {
   readonly flushIntervalMs: number;
   readonly captureSnapshots: boolean;
   readonly maxSnapshotBytes: number;
+  readonly retention: RetentionMs;
 }
+
+/**
+ * Removed row-count caps, named so an old config fails at build instead of
+ * silently keeping every row until the default age.
+ */
+const REMOVED_SQLITE_OPTIONS = {
+  maxExchanges:
+    'telemetry keeps rows by age now; set sqlite.retention.exchanges (for example "30d").',
+  maxEvents:
+    'telemetry keeps rows by age now; set sqlite.retention.events (for example "30d").',
+};
 
 /**
  * @throws RC5003 on a pre-0.7 `Ms`-suffixed name, or a duration that does
  *   not parse
  */
 function resolveSettings(options: TelemetryOptions): TelemetrySettings {
-  rejectStaleOptions(options.sqlite, "telemetry.sqlite");
+  rejectStaleOptions(
+    options.sqlite,
+    "telemetry.sqlite",
+    REMOVED_SQLITE_OPTIONS,
+  );
   const sqlite = options.sqlite ?? {};
   const batchSize = Math.trunc(sqlite.eventBatchSize ?? DEFAULT_BATCH_SIZE);
   const flushIntervalMs = Math.trunc(
@@ -97,7 +121,40 @@ function resolveSettings(options: TelemetryOptions): TelemetrySettings {
     maxSnapshotBytes: Math.trunc(
       sqlite.maxSnapshotBytes ?? DEFAULT_MAX_SNAPSHOT_BYTES,
     ),
+    retention: resolveRetention(sqlite.retention),
   };
+}
+
+/**
+ * Ages in milliseconds, `0` for a kind kept for good.
+ *
+ * @throws RC5003 when an age does not parse, or events or snapshots would
+ *   outlive the exchanges they belong to: removing an exchange removes them
+ *   with it, so a longer age could never hold
+ */
+function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
+  const age = (kind: keyof TelemetryRetention): number => {
+    const value = retention[kind] ?? DEFAULT_RETENTION[kind];
+    return value === false
+      ? 0
+      : parseDuration(value, `telemetry.sqlite.retention.${kind}`);
+  };
+  const resolved = {
+    exchanges: age("exchanges"),
+    events: age("events"),
+    snapshots: age("snapshots"),
+  };
+  for (const kind of ["events", "snapshots"] as const) {
+    if (
+      resolved.exchanges !== 0 &&
+      (resolved[kind] === 0 || resolved[kind] > resolved.exchanges)
+    ) {
+      throw rcError("RC5003", undefined, {
+        message: `telemetry.sqlite.retention.${kind} is longer than retention.exchanges. Removing an exchange removes its ${kind} with it, so they cannot be kept longer; shorten ${kind} or lengthen exchanges.`,
+      });
+    }
+  }
+  return resolved;
 }
 
 /**
@@ -116,6 +173,7 @@ class TelemetryRun {
   private readonly flushIntervalMs: number;
   private readonly captureSnapshots: boolean;
   private readonly maxSnapshotBytes: number;
+  private readonly retention: RetentionMs;
   private readonly exclude: TelemetryExclude | undefined;
 
   private connection: SqliteConnection | undefined;
@@ -130,6 +188,9 @@ class TelemetryRun {
   // Recent exchanges of excluded routes, for events that carry only the
   // exchange id (context:error)
   private excludedExchanges = new Set<string>();
+  // Steps and attempts of live exchanges, by `${exchangeId}:${contextId}`,
+  // so a failure can name where it stopped
+  private progress = new Map<string, ExchangeProgress>();
 
   // Track active spans for route lifecycle (long-lived)
   private routeSpans = new Map<string, Span>();
@@ -145,6 +206,7 @@ class TelemetryRun {
     this.flushIntervalMs = settings.flushIntervalMs;
     this.captureSnapshots = settings.captureSnapshots;
     this.maxSnapshotBytes = settings.maxSnapshotBytes;
+    this.retention = settings.retention;
     this.exclude = withOpsDefault(options.sqlite?.exclude);
   }
 
@@ -156,8 +218,7 @@ class TelemetryRun {
       const conn = await SqliteConnection.open(
         {
           ...(sqlite.dbPath !== undefined ? { dbPath: sqlite.dbPath } : {}),
-          maxExchanges: sqlite.maxExchanges ?? DEFAULT_MAX_EXCHANGES,
-          maxEvents: sqlite.maxEvents ?? DEFAULT_MAX_EVENTS,
+          retention: this.retention,
         },
         ctx.logger,
       );
@@ -205,6 +266,8 @@ class TelemetryRun {
     this.subscribeAll(ctx);
     this.subscribeRouteLifecycle(ctx);
     this.subscribeExchangeLifecycle(ctx);
+    this.subscribeContinuations(ctx);
+    this.subscribeProgress(ctx);
   }
 
   async stop(): Promise<void> {
@@ -233,6 +296,7 @@ class TelemetryRun {
 
     this.reader?.close();
     this.reader = undefined;
+    this.progress.clear();
     this.excludedRoutes.clear();
     this.excludedExchanges.clear();
 
@@ -423,6 +487,7 @@ class TelemetryRun {
   private captureExchangeSnapshot(
     exchange: ExchangeSnapshot,
     contextId: string,
+    capturedAt: string,
   ): void {
     if (!this.captureSnapshots || !this.spanProcessor) return;
 
@@ -441,6 +506,7 @@ class TelemetryRun {
       headers,
       body,
       truncated,
+      capturedAt,
     );
   }
 
@@ -469,6 +535,111 @@ class TelemetryRun {
     });
   }
 
+  // -- Continuations (exchange rows) --
+
+  private subscribeContinuations(ctx: PluginContext): void {
+    this.unsubscribers.push(
+      ctx.observe("route:exchange:deferred", ((payload: {
+        ts: string;
+        contextId: string;
+        details: {
+          routeId: string;
+          exchangeId: string;
+          deferralId: string;
+          principal?: PrincipalRef;
+        };
+      }) => {
+        const { exchangeId, deferralId, principal } = payload.details;
+        this.progress.delete(`${exchangeId}:${payload.contextId}`);
+        this.sinkFor(payload)?.deferExchange(
+          exchangeId,
+          payload.contextId,
+          payload.ts,
+          deferralId,
+          callerOf(principal),
+        );
+      }) as EventHandler<EventName>),
+    );
+    for (const outcome of ["resumed", "expired", "denied"] as const) {
+      this.unsubscribers.push(
+        ctx.observe(`route:exchange:${outcome}`, ((payload: {
+          details: { routeId: string; deferralId: string };
+        }) => {
+          this.sinkFor(payload)?.settleDeferral(
+            payload.details.deferralId,
+            outcome,
+          );
+        }) as EventHandler<EventName>),
+      );
+    }
+  }
+
+  /**
+   * Counts the steps each live exchange starts and the attempts its retries
+   * make. A route-scope retry runs the pipeline again from its first step,
+   * so it restarts the count.
+   */
+  private subscribeProgress(ctx: PluginContext): void {
+    if (!this.spanProcessor) return;
+    const progressOf = (
+      contextId: string,
+      details: { exchangeId?: string },
+    ): ExchangeProgress | undefined => {
+      if (details.exchangeId === undefined) return undefined;
+      const key = `${details.exchangeId}:${contextId}`;
+      let entry = this.progress.get(key);
+      if (entry === undefined) {
+        entry = { steps: 0, routeAttempt: 1 };
+        this.progress.set(key, entry);
+        if (this.progress.size > PROGRESS_HELD) {
+          const oldest = this.progress.keys().next().value;
+          if (oldest !== undefined) this.progress.delete(oldest);
+        }
+      }
+      return entry;
+    };
+    type Scoped = { contextId: string; details: { exchangeId?: string } };
+    this.unsubscribers.push(
+      ctx.observe("route:step:started", ((payload: Scoped) => {
+        const entry = progressOf(payload.contextId, payload.details);
+        if (!entry) return;
+        entry.steps += 1;
+        delete entry.stepAttempt;
+      }) as EventHandler<EventName>),
+    );
+    for (const name of ["route:step:failed", "route:step:error"] as const) {
+      this.unsubscribers.push(
+        ctx.observe(name, ((payload: Scoped) => {
+          const entry = progressOf(payload.contextId, payload.details);
+          if (!entry || entry.steps === 0) return;
+          entry.failedStep = entry.steps - 1;
+          entry.failedAttempt = entry.stepAttempt ?? entry.routeAttempt;
+        }) as EventHandler<EventName>),
+      );
+    }
+    this.unsubscribers.push(
+      ctx.observe("route:retry:attempt", ((payload: {
+        contextId: string;
+        details: {
+          exchangeId?: string;
+          scope: "route" | "step";
+          attemptNumber: number;
+        };
+      }) => {
+        const entry = progressOf(payload.contextId, payload.details);
+        if (!entry) return;
+        const next = payload.details.attemptNumber + 1;
+        if (payload.details.scope === "route") {
+          entry.routeAttempt = next;
+          entry.steps = 0;
+          delete entry.failedStep;
+        } else {
+          entry.stepAttempt = next;
+        }
+      }) as EventHandler<EventName>),
+    );
+  }
+
   // -- Exchange lifecycle (spans) --
 
   private subscribeExchangeLifecycle(ctx: PluginContext): void {
@@ -483,6 +654,7 @@ class TelemetryRun {
           correlationId: string;
           causationId?: string;
           remoteParent?: string;
+          principal?: PrincipalRef;
         };
       }) => {
         const {
@@ -491,6 +663,7 @@ class TelemetryRun {
           correlationId,
           causationId,
           remoteParent,
+          principal,
         } = payload.details;
         const key = `${exchangeId}:${payload.contextId}`;
 
@@ -502,6 +675,7 @@ class TelemetryRun {
           correlationId,
           payload.ts,
           causationId,
+          callerOf(principal),
         );
 
         // OTel
@@ -567,12 +741,14 @@ class TelemetryRun {
           details: {
             exchangeId: string;
             duration: number;
+            principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, duration } = payload.details;
+          const { exchangeId, duration, principal } = payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
+          this.progress.delete(key);
 
           // SQLite
           this.sinkFor(payload)?.completeExchange(
@@ -580,11 +756,16 @@ class TelemetryRun {
             payload.contextId,
             payload.ts,
             duration,
+            callerOf(principal),
           );
 
           // Snapshot
           if (exchange && this.sinkFor(payload)) {
-            this.captureExchangeSnapshot(exchange, payload.contextId);
+            this.captureExchangeSnapshot(
+              exchange,
+              payload.contextId,
+              payload.ts,
+            );
           }
 
           // OTel
@@ -611,14 +792,18 @@ class TelemetryRun {
             exchangeId: string;
             duration: number;
             error: unknown;
+            principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, duration, error } = payload.details;
+          const { exchangeId, duration, error, principal } = payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           const errorStr =
             error instanceof Error ? error.message : String(error);
+          const progress = this.progress.get(key);
+          this.progress.delete(key);
+          const code = rcCodeOf(error);
 
           // SQLite
           this.sinkFor(payload)?.failExchange(
@@ -626,12 +811,25 @@ class TelemetryRun {
             payload.contextId,
             payload.ts,
             duration,
-            errorStr,
+            {
+              message: errorStr,
+              ...(code !== undefined ? { code } : {}),
+              ...(progress?.failedStep !== undefined
+                ? { step: progress.failedStep }
+                : {}),
+              attempt: progress?.failedAttempt ?? 1,
+              refused: isAuthorizationRefusal(error),
+            },
+            callerOf(principal),
           );
 
           // Snapshot
           if (exchange && this.sinkFor(payload)) {
-            this.captureExchangeSnapshot(exchange, payload.contextId);
+            this.captureExchangeSnapshot(
+              exchange,
+              payload.contextId,
+              payload.ts,
+            );
           }
 
           // OTel
@@ -662,12 +860,14 @@ class TelemetryRun {
           details: {
             exchangeId: string;
             reason?: string;
+            principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, reason } = payload.details;
+          const { exchangeId, reason, principal } = payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
+          this.progress.delete(key);
           const dropReason = reason ?? "dropped";
 
           // SQLite
@@ -676,11 +876,16 @@ class TelemetryRun {
             payload.contextId,
             payload.ts,
             dropReason,
+            callerOf(principal),
           );
 
           // Snapshot
           if (exchange && this.sinkFor(payload)) {
-            this.captureExchangeSnapshot(exchange, payload.contextId);
+            this.captureExchangeSnapshot(
+              exchange,
+              payload.contextId,
+              payload.ts,
+            );
           }
 
           // OTel
@@ -870,4 +1075,36 @@ async function openReadOnly(
     );
     return undefined;
   }
+}
+
+/** How far a live exchange got, for the row its failure writes. */
+interface ExchangeProgress {
+  /** Steps started in the current pass of the pipeline. */
+  steps: number;
+  /** The pass a route-scope retry is on, from 1. */
+  routeAttempt: number;
+  /** The attempt a step-scope retry is on for the current step, from 1. */
+  stepAttempt?: number;
+  failedStep?: number;
+  failedAttempt?: number;
+}
+
+/** How many live exchanges the step counter follows at once. */
+const PROGRESS_HELD = 10_000;
+
+/** The caller columns of a row, from an event's principal. */
+function callerOf(
+  principal: PrincipalRef | undefined,
+): ExchangeCaller | undefined {
+  if (principal === undefined || typeof principal.subject !== "string") {
+    return undefined;
+  }
+  return {
+    subject: principal.subject,
+    ...(principal.issuer !== undefined ? { issuer: principal.issuer } : {}),
+    ...(principal.actorSubject !== undefined &&
+    principal.actorSubject !== principal.subject
+      ? { actor: principal.actorSubject }
+      : {}),
+  };
 }

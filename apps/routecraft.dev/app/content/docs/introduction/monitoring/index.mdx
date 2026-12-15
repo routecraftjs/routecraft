@@ -130,13 +130,14 @@ export default defineProject({
       dbPath: './logs/telemetry.db', // custom path (default .routecraft/telemetry.db)
       eventBatchSize: 100,           // events buffered before flush (default 50)
       eventFlushInterval: 2000,      // max time between flushes (default 1000)
-      maxExchanges: 50_000,          // rows to retain (default 50000, 0 to disable)
-      maxEvents: 100_000,            // rows to retain (default 100000, 0 to disable)
+      retention: { exchanges: '90d', events: '30d', snapshots: '7d' }, // rows kept by age
       exclude: { tags: ['health-probe'] }, // routes whose exchanges are not stored
     },
   },
 })
 ```
+
+`retention` keeps rows by age, per kind: exchanges by when they started, events by their timestamp, snapshots by when they were captured. The defaults are 30 days of exchanges and events and 7 days of snapshots. Rows older than their age are removed when the application starts and every minute after; removing an exchange removes its events and its snapshot with it, so `events` and `snapshots` may not be longer than `exchanges` (`RC5003`). `false` keeps a kind for good.
 
 `exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (its `context:error` included), no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. By default routes tagged `ops` are left out, which is every [ops route](/docs/reference/plugins/opsplugin#ops-routes), so a dashboard polling the instance does not fill the store with its own reads; the default holds until you set `tags` yourself, so `tags: []` stores them again and other exclusions leave it in place.
 
@@ -148,10 +149,30 @@ export default defineProject({
 import { openTelemetryReader } from '@routecraft/routecraft'
 
 const reader = await openTelemetryReader({ dbPath: '.routecraft/telemetry.db' })
-const failed = reader.exchanges({ status: 'failed', limit: 20 })
-const journey = reader.events({ correlationId: failed.items[0]?.correlationId, order: 'asc' })
+const failed = reader.exchanges({ status: 'failed', from: '2026-12-01T00:00:00Z', limit: 20 })
+console.log(`${failed.total} failures`)
+const first = failed.items[0]
+if (first) {
+  const steps = reader.steps(first.id)
+  const journey = reader.events({ correlationId: first.correlationId, order: 'asc' })
+  console.log(first.errorCode, steps[first.errorStep ?? 0]?.operation, journey.items.length)
+}
 reader.close()
 ```
+
+Each exchange row says who ran it, how it ended and, for a failure, where:
+
+| Field | Holds |
+| --- | --- |
+| `status` | `started`, `completed`, `failed`, `dropped`, `deferred` (parked at a `.defer()`), `resumed` or `expired` (how a parked run's deferral settled), or `denied` (an `authorize()` gate refused the caller, or the deferral was denied) |
+| `principal` | `{ subject, issuer, actor }` the exchange ran as, `actor` only when someone acted on the subject's behalf; `null` when anonymous |
+| `deferralId` | The deferral a parked run waits on |
+| `errorCode` | The failure's `RC` code, when the error carried one |
+| `errorStep` | Index of the step that failed, matching `steps()` |
+| `errorAttempt` | Which attempt failed, from 1 |
+| `error` | The failure's message or a drop's reason, kept apart from the code because a message can quote the data that failed |
+
+`exchanges()` filters by `routeId`, `status`, `from` and `to` (start time, ISO 8601, `to` exclusive), `correlationId`, `errorCode`, `principal` and `ids`, combined with AND, and every page carries `total`, the number of rows the whole filter matches. `events()` takes `from` and `to` too. `steps(exchangeId)` reads an exchange's steps in the order they started: index, operation, adapter, offset from the exchange's start, duration, attempt and outcome. A store an earlier version wrote gains the new columns when the application next opens it, filled from the stored events where they hold the answer.
 
 The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it.
 

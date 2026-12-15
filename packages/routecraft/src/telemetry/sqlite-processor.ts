@@ -49,6 +49,47 @@ interface OTelSpan {
   spanContext?(): { traceId: string; spanId: string };
 }
 
+/** Who an exchange ran as, as the row stores it. */
+export interface ExchangeCaller {
+  readonly subject: string;
+  readonly issuer?: string;
+  /** The outermost actor, stored only when it is not the subject. */
+  readonly actor?: string;
+}
+
+/** What the row records about a failure. */
+export interface ExchangeFailure {
+  /** The error's message, stored apart from its code. */
+  readonly message: string;
+  /** The `RC` code, when the error carries one. */
+  readonly code?: string;
+  /** Index of the step that failed, counted from 0 in the order steps started. */
+  readonly step?: number;
+  /** Which attempt failed, counted from 1. */
+  readonly attempt?: number;
+  /** An authorization refusal, recorded as `denied`. */
+  readonly refused: boolean;
+}
+
+/**
+ * Keeps the stored caller when an event names none, so a terminal event
+ * without a principal never erases the one the start recorded.
+ */
+const CALLER_UPDATE = `principal_subject = COALESCE(?, principal_subject),
+  principal_issuer = CASE WHEN ? IS NULL THEN principal_issuer ELSE ? END,
+  actor_subject = CASE WHEN ? IS NULL THEN actor_subject ELSE ? END`;
+
+function callerParams(caller: ExchangeCaller | undefined): unknown[] {
+  const subject = caller?.subject ?? null;
+  return [
+    subject,
+    subject,
+    caller?.issuer ?? null,
+    subject,
+    caller?.actor ?? null,
+  ];
+}
+
 /**
  * SQLite-backed SpanProcessor that writes route and exchange lifecycle
  * data to the `routes` and `exchanges` tables.
@@ -82,18 +123,22 @@ export class SqliteSpanProcessor {
   };
 
   private readonly upsertSnapshotStmt: { run(...params: unknown[]): unknown };
+  private readonly updateExchangeDeferredStmt: {
+    run(...params: unknown[]): unknown;
+  };
+  private readonly settleDeferralStmt: { run(...params: unknown[]): unknown };
 
   constructor(connection: SqliteConnection) {
     this.logger = connection.logger;
 
     this.upsertSnapshotStmt = connection.db.prepare(
-      `INSERT INTO exchange_snapshots (exchange_id, context_id, headers, body, truncated)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO exchange_snapshots (exchange_id, context_id, headers, body, truncated, captured_at)
+       VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(exchange_id, context_id) DO UPDATE
          SET headers = excluded.headers,
              body = excluded.body,
              truncated = excluded.truncated,
-             captured_at = datetime('now')`,
+             captured_at = excluded.captured_at`,
     );
 
     this.upsertRouteStmt = connection.db.prepare(
@@ -107,8 +152,9 @@ export class SqliteSpanProcessor {
     );
 
     this.insertExchangeStmt = connection.db.prepare(
-      `INSERT OR IGNORE INTO exchanges (id, route_id, context_id, correlation_id, causation_id, status, started_at)
-       VALUES (?, ?, ?, ?, ?, 'started', ?)`,
+      `INSERT OR IGNORE INTO exchanges (id, route_id, context_id, correlation_id, causation_id, status, started_at,
+         principal_subject, principal_issuer, actor_subject)
+       VALUES (?, ?, ?, ?, ?, 'started', ?, ?, ?, ?)`,
     );
 
     this.updateExchangeCorrelationStmt = connection.db.prepare(
@@ -117,18 +163,32 @@ export class SqliteSpanProcessor {
     );
 
     this.updateExchangeCompletedStmt = connection.db.prepare(
-      `UPDATE exchanges SET status = 'completed', completed_at = ?, duration_ms = ?
+      `UPDATE exchanges SET status = 'completed', completed_at = ?, duration_ms = ?, ${CALLER_UPDATE}
        WHERE id = ? AND context_id = ?`,
     );
 
     this.updateExchangeFailedStmt = connection.db.prepare(
-      `UPDATE exchanges SET status = 'failed', completed_at = ?, duration_ms = ?, error = ?
+      `UPDATE exchanges SET status = ?, completed_at = ?, duration_ms = ?, error = ?,
+         error_code = ?, error_step = ?, error_attempt = ?, ${CALLER_UPDATE}
        WHERE id = ? AND context_id = ?`,
     );
 
     this.updateExchangeDroppedStmt = connection.db.prepare(
-      `UPDATE exchanges SET status = 'dropped', completed_at = ?, duration_ms = 0, error = ?
+      `UPDATE exchanges SET status = 'dropped', completed_at = ?, duration_ms = 0, error = ?, ${CALLER_UPDATE}
        WHERE id = ? AND context_id = ?`,
+    );
+
+    this.updateExchangeDeferredStmt = connection.db.prepare(
+      `UPDATE exchanges SET status = 'deferred', deferral_id = ?, completed_at = ?,
+         duration_ms = CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER),
+         ${CALLER_UPDATE}
+       WHERE id = ? AND context_id = ?`,
+    );
+
+    // By deferral id, not row key: the outcome can land in another context
+    // than the one that parked, after a restart.
+    this.settleDeferralStmt = connection.db.prepare(
+      `UPDATE exchanges SET status = ? WHERE deferral_id = ? AND status = 'deferred'`,
     );
   }
 
@@ -160,6 +220,7 @@ export class SqliteSpanProcessor {
     correlationId: string,
     startedAt: string,
     causationId?: string,
+    caller?: ExchangeCaller,
   ): void {
     try {
       this.insertExchangeStmt.run(
@@ -169,6 +230,9 @@ export class SqliteSpanProcessor {
         correlationId,
         causationId ?? null,
         startedAt,
+        caller?.subject ?? null,
+        caller?.issuer ?? null,
+        caller?.actor ?? null,
       );
     } catch (err) {
       this.logger?.warn(
@@ -208,11 +272,13 @@ export class SqliteSpanProcessor {
     contextId: string,
     completedAt: string,
     durationMs: number,
+    caller?: ExchangeCaller,
   ): void {
     try {
       this.updateExchangeCompletedStmt.run(
         completedAt,
         durationMs,
+        ...callerParams(caller),
         exchangeId,
         contextId,
       );
@@ -224,18 +290,28 @@ export class SqliteSpanProcessor {
     }
   }
 
+  /**
+   * Record a failure. An authorization refusal is recorded as `denied`, not
+   * `failed`: the caller was turned away, nothing broke.
+   */
   failExchange(
     exchangeId: string,
     contextId: string,
     completedAt: string,
     durationMs: number,
-    error: string,
+    failure: ExchangeFailure,
+    caller?: ExchangeCaller,
   ): void {
     try {
       this.updateExchangeFailedStmt.run(
+        failure.refused ? "denied" : "failed",
         completedAt,
         durationMs,
-        error,
+        failure.message,
+        failure.code ?? null,
+        failure.step ?? null,
+        failure.attempt ?? null,
+        ...callerParams(caller),
         exchangeId,
         contextId,
       );
@@ -252,11 +328,13 @@ export class SqliteSpanProcessor {
     contextId: string,
     droppedAt: string,
     reason: string,
+    caller?: ExchangeCaller,
   ): void {
     try {
       this.updateExchangeDroppedStmt.run(
         droppedAt,
         reason,
+        ...callerParams(caller),
         exchangeId,
         contextId,
       );
@@ -268,12 +346,53 @@ export class SqliteSpanProcessor {
     }
   }
 
+  /** Record that the exchange's run parked at a `.defer()`. */
+  deferExchange(
+    exchangeId: string,
+    contextId: string,
+    deferredAt: string,
+    deferralId: string,
+    caller?: ExchangeCaller,
+  ): void {
+    try {
+      this.updateExchangeDeferredStmt.run(
+        deferralId,
+        deferredAt,
+        deferredAt,
+        ...callerParams(caller),
+        exchangeId,
+        contextId,
+      );
+    } catch (err) {
+      this.logger?.warn(
+        { err, exchangeId },
+        "Failed to record telemetry exchange deferral",
+      );
+    }
+  }
+
+  /** Move the run that parked under `deferralId` to how its deferral settled. */
+  settleDeferral(
+    deferralId: string,
+    outcome: "resumed" | "expired" | "denied",
+  ): void {
+    try {
+      this.settleDeferralStmt.run(outcome, deferralId);
+    } catch (err) {
+      this.logger?.warn(
+        { err, deferralId },
+        "Failed to record telemetry deferral outcome",
+      );
+    }
+  }
+
   writeSnapshot(
     exchangeId: string,
     contextId: string,
     headers: string,
     body: string | null,
     truncated: boolean,
+    capturedAt: string = new Date().toISOString(),
   ): void {
     try {
       this.upsertSnapshotStmt.run(
@@ -282,6 +401,7 @@ export class SqliteSpanProcessor {
         headers,
         body,
         truncated ? 1 : 0,
+        capturedAt,
       );
     } catch (err) {
       this.logger?.warn(
@@ -343,7 +463,10 @@ export class SqliteSpanProcessor {
         // SpanStatusCode.ERROR = 2
         const error =
           (attrs[ATTR.ERROR] as string) ?? span.status.message ?? "unknown";
-        this.failExchange(exchangeId, contextId, ts, durationMs, error);
+        this.failExchange(exchangeId, contextId, ts, durationMs, {
+          message: error,
+          refused: false,
+        });
       } else {
         this.completeExchange(exchangeId, contextId, ts, durationMs);
       }

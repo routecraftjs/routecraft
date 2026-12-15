@@ -32,6 +32,47 @@ export interface TelemetryRouteSummary {
   readonly avgDurationMs: number | null;
 }
 
+/**
+ * Where an exchange's run stands or how it ended.
+ *
+ * - `started`: running, or the process ended before it did.
+ * - `completed`, `failed`, `dropped`: how the run ended.
+ * - `deferred`: parked at a `.defer()`, waiting to be resumed.
+ * - `resumed`, `expired`: how a parked run's deferral settled. A run
+ *   resumed in the same context reads its continuation's outcome instead.
+ * - `denied`: an `authorize()` gate refused the caller, or the parked
+ *   run's deferral was denied (the row then carries `deferralId`).
+ */
+export type TelemetryExchangeStatus =
+  | "started"
+  | "completed"
+  | "failed"
+  | "dropped"
+  | "deferred"
+  | "resumed"
+  | "expired"
+  | "denied";
+
+/** Every {@link TelemetryExchangeStatus}, for validating a filter read from outside. */
+export const TELEMETRY_EXCHANGE_STATUSES: readonly TelemetryExchangeStatus[] = [
+  "started",
+  "completed",
+  "failed",
+  "dropped",
+  "deferred",
+  "resumed",
+  "expired",
+  "denied",
+];
+
+/** Who an exchange ran as. */
+export interface TelemetryPrincipal {
+  readonly subject: string;
+  readonly issuer: string | null;
+  /** The outermost actor, when someone acted on the subject's behalf. */
+  readonly actor: string | null;
+}
+
 /** One exchange row. */
 export interface TelemetryExchangeRecord {
   readonly id: string;
@@ -39,12 +80,41 @@ export interface TelemetryExchangeRecord {
   readonly contextId: string;
   readonly correlationId: string;
   readonly causationId: string | null;
-  /** started, completed, failed or dropped. */
-  readonly status: string;
+  readonly status: TelemetryExchangeStatus;
   readonly startedAt: string;
   readonly completedAt: string | null;
   readonly durationMs: number | null;
+  /** Null for an anonymous exchange, and for rows recorded before callers were. */
+  readonly principal: TelemetryPrincipal | null;
+  /** The deferral the run parked under, when it deferred. */
+  readonly deferralId: string | null;
+  /**
+   * The failure's message, or a drop's reason. Kept apart from the code so
+   * a read can leave it out: a message can quote the data that failed.
+   */
   readonly error: string | null;
+  /** The failure's `RC` code, when the error carried one. */
+  readonly errorCode: string | null;
+  /** Index of the step that failed, from 0, matching {@link TelemetryStep.index}. */
+  readonly errorStep: number | null;
+  /** Which attempt failed, from 1. */
+  readonly errorAttempt: number | null;
+}
+
+/** One step of an exchange's run, as {@link TelemetryReader.steps} reads it. */
+export interface TelemetryStep {
+  /** Position in the run, from 0; a route-scope retry starts again at 0. */
+  readonly index: number;
+  /** The step's label, such as `transform` or `to`. */
+  readonly operation: string;
+  readonly adapter: string | null;
+  /** Milliseconds from the exchange's start to the step's start. */
+  readonly offsetMs: number;
+  /** Null while the step has not ended. */
+  readonly durationMs: number | null;
+  /** Which attempt, from 1: of a step-scope retry, else of a route-scope retry. */
+  readonly attempt: number;
+  readonly outcome: "running" | "completed" | "failed";
 }
 
 /** One event row; `details` is the JSON text the sink stored. */
@@ -88,10 +158,28 @@ export interface TelemetryPage<T> {
   readonly next?: string;
 }
 
-/** Filters and paging for {@link TelemetryReader.exchanges}, newest first. */
+/** A page of exchanges, with how many rows the whole filter matches. */
+export interface TelemetryExchangePage extends TelemetryPage<TelemetryExchangeRecord> {
+  readonly total: number;
+}
+
+/**
+ * Filters and paging for {@link TelemetryReader.exchanges}, newest first.
+ * Filters combine with AND. Times are ISO 8601.
+ */
 export interface TelemetryExchangeQuery {
   readonly routeId?: string;
-  readonly status?: "started" | "completed" | "failed" | "dropped";
+  readonly status?: TelemetryExchangeStatus;
+  /** Only exchanges that started at or after this time. */
+  readonly from?: string;
+  /** Only exchanges that started before this time. */
+  readonly to?: string;
+  /** Only exchanges of this journey. */
+  readonly correlationId?: string;
+  /** Only failures with this `RC` code. */
+  readonly errorCode?: string;
+  /** Only exchanges run as this subject, and this issuer when given. */
+  readonly principal?: { readonly subject: string; readonly issuer?: string };
   /** Only these exchanges. */
   readonly ids?: readonly string[];
   /** Rows per page; defaults to 100, at most 1000. */
@@ -107,6 +195,10 @@ export interface TelemetryExchangeQuery {
 export interface TelemetryEventQuery {
   /** Only events with an id above this one. */
   readonly after?: number;
+  /** Only events at or after this time, ISO 8601. */
+  readonly from?: string;
+  /** Only events before this time, ISO 8601. */
+  readonly to?: string;
   /** Order by id; defaults to `"desc"`, newest first. */
   readonly order?: "asc" | "desc";
   /** Only events of these exchanges. */
@@ -164,12 +256,16 @@ export interface TelemetryTraffic {
 export interface TelemetryReader {
   /** Every route the store has seen, most recently registered first; `avgDurationMs` over the last `windowSeconds` (default 300). */
   routes(windowSeconds?: number): TelemetryRouteSummary[];
-  /** Exchanges, newest first. */
-  exchanges(
-    query?: TelemetryExchangeQuery,
-  ): TelemetryPage<TelemetryExchangeRecord>;
+  /** Exchanges, newest first, with the filter's total. */
+  exchanges(query?: TelemetryExchangeQuery): TelemetryExchangePage;
   /** One exchange, or null when it is not recorded; the latest run when several contexts recorded the same id. */
   exchange(id: string): TelemetryExchangeRecord | null;
+  /**
+   * The steps of an exchange's run in the order they started; empty when
+   * the exchange or its step events are not stored. The latest run's
+   * context when several recorded the same id.
+   */
+  steps(exchangeId: string): TelemetryStep[];
   /** Events, by id. */
   events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
   /** The highest event id stored, 0 when there are none. */
@@ -208,6 +304,7 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
     routes: (windowSeconds) => reader.routes(windowSeconds),
     exchanges: (query) => reader.exchanges(query),
     exchange: (id) => reader.exchange(id),
+    steps: (exchangeId) => reader.steps(exchangeId),
     events: (query) => reader.events(query),
     lastEventId: () => reader.lastEventId(),
     snapshot: (exchangeId) => reader.snapshot(exchangeId),
@@ -217,7 +314,7 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
 }
 
 /** The telemetry store for code running in the application, provided by the telemetry plugin. */
-export const TELEMETRY = port<TelemetryStore>("routecraft.telemetry@1");
+export const TELEMETRY = port<TelemetryStore>("routecraft.telemetry@2");
 
 /** Options for {@link openTelemetryReader}. */
 export interface TelemetryReaderOptions {
@@ -316,13 +413,12 @@ export class SqliteTelemetryReader implements TelemetryReader {
     ).all(isoSecondsAgo(windowSeconds)) as TelemetryRouteSummary[];
   }
 
-  exchanges(
-    query: TelemetryExchangeQuery = {},
-  ): TelemetryPage<TelemetryExchangeRecord> {
-    if (!this.shape.exchanges) return { items: [] };
+  exchanges(query: TelemetryExchangeQuery = {}): TelemetryExchangePage {
+    if (!this.shape.exchanges) return { items: [], total: 0 };
     const limit = pageLimit(query.limit);
     const where: string[] = [];
     const params: unknown[] = [];
+    const caller = this.shape.exchangeCaller;
     if (query.routeId !== undefined) {
       where.push("route_id = ?");
       params.push(query.routeId);
@@ -331,13 +427,45 @@ export class SqliteTelemetryReader implements TelemetryReader {
       where.push("status = ?");
       params.push(query.status);
     }
+    if (query.from !== undefined) {
+      where.push("started_at >= ?");
+      params.push(isoTime(query.from, "from"));
+    }
+    if (query.to !== undefined) {
+      where.push("started_at < ?");
+      params.push(isoTime(query.to, "to"));
+    }
+    if (query.correlationId !== undefined) {
+      where.push("correlation_id = ?");
+      params.push(query.correlationId);
+    }
+    if (query.errorCode !== undefined) {
+      if (!caller) return { items: [], total: 0 };
+      where.push("error_code = ?");
+      params.push(query.errorCode);
+    }
+    if (query.principal !== undefined) {
+      if (!caller) return { items: [], total: 0 };
+      where.push("principal_subject = ?");
+      params.push(query.principal.subject);
+      if (query.principal.issuer !== undefined) {
+        where.push("principal_issuer = ?");
+        params.push(query.principal.issuer);
+      }
+    }
     if (query.ids !== undefined) {
-      if (query.ids.length === 0) return { items: [] };
+      if (query.ids.length === 0) return { items: [], total: 0 };
       // One bound parameter however many ids, so a long list cannot reach
       // SQLite's limit on host parameters.
       where.push("id IN (SELECT value FROM json_each(?))");
       params.push(JSON.stringify(query.ids));
     }
+    const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+    const total = (
+      this.db
+        .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
+        .get(...params) as { n: number }
+    ).n;
     const scope = exchangeScope(query);
     if (query.cursor !== undefined) {
       // (id, context_id) is the row key: one exchange id can recur in a
@@ -355,18 +483,19 @@ export class SqliteTelemetryReader implements TelemetryReader {
          ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY started_at DESC, id DESC, context_id DESC LIMIT ?`,
       )
-      .all(...params, limit + 1) as TelemetryExchangeRecord[];
-    const items = rows.slice(0, limit);
+      .all(...params, limit + 1) as ExchangeRow[];
+    const items = rows.slice(0, limit).map(toExchangeRecord);
     const last = items[items.length - 1];
     return rows.length > limit && last
       ? {
           items,
+          total,
           next: encodeCursor(
             JSON.stringify([last.startedAt, last.id, last.contextId]),
             scope,
           ),
         }
-      : { items };
+      : { items, total };
   }
 
   exchange(id: string): TelemetryExchangeRecord | null {
@@ -375,8 +504,21 @@ export class SqliteTelemetryReader implements TelemetryReader {
       "exchange",
       `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ?
        ORDER BY started_at DESC LIMIT 1`,
-    ).get(id) as TelemetryExchangeRecord | undefined;
-    return row ?? null;
+    ).get(id) as ExchangeRow | undefined;
+    return row ? toExchangeRecord(row) : null;
+  }
+
+  steps(exchangeId: string): TelemetryStep[] {
+    const run = this.exchange(exchangeId);
+    if (run === null || !this.shape.events) return [];
+    const rows = this.statement(
+      "steps",
+      `SELECT timestamp, event_name AS name, details FROM events
+       WHERE ${this.idColumn("exchange")} = ? AND context_id = ?
+         AND event_name IN (${STEP_EVENTS.map((n) => `'${n}'`).join(", ")})
+       ORDER BY id ASC`,
+    ).all(exchangeId, run.contextId) as StepEventRow[];
+    return traceSteps(rows, Date.parse(run.startedAt));
   }
 
   events(query: TelemetryEventQuery = {}): TelemetryPage<TelemetryEventRecord> {
@@ -388,6 +530,14 @@ export class SqliteTelemetryReader implements TelemetryReader {
     if (query.after !== undefined) {
       where.push("id > ?");
       params.push(query.after);
+    }
+    if (query.from !== undefined) {
+      where.push("timestamp >= ?");
+      params.push(isoTime(query.from, "from"));
+    }
+    if (query.to !== undefined) {
+      where.push("timestamp < ?");
+      params.push(isoTime(query.to, "to"));
     }
     const scope = eventScope(query);
     if (query.cursor !== undefined) {
@@ -599,7 +749,17 @@ export class SqliteTelemetryReader implements TelemetryReader {
       correlation_id AS correlationId,
       ${this.shape.exchangeCausation ? "causation_id" : "NULL"} AS causationId,
       status, started_at AS startedAt, completed_at AS completedAt,
-      duration_ms AS durationMs, error`;
+      duration_ms AS durationMs, error,
+      ${
+        this.shape.exchangeCaller
+          ? `principal_subject AS principalSubject, principal_issuer AS principalIssuer,
+             actor_subject AS actorSubject, deferral_id AS deferralId,
+             error_code AS errorCode, error_step AS errorStep,
+             error_attempt AS errorAttempt`
+          : `NULL AS principalSubject, NULL AS principalIssuer, NULL AS actorSubject,
+             NULL AS deferralId, NULL AS errorCode, NULL AS errorStep,
+             NULL AS errorAttempt`
+      }`;
   }
 
   private eventColumns(): string {
@@ -626,7 +786,19 @@ interface StoreShape {
   /** events.exchange_id and events.correlation_id. */
   readonly eventIds: boolean;
   readonly exchangeCausation: boolean;
+  /** The caller, deferral and failure columns of #1032. */
+  readonly exchangeCaller: boolean;
 }
+
+const CALLER_COLUMNS = [
+  "principal_subject",
+  "principal_issuer",
+  "actor_subject",
+  "deferral_id",
+  "error_code",
+  "error_step",
+  "error_attempt",
+] as const;
 
 function readShape(db: SqliteDatabase): StoreShape {
   const tables = new Set(
@@ -647,6 +819,7 @@ function readShape(db: SqliteDatabase): StoreShape {
         )
       : new Set();
   const eventColumns = columns("events");
+  const exchangeColumns = columns("exchanges");
   return {
     events: tables.has("events"),
     routes: tables.has("routes"),
@@ -654,7 +827,8 @@ function readShape(db: SqliteDatabase): StoreShape {
     snapshots: tables.has("exchange_snapshots"),
     eventIds:
       eventColumns.has("exchange_id") && eventColumns.has("correlation_id"),
-    exchangeCausation: columns("exchanges").has("causation_id"),
+    exchangeCausation: exchangeColumns.has("causation_id"),
+    exchangeCaller: CALLER_COLUMNS.every((c) => exchangeColumns.has(c)),
   };
 }
 
@@ -690,6 +864,13 @@ function exchangeScope(query: TelemetryExchangeQuery): CursorScope {
     "telemetry.exchanges",
     query.routeId,
     query.status,
+    query.from,
+    query.to,
+    query.correlationId,
+    query.errorCode,
+    query.principal === undefined
+      ? undefined
+      : JSON.stringify([query.principal.subject, query.principal.issuer]),
     query.ids === undefined ? undefined : JSON.stringify(query.ids),
   );
 }
@@ -704,6 +885,8 @@ function eventScope(query: TelemetryEventQuery): CursorScope {
     "telemetry.events",
     filter.order ?? "desc",
     filter.after,
+    filter.from,
+    filter.to,
     filter.exchangeId === undefined
       ? undefined
       : JSON.stringify(filter.exchangeId),
@@ -753,4 +936,152 @@ function percentile(sorted: number[], p: number): number | null {
   const hi = Math.ceil(idx);
   const low = sorted[lo]!;
   return lo === hi ? low : low + (sorted[hi]! - low) * (idx - lo);
+}
+
+/** An exchange row as SQL returns it, before the caller is nested. */
+interface ExchangeRow extends Omit<TelemetryExchangeRecord, "principal"> {
+  readonly principalSubject: string | null;
+  readonly principalIssuer: string | null;
+  readonly actorSubject: string | null;
+}
+
+function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
+  const { principalSubject, principalIssuer, actorSubject, ...rest } = row;
+  return {
+    ...rest,
+    principal:
+      principalSubject === null
+        ? null
+        : {
+            subject: principalSubject,
+            issuer: principalIssuer,
+            actor: actorSubject,
+          },
+  };
+}
+
+/**
+ * A time filter as the stored form: ISO 8601 in UTC, which orders as text.
+ *
+ * @throws RC5003 when the value is not a time
+ */
+function isoTime(value: string, field: string): string {
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) {
+    throw rcError("RC5003", undefined, {
+      message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time.`,
+    });
+  }
+  return new Date(ms).toISOString();
+}
+
+/** The events a step trace is read from. */
+const STEP_EVENTS = [
+  "route:step:started",
+  "route:step:completed",
+  "route:step:failed",
+  "route:step:error",
+  "route:retry:attempt",
+  "route:retry:stopped",
+] as const;
+
+interface StepEventRow {
+  readonly timestamp: string;
+  readonly name: (typeof STEP_EVENTS)[number];
+  readonly details: string;
+}
+
+interface MutableStep {
+  index: number;
+  operation: string;
+  adapter: string | null;
+  offsetMs: number;
+  durationMs: number | null;
+  attempt: number;
+  outcome: TelemetryStep["outcome"];
+}
+
+/**
+ * Fold an exchange's step and retry events, in id order, into its steps. A
+ * thrown step reports `route:step:error` without a duration, so its
+ * duration is measured between the two events.
+ */
+function traceSteps(rows: StepEventRow[], startedAt: number): TelemetryStep[] {
+  const steps: MutableStep[] = [];
+  let current: MutableStep | undefined;
+  let next = 0;
+  let routeAttempt = 1;
+  for (const row of rows) {
+    const details = parseDetails(row.details);
+    const at = Date.parse(row.timestamp);
+    switch (row.name) {
+      case "route:step:started":
+        current = {
+          index: next++,
+          operation: stringOf(details["operation"]) ?? "unknown",
+          adapter: stringOf(details["adapter"]) ?? null,
+          offsetMs: Number.isNaN(at - startedAt) ? 0 : at - startedAt,
+          durationMs: null,
+          attempt: routeAttempt,
+          outcome: "running",
+        };
+        steps.push(current);
+        break;
+      case "route:step:completed":
+      case "route:step:failed":
+        if (current?.outcome === "running") {
+          current.outcome =
+            row.name === "route:step:completed" ? "completed" : "failed";
+          current.durationMs = numberOf(details["duration"]) ?? null;
+        }
+        break;
+      case "route:step:error":
+        if (current?.outcome === "running") {
+          current.outcome = "failed";
+          const elapsed = at - (startedAt + current.offsetMs);
+          current.durationMs = Number.isNaN(elapsed) ? null : elapsed;
+        }
+        break;
+      case "route:retry:attempt": {
+        const attempt = numberOf(details["attemptNumber"]);
+        if (attempt === undefined) break;
+        if (details["scope"] === "route") {
+          routeAttempt = attempt + 1;
+          next = 0;
+        } else if (current) {
+          current.attempt = attempt + 1;
+        }
+        break;
+      }
+      case "route:retry:stopped": {
+        const attempt = numberOf(details["attemptNumber"]);
+        if (attempt !== undefined && details["scope"] === "step" && current) {
+          current.attempt = attempt;
+        }
+        break;
+      }
+    }
+  }
+  return steps;
+}
+
+function parseDetails(text: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function stringOf(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function numberOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
 }

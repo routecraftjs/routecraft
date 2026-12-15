@@ -2,12 +2,17 @@ export { telemetryPlugin } from "./plugin.ts";
 export {
   openTelemetryReader,
   TELEMETRY,
+  TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryReader,
   type TelemetryReaderOptions,
   type TelemetryStore,
   type TelemetryQueries,
   type TelemetryRouteSummary,
   type TelemetryExchangeRecord,
+  type TelemetryExchangeStatus,
+  type TelemetryExchangePage,
+  type TelemetryPrincipal,
+  type TelemetryStep,
   type TelemetryEventRecord,
   type TelemetrySnapshotRecord,
   type TelemetryMetrics,
@@ -21,6 +26,7 @@ export type {
   TelemetryExclude,
   TelemetryOptions,
   TelemetrySqliteOptions,
+  TelemetryRetention,
   TelemetryEvent,
 } from "./types.ts";
 export {
