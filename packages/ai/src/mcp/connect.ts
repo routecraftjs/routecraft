@@ -6,6 +6,7 @@ import {
   type CredentialLogin,
   type CredentialStore,
   type Principal,
+  type StoredCredential,
 } from "@routecraft/routecraft";
 import type {
   AuthProvider,
@@ -480,10 +481,9 @@ export function gatewayClientName(options: {
  */
 function registrationRedirect(redirectUrl: string): string {
   const url = new URL(redirectUrl);
-  const loopback =
-    url.protocol === "http:" &&
-    ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-  if (!loopback) return redirectUrl;
+  if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) {
+    return redirectUrl;
+  }
   url.port = "";
   return url.href;
 }
@@ -606,6 +606,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    * reused, or the one the stored tokens were issued to.
    */
   #client: StoredOAuthClientInformation | undefined;
+  /** The record an auth run read its client from, for that run's token read. */
+  #runRead: StoredCredential | undefined;
 
   constructor(config: StoreOAuthProviderOptions) {
     this.#config = config;
@@ -718,14 +720,18 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     if (login === undefined) {
       const stored = await this.#config.store.get(this.#owner);
       this.#client = asConnectCredential(stored?.value)?.client;
-      return (
-        this.#client ??
-        this.#loginRequired(
+      if (this.#client === undefined) {
+        return this.#loginRequired(
           stored === undefined
             ? "it has no stored credential"
             : "its stored credential names no client the gateway registered for itself",
-        )
-      );
+          stored,
+        );
+      }
+      // The same run's token read takes this record, so the client and the
+      // refresh token it presents come from one credential.
+      this.#runRead = stored;
+      return this.#client;
     }
     if (this.#client !== undefined) return this.#client;
     const stored = await this.#registrations.get(
@@ -782,7 +788,9 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     // A login starts from nothing: offered stored tokens, the SDK would
     // refresh them instead of asking the person to log in again.
     if (this.#config.login && this.#version === null) return undefined;
-    const stored = await this.#config.store.get(this.#owner);
+    const held = ctx !== undefined ? this.#runRead : undefined;
+    this.#runRead = undefined;
+    const stored = held ?? (await this.#config.store.get(this.#owner));
     const credential = asConnectCredential(stored?.value);
     if (stored === undefined || credential === undefined) {
       this.#version = null;
@@ -861,24 +869,38 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       stored !== undefined && held === undefined
         ? "its stored credential is not one this build can read"
         : "its stored credential was refused or has no refresh token",
+      stored,
     );
   }
 
-  /** Give up on the stored credential: the client is disabled, or the caller offered a sign-in. */
-  async #loginRequired(why: string): Promise<never> {
+  /**
+   * Give up on the stored credential: the client is disabled, or the caller
+   * offered a sign-in.
+   *
+   * @param judged - The record found unusable. A caller's is removed only
+   *   at that version, so a sign-in that replaced it meanwhile is kept.
+   */
+  async #loginRequired(
+    why: string,
+    judged: StoredCredential | undefined,
+  ): Promise<never> {
     const hint =
       this.#config.owner === undefined
         ? connectHint(this.#config.serverId)
         : "the caller is asked to sign in again on their next call";
     const reason = `${why}; ${hint}`;
-    const stored = await this.#config.store.get(this.#owner);
     // A caller is offered a sign-in only while nothing is stored for them.
-    if (this.#config.owner !== undefined && stored !== undefined) {
-      await this.#config.store.delete(this.#owner, {
-        ifVersion: stored.version,
+    if (this.#config.owner !== undefined && judged !== undefined) {
+      const removed = await this.#config.store.delete(this.#owner, {
+        ifVersion: judged.version,
       });
       this.#refreshFrom = null;
       this.#version = null;
+      if (!removed) {
+        throw rcError("RC5003", undefined, {
+          message: `MCP client "${this.#config.serverId}": the caller's credential was replaced while it was being refreshed. The next call uses the new one.`,
+        });
+      }
     }
     this.#config.onLoginRequired?.(reason);
     throw rcError("RC5003", undefined, {

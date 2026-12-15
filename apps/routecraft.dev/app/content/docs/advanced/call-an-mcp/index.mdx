@@ -283,6 +283,8 @@ Each credential of a self-registered client names the client its tokens were iss
 
 When a vendor drops a registration, the next call that refreshes a token is refused and the gateway removes the stale registration. A per-caller client hands the caller a sign-in link, and that sign-in registers again; other callers sign in again the same way when their own tokens expire. A shared `owner: 'client'` client is disabled with the reason `run craft connect <client>`, and that login registers again.
 
+A vendor can also refuse a dropped registration on its own sign-in page, where the gateway never hears of it. Remove the stored registration by hand and the next sign-in registers again: `craft disconnect <client>` does it for a shared login, together with the credential, and `craft disconnect mcp-registration:<client>` for a per-caller client, leaving every caller's credential in place.
+
 With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a per-caller client have no public address to serve a document from, so they register dynamically only. A client at a vendor that accepts only metadata documents therefore still needs a `clientId` for a shared login or to be [pinned](#pinning-a-servers-tools). `craft connect` registers once, with the loopback address `http://127.0.0.1/callback` and no port. That pin sign-in keeps nothing, so each run leaves one more registration at the vendor; pinning a shared `owner: 'client'` client reads the credential `craft connect` stored and registers nothing.
 
 ### Options

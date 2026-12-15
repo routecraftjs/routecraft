@@ -196,6 +196,36 @@ describe("craft connect", () => {
   });
 
   /**
+   * @case Disconnecting a client whose login keeps a second record
+   * @preconditions demo connected; the store also holds test-registration:demo, which the login names in keeps
+   * @expectedResult craft disconnect demo removes both records
+   */
+  test("disconnect removes what the login keeps beside the credential", async () => {
+    await connectCommand("demo", { open: false, stderr: quiet });
+    const store = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      await store.put(
+        "test-registration:demo",
+        { id: "c" },
+        { ifVersion: null },
+      );
+    } finally {
+      await store.close();
+    }
+    expect((await disconnectCommand("demo")).code).toBe(0);
+    const after = await core.SqliteCredentialStore.open({
+      path: join(root, "creds.db"),
+    });
+    try {
+      expect(await after.list()).toEqual([]);
+    } finally {
+      await after.close();
+    }
+  });
+
+  /**
    * @case A credential whose client is no longer declared
    * @preconditions The store holds test:gone, which no login claims
    * @expectedResult --list names it with the command to remove it, and craft disconnect test:gone removes it

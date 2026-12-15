@@ -29,6 +29,7 @@ import {
   connectLogin,
   connectOwner,
   connectRegistrationOwner,
+  StoreOAuthProvider,
 } from "../src/mcp/connect.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { oauthRemote } from "./helpers/oauth-remote.ts";
@@ -576,5 +577,84 @@ describe("connect() options for a self-registered client", () => {
     expect(() => connect({ clientId: " " })).toThrow(
       expect.objectContaining({ rc: "RC5003" }),
     );
+  });
+});
+
+describe("a self-registered client's credential under a concurrent sign-in", () => {
+  const OWNER = "caller:test";
+  const credential = (name: string) => ({
+    tokens: {
+      access_token: `access-${name}`,
+      refresh_token: `refresh-${name}`,
+    },
+    client: { client_id: `client-${name}` },
+  });
+
+  /** A store that replaces the owner's record right after its first read. */
+  function replacedAfterFirstRead(
+    store: MemoryCredentialStore,
+    replacement: unknown,
+  ): CredentialStore {
+    let reads = 0;
+    return {
+      ...store,
+      get: async (owner) => {
+        const found = await store.get(owner);
+        if (owner === OWNER && ++reads === 1) {
+          await store.put(owner, replacement, {
+            ifVersion: found?.version ?? null,
+          });
+        }
+        return found;
+      },
+      put: (owner, value, options) => store.put(owner, value, options),
+      delete: (owner, options) => store.delete(owner, options),
+      list: () => store.list(),
+    } as CredentialStore;
+  }
+
+  /**
+   * @case A sign-in replaces the credential in the middle of a refresh run
+   * @preconditions The stored credential names client a; a new one naming client b is stored after the run read its client and before it reads its tokens
+   * @expectedResult The run presents client a with a's refresh token, never a's client with b's token
+   */
+  test("one refresh run reads its client and its tokens from one record", async () => {
+    const store = new MemoryCredentialStore();
+    await store.put(OWNER, credential("a"), { ifVersion: null });
+    const provider = new StoreOAuthProvider({
+      serverId: "drive",
+      owner: OWNER,
+      options: connect({ scopes: ["drive"] }).options,
+      store: replacedAfterFirstRead(store, credential("b")),
+    });
+    expect((await provider.clientInformation())?.client_id).toBe("client-a");
+    expect((await provider.tokens({}))?.refresh_token).toBe("refresh-a");
+  });
+
+  /**
+   * @case A sign-in replaces a credential that was just found unusable
+   * @preconditions The stored credential names no client; a usable one is stored right after the provider read the old one
+   * @expectedResult The call is refused, the new credential is kept and the caller is not reported as having lost their grant
+   */
+  test("giving up on a credential does not remove the one that replaced it", async () => {
+    const store = new MemoryCredentialStore();
+    await store.put(
+      OWNER,
+      { tokens: { access_token: "old" } },
+      { ifVersion: null },
+    );
+    const lost: string[] = [];
+    const provider = new StoreOAuthProvider({
+      serverId: "drive",
+      owner: OWNER,
+      options: connect({ scopes: ["drive"] }).options,
+      store: replacedAfterFirstRead(store, credential("b")),
+      onLoginRequired: (reason) => lost.push(reason),
+    });
+    await expect(provider.clientInformation()).rejects.toMatchObject({
+      rc: "RC5003",
+    });
+    expect((await store.get(OWNER))?.value).toMatchObject(credential("b"));
+    expect(lost).toEqual([]);
   });
 });

@@ -255,7 +255,8 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   goes to the endpoint the authorization server's metadata names, the same
   trust the token endpoint already has, and carries no secret. The gateway
   registers as a public client: PKCE protects the code, and a secret it
-  was issued unasked is kept sealed with the credential and never logged.
+  was issued unasked is kept with the credential, under the credential
+  store's own protection, and never logged.
   Every credential names the client its tokens were issued to, so one
   caller's refused client removes at most the stored registration that is
   that same client, and never another caller's grant. A sign-in completes only in the browser that began it: the

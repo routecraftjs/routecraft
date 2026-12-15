@@ -203,6 +203,9 @@ export async function disconnectCommand(
       return { code: 1, error: unknownClient(session.logins, client) };
     }
     const removed = await session.store.delete(owner);
+    // What the login kept beside the credential goes with it, so the next
+    // login starts from nothing.
+    for (const kept of login?.keeps ?? []) await session.store.delete(kept);
     return {
       code: 0,
       output: removed
