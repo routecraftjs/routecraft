@@ -277,7 +277,7 @@ Which way it registers depends on what the vendor's authorization server adverti
 | Both | The metadata document behind an https `resource.url`, dynamic registration otherwise. |
 | Neither | The sign-in is refused. `craft connect` fails with an error that names `clientId`; a per-caller sign-in shows the person the sign-in plugin's failed result, and the log names `clientId`. Register an app by hand. |
 
-The vendor shows the person the plugin's `title`, its `name` when no title is set, and `Routecraft` when neither is. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down. A registration endpoint that is neither https nor on a loopback host also refuses the sign-in, with an `RC5003` that says the endpoint must be an https URL.
+The vendor shows the person the plugin's `title`, its `name` when no title is set, and `Routecraft` when neither is. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down. A registration endpoint that is not https also refuses the sign-in, with an `RC5003` that says the endpoint must be an https URL. The one exception is a loopback endpoint named by an authorization server that is itself on a loopback host, for local development.
 
 Each credential of a self-registered client names the client its tokens were issued to, and refreshes with that one. So a credential carried to a server by [`--export`](#getting-the-credential-to-a-server) needs nothing else, and two sign-ins that registered at the same moment both keep working.
 

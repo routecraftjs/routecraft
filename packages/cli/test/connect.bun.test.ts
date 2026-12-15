@@ -200,6 +200,8 @@ describe("craft connect", () => {
 
     const removed = await disconnectCommand("test-registration:demo");
     expect(removed.code).toBe(0);
+    expect(removed.output).toContain('which "demo" kept beside');
+    expect(removed.output).not.toContain("Disconnected");
     const after = await connectCommand(undefined, { list: true });
     expect(after.output).not.toContain("test-registration:demo");
   });

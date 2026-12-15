@@ -757,11 +757,18 @@ export class StoreOAuthProvider implements OAuthClientProvider {
         message: `MCP client "${this.#config.serverId}": its authorization server offers no way for the gateway to register itself here. Register an OAuth app with the vendor by hand and set connect({ clientId }).`,
       });
     }
-    // The SDK holds the token endpoint to https and not this one.
-    assertUrl(
-      metadata.registration_endpoint,
-      `MCP client "${this.#config.serverId}": the registration endpoint its authorization server names`,
-    );
+    // The SDK holds the token endpoint to https and not this one. Plain
+    // http only where the authorization server is itself on this machine.
+    const field = `MCP client "${this.#config.serverId}": the registration endpoint its authorization server names`;
+    assertUrl(metadata.registration_endpoint, field);
+    if (
+      new URL(metadata.registration_endpoint).protocol === "http:" &&
+      !isLoopbackHostname(new URL(metadata.issuer).hostname)
+    ) {
+      throw rcError("RC5003", undefined, {
+        message: `${field} must be an https URL, got "${metadata.registration_endpoint}": only an authorization server on this machine may name a loopback one.`,
+      });
+    }
     return undefined;
   }
 
@@ -809,7 +816,9 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       this.#discovery = credential.discovery;
     }
     this.#account = credential.account;
-    this.#client = credential.client;
+    // Only a refresh run's own read: a per-request read that lands late
+    // must not put another credential's client on the tokens this run saves.
+    if (ctx !== undefined) this.#client = credential.client;
     return credential.tokens;
   }
 

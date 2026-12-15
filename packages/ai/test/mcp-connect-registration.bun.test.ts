@@ -365,6 +365,24 @@ describe("connect() without a clientId: per-caller clients", () => {
   });
 
   /**
+   * @case A remote authorization server names a registration endpoint on this machine
+   * @preconditions No clientId; the authorization server is remote and its metadata names an http registration endpoint on 127.0.0.1
+   * @expectedResult The sign-in is refused and nothing is posted to that endpoint
+   */
+  test("refuses a loopback registration endpoint from a remote authorization server", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic", {
+      registrationEndpoint: "http://127.0.0.1:9/register",
+    });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    expect(await begin(service, ALICE)).toEqual({ status: "failed" });
+    expect(await store.list()).toEqual([]);
+    expect(server.requested.some((url) => url.includes("127.0.0.1:9"))).toBe(
+      false,
+    );
+  });
+
+  /**
    * @case The gateway's public address changes
    * @preconditions A first gateway registered dynamically; a second starts on the same store behind another address
    * @expectedResult The second gateway's sign-in registers again, with its own callback
@@ -701,6 +719,39 @@ describe("a self-registered client's credential under a concurrent sign-in", () 
     });
     expect((await provider.clientInformation())?.client_id).toBe("client-a");
     expect((await provider.tokens({}))?.refresh_token).toBe("refresh-a");
+  });
+
+  /**
+   * @case A per-request read that lands late, during a refresh of a newer credential
+   * @preconditions The store holds b; a refresh run read b's client and tokens; a per-request read then answers the older credential a
+   * @expectedResult The refreshed tokens are stored with client b
+   */
+  test("a late per-request read does not change the client a refresh saves", async () => {
+    const store = new MemoryCredentialStore();
+    await store.put(OWNER, credential("a"), { ifVersion: null });
+    const stale = (await store.get(OWNER))!;
+    await store.put(OWNER, credential("b"), { ifVersion: stale.version });
+    let reads = 0;
+    const provider = new StoreOAuthProvider({
+      serverId: "drive",
+      owner: OWNER,
+      options: connect({ scopes: ["drive"] }).options,
+      store: {
+        get: async (owner) => (++reads === 2 ? stale : store.get(owner)),
+        put: (owner, value, options) => store.put(owner, value, options),
+        delete: (owner, options) => store.delete(owner, options),
+        list: () => store.list(),
+        close: () => store.close(),
+      },
+    });
+    await provider.clientInformation();
+    await provider.tokens({});
+    await provider.tokens();
+    await provider.saveTokens({ access_token: "new", token_type: "Bearer" });
+    expect((await store.get(OWNER))?.value).toMatchObject({
+      tokens: { access_token: "new" },
+      client: { client_id: "client-b" },
+    });
   });
 
   /**

@@ -253,8 +253,9 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   holding only public client metadata: the gateway's name, its callback
   and its grant settings. The registration request
   goes to the endpoint the authorization server's metadata names and
-  carries no secret. The gateway refuses that endpoint unless it is https
-  or loopback. The SDK makes that https-or-loopback check on the token
+  carries no secret. The gateway refuses that endpoint unless it is https,
+  or loopback and named by an authorization server that is itself
+  loopback. The SDK makes that https-or-loopback check on the token
   endpoint only, so the gateway makes it on the registration endpoint:
   a vendor's metadata could otherwise aim a person's sign-in at an
   internal http host. The gateway

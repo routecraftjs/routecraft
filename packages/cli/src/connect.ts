@@ -206,6 +206,13 @@ export async function disconnectCommand(
     // What the login kept beside the credential goes with it, so the next
     // login starts from nothing.
     for (const kept of login?.keeps ?? []) await session.store.delete(kept);
+    const keeper = session.logins.find((each) => each.keeps?.includes(owner));
+    if (removed && login === undefined && keeper !== undefined) {
+      return {
+        code: 0,
+        output: `Removed "${client}", which "${keeper.id}" kept beside its credentials. Those credentials are untouched.`,
+      };
+    }
     return {
       code: 0,
       output: removed
