@@ -24,6 +24,7 @@ import {
 } from "../../shared/sqlite/database.ts";
 import {
   claimIsOutstanding,
+  originOf,
   claimResultOf,
 } from "../../kernel/continuation/types.ts";
 import type {
@@ -67,7 +68,7 @@ const SQLITE_CONSUMER = "deferral store (sqlite)";
  * Schema version this build writes. Bumped whenever
  * {@link MIGRATIONS} grows an entry.
  */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 /**
  * How long a writer waits for a competing write lock before giving up.
@@ -167,6 +168,20 @@ const MIGRATIONS: ReadonlyArray<string> = [
     WHERE claimed_at IS NOT NULL;`,
   // Version 4: the record format. A row an earlier build wrote reads as 0.
   `ALTER TABLE deferrals ADD COLUMN format INTEGER NOT NULL DEFAULT 0;`,
+  // Version 5: the deferred exchange's id and who it ran as, so a listing
+  // names them without reading the stored exchange. Backfilled from it.
+  `ALTER TABLE deferrals ADD COLUMN exchange_id TEXT;
+   ALTER TABLE deferrals ADD COLUMN principal_subject TEXT;
+   ALTER TABLE deferrals ADD COLUMN principal_issuer TEXT;
+   UPDATE deferrals SET
+     exchange_id = CASE json_type(exchange, '$.headers."routecraft.id"')
+       WHEN 'text' THEN json_extract(exchange, '$.headers."routecraft.id"') END,
+     principal_subject = CASE json_type(exchange, '$.headers."routecraft.auth.principal".subject')
+       WHEN 'text' THEN json_extract(exchange, '$.headers."routecraft.auth.principal".subject') END;
+   UPDATE deferrals SET
+     principal_issuer = CASE json_type(exchange, '$.headers."routecraft.auth.principal".issuer')
+       WHEN 'text' THEN json_extract(exchange, '$.headers."routecraft.auth.principal".issuer') END
+    WHERE principal_subject IS NOT NULL;`,
 ];
 
 /**
@@ -235,14 +250,16 @@ export class SqliteDeferralStore implements DeferralStore {
   }
 
   async create(record: NewDeferral): Promise<void> {
+    const origin = originOf(record.exchange);
     try {
       this.#db
         .prepare(
           `INSERT INTO deferrals (
              id, route_id, position, continuation_hash, action_fingerprint,
              exchange, "schema", call_binding, meta, error_path,
-             step_state, state, waiting_for, deferred_at, expires_at, format
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             step_state, state, waiting_for, deferred_at, expires_at, format,
+             exchange_id, principal_subject, principal_issuer
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           record.id,
@@ -265,6 +282,9 @@ export class SqliteDeferralStore implements DeferralStore {
           record.deferredAt.getTime(),
           record.expiresAt ? record.expiresAt.getTime() : null,
           record.format,
+          origin.exchangeId ?? null,
+          origin.principal?.subject ?? null,
+          origin.principal?.issuer ?? null,
         );
     } catch (cause) {
       // RC5042 passes through unwrapped, as the memory backend reports it.
@@ -543,7 +563,8 @@ export class SqliteDeferralStore implements DeferralStore {
       const rows = this.#db
         .prepare(
           `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
-                  claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by
+                  claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
+                  exchange_id, principal_subject, principal_issuer
              FROM deferrals
              ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
              ORDER BY deferred_at ASC, id ASC
@@ -757,6 +778,10 @@ interface DeferralRow {
   outcome_reason: string | null;
   outcome_by: string | null;
   continuation: string | null;
+  // Nullable-or-absent like `error_path`: all three arrive with version 5.
+  exchange_id?: string | null;
+  principal_subject?: string | null;
+  principal_issuer?: string | null;
 }
 
 /**
@@ -778,6 +803,9 @@ type DeferralSummaryRow = Pick<
   | "outcome_at"
   | "outcome_reason"
   | "outcome_by"
+  | "exchange_id"
+  | "principal_subject"
+  | "principal_issuer"
 >;
 
 /**
@@ -827,6 +855,17 @@ function toSummary(row: DeferralSummaryRow): DeferralSummary {
     deferredAt: new Date(row.deferred_at),
     ...(row.expires_at !== null ? { expiresAt: new Date(row.expires_at) } : {}),
     ...toOutcome(row),
+    ...(row.exchange_id != null ? { exchangeId: row.exchange_id } : {}),
+    ...(row.principal_subject != null
+      ? {
+          principal: {
+            subject: row.principal_subject,
+            ...(row.principal_issuer != null
+              ? { issuer: row.principal_issuer }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 

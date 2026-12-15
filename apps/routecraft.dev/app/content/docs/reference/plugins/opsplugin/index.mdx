@@ -172,7 +172,7 @@ One component with its own status code: 503 when it is `down`, 200 otherwise, 40
 
 ## Management API
 
-Four resources on the same mount, under `/ops`, for driving a running instance: list its routes, describe one, dispatch work to one, and watch what it is doing. [`craft exec`](/docs/reference/cli#exec) and the route commands in [`craft ops`](/docs/reference/cli#ops) are clients of exactly this API, and so is anything you point at it with `curl`. The rest of that family (`health`, `ready`, `indicators`) reads the `/health` resources above instead, which is the group-by-task split the CLI reference explains.
+Four resources on the same mount (and the [listings](#deferrals-and-agent-sessions) packages serve beside them), under `/ops`, for driving a running instance: list its routes, describe one, dispatch work to one, and watch what it is doing. [`craft exec`](/docs/reference/cli#exec) and the route commands in [`craft ops`](/docs/reference/cli#ops) are clients of exactly this API, and so is anything you point at it with `curl`. The rest of that family (`health`, `ready`, `indicators`) reads the `/health` resources above instead, which is the group-by-task split the CLI reference explains.
 
 | Method and path | Tier | What |
 | --- | --- | --- |
@@ -180,7 +180,8 @@ Four resources on the same mount, under `/ops`, for driving a running instance: 
 | `GET /ops/routes/{id}` | `introspection` | Describe one route |
 | `POST /ops/routes/{id}/exchanges` | `dispatch` | Dispatch work and return the outcome |
 | `GET /ops/events` | `events` | Tail the context event bus as Server-Sent Events |
-| `GET /ops/{resource}` and `GET /ops/{resource}/{segment...}` | `introspection` | A resource another package [contributed](#contributed-resources) |
+| `GET /ops/deferrals` and `GET /ops/deferrals/{id}` | `introspection` or `ops:deferrals:read` | [What the instance is waiting on](#deferrals-and-agent-sessions) |
+| `GET /ops/agent-sessions` and `GET /ops/agent-sessions/{session}` | `introspection` or `ops:agent-sessions:read` | [Every agent session](#deferrals-and-agent-sessions) |
 
 Dispatching creates an exchange, so the exchange is a sub-resource of the route it runs on rather than a verb of its own.
 
@@ -356,31 +357,13 @@ A route that fails answers 500 carrying the framework's error `code` and never i
 
 A deferral is an outcome and not an error. The response is the standard [`Deferred`](/docs/advanced/durable-agents) acknowledgment every other surface returns, carrying the deferral id, the single-use resume token and the expiry. There is no resume verb here: who may resume a deferred run is the application's policy, expressed with `.resume({ authorize })`, and a management resume door would be the framework building the bypass it deliberately refused to build.
 
-### Contributed resources
+### Deferrals and agent sessions
 
-Core knows routes, exchanges and events. What an ecosystem package keeps alongside them is listable through the same door and the same tier without core learning what it is: a plugin declares `optional: [OPS]` and registers a read-only resource from its `bind`, and the mount serves it at `GET /ops/{name}` (the collection, with the query string handed to the contributor as its filter) and `GET /ops/{name}/{segment...}` (one item, addressed by the decoded path segments). Admission is the introspection tier's, exactly as for the route listing, and a write answers 405.
+Two listings ship as [ops routes](#ops-routes), each behind its own scope or the introspection tier's. A plugin that keeps a collection of its own serves it the same way, with `opsRoute()`, and pages it with the helpers these two use: `parsePageQuery(query)` reads `limit` and `after` (refusing a bad limit with `RC5059`, a 400), `decodeCursor(after, scope)` checks a cursor against the filter it was minted under, and `takePage(sorted, scope, limit, after)` takes the page and mints the next cursor, all exported from `@routecraft/routecraft`. A collection answers `{ items, nextCursor? }`, the same envelope as the route listing.
 
-```ts skip="fragment: widgets is illustrative"
-import { definePlugin, OPS, registerOpsResource } from '@routecraft/routecraft'
+**`deferrals`** is registered by core's own deferral plugin under `ops:deferrals:read`, so an instance that configured `deferral` has it and one that did not answers 404 rather than an empty page. It answers what the instance is waiting on: one row per deferral with its `id`, the `routeId` it will re-enter, its `state` (`waiting` or `settled`), what it is `waitingFor` (`resume` today, and rendered rather than assumed so a second kind lands without a listing change), whether a delivery `claimed` is outstanding, `deferredAt`, `expiresAt` when it has a deadline, the `outcome` of a settled one, the `exchangeId` of the run that deferred, and the `principal` it ran as (`subject` and `issuer` only, absent for an anonymous run). Never the resume token, which is the credential, and never the stored exchange, the step state or the resume-payload schema: the projection drops them in the store, so they are not read out of the database on the way to being dropped.
 
-export const widgetsPlugin = definePlugin({
-  id: 'acme.widgets',
-  optional: [OPS],
-  bind(c) {
-    registerOpsResource(c, {
-      name: 'widgets',
-      list: async (query) => ({ items: await widgets.list(query.colour) }),
-      describe: async ([id]) => widgets.get(id),
-    })
-  },
-})
-```
-
-A collection answer is the same `{ items, nextCursor? }` envelope as the route listing, and the contributor pages it with the same helpers the mount uses: `parsePageQuery(query)` reads `limit` and `after` (refusing a bad limit with `RC5059`), `decodeCursor(after, scope)` checks a cursor against the contributor's own filter scope, and `takePage(sorted, scope, limit, after)` takes the page and mints the next cursor, all exported from `@routecraft/routecraft`. A throw from either read is answered by the mount: `RC5059` as a 400 carrying the message, since it is the caller's; anything else as a 500 carrying the resource name and the error's code, never its message. `routes` and `events` are the mount's own names and refused, as is a second registration of one name. Registration needs no ops plugin to be present: in an application without one it is inert. Declaring `OPS` optional is what orders the ops plugin ahead of the contributor, and `c.lookup(OPS)` reaches the same seam directly as `registerResource(resource)`.
-
-**`deferrals`** is registered by core's own deferral plugin, so an instance that configured `deferral` has it and one that did not has no such resource rather than an empty one. It answers what the instance is waiting on: one row per deferral with its `id`, the `routeId` it will re-enter, its `state` (`waiting` or `settled`), what it is `waitingFor` (`resume` today, and rendered rather than assumed so a second kind lands without a listing change), whether a delivery `claimed` is outstanding, `deferredAt`, `expiresAt` when it has a deadline, and the `outcome` of a settled one. Never the resume token, which is the credential, and never the stored exchange, the step state or the resume-payload schema: the projection drops them in the store, so they are not read out of the database on the way to being dropped.
-
-Waiting is the default, because the question this is opened with is what is still owed an answer; `?state=settled` asks for the history and `?state=all` for both, and `?route=` narrows to one route. The collection is ordered oldest first, by `(deferredAt, id)` rather than by id: a deferral id is `{exchangeId}#{sequence}` over a uuid, so id order says nothing about time. `limit` and `after` page it, and the cursor is bound to the `state` and `route` filters it was minted under. `GET /ops/deferrals/{id}` answers one row. A store supplied through `deferral: { store }` that does not implement `DeferralStore.list` is refused with [`RC5066`](/docs/reference/errors#rc-5066) naming the member, rather than answering an empty page: an empty listing and a listing the store cannot produce look identical to whoever is reading them.
+Waiting is the default, because the question this is opened with is what is still owed an answer; `?state=settled` asks for the history and `?state=all` for both, and `?route=` narrows to one route. The collection is ordered oldest first, by `(deferredAt, id)` rather than by id: a deferral id is `{exchangeId}~{sequence}` over a uuid, so id order says nothing about time. `limit` and `after` page it, and the cursor is bound to the `state` and `route` filters it was minted under. `GET /ops/deferrals/{id}` answers one row. A store supplied through `deferral: { store }` that does not implement `DeferralStore.list` is refused with [`RC5066`](/docs/reference/errors#rc-5066) naming the member, rather than answering an empty page: an empty listing and a listing the store cannot produce look identical to whoever is reading them.
 
 ```bash
 curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/deferrals?route=payout'
@@ -389,16 +372,16 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/deferrals?rout
 ```json
 {
   "items": [
-    { "id": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4#0", "routeId": "payout", "state": "waiting", "waitingFor": "resume", "claimed": false, "deferredAt": "2026-09-01T09:14:22.108Z", "expiresAt": "2026-09-04T09:14:22.108Z" }
+    { "id": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4~0", "routeId": "payout", "state": "waiting", "waitingFor": "resume", "claimed": false, "deferredAt": "2026-09-01T09:14:22.108Z", "expiresAt": "2026-09-04T09:14:22.108Z", "exchangeId": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4", "principal": { "subject": "operator", "issuer": "https://idp.example" } }
   ]
 }
 ```
 
 `craft ops deferrals` reads the same thing from a terminal, with `--state`, `--route`, `--limit` and `--after`. It shows one page rather than walking the collection: an instance holds every exchange it has deferred until retention takes it, so the rendering names the cursor for the next page instead of loading an unbounded set to print the first screen of it.
 
-**`agent-sessions`** is the other one shipped: [`@routecraft/ai`](/docs/reference/adapters/agent#sessions-an-agent-that-remembers) registers it, and it lists every named agent session with the person it belongs to (`owner`, `null` for a session no principal opened), the directory it is bound to (`cwd`, absent unless it was opened with one), its human-readable `title`, its turn state (`idle`, `running`, or `stale` for a turn a restart cut short), the depth of its inbox, the background calls it is waiting on, whether a continuation is stored for them (`deferred`), its transcript length and its turn count. `?agent=` narrows the collection to one agent, `limit` and `after` page it exactly as the route listing (the cursor is bound to the `agent` filter), and `GET /ops/agent-sessions/{session}` answers one summary, because a conversation is named by its id alone. A page costs one store read per session the filter considers, because ownership is applied before the page is sliced: a cursor is minted from the last row of a page and is reversible, so slicing first would hand a caller an identifier the filter exists to withhold. A store with an owner-aware listing could do better, and the contract does not have one. A context with no deferral store lists nothing, which the collection cannot tell apart from a store with no sessions.
+**`agent-sessions`** is the other one shipped: [`@routecraft/ai`](/docs/reference/adapters/agent#sessions-an-agent-that-remembers) registers it under `ops:agent-sessions:read`, and it lists every named agent session with the person it belongs to (`owner`, `null` for a session no principal opened), the directory it is bound to (`cwd`, absent unless it was opened with one), its human-readable `title`, its turn state (`idle`, `running`, or `stale` for a turn a restart cut short), the depth of its inbox, the background calls it is waiting on, whether a continuation is stored for them (`deferred`), its transcript length and its turn count. `?agent=` narrows the collection to one agent, `limit` and `after` page it exactly as the route listing (the cursor is bound to the `agent` filter), and `GET /ops/agent-sessions/{session}` answers one summary, because a conversation is named by its id alone. A page costs one store read per session the filter considers, because ownership is applied before the page is sliced: a cursor is minted from the last row of a page and is reversible, so slicing first would hand a caller an identifier the filter exists to withhold. A store with an owner-aware listing could do better, and the contract does not have one. A context with no deferral store lists nothing, which the collection cannot tell apart from a store with no sessions.
 
-This resource reads every session, whoever owns it. That is the deliberate operator privilege: `owner` gates who may list and read a conversation over a protocol surface such as [`acpPlugin()`](/docs/reference/plugins/acpplugin), and the management credential is what sees past it. It is what makes "who owns this conversation and which directory is it bound to" an answerable question.
+This listing reads every session, whoever owns it. That is the deliberate operator privilege: `owner` gates who may list and read a conversation over a protocol surface such as [`acpPlugin()`](/docs/reference/plugins/acpplugin), and the management credential is what sees past it. It is what makes "who owns this conversation and which directory is it bound to" an answerable question.
 
 ```bash
 curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/agent-sessions?agent=aria'
@@ -450,11 +433,11 @@ opsRoute(
 )
 ```
 
-An ops route's path starts with a literal segment: a path whose first segment is any `:param`, `routes` or `events` (the management API), or the name of a contributed resource fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
+An ops route's path starts with a literal segment: a path whose first segment is any `:param`, `routes` or `events` (the management API) fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 
-A route a plugin registered is answered as the framework's door rather than an author's API: a caller-caused refusal answers as on any `http()` route (a route-scope throttle's 429 with `Retry-After` among them), any other failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header.
+A route a plugin registered is answered as the framework's door rather than an author's API: a caller-caused refusal answers as on any `http()` route (a route-scope throttle's 429 with `Retry-After` among them), any other failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header, which lists `HEAD` beside a `GET`.
 
 ### Not built here
 

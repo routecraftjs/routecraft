@@ -135,6 +135,7 @@ describe("the deferrals management resource", () => {
     expect(Object.keys(items[0]!).sort()).toEqual([
       "claimed",
       "deferredAt",
+      "exchangeId",
       "expiresAt",
       "id",
       "routeId",
@@ -374,6 +375,7 @@ describe("the deferral summary projection", () => {
     expect(Object.keys(summary!).sort()).toEqual([
       "claimed",
       "deferredAt",
+      "exchangeId",
       "id",
       "routeId",
       "state",

@@ -37,7 +37,6 @@ import type {
   OpsDispatchOutcome,
   OpsEventTailItem,
   OpsPage,
-  OpsResource,
   OpsRouteDetail,
   OpsRouteFilter,
   OpsRouteQuery,
@@ -74,12 +73,6 @@ export interface ManagementApi {
     peerAddress?: string,
   ): Promise<OpsDispatchOutcome | OpsDispatchRefusal>;
   tailEvents(signal: AbortSignal): AsyncIterable<OpsEventTailItem>;
-  /**
-   * A contributed resource by name, read per request so a plugin applied
-   * after the ops mount is served too. `undefined` for a name nothing
-   * contributed, which the mount answers as 404 like any unknown path.
-   */
-  resource(name: string): OpsResource | undefined;
 }
 
 /**
@@ -134,8 +127,6 @@ export interface ManagementHost {
   readonly routes: Pick<PluginRoutes, "list" | "get" | "hooksOf">;
   readonly execution: Pick<Execution, "capabilities" | "deliver">;
   observe: PluginContext["observe"];
-  /** A contributed resource by name. */
-  resource(name: string): OpsResource | undefined;
 }
 
 /**
@@ -283,10 +274,6 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
         signal.removeEventListener("abort", onAbort);
         unsubscribe();
       }
-    },
-
-    resource(name: string): OpsResource | undefined {
-      return host.resource(name);
     },
 
     describeRoute(id: string): OpsRouteDetail | undefined {

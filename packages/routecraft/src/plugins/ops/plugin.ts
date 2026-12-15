@@ -356,7 +356,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           routes: c.routes,
           execution: c.execution,
           observe: c.observe,
-          resource: (name) => contributions.resources.get(name),
         }),
         tiers,
         onRefused: ({ reason, scheme }) => {

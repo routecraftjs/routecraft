@@ -121,6 +121,9 @@ describe("SqliteDeferralStore durability", () => {
 
     const { Database } = await import("bun:sqlite");
     const db = new Database(path);
+    db.exec("ALTER TABLE deferrals DROP COLUMN exchange_id");
+    db.exec("ALTER TABLE deferrals DROP COLUMN principal_subject");
+    db.exec("ALTER TABLE deferrals DROP COLUMN principal_issuer");
     db.exec("ALTER TABLE deferrals DROP COLUMN claim_id");
     db.exec("ALTER TABLE deferrals DROP COLUMN claim_renewed_at");
     db.exec("ALTER TABLE deferrals DROP COLUMN format");
@@ -154,6 +157,9 @@ describe("SqliteDeferralStore durability", () => {
 
     const { Database } = await import("bun:sqlite");
     const db = new Database(path);
+    db.exec("ALTER TABLE deferrals DROP COLUMN exchange_id");
+    db.exec("ALTER TABLE deferrals DROP COLUMN principal_subject");
+    db.exec("ALTER TABLE deferrals DROP COLUMN principal_issuer");
     db.exec("ALTER TABLE deferrals DROP COLUMN format");
     db.exec("PRAGMA user_version = 3");
     db.close();
@@ -163,6 +169,67 @@ describe("SqliteDeferralStore durability", () => {
     expect((await store.get("old"))?.format).toBe(0);
     expect((await store.get("new"))?.format).toBe(3);
     await store.close();
+  });
+
+  /**
+   * @case A database written before the listing carried the exchange id and principal
+   * @preconditions A version 4 file holding one row whose stored exchange has a string id and a principal with subject and issuer, and one whose principal subject is not a string
+   * @expectedResult Opening it migrates; the listing names the first row's exchange id and principal, read once from the stored exchange, and the second row's principal is left out rather than rendered from a non-string value
+   */
+  test("a version 4 row gains its exchange id and principal from the migration", async () => {
+    const path = join(scratch, "origin-v4.db");
+    const seed = await SqliteDeferralStore.open({ path });
+    await seed.create(
+      record({
+        id: "signed",
+        exchange: {
+          body: {},
+          headers: {
+            "routecraft.id": "ex-signed",
+            "routecraft.auth.principal": {
+              subject: "u-1",
+              issuer: "https://idp",
+            },
+          },
+        },
+      }),
+    );
+    await seed.create(
+      record({
+        id: "odd",
+        deferredAt: new Date("2026-08-10T10:00:00.000Z"),
+        exchange: {
+          body: {},
+          headers: {
+            "routecraft.id": "ex-odd",
+            "routecraft.auth.principal": { subject: 7 },
+          },
+        },
+      }),
+    );
+    await seed.close();
+
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(path);
+    db.exec("ALTER TABLE deferrals DROP COLUMN exchange_id");
+    db.exec("ALTER TABLE deferrals DROP COLUMN principal_subject");
+    db.exec("ALTER TABLE deferrals DROP COLUMN principal_issuer");
+    db.exec("PRAGMA user_version = 4");
+    db.close();
+
+    const store = await SqliteDeferralStore.open({ path });
+    const rows = await store.list({ limit: 10 });
+    await store.close();
+
+    const signed = rows.find((row) => row.id === "signed");
+    const odd = rows.find((row) => row.id === "odd");
+    expect(signed?.exchangeId).toBe("ex-signed");
+    expect(signed?.principal).toEqual({
+      subject: "u-1",
+      issuer: "https://idp",
+    });
+    expect(odd?.exchangeId).toBe("ex-odd");
+    expect(odd?.principal).toBeUndefined();
   });
 
   /**

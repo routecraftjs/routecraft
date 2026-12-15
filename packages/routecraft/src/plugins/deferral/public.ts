@@ -3,6 +3,7 @@ export type {
   NewDeferral,
   PendingDeferralSummary,
   PrincipalRef,
+  DeferralOwner,
   SerializedExchange,
   SerializedOutcome,
   Deferral,

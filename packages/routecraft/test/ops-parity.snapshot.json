@@ -13,7 +13,8 @@
           "waitingFor": "resume",
           "claimed": false,
           "deferredAt": "<time>",
-          "expiresAt": "<time>"
+          "expiresAt": "<time>",
+          "exchangeId": "<uuid>"
         },
         {
           "id": "<uuid>~0",
@@ -22,7 +23,8 @@
           "waitingFor": "resume",
           "claimed": false,
           "deferredAt": "<time>",
-          "expiresAt": "<time>"
+          "expiresAt": "<time>",
+          "exchangeId": "<uuid>"
         }
       ]
     }
@@ -41,7 +43,8 @@
           "waitingFor": "resume",
           "claimed": false,
           "deferredAt": "<time>",
-          "expiresAt": "<time>"
+          "expiresAt": "<time>",
+          "exchangeId": "<uuid>"
         }
       ],
       "nextCursor": "<cursor>"
@@ -61,7 +64,8 @@
           "waitingFor": "resume",
           "claimed": false,
           "deferredAt": "<time>",
-          "expiresAt": "<time>"
+          "expiresAt": "<time>",
+          "exchangeId": "<uuid>"
         }
       ]
     }
@@ -127,7 +131,8 @@
       "waitingFor": "resume",
       "claimed": false,
       "deferredAt": "<time>",
-      "expiresAt": "<time>"
+      "expiresAt": "<time>",
+      "exchangeId": "<uuid>"
     }
   },
   "unknown id needing encoding": {
@@ -142,9 +147,13 @@
   "post": {
     "status": 405,
     "headers": {
+      "content-type": "application/json; charset=utf-8",
       "allow": "GET, HEAD"
     },
-    "body": null
+    "body": {
+      "error": "method not allowed",
+      "allowed": ["GET", "HEAD"]
+    }
   },
   "head": {
     "status": 200,
@@ -171,7 +180,8 @@
         "waitingFor": "resume",
         "claimed": false,
         "deferredAt": "<time>",
-        "expiresAt": "<time>"
+        "expiresAt": "<time>",
+        "exchangeId": "<uuid>"
       },
       {
         "id": "<uuid>~0",
@@ -180,7 +190,8 @@
         "waitingFor": "resume",
         "claimed": false,
         "deferredAt": "<time>",
-        "expiresAt": "<time>"
+        "expiresAt": "<time>",
+        "exchangeId": "<uuid>"
       }
     ]
   },
@@ -200,12 +211,13 @@
     "status": 403,
     "headers": {
       "content-type": "application/json; charset=utf-8",
-      "www-authenticate": "Bearer realm=\"routecraft\", error=\"insufficient_scope\", scope=\"ops:introspection\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/deferrals\""
+      "www-authenticate": "Bearer realm=\"routecraft\", error=\"insufficient_scope\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/deferrals\""
     },
     "body": {
       "error": "forbidden",
       "reason": "insufficient_scope",
-      "scope": "ops:introspection"
+      "scope": "ops:deferrals:read ops:introspection",
+      "scope_mode": "any"
     }
   },
   "gated, operator": {
@@ -236,8 +248,8 @@
       "resource": "<base>/ops",
       "bearer_methods_supported": ["header"],
       "authorization_servers": ["https://idp.test"],
-      "scopes_supported": ["ops:introspection"]
+      "scopes_supported": ["ops:introspection", "ops:deferrals:read"]
     }
   },
-  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:introspection."
+  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:introspection, ops:deferrals:read."
 }

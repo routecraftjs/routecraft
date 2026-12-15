@@ -38,7 +38,7 @@ What changed between Routecraft 0.7 and 0.8, and how to update.
 27. **`direct({ internal: true })` is `.visibility('internal')`, and plugin routes are hidden.** A route a plugin registers is left out of the ops listing, OpenAPI and the agent catalogue unless it declares `.visibility('public')`. [Section 27](#27-visibility).
 28. **Health is slim, `/ops` is an http mount, and a throttle answers 429.** `/health` no longer lists routes (they moved to `/health/routes`), ops answers `/ready`, and ops brings the http plugin. [Section 28](#28-ops-mount).
 
-Projects that write no plugin of their own typically need sections 2, 17 and 19 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install `mailauth` or `@ai-sdk/openai-compatible`, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing, and section 28 if anything parses `/health`, serves `/ready` beside ops, or provides the `OPS` or `HTTP` port. [Section 29](#29-what-is-new-in-080) lists what is new, for context.
+Projects that write no plugin of their own typically need sections 2, 17 and 19 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install `mailauth` or `@ai-sdk/openai-compatible`, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing, and section 28 if anything parses `/health`, serves `/ready` beside ops, calls `registerOpsResource()`, or provides the `OPS` or `HTTP` port. [Section 29](#29-what-is-new-in-080) lists what is new, for context.
 
 ---
 
@@ -659,10 +659,23 @@ A plugin that provides or reads these, written against a 0.8 canary, follows the
 
 | Port or type | Change |
 | --- | --- |
-| `OPS` | `routecraft.ops@3`, adding `mount`, `tier()` and `advertiseScope()` |
+| `OPS` | `routecraft.ops@4`, adding `mount`, `tier()` and `advertiseScope()`, dropping `registerResource()` and `hasResource()` |
 | `HTTP` | `routecraft.http@2`, adding `contribute()` |
 | `HttpMountContext` | requires `peerAddress` |
 | `HealthLedger` | requires `routeComponents()` |
+
+Contributed ops resources are removed: `registerOpsResource()` and the `OpsResource` type are gone. Serve the collection as an [ops route](/docs/reference/plugins/opsplugin#ops-routes) instead; the paging helpers are unchanged:
+
+```ts skip="fragment: widgets is illustrative"
+// 0.7
+registerOpsResource(c, { name: 'widgets', list: (query) => widgets.page(query), describe: ([id]) => widgets.get(id) })
+
+// 0.8
+opsRoute(c, { id: 'acme.widgets.list', tier: 'introspection', scope: 'ops:widgets:read', path: '/widgets' },
+  (route) => route.transform((_body, ex) => widgets.page(ex.headers['routecraft.http.query'] ?? {})))
+```
+
+The built-in `deferrals` and `agent-sessions` listings are ops routes now, at the same paths with the same bodies, and admit `ops:deferrals:read` or `ops:agent-sessions:read` beside the introspection tier. A deferral summary gains `exchangeId` and `principal`. The SQLite deferral store migrates its file to schema version 5 on first open, and an older build then refuses the file.
 
 A route-scope `.throttle()` in reject mode is the caller's fault: the `http()` source and ops dispatch answer `429` with `Retry-After` where 0.7 answered `500`. A wrong method on an ops route's path answers 405 with `{ error, allowed }`, listing `HEAD` beside a framework `GET`. A route a plugin registered answers a malformed page limit or cursor (`RC5059`) with 400 and `{ error: "bad request", message }`, any other failure with 500, carrying the RC code when the error has one. The `/ops` discovery document lists each scope-gated capability's scope in `scopes_supported` beside the tier scopes; an open capability advertises none. The telemetry store leaves exchanges of routes tagged `ops` out unless `telemetry.sqlite.exclude.tags` is set; `tags: []` records them again. The caller's address, `routecraft.peer.address`, is engine-owned: `.header()` refuses it.
 

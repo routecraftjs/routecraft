@@ -104,6 +104,57 @@ export interface DeferralSummary {
   readonly expiresAt?: Date;
   /** How it settled. Absent while it is waiting. */
   readonly outcome?: DeferralOutcome;
+  /**
+   * The deferred exchange's own id, which its telemetry rows carry, so
+   * waiting work links to the exchange that parked it. Absent on a record
+   * whose stored exchange holds no id.
+   */
+  readonly exchangeId?: string;
+  /**
+   * Who the deferred exchange ran as when it parked: the principal's issuer
+   * and subject, nothing else of the token. Absent when it ran with none.
+   */
+  readonly principal?: DeferralOwner;
+}
+
+/** The identity a deferral summary names: who parked the work. */
+export interface DeferralOwner {
+  readonly subject: string;
+  readonly issuer?: string;
+}
+
+/**
+ * The exchange id and principal a stored exchange carries, read from its
+ * headers. Shared by both backends so the memory store's summary and the
+ * sqlite store's columns are derived alike.
+ *
+ * @internal
+ */
+export function originOf(exchange: SerializedExchange): {
+  exchangeId?: string;
+  principal?: DeferralOwner;
+} {
+  const id = exchange.headers["routecraft.id"];
+  const principal = exchange.headers["routecraft.auth.principal"];
+  const subject =
+    principal !== null && typeof principal === "object"
+      ? (principal as { subject?: unknown }).subject
+      : undefined;
+  const issuer =
+    principal !== null && typeof principal === "object"
+      ? (principal as { issuer?: unknown }).issuer
+      : undefined;
+  return {
+    ...(typeof id === "string" ? { exchangeId: id } : {}),
+    ...(typeof subject === "string"
+      ? {
+          principal: {
+            subject,
+            ...(typeof issuer === "string" ? { issuer } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -141,6 +192,7 @@ export function summariseDeferral(deferral: Deferral): DeferralSummary {
       ? { expiresAt: deferral.expiresAt }
       : {}),
     ...(deferral.outcome !== undefined ? { outcome: deferral.outcome } : {}),
+    ...originOf(deferral.exchange),
   };
 }
 

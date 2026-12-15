@@ -142,7 +142,6 @@ describe("the ops event tail", () => {
       routes: plugin!.routes,
       execution: plugin!.execution,
       observe: plugin!.observe,
-      resource: () => undefined,
     });
     const controller = new AbortController();
     const tail = api.tailEvents(controller.signal)[Symbol.asyncIterator]();

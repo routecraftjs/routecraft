@@ -209,7 +209,6 @@ export { defineIndicator } from "./plugins/ops/indicator.ts";
 export {
   OPS,
   contributeOpsIndicator,
-  registerOpsResource,
   type IndicatorContribution,
   type OpsService,
 } from "./plugins/ops/store.ts";
@@ -221,7 +220,7 @@ export {
   type OpsRouteStart,
   type OpsScope,
 } from "./plugins/ops/route.ts";
-// Paging for contributed resources, so a contributor's collection carries the
+// Paging for ops route collections, so each carries the
 // same cursor contract as the route listing rather than a second one.
 export {
   DEFAULT_PAGE_SIZE,
@@ -261,7 +260,6 @@ export type {
   OpsHealthOptions,
   OpsPage,
   OpsPluginOptions,
-  OpsResource,
   OpsRouteDetail,
   OpsRouteHook,
   OpsRouteFilter,
@@ -977,6 +975,7 @@ export type {
   DeferSite,
   PendingDeferralSummary,
   PrincipalRef,
+  DeferralOwner,
   Continuations,
   ContinuationsView,
   ResumeAcknowledgment,

@@ -2,12 +2,13 @@ import {
   AUTHORITY,
   CONTINUATIONS,
   OPS,
+  opsRoute,
   parsePageQuery,
   type Plugin,
   type PluginContext,
   type OpsPage,
-  type OpsService,
 } from "@routecraft/routecraft";
+import { NOT_FOUND, notFoundStatus } from "@routecraft/routecraft/internal";
 import { AgentSessionRuntime } from "./session/runtime.ts";
 import type {
   AgentSessionScope,
@@ -287,8 +288,7 @@ function createAgentRuntimePlugin(): Plugin {
       });
       runs.set(c, { registry, tools, sessions: runtime });
       c.provide(AGENTS, registry);
-      const ops = c.lookup(OPS);
-      if (ops !== undefined) registerSessionsResource(runtime, ops);
+      registerSessionRoutes(c, runtime);
     },
 
     /**
@@ -363,56 +363,69 @@ function driveSessionsAtBoot(
 }
 
 /**
- * The `agent-sessions` management resource: every named session the
+ * The agent sessions listing as two ops routes: every named session the
  * store knows, with its turn state and inbox depth, at
- * `GET /ops/agent-sessions` (filter with `?agent=`) and one session at
- * `GET /ops/agent-sessions/{session}`. Served under the ops
- * plugin's introspection tier when an ops mount exists; inert otherwise.
+ * `GET /ops/agent-sessions` (filter with `?agent=`), and one session at
+ * `GET /ops/agent-sessions/{session}`. Registered under the ops plugin's
+ * introspection tier and the `ops:agent-sessions:read` scope; nothing is
+ * registered without an ops plugin or with the tier off.
  *
  * A context with no deferral store has no sessions, and says so with an
  * empty collection rather than the RC5052 a dispatch would get, because a
  * listing is a question and not an attempt to hold a conversation.
  *
- * @internal
+ * Every session is read, whoever owns it: the deliberate operator
+ * privilege of whoever holds the introspection tier or this scope, which
+ * is what makes "who owns this session and where is it bound" answerable.
  */
-const SESSIONS_RESOURCE = "agent-sessions";
-
-/**
- * The management surface reads every session, whoever owns it.
- *
- * That is the deliberate operator privilege rather than a missing filter:
- * this resource is served under the ops mount's introspection tier, which
- * is already the credential that reads routes, indicators and the event
- * tail. A conversation belongs to the person who started it as far as
- * every protocol surface is concerned, and an operator holding the
- * management credential can see all of them, which is what makes
- * "who owns this session and where is it bound" an answerable question.
- */
-const OPS_SCOPE: AgentSessionScope = "operator";
-
-function registerSessionsResource(
+function registerSessionRoutes(
+  c: PluginContext,
   sessions: AgentSessionRuntime | undefined,
-  ops: OpsService,
 ): void {
-  ops.registerResource<AgentSessionSummary>({
-    name: SESSIONS_RESOURCE,
-    async list(query): Promise<OpsPage<AgentSessionSummary>> {
-      if (sessions === undefined) return { items: [] };
-      const agent = query["agent"];
-      return sessions.summaries({
-        scope: OPS_SCOPE,
-        ...(agent !== undefined ? { agent } : {}),
-        ...parsePageQuery(query),
-      });
+  const scope: AgentSessionScope = "operator";
+  const list = (
+    query: Readonly<Record<string, string>>,
+  ): Promise<OpsPage<AgentSessionSummary>> => {
+    if (sessions === undefined) return Promise.resolve({ items: [] });
+    const agent = query["agent"];
+    return sessions.summaries({
+      scope,
+      ...(agent !== undefined ? { agent } : {}),
+      ...parsePageQuery(query),
+    });
+  };
+  opsRoute(
+    c,
+    {
+      id: "routecraft.ops.agent-sessions.list",
+      tier: "introspection",
+      scope: "ops:agent-sessions:read",
+      path: "/agent-sessions",
     },
-    async describe(segments): Promise<AgentSessionSummary | undefined> {
-      // One segment: a conversation is named by its id alone, so the
-      // path is `/ops/agent-sessions/{session}` rather than a pair.
-      if (segments.length !== 1) return undefined;
-      const [session] = segments as [string];
-      return sessions?.summary(session, OPS_SCOPE);
+    (route) =>
+      route.transform((_body, ex) =>
+        list(ex.headers["routecraft.http.query"] ?? {}),
+      ),
+  );
+  opsRoute(
+    c,
+    {
+      id: "routecraft.ops.agent-sessions.get",
+      tier: "introspection",
+      scope: "ops:agent-sessions:read",
+      path: "/agent-sessions/:session",
     },
-  });
+    (route) =>
+      route
+        .transform(async (_body, ex) =>
+          sessions?.summary(
+            ex.headers["routecraft.http.params"]?.["session"] ?? "",
+            scope,
+          ),
+        )
+        .header("routecraft.http.response.status", notFoundStatus)
+        .transform((item) => item ?? NOT_FOUND),
+  );
 }
 
 /**
