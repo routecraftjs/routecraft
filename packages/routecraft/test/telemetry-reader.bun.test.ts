@@ -481,12 +481,16 @@ describe("telemetry sink exclusion", () => {
 
   /**
    * @case Setting tags replaces the ops default, while other exclusions keep it
-   * @preconditions One route tagged ops; first an exclude by visibility only, then `tags: []`
-   * @expectedResult With visibility only the ops route is still left out; with an empty tag list it is recorded
+   * @preconditions One route tagged ops beside a plain control route; first an exclude by visibility only, then `tags: []`
+   * @expectedResult With visibility only the control route is recorded and the ops route is still left out; with an empty tag list the ops route is recorded
    */
   test("only an explicit tags list replaces the ops default", async () => {
     await record(
       { exclude: { visibility: ["internal"] } },
+      craft()
+        .id("control")
+        .from(simple([1]))
+        .to(noop()),
       craft()
         .id("probe")
         .tag("ops")
@@ -494,7 +498,7 @@ describe("telemetry sink exclusion", () => {
         .to(noop()),
     );
     reader = await openTelemetryReader({ dbPath });
-    expect(reader.exchanges().items).toEqual([]);
+    expect(reader.exchanges().items.map((e) => e.routeId)).toEqual(["control"]);
     reader.close();
     rmSync(dbPath, { force: true });
     await record(

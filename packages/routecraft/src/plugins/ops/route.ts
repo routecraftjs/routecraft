@@ -52,8 +52,9 @@ function startOpsRoute(
   options: OpsRouteOptions,
 ) {
   const method = options.method ?? "GET";
+  const verb = method.toUpperCase();
   const tags =
-    method === "GET" || method === "HEAD" ? [OPS_TAG, "read-only"] : [OPS_TAG];
+    verb === "GET" || verb === "HEAD" ? [OPS_TAG, "read-only"] : [OPS_TAG];
   const base: OpsRoutePrepare = craft()
     .id(options.id)
     .visibility("hidden")
@@ -80,7 +81,7 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * is how an operator hands out one capability without the whole tier, and
  * the capability scope is then listed in the `/ops` discovery document. The
  * route is `hidden`, tagged `ops` (left out of the telemetry store by
- * default) and `read-only` for a `GET`, and runs the whole route chain:
+ * default) and `read-only` for a `GET` or `HEAD`, and runs the whole route chain:
  * `.throttle()`, `.cache()` and the rest apply as on any route.
  *
  * Does nothing in an application with no ops plugin; the plugin declares

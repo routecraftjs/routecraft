@@ -138,7 +138,8 @@ function resolveComponent(
  * implemented by Quarkus, Helidon and Open Liberty) with Actuator's
  * per-component drill-down beneath the aggregate:
  *
- * - `GET /health`: operational health. Every component, whatever its domain.
+ * - `GET /health`: operational health. The body lists the context and the
+ *   indicators, and `status` also counts every route, whatever its domain.
  *   What an uptime monitor pages on. Never influences routing.
  * - `GET /health/live`: liveness. 200 while the process is up, and nothing
  *   else ever. Docker's HEALTHCHECK probes this, so no component may reach it:

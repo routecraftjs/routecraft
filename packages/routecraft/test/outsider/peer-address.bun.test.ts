@@ -82,6 +82,19 @@ describe("outsider: the caller's address on an http() exchange", () => {
   });
 
   /**
+   * @case A request that passed fewer proxies than declared
+   * @preconditions A server with `trustedProxies: 2`; X-Forwarded-For holding one entry, as when the outer proxy is bypassed and the inner one appends the caller it saw
+   * @expectedResult The peer is that one entry, which a proxy wrote, not the socket peer
+   */
+  test("reads the leftmost entry of a header shorter than the hop count", async () => {
+    const base = await boot(2);
+    const answer = await fetch(`${base}/whoami`, {
+      headers: { "x-forwarded-for": "203.0.113.9" },
+    });
+    expect(await answer.json()).toEqual({ peer: "203.0.113.9" });
+  });
+
+  /**
    * @case A proxy count that is not a whole number of hops
    * @preconditions `trustedProxies: -1`, then `trustedProxies: 1.5`
    * @expectedResult The boot fails with RC5003 naming the option, both times
