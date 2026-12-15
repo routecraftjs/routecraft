@@ -377,6 +377,42 @@ An owner's `tools/list` shows every `vendor` tool except `search`, which is the 
 
 The listing is a view, never the gate. `tools/call` runs the route's own authorizers at their chain position as before, so a tool called by name without being listed meets the same check, and is refused unless the route's own `.error()` recovers the refusal. Routes without `.authorize()` list as before, and the `tools` filter still applies on top. The check is the same decision the gate makes (`authorizeAdmits`). A plugin that replaces the `ENFORCEMENT` port lists every tool, as before, unless its provider implements `admits`, because the server cannot guess what a replaced gate decides.
 
+### Step-up authorization \{#step-up-authorization}
+
+A sign-in plugin that provides `MCP_STEP_UP` tells the server which scopes a caller could be granted on a fresh consent. With it, a tool whose route `.authorize()` refuses the caller only for scopes they could be granted is listed too, and calling it answers HTTP 403 instead of a tool error:
+
+```http
+HTTP/1.1 403 Forbidden
+WWW-Authenticate: Bearer realm="mcp", error="insufficient_scope", scope="notes:read notes:write", resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp"
+```
+
+`scope` names every scope the token already carries plus the ones the tool needs, so the client re-authorizes with that set, the person approves the new scopes, and the client retries the call with the wider token. This is the MCP authorization scope challenge: a client already connected picks up a new scope without being removed and added again.
+
+```ts
+import { MCP_STEP_UP, type McpStepUp } from '@routecraft/ai'
+
+const stepUp: McpStepUp = {
+  grantable: (principal) => scopesOfRole(principal.roles ?? []),
+}
+
+const signInPlugin = {
+  id: 'my.sign-in',
+  provides: [MCP_STEP_UP],
+  bind(c) {
+    c.provide(MCP_STEP_UP, stepUp)
+  },
+}
+```
+
+| Route refusal | With `MCP_STEP_UP` |
+|---|---|
+| A `scopes` entry the caller lacks and may be granted | Listed; the call answers 403 asking for it |
+| An `anyScope` set none of which the caller holds | Listed when an entry is grantable; the call asks for every grantable entry |
+| A scope the caller may not be granted | Hidden; the call is refused as before |
+| A role, actor, subject or predicate the caller fails | Hidden; the call is refused as before, since consent cannot change it |
+
+Return only scopes consent would really grant: a scope offered here and then withheld sends the client round the same challenge again. A provider that throws is logged and read as granting nothing. Without a provider the server lists and refuses exactly as described above. The 403 emits `auth:rejected` with `reason: "insufficient_scope"`, as the mount-wide `requiredScopes` check does.
+
 ## Per-caller credentials \{#per-caller-credentials}
 
 A client declared with `connect()` and no `owner: 'client'` calls its remote with the credential `owner` selects: the caller's by default. The server serves these for it:

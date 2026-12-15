@@ -134,6 +134,8 @@ export {
   sameEmail,
   fixedBrowserIdentity,
   MCP_BROWSER_IDENTITY,
+  MCP_STEP_UP,
+  type McpStepUp,
   type McpBrowserIdentity,
   type McpBrowserPerson,
   type McpConnectionParty,
