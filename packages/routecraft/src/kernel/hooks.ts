@@ -1,7 +1,12 @@
 import { engineOwnedHeaderSuggestion } from "../engine-headers.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { rcError } from "../error.ts";
-import { DefaultExchange, sourceOf, type Exchange } from "../exchange.ts";
+import {
+  DefaultExchange,
+  routeIdOf,
+  sourceOf,
+  type Exchange,
+} from "../exchange.ts";
 import type { ExchangeHeaders } from "../exchange.ts";
 import { OperationType } from "../exchange.ts";
 import type { ForwardFn } from "../route.ts";
@@ -88,7 +93,7 @@ export const REFUSAL_KINDS = [
 /** How a door answers a refusal; one of {@link REFUSAL_KINDS}. */
 export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 
-/** A refusal, built with {@link refuse}, from a validate hook or a `.validate()` step. */
+/** A refusal, built with {@link refuse}, from a validate hook, a `.validate()` step or a `step()` declared `refuses: true`. */
 export interface Refusal {
   readonly [REFUSAL]: true;
   readonly reason: string;
@@ -97,7 +102,8 @@ export interface Refusal {
 
 /**
  * Refuse the exchange from a `validate` hook, or return or throw it from a
- * route's `.validate()` step. The run fails with `RC5068` naming the hook
+ * route's `.validate()` step or a plugin step built with
+ * `step(fn, { refuses: true })`. The run fails with `RC5068` naming the hook
  * or the step and the reason, and the failure reaches the `error` slot
  * like any other. A door that dispatched the route answers the caller with
  * the kind and the reason, so write the reason for the refused party, never
@@ -105,7 +111,7 @@ export interface Refusal {
  *
  * @param reason - Why, in words the caller reads
  * @param options - `kind`: how a door answers it; `forbidden` unless given
- * @returns The refusal to return from the hook or the validator
+ * @returns The refusal to return from the hook, the validator or the step
  */
 export function refuse(
   reason: string,
@@ -121,7 +127,7 @@ export function refuse(
 
 /**
  * Machine-readable detail on the cause of an `RC5068`: which hook or
- * `.validate()` step refused, where, on which route, and how a door should
+ * step refused, where, on which route, and how a door should
  * answer. The public detail is for diagnostics: {@link isHookRefusal} reads
  * it off `error.cause`. A door never maps from it; it classifies through
  * `callerRefusalOf`, which reads the private binding taken at the throw and
@@ -131,14 +137,15 @@ export function refuse(
  */
 export interface HookRefusal extends Error {
   readonly refused: {
-    /** Which kind of refuser raised it: a plugin's validate hook, or a route's `.validate()` step. */
+    /** Which kind of refuser raised it: a plugin's validate hook, or a step (`.validate()` or a `step()` declared `refuses: true`). */
     readonly origin: "hook" | "step";
     /**
-     * The hook, as `pluginId/hookId`; for a `.validate()` step, the step's
-     * label or `validate`.
+     * The hook, as `pluginId/hookId`; for a step, its label: `validate`
+     * for an unlabelled `.validate()`, the method name for a plugin step,
+     * `step` for an unlabelled `step()`.
      */
     readonly hook: string;
-    /** The slot or point the hook ran in; {@link STEP_REFUSAL_SLOT} for a `.validate()` step. */
+    /** The slot or point the hook ran in; {@link STEP_REFUSAL_SLOT} for a step. */
     readonly slot: string;
     readonly routeId: string;
     readonly kind: RefusalKind;
@@ -149,7 +156,7 @@ export interface HookRefusal extends Error {
 const KNOWN_KINDS: ReadonlySet<string> = new Set(REFUSAL_KINDS);
 
 /**
- * The `slot` a `.validate()` step's refusal carries: the step ran in the
+ * The `slot` a step's refusal carries: the step ran in the
  * chain's pipeline position, not in a hook slot.
  *
  * @internal
@@ -199,7 +206,7 @@ export function isHookRefusal(value: unknown): value is HookRefusal {
 
 /**
  * The trusted detail of an `RC5068` raised through {@link refusalError}
- * for a validate hook or a `.validate()` step, or `undefined` for the same
+ * for a validate hook or a refusing step, or `undefined` for the same
  * shape built by hand or carried by any other error. What a door maps to
  * the caller; {@link isHookRefusal} reads the public detail off any error.
  *
@@ -228,8 +235,9 @@ export function isRefusal(value: unknown): value is Refusal {
 /**
  * The `RC5068` for a refusal, bound to the frozen detail it was raised
  * with so a door can attribute it by origin. The one raising site for the
- * kernel's validate hooks and the `.validate()` step, which are the two
- * places a refusal is written for the caller.
+ * kernel's validate hooks, the `.validate()` step and a `step()` declared
+ * `refuses: true`, which are the three places a refusal is written for the
+ * caller.
  *
  * @param refused - The detail; copied and frozen here, so the caller's own
  *   object never reaches the binding
@@ -246,6 +254,53 @@ export function refusalError(
   const error = rcError("RC5068", detail, { message });
   RAISED.set(error, bound);
   return error;
+}
+
+/**
+ * Run a step's callback and turn a {@link Refusal} it throws or returns into
+ * the `RC5068` a door maps: a `.validate()` step, or a function-form `step()`
+ * declared `refuses: true`. Anything else it throws passes through unchanged.
+ * The error is bound to the route the exchange runs on, so a door maps it
+ * only when that route is the one it dispatched.
+ *
+ * @param label - The step's label, which names it in the detail and the message
+ * @param exchange - The exchange the step runs on
+ * @param call - The step's callback
+ * @returns What the callback returned, when it was not a refusal
+ * @internal
+ */
+export async function unlessRefused<T>(
+  label: string,
+  exchange: Exchange,
+  call: () => T | Refusal | Promise<T | Refusal>,
+): Promise<T> {
+  let result: T | Refusal;
+  try {
+    result = await call();
+  } catch (error) {
+    if (isRefusal(error)) throw stepRefusal(label, exchange, error);
+    throw error;
+  }
+  if (isRefusal(result)) throw stepRefusal(label, exchange, result);
+  return result;
+}
+
+function stepRefusal(
+  label: string,
+  exchange: Exchange,
+  refusal: Refusal,
+): Error {
+  return refusalError(
+    {
+      origin: "step",
+      hook: label,
+      slot: STEP_REFUSAL_SLOT,
+      routeId: routeIdOf(exchange),
+      kind: refusal.kind,
+      reason: refusal.reason,
+    },
+    `The ${label} step refused the exchange (${refusal.kind}): ${refusal.reason}`,
+  );
 }
 
 /** What a `mutate` hook may return: the headers to set and the body to replace. */

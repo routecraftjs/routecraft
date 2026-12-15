@@ -338,11 +338,43 @@ Each entry of a plugin's `steps` becomes a builder method of that name. The entr
 | `step<In, Out>(rawStep)` | Wraps a step written against `Step` directly, for one that drops or branches rather than continuing. |
 | `step(impl, { defers })` | The step defers the exchange and is handed `ctx.defer`, typed by the revival it declares (`DeferHandleFor<D>`). See [deferring and resuming steps](#deferring-and-resuming-steps). |
 | `step(impl, { resumes: true })` | The step resumes deferred exchanges and is handed `ctx.resume`. |
+| `step(fn, { refuses: true })` | The step may refuse the caller. See [refusing steps](#refusing-steps). Function form only; combines with `defers` and `resumes`. |
 | `Body` | A placeholder for the body at the call site. `step<Body, Body>` with `(fn: (body: Body) => ...)` in the factory's arguments gives a body-preserving method whose callback is typed at the route's current body. |
 | `StepMethods<S, This>` | An interface a plugin merges its method types into, under its namespace, for a method generic at the call site. The `steps` entry of the same name still provides the runtime. `BuilderState`, `Retyped` and `SetBody` are exported for writing these. |
 | `FacetTypes<S>` | An interface a plugin merges its facet type into, under its namespace, when the facet's type depends on the route's state. |
 
 A route that uses a plugin's step refuses to start unless the plugin is installed (`RC1111`). Two plugins declaring one step, or a step named after a builder method, is `RC1116`. So is a step named `then` or `toJSON`, which the language reads off every object.
+
+### Refusing steps \{#refusing-steps}
+
+A plugin step that checks something about the caller declares `refuses: true`, and throws or returns `refuse(reason, { kind })` when the check fails. The run fails with [`RC5068`](/docs/reference/errors#rc-5068) naming the step's label (the method name), and the door that dispatched the route answers the caller with the kind and the reason, exactly as for a [`.validate()`](/docs/reference/operations/validate) refusal. The route shows the check where it runs:
+
+```ts
+import { definePlugin, principalOf, refuse, step, type Body } from '@routecraft/routecraft'
+
+declare function grantFor(subject: string | undefined, needs: readonly string[]): Promise<'ok' | 'not-allowed' | 'signed-out'>
+
+export const access = definePlugin({
+  id: 'acme.access',
+  namespace: 'access',
+  steps: {
+    provider: (...needs: readonly string[]) =>
+      step<Body, Body>(
+        async (exchange) => {
+          const grant = await grantFor(principalOf(exchange)?.subject, needs)
+          if (grant === 'not-allowed') throw refuse('Allow mail access.', { kind: 'forbidden' })
+          if (grant === 'signed-out') throw refuse('Sign in again.', { kind: 'unauthenticated' })
+          return exchange.body
+        },
+        { refuses: true },
+      ),
+  },
+})
+```
+
+Any other error the step throws is the instance's, as without the option, and `.retry()` retries it as usual. A refusal is never retried, so an outage the caller should wait out is thrown as a plain error, not refused as `unavailable`. Without `refuses: true`, a function-form step treats a refusal as an ordinary value: thrown, it is the step's failure; returned, it becomes the body. A raw step takes no `refuses`: it refuses through a validate hook at a [point](#points) it invokes.
+
+The binding a door trusts lives in the plugin's copy of `@routecraft/routecraft`, so a plugin that bundles a second copy raises refusals no door maps. Declare the package as a peer dependency.
 
 ### Step identity \{#step-identity}
 
@@ -425,7 +457,21 @@ A plugin's `facet` is readable as `ex.<namespace>` in route callables, typed in 
 | `ex.auth.principal` | `routecraft.auth` | `principalOf(exchange)` |
 | `ex.deferral` | `routecraft.deferral` | `deferralOf(exchange)` |
 
-Code that holds a plain `Exchange` rather than a route's typed one (an adapter, a hook, a helper) uses the library function.
+Code that holds a plain `Exchange` rather than a route's typed one (an adapter, a hook, a helper) uses the library function. That includes an adapter option callback written inline in a route, such as `http()`'s `url`, `headers`, `query` or `body`, or `llm()`'s `user`: the adapter is built before the builder sees it, so its callbacks get a plain `Exchange`.
+
+```ts
+import { craft, http, principalOf, simple } from '@routecraft/routecraft'
+
+export default craft()
+  .id('whoami')
+  .from(simple({}))
+  .enrich(http({
+    url: 'https://api.example.com/me',
+    headers: (ex) => ({ 'x-user': principalOf(ex)?.subject ?? '' }),
+  }))
+```
+
+A plugin whose facet a route may need inside an adapter option exports the same view as a function of the exchange, `xxxOf(exchange)`, as `principalOf` and `deferralOf` do. That function is the official way to read a plugin's state there.
 
 ## Tooling \{#tooling}
 

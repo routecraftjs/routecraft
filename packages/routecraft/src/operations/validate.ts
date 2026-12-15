@@ -5,19 +5,9 @@ import {
 } from "../kernel/continuation/identity.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Adapter, Step, StepOutcome } from "../types.ts";
-import {
-  type Exchange,
-  OperationType,
-  DefaultExchange,
-  routeIdOf,
-} from "../exchange.ts";
+import { type Exchange, OperationType, DefaultExchange } from "../exchange.ts";
 import { rcError } from "../error.ts";
-import {
-  isRefusal,
-  refusalError,
-  STEP_REFUSAL_SLOT,
-  type Refusal,
-} from "../kernel/hooks.ts";
+import { unlessRefused, type Refusal } from "../kernel/hooks.ts";
 import { validateAgainst } from "../pipeline/validation.ts";
 
 /**
@@ -95,39 +85,15 @@ export class ValidateStep<T = unknown, R = T> implements Step<Validator<T, R>> {
   }
 
   async execute(exchange: Exchange): Promise<StepOutcome> {
-    let result: R | Refusal;
-    try {
-      result = await Promise.resolve(
-        this.adapter.validate(exchange as Exchange<T>),
-      );
-    } catch (error) {
-      if (isRefusal(error)) throw this.refusalError(exchange, error);
-      throw error;
-    }
-    if (isRefusal(result)) throw this.refusalError(exchange, result);
+    const result = await unlessRefused<R>(
+      this.label ?? "validate",
+      exchange,
+      () => this.adapter.validate(exchange as Exchange<T>),
+    );
     return {
       kind: "continue",
       exchange: DefaultExchange.rewrap<R>(exchange, { body: result }),
     };
-  }
-
-  /**
-   * The `RC5068` for a refusal this step raised, bound to the route the
-   * exchange runs on.
-   */
-  private refusalError(exchange: Exchange, refusal: Refusal): Error {
-    const step = this.label ?? "validate";
-    return refusalError(
-      {
-        origin: "step",
-        hook: step,
-        slot: STEP_REFUSAL_SLOT,
-        routeId: routeIdOf(exchange),
-        kind: refusal.kind,
-        reason: refusal.reason,
-      },
-      `The ${step} step refused the exchange (${refusal.kind}): ${refusal.reason}`,
-    );
   }
 }
 

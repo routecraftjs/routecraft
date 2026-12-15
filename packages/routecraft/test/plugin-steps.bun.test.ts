@@ -417,6 +417,94 @@ describe("plugin facets", () => {
   });
 
   /**
+   * @case A step factory whose rest parameter is readonly
+   * @preconditions A plugin step typed (...needs: readonly string[]); a route calls it with two names
+   * @expectedResult The method exists on the project's builder with a readonly rest, and the step receives both names
+   */
+  test("a readonly rest parameter keeps the step a method", async () => {
+    const seen: (readonly string[])[] = [];
+    const needing = definePlugin({
+      id: "test.needing",
+      steps: {
+        need: (...needs: readonly string[]) =>
+          step<Body, Body>((exchange) => {
+            seen.push(needs);
+            return exchange.body;
+          }),
+      },
+    });
+    const project = defineProject({ plugins: [needing] });
+    const route = project
+      .craft()
+      .id("needs")
+      .from<Order>(direct())
+      .need("mail", "calendar");
+    expectTypeOf<BodyOf<typeof route>>().toEqualTypeOf<Order>();
+    // Asserted by calling: Parameters<> is never for a readonly rest.
+    const typeOnly = () => {
+      // @ts-expect-error each need is a string
+      project.craft().id("n").from<Order>(direct()).need(1);
+    };
+    void typeOnly;
+
+    t = await testContext()
+      .with(project.config)
+      .routes(route.to(noop()))
+      .build();
+    await t.startAndWaitReady();
+
+    await t.client.sendDirect("needs", { id: "o9", total: 1 });
+    expect(seen).toEqual([["mail", "calendar"]]);
+  });
+
+  /**
+   * @case A readonly rest parameter of callables, and a callable argument with a readonly rest of its own
+   * @preconditions A project installing the tenant facet and a plugin whose steps take (...keys: readonly ((ex: Exchange<Body>) => string)[]) and (key: (...exs: readonly Exchange<Body>[]) => string)
+   * @expectedResult Each callback sees the route's body and the tenant facet, exactly as the mutable forms do
+   */
+  test("readonly rest parameters are typed like mutable ones", () => {
+    const keyed = definePlugin({
+      id: "test.keyed",
+      steps: {
+        keys: (...keys: readonly ((exchange: Exchange<Body>) => string)[]) =>
+          step<Body, Body>((exchange) => {
+            for (const key of keys) key(exchange);
+            return exchange.body;
+          }),
+        nested: (key: (...exchanges: readonly Exchange<Body>[]) => string) =>
+          step<Body, Body>((exchange) => {
+            key(exchange);
+            return exchange.body;
+          }),
+        mutable: (...keys: ((exchange: Exchange<Body>) => string)[]) =>
+          step<Body, Body>((exchange) => {
+            for (const key of keys) key(exchange);
+            return exchange.body;
+          }),
+      },
+    });
+    const project = defineProject({ plugins: [keyed, tenant] });
+    const route = () => project.craft().id("k").from<Order>(direct());
+    route().keys((ex) => {
+      expectTypeOf(ex.body).toEqualTypeOf<Order>();
+      expectTypeOf(ex.tenant).toEqualTypeOf<{ id: string | undefined }>();
+      return ex.body.id;
+    });
+    route().nested((...exchanges) => {
+      expectTypeOf(exchanges[0]!.body).toEqualTypeOf<Order>();
+      expectTypeOf(exchanges[0]!.tenant).toEqualTypeOf<{
+        id: string | undefined;
+      }>();
+      return "k";
+    });
+    route().mutable((ex) => {
+      expectTypeOf(ex.body).toEqualTypeOf<Order>();
+      expectTypeOf(ex.tenant).toEqualTypeOf<{ id: string | undefined }>();
+      return ex.body.id;
+    });
+  });
+
+  /**
    * @case A plugin brought through another plugin's installs
    * @preconditions A project listing only a plugin whose installs bring pricing
    * @expectedResult pricing's method is on the project's builder, as it is in the application's catalogue

@@ -126,8 +126,8 @@ const REFUSAL_STATUS: Record<RefusalKind, { status: number; error: string }> = {
 };
 
 /**
- * A validate hook's refusal as the http doors answer it: the status its
- * kind maps to, the fixed `error` word, the code and the hook's reason.
+ * A validate hook's or a step's refusal as the http doors answer it: the
+ * status its kind maps to, the fixed `error` word, the code and the reason.
  * `unauthenticated` is the door's own challenge, which the classification
  * guarantees exists by downgrading the kind when no credential is read.
  */
