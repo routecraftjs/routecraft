@@ -355,7 +355,7 @@ A client's tools are re-exposed through this server by a route, not by a plugin 
 
 ### The listing follows `.authorize()` \{#the-listing-follows-authorize}
 
-`tools/list` shows each caller only the tools whose route `.authorize()` admits the caller's principal, on the root and on every mount. A proxied tool is judged by the route that serves it, so an exact route wins over the star route for its tool. A route with stacked `.authorize()` calls lists its tool only when every one admits the caller, and a caller with no principal is shown no tool whose route has one.
+`tools/list` shows each caller only the tools whose route `.authorize()` admits the caller's principal, on the root and on every mount. An `MCP_STEP_UP` provider widens this to tools the caller could be granted the scopes for; see [step-up authorization](#step-up-authorization). A proxied tool is judged by the route that serves it, so an exact route wins over the star route for its tool. A route with stacked `.authorize()` calls lists its tool only when every one admits the caller, and a caller with no principal is shown no tool whose route has one.
 
 ```ts
 craft()
@@ -375,7 +375,51 @@ An owner's `tools/list` shows every `vendor` tool except `search`, which is the 
 
 `resources/list` and `resources/read` follow the same rule for [MCP Apps views](/docs/reference/adapters/mcp#mcp-apps-views): a view of a tool the caller is not listed is not listed or served either.
 
-The listing is a view, never the gate. `tools/call` runs the route's own authorizers at their chain position as before, so a tool called by name without being listed meets the same check, and is refused unless the route's own `.error()` recovers the refusal. Routes without `.authorize()` list as before, and the `tools` filter still applies on top. The check is the same decision the gate makes (`authorizeAdmits`). A plugin that replaces the `ENFORCEMENT` port lists every tool, as before, unless its provider implements `admits`, because the server cannot guess what a replaced gate decides.
+The listing is a view, never the gate. `tools/call` runs the route's own authorizers at their chain position as before, so a tool called by name without being listed meets the same check, and is refused unless the route's own `.error()` recovers the refusal. A [step-up challenge](#step-up-authorization) is the exception: it answers before the route runs, so `.error()` never sees it. Routes without `.authorize()` list as before, and the `tools` filter still applies on top. The check is the same decision the gate makes (`authorizeAdmits`). A plugin that replaces the `ENFORCEMENT` port lists every tool, as before, unless its provider implements `admits`, because the server cannot guess what a replaced gate decides.
+
+### Step-up authorization \{#step-up-authorization}
+
+A sign-in plugin that provides `MCP_STEP_UP` tells the server which scopes a caller could be granted on a fresh consent. With it, a tool whose route `.authorize()` refuses the caller only for scopes they could be granted is listed too, and calling it answers HTTP 403 instead of a tool error:
+
+```http
+HTTP/1.1 403 Forbidden
+WWW-Authenticate: Bearer realm="mcp", error="insufficient_scope", scope="notes:read notes:write", resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp"
+```
+
+`scope` names every scope the token already carries plus the ones the tool needs, so the client re-authorizes with that set, the person approves the new scopes, and the client retries the call with the wider token. This is the MCP authorization scope challenge: a client already connected picks up a new scope without being removed and added again.
+
+```ts
+import type { Plugin } from '@routecraft/routecraft'
+import { MCP_STEP_UP, type McpStepUp } from '@routecraft/ai'
+
+const scopesByRole: Record<string, string[]> = {
+  engineer: ['notes:read', 'notes:write'],
+}
+
+const stepUp: McpStepUp = {
+  grantable: (principal) =>
+    (principal.roles ?? []).flatMap((role) => scopesByRole[role] ?? []),
+}
+
+export const signInPlugin: Plugin = {
+  id: 'my.sign-in',
+  provides: [MCP_STEP_UP],
+  bind(c) {
+    c.provide(MCP_STEP_UP, stepUp)
+  },
+}
+```
+
+| Route refusal | With `MCP_STEP_UP` |
+|---|---|
+| Missing `scopes` entries that are all grantable, and the route admits once they are added | Listed; the call answers 403 asking for them |
+| An `anyScope` set with no held entry, and the route admits once its grantable entries are added | Listed; the call asks for every grantable entry |
+| A scope the caller may not be granted | Hidden; the call is refused as before |
+| A role, actor, subject or predicate the added scopes would not fix | Hidden; the call is refused as before, since consent cannot change it |
+
+These rows hold under the shipped enforcement. A replacement `ENFORCEMENT` without `admits` lists every tool, as above, and so never challenges. On an `.authorize({ effective: true })` route, a scope the outermost actor already holds is not asked for.
+
+Only a bearer principal is challenged, since the 403 tells the client to run OAuth consent again; an API key is refused as before. The challenge is decided before the route runs, from the route's own `.authorize()` options, so the route's `.error()` does not recover it. Values that are not RFC 6749 scope tokens are left out of the header. Return only scopes consent would really grant: a scope offered here and then withheld sends the client round the same challenge again. A provider that throws is logged and read as granting nothing. Without a provider the server lists and refuses exactly as described above. The 403 emits `auth:rejected` with `reason: "insufficient_scope"`, as the mount-wide `requiredScopes` check does.
 
 ## Per-caller credentials \{#per-caller-credentials}
 

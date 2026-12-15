@@ -41,6 +41,13 @@
       "addSource": "(source: McpConnectionSource) => () => void"
     }
   },
+  "routecraft.ai.mcp.step-up@1": {
+    "export": "MCP_STEP_UP",
+    "value": "McpStepUp",
+    "members": {
+      "grantable": "(principal: Principal) => readonly string[] | Promise<readonly string[]>"
+    }
+  },
   "routecraft.ai.mcp@1": {
     "export": "MCP",
     "value": "McpService",

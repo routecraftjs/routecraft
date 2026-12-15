@@ -44,6 +44,7 @@ import {
 } from "./connect.ts";
 import { CallerGrants } from "./consent.ts";
 import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
+import { MCP_STEP_UP } from "./step-up.ts";
 import { assertRemoteUrl } from "./sdk.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
@@ -85,7 +86,13 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     tooling: mcpTooling(options),
     provides: [MCP],
     requires: [AUTHORITY],
-    optional: [WEB_INGRESS, ENFORCEMENT, CREDENTIALS, MCP_BROWSER_IDENTITY],
+    optional: [
+      WEB_INGRESS,
+      ENFORCEMENT,
+      CREDENTIALS,
+      MCP_BROWSER_IDENTITY,
+      MCP_STEP_UP,
+    ],
     async bind(c: PluginContext) {
       const stdio = new Map<string, StdioClientManager>();
       const clients = new Map<string, McpClientConfig>();
@@ -260,6 +267,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           ingress: c,
           authority: c.require(AUTHORITY),
           enforcement: () => c.lookup(ENFORCEMENT),
+          stepUp: () => c.lookup(MCP_STEP_UP),
         },
         options,
       );
