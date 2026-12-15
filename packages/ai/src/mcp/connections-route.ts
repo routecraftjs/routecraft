@@ -7,8 +7,7 @@ import {
 import { mcp } from "./adapters/mcp/index.ts";
 import type { McpService } from "./port.ts";
 
-/** The MCP plugin's id, which stamps the routes it registers. */
-export const MCP_PLUGIN_ID = "routecraft.ai.mcp";
+type Grants = NonNullable<McpService["grants"]>;
 
 /** The tool's name, which is also its route id. */
 export const CONNECTIONS_TOOL = "connections";
@@ -24,7 +23,7 @@ export const CONNECTIONS_TOOL = "connections";
  * neither lists nor calls it.
  */
 export function connectionsRoute(
-  service: Pick<McpService, "grants">,
+  grants: Grants,
   authority: Authority,
 ): RouteDefinition {
   return craft()
@@ -37,12 +36,15 @@ export function connectionsRoute(
     .authorize()
     .from(mcp())
     .transform(async (_body, exchange) => {
-      const found = await service.grants?.connections({
+      const found = await grants.connections({
         principal: principalOf(exchange),
         authority,
       });
+      // Unreachable behind .authorize() unless the principal is not authentic.
       if (found === undefined) {
-        return "Connections belong to a signed-in caller, and this call has none.";
+        throw new Error(
+          "Connections belong to a signed-in caller, and this call has none.",
+        );
       }
       const lines = found.clients.map(
         ({ serverId, connected }) =>

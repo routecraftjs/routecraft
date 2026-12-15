@@ -130,6 +130,9 @@ export interface McpCallerGrants {
   handle(request: Request): Promise<Response | undefined>;
 }
 
+/** The MCP plugin's id, which stamps the routes it registers. */
+export const MCP_PLUGIN_ID = "routecraft.ai.mcp";
+
 /** The MCP service the MCP plugin provides. */
 export const MCP = port<McpService>("routecraft.ai.mcp@1");
 

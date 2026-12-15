@@ -29,7 +29,7 @@ const SECRET = "ops-deferrals-secret-0123456789-abc";
 
 const Approval = z.object({ approved: z.boolean() });
 
-describe("the deferrals management resource", () => {
+describe("the deferrals ops routes", () => {
   let t: TestContext | undefined;
 
   afterEach(async () => {
@@ -270,7 +270,7 @@ describe("the deferrals management resource", () => {
   /**
    * @case A context with no deferral runtime has no listing at all
    * @preconditions An instance with the ops tier open and no `deferral` config
-   * @expectedResult 404. The resource is registered by the deferral plugin, so an instance that never configured deferral offers no surface rather than an empty one that reads as "nothing is waiting"
+   * @expectedResult 404. The routes are registered by the deferral plugin, so an instance that never configured deferral offers no surface rather than an empty one that reads as "nothing is waiting"
    */
   test("is absent when the context configured no deferral", async () => {
     const booted = await bootServer((builder) =>

@@ -7,6 +7,7 @@
  * binding a port.
  */
 
+import { NOT_FOUND } from "./not-found.ts";
 import { jsonResponse } from "../http/response";
 import type { HttpMountContext } from "../server/types";
 import type { HealthLedger } from "./state";
@@ -177,7 +178,7 @@ export function createHealthHandler(
       pathname.startsWith("/health/indicators/");
 
     if (!known) {
-      return jsonResponse({ error: "not found" }, { status: 404 });
+      return jsonResponse(NOT_FOUND, { status: 404 });
     }
 
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -218,8 +219,7 @@ export function createHealthHandler(
     // so verifying a credential first would be work whose outcome cannot
     // change the response.
     const component = resolveComponent(state, pathname);
-    if (!component)
-      return jsonResponse({ error: "not found" }, { status: 404 });
+    if (!component) return jsonResponse(NOT_FOUND, { status: 404 });
     const withDetails = await servesDetails(details, context);
     return jsonResponse(project(component, withDetails), {
       status: component.status === "down" ? 503 : 200,

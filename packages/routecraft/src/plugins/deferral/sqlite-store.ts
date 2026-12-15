@@ -24,7 +24,6 @@ import {
 } from "../../shared/sqlite/database.ts";
 import {
   claimIsOutstanding,
-  originOf,
   claimResultOf,
 } from "../../kernel/continuation/types.ts";
 import type {
@@ -68,7 +67,7 @@ const SQLITE_CONSUMER = "deferral store (sqlite)";
  * Schema version this build writes. Bumped whenever
  * {@link MIGRATIONS} grows an entry.
  */
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 4;
 
 /**
  * How long a writer waits for a competing write lock before giving up.
@@ -93,6 +92,21 @@ const RESUMABLE = "state = 'waiting' AND claimed_at IS NULL";
  */
 const CLAIMED_BY =
   "state = 'waiting' AND claimed_at IS NOT NULL AND claim_id = ?";
+
+/**
+ * The listing's view of who and what a deferral belongs to, read from the
+ * stored exchange inside SQLite so the exchange never leaves the database
+ * on a listing. Only string values are taken, matching `originOf`, and a
+ * row whose exchange is not valid JSON lists without them rather than
+ * failing the page.
+ */
+const ORIGIN_COLUMNS = `
+  CASE WHEN json_valid(exchange) AND json_type(exchange, '$.headers."routecraft.id"') = 'text'
+    THEN json_extract(exchange, '$.headers."routecraft.id"') END AS exchange_id,
+  CASE WHEN json_valid(exchange) AND json_type(exchange, '$.headers."routecraft.auth.principal".subject') = 'text'
+    THEN json_extract(exchange, '$.headers."routecraft.auth.principal".subject') END AS principal_subject,
+  CASE WHEN json_valid(exchange) AND json_type(exchange, '$.headers."routecraft.auth.principal".issuer') = 'text'
+    THEN json_extract(exchange, '$.headers."routecraft.auth.principal".issuer') END AS principal_issuer`;
 
 /**
  * Forward-only migrations, applied in order from the database's current
@@ -168,20 +182,6 @@ const MIGRATIONS: ReadonlyArray<string> = [
     WHERE claimed_at IS NOT NULL;`,
   // Version 4: the record format. A row an earlier build wrote reads as 0.
   `ALTER TABLE deferrals ADD COLUMN format INTEGER NOT NULL DEFAULT 0;`,
-  // Version 5: the deferred exchange's id and who it ran as, so a listing
-  // names them without reading the stored exchange. Backfilled from it.
-  `ALTER TABLE deferrals ADD COLUMN exchange_id TEXT;
-   ALTER TABLE deferrals ADD COLUMN principal_subject TEXT;
-   ALTER TABLE deferrals ADD COLUMN principal_issuer TEXT;
-   UPDATE deferrals SET
-     exchange_id = CASE json_type(exchange, '$.headers."routecraft.id"')
-       WHEN 'text' THEN json_extract(exchange, '$.headers."routecraft.id"') END,
-     principal_subject = CASE json_type(exchange, '$.headers."routecraft.auth.principal".subject')
-       WHEN 'text' THEN json_extract(exchange, '$.headers."routecraft.auth.principal".subject') END;
-   UPDATE deferrals SET
-     principal_issuer = CASE json_type(exchange, '$.headers."routecraft.auth.principal".issuer')
-       WHEN 'text' THEN json_extract(exchange, '$.headers."routecraft.auth.principal".issuer') END
-    WHERE principal_subject IS NOT NULL;`,
 ];
 
 /**
@@ -250,16 +250,14 @@ export class SqliteDeferralStore implements DeferralStore {
   }
 
   async create(record: NewDeferral): Promise<void> {
-    const origin = originOf(record.exchange);
     try {
       this.#db
         .prepare(
           `INSERT INTO deferrals (
              id, route_id, position, continuation_hash, action_fingerprint,
              exchange, "schema", call_binding, meta, error_path,
-             step_state, state, waiting_for, deferred_at, expires_at, format,
-             exchange_id, principal_subject, principal_issuer
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             step_state, state, waiting_for, deferred_at, expires_at, format
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           record.id,
@@ -282,9 +280,6 @@ export class SqliteDeferralStore implements DeferralStore {
           record.deferredAt.getTime(),
           record.expiresAt ? record.expiresAt.getTime() : null,
           record.format,
-          origin.exchangeId ?? null,
-          origin.principal?.subject ?? null,
-          origin.principal?.issuer ?? null,
         );
     } catch (cause) {
       // RC5042 passes through unwrapped, as the memory backend reports it.
@@ -564,7 +559,7 @@ export class SqliteDeferralStore implements DeferralStore {
         .prepare(
           `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
                   claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
-                  exchange_id, principal_subject, principal_issuer
+                  ${ORIGIN_COLUMNS}
              FROM deferrals
              ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
              ORDER BY deferred_at ASC, id ASC

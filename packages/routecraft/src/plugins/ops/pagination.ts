@@ -72,7 +72,7 @@ export function malformedCursor(): never {
 }
 
 /**
- * Build a cursor scope for a contributed collection: the resource name,
+ * Build a cursor scope for an ops route's collection: its name,
  * then its filter fields in a fixed order.
  *
  * A function rather than a paragraph a contributor re-reads and re-types.
@@ -107,7 +107,7 @@ function fingerprintFilter(filter: PageFilter): string {
 }
 
 /**
- * Read `limit` and `after` off a resource's raw query, as the mount reads
+ * Read `limit` and `after` off an ops route's raw query, as the mount reads
  * them for the route listing: a `limit` that is not a positive integer is
  * `RC5059`, which the mount answers as a 400 naming the rule.
  */

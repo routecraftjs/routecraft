@@ -11,7 +11,7 @@ import {
 import { opsRoute } from "../ops/route.ts";
 import type { CursorScope } from "../ops/pagination.ts";
 import type { OpsDeferralSummary, OpsPage } from "../ops/types.ts";
-import { NOT_FOUND, notFoundStatus } from "../ops/not-found.ts";
+import { opsItem } from "../ops/not-found.ts";
 import type { DeferralRuntime } from "./index.ts";
 import { summariseDeferral } from "../../kernel/continuation/types.ts";
 import type {
@@ -32,8 +32,8 @@ import type {
  * deferral has no such routes, and only while the introspection tier is on.
  */
 
-/** The path segment under `/ops`. */
-const DEFERRALS_RESOURCE = "deferrals";
+/** The name a deferral cursor is bound to, beside its filters. */
+const DEFERRALS_SCOPE = "deferrals";
 
 /**
  * What a bare listing shows.
@@ -148,7 +148,7 @@ function decodeKey(key: string): DeferralListCursor {
  * one state or route filter is refused under another.
  */
 function scopeOf(state: DeferralState | "all", routeId?: string): CursorScope {
-  return cursorScope(DEFERRALS_RESOURCE, state, routeId);
+  return cursorScope(DEFERRALS_SCOPE, state, routeId);
 }
 
 /**
@@ -194,7 +194,7 @@ function listingOf(store: DeferralStore): DeferralStore["list"] {
  * @throws RC5066 when no runtime is bound or its store does not implement `list`
  * @throws RC5059 on a malformed state, limit or cursor
  */
-export interface DeferralReads {
+interface DeferralReads {
   list(
     query: Readonly<Record<string, string>>,
   ): Promise<OpsPage<OpsDeferralSummary>>;
@@ -207,7 +207,7 @@ export interface DeferralReads {
  *
  * @internal
  */
-export function deferralReads(
+function deferralReads(
   continuations: () => DeferralRuntime | undefined,
 ): DeferralReads {
   return {
@@ -296,12 +296,6 @@ export function registerDeferralRoutes(
       scope: "ops:deferrals:read",
       path: "/deferrals/:id",
     },
-    (route) =>
-      route
-        .transform((_body, ex) =>
-          reads.get(ex.headers["routecraft.http.params"]?.["id"] ?? ""),
-        )
-        .header("routecraft.http.response.status", notFoundStatus)
-        .transform((item) => item ?? NOT_FOUND),
+    opsItem("id", (id) => reads.get(id)),
   );
 }

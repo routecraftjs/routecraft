@@ -889,7 +889,7 @@ export function deferralStoreConformance(
      * @expectedResult Oldest first, and each page resumes strictly past
      *   the last row of the one before, so no record is seen twice or
      *   skipped. Ordered by time rather than by id because a deferral id
-     *   is `{uuid}#{sequence}` and says nothing about when it was made
+     *   is `{uuid}~{sequence}` and says nothing about when it was made
      */
     test("list pages oldest first", async () => {
       store = await open();

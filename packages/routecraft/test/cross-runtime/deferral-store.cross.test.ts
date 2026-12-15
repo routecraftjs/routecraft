@@ -266,6 +266,7 @@ describe("deferral store (cross-runtime)", () => {
     expect(Object.keys(summary!).sort()).toEqual([
       "claimed",
       "deferredAt",
+      "exchangeId",
       "id",
       "routeId",
       "state",

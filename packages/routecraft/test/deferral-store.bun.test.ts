@@ -121,9 +121,6 @@ describe("SqliteDeferralStore durability", () => {
 
     const { Database } = await import("bun:sqlite");
     const db = new Database(path);
-    db.exec("ALTER TABLE deferrals DROP COLUMN exchange_id");
-    db.exec("ALTER TABLE deferrals DROP COLUMN principal_subject");
-    db.exec("ALTER TABLE deferrals DROP COLUMN principal_issuer");
     db.exec("ALTER TABLE deferrals DROP COLUMN claim_id");
     db.exec("ALTER TABLE deferrals DROP COLUMN claim_renewed_at");
     db.exec("ALTER TABLE deferrals DROP COLUMN format");
@@ -157,9 +154,6 @@ describe("SqliteDeferralStore durability", () => {
 
     const { Database } = await import("bun:sqlite");
     const db = new Database(path);
-    db.exec("ALTER TABLE deferrals DROP COLUMN exchange_id");
-    db.exec("ALTER TABLE deferrals DROP COLUMN principal_subject");
-    db.exec("ALTER TABLE deferrals DROP COLUMN principal_issuer");
     db.exec("ALTER TABLE deferrals DROP COLUMN format");
     db.exec("PRAGMA user_version = 3");
     db.close();
@@ -172,12 +166,12 @@ describe("SqliteDeferralStore durability", () => {
   });
 
   /**
-   * @case A database written before the listing carried the exchange id and principal
-   * @preconditions A version 4 file holding one row whose stored exchange has a string id and a principal with subject and issuer, and one whose principal subject is not a string
-   * @expectedResult Opening it migrates; the listing names the first row's exchange id and principal, read once from the stored exchange, and the second row's principal is left out rather than rendered from a non-string value
+   * @case The listing reads the exchange id and principal from the stored exchange
+   * @preconditions One row whose stored exchange has a string id and a principal with subject and issuer, one whose principal subject is not a string, and one whose stored exchange is not valid JSON
+   * @expectedResult The listing names the first row's exchange id and principal, leaves the second row's principal out rather than rendering a non-string value, and lists the third without either instead of failing the page
    */
-  test("a version 4 row gains its exchange id and principal from the migration", async () => {
-    const path = join(scratch, "origin-v4.db");
+  test("the listing projects exchange id and principal from the stored exchange", async () => {
+    const path = join(scratch, "origin.db");
     const seed = await SqliteDeferralStore.open({ path });
     await seed.create(
       record({
@@ -207,14 +201,14 @@ describe("SqliteDeferralStore durability", () => {
         },
       }),
     );
+    await seed.create(
+      record({ id: "torn", deferredAt: new Date("2026-08-10T11:00:00.000Z") }),
+    );
     await seed.close();
 
     const { Database } = await import("bun:sqlite");
     const db = new Database(path);
-    db.exec("ALTER TABLE deferrals DROP COLUMN exchange_id");
-    db.exec("ALTER TABLE deferrals DROP COLUMN principal_subject");
-    db.exec("ALTER TABLE deferrals DROP COLUMN principal_issuer");
-    db.exec("PRAGMA user_version = 4");
+    db.exec("UPDATE deferrals SET exchange = '{not json' WHERE id = 'torn'");
     db.close();
 
     const store = await SqliteDeferralStore.open({ path });
@@ -230,6 +224,9 @@ describe("SqliteDeferralStore durability", () => {
     });
     expect(odd?.exchangeId).toBe("ex-odd");
     expect(odd?.principal).toBeUndefined();
+    const torn = rows.find((row) => row.id === "torn");
+    expect(torn?.exchangeId).toBeUndefined();
+    expect(torn?.principal).toBeUndefined();
   });
 
   /**

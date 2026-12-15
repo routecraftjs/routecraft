@@ -975,7 +975,7 @@ export type {
   DeferSite,
   PendingDeferralSummary,
   PrincipalRef,
-  DeferralOwner,
+  DeferralPrincipal,
   Continuations,
   ContinuationsView,
   ResumeAcknowledgment,

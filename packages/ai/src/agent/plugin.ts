@@ -8,7 +8,7 @@ import {
   type PluginContext,
   type OpsPage,
 } from "@routecraft/routecraft";
-import { NOT_FOUND, notFoundStatus } from "@routecraft/routecraft/internal";
+import { opsItem } from "@routecraft/routecraft/internal";
 import { AgentSessionRuntime } from "./session/runtime.ts";
 import type {
   AgentSessionScope,
@@ -415,16 +415,7 @@ function registerSessionRoutes(
       scope: "ops:agent-sessions:read",
       path: "/agent-sessions/:session",
     },
-    (route) =>
-      route
-        .transform(async (_body, ex) =>
-          sessions?.summary(
-            ex.headers["routecraft.http.params"]?.["session"] ?? "",
-            scope,
-          ),
-        )
-        .header("routecraft.http.response.status", notFoundStatus)
-        .transform((item) => item ?? NOT_FOUND),
+    opsItem("session", (session) => sessions?.summary(session, scope)),
   );
 }
 

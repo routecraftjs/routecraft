@@ -243,7 +243,7 @@ export class SqliteSessionStore implements SessionStore {
 }
 
 function initialise(db: SqliteDatabase, path: string): void {
-  // WAL lets a reader (the management resource) proceed under a writer.
+  // WAL lets a reader (the ops listing) proceed under a writer.
   db.exec("PRAGMA journal_mode = WAL");
   // Set explicitly because the drivers disagree: better-sqlite3 defaults to
   // 5s, bun:sqlite to 0, so without it a second writer fails instantly on

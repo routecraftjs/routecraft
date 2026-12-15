@@ -43,7 +43,7 @@ import type {
 } from "@routecraft/routecraft";
 import { McpHeadersKeys } from "./types.ts";
 import type { McpToolMount, McpToolProvenance } from "../errors.ts";
-import type { McpService } from "./port.ts";
+import { MCP_PLUGIN_ID, type McpService } from "./port.ts";
 import type { McpStepUp } from "./step-up.ts";
 import type {
   McpIcon,
@@ -76,7 +76,7 @@ import {
   uiResourceUri,
 } from "./ui-resource.ts";
 import { buildEnrichedVerifier } from "./userinfo.ts";
-import { CONNECTIONS_TOOL, MCP_PLUGIN_ID } from "./connections-route.ts";
+import { CONNECTIONS_TOOL } from "./connections-route.ts";
 import { loadMcpServerSdk, loadMcpServerStdioSdk } from "./sdk.ts";
 import {
   advertisedOutputArms,
@@ -163,7 +163,7 @@ function toolErrorLogMessage(error: unknown): string {
 /**
  * Whether an entry is the plugin's own connections tool. It is part of
  * per-caller sign-in rather than a capability, so the `tools` filter does
- * not hide it and every client mount lists it beside the client's tools.
+ * not hide it.
  */
 function isConnectionsTool(entry: McpLocalToolEntry): boolean {
   return (
@@ -1777,12 +1777,9 @@ export class McpServer {
           served.set(name, { entry: proxied.entry, proxied });
         }
       }
+      // The built-in, or the application route that replaced it.
       const connections = this.service.local.get(CONNECTIONS_TOOL);
-      if (
-        connections !== undefined &&
-        isConnectionsTool(connections) &&
-        !served.has(CONNECTIONS_TOOL)
-      ) {
+      if (connections !== undefined && !served.has(CONNECTIONS_TOOL)) {
         served.set(CONNECTIONS_TOOL, { entry: connections });
       }
       return served;

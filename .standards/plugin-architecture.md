@@ -447,7 +447,7 @@ a step of yours, is seen the same way.
 | `routecraft.telemetry`                                                   | `TRACE_SPANS` (live exchange span for an outbound `traceparent`)     | observes                                          |
 | `routecraft.servers`                                                     | `WEB_INGRESS`                                                        |                                                   |
 | `routecraft.http`                                                        | `HTTP`                                                               |                                                   |
-| `routecraft.ops`                                                         | `OPS` (health, resources, indicators)                                |                                                   |
+| `routecraft.ops`                                                         | `OPS` (health, the ops mount and its scopes, indicators)              |                                                   |
 | `routecraft.cron`, `.mail`, `.carddav`                                   | their adapter port                                                   |                                                   |
 | `routecraft.ai.llm`, `.embedding`, `.mcp`, `.agent`, `.sessions`, `.acp` | their ports                                                          |                                                   |
 | `routecraft.os.shell`                                                    | `SHELL`                                                              |                                                   |
@@ -580,7 +580,7 @@ a record in an older format is refused with `RC5048`. The deferral plugin provid
 that port over the memory or SQLite store, mints and verifies resume tokens,
 sets the default deadline, calls `continuations.sweep()` on its cadence, and
 contributes `.defer()`, `.resume()`, the `ex.deferral` facet and the
-`/ops/deferrals` resource.
+`/ops/deferrals` ops routes.
 
 The door stays on the ingress route: `.resume(mapper, { authorize, elevate })`.
 Its order: token, call binding, `authorize`, lifecycle disclosure, deadline,

@@ -229,6 +229,27 @@
       "items": []
     }
   },
+  "gated, capability scope": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": []
+    }
+  },
+  "gated, capability scope elsewhere": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "www-authenticate": "Bearer realm=\"routecraft\", error=\"insufficient_scope\", scope=\"ops:introspection\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/routes\""
+    },
+    "body": {
+      "error": "forbidden",
+      "reason": "insufficient_scope",
+      "scope": "ops:introspection"
+    }
+  },
   "gated, disabled tier": {
     "status": 404,
     "headers": {

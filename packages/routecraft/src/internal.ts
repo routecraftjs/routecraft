@@ -52,4 +52,4 @@ export {
   parseRuntimeVersion,
   type RuntimeVersion,
 } from "./shared/runtime-version.ts";
-export { NOT_FOUND, notFoundStatus } from "./plugins/ops/not-found.ts";
+export { opsItem } from "./plugins/ops/not-found.ts";

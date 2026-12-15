@@ -13,6 +13,7 @@
  * decision about who may act lives in `tier.ts`.
  */
 
+import { NOT_FOUND } from "./not-found.ts";
 import { isRoutecraftError, rcCodeOf } from "../../brand";
 import { missingCredentialReason } from "../http/auth";
 import {
@@ -81,8 +82,7 @@ function decodeSegment(value: string): string | undefined {
   }
 }
 
-const notFound = (): Response =>
-  jsonResponse({ error: "not found" }, { status: 404 });
+const notFound = (): Response => jsonResponse(NOT_FOUND, { status: 404 });
 
 /**
  * The listener is already carrying its full complement of streams.

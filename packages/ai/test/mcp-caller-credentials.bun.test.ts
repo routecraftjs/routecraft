@@ -1638,7 +1638,7 @@ describe("per-caller credentials over the MCP door", () => {
   /**
    * @case An application route named "connections" replaces the built-in tool
    * @preconditions A per-caller client and an application mcp() route with id "connections"
-   * @expectedResult The tool is listed once and a call answers the application's text, not the built-in report
+   * @expectedResult The tool is listed once on the root and on the client mount, and a call answers the application's text, not the built-in report
    */
   test("an application route named connections replaces it", async () => {
     server = oauthRemote(URL_);
@@ -1652,6 +1652,10 @@ describe("per-caller credentials over the MCP door", () => {
     });
     const bearer = token("alice", "alice@acme.test");
     expect(await listed(port, bearer)).toEqual(["connections", "drive_echo"]);
+    expect(await listed(port, bearer, "/mcp/drive")).toEqual([
+      "connections",
+      "echo",
+    ]);
     expect(await connections(port, bearer)).toBe("the application's answer");
   });
 

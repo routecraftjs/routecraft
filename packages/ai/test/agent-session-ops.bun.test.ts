@@ -4,10 +4,11 @@ import {
   MemoryDeferralStore,
   craft,
   direct,
+  jwt,
   noop,
   opsPlugin,
 } from "@routecraft/routecraft";
-import { testContext, type TestContext } from "@routecraft/testing";
+import { signHs256, testContext, type TestContext } from "@routecraft/testing";
 import {
   agent,
   agentPlugin,
@@ -24,14 +25,24 @@ mock.module("../src/llm/providers/index.ts", () => ({
   streamLlm: llm.streamLlm,
 }));
 
+const SIGNING = "agent-session-ops-signing-secret-change-me";
+
 const ChatMessage = z.object({ session: z.string(), message: z.string() });
 type ChatMessage = z.infer<typeof ChatMessage>;
 
 async function get<T>(
   port: number,
   path: string,
+  scope?: string,
 ): Promise<{ status: number; body: T }> {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`);
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    headers:
+      scope === undefined
+        ? {}
+        : {
+            authorization: `Bearer ${signHs256({ secret: SIGNING, claims: { scope } })}`,
+          },
+  });
   const text = await res.text();
   return {
     status: res.status,
@@ -39,7 +50,7 @@ async function get<T>(
   };
 }
 
-describe("the agent-sessions management resource", () => {
+describe("the agent-sessions ops routes", () => {
   let t: TestContext | undefined;
 
   beforeEach(() => llm.reset());
@@ -49,10 +60,24 @@ describe("the agent-sessions management resource", () => {
     t = undefined;
   });
 
-  async function start(withStore: boolean): Promise<number> {
+  async function start(withStore: boolean, gated = false): Promise<number> {
     t = await testContext()
       .with({
-        servers: { default: { port: 0, host: "127.0.0.1" } },
+        servers: {
+          default: {
+            port: 0,
+            host: "127.0.0.1",
+            ...(gated
+              ? {
+                  auth: jwt({
+                    secret: SIGNING,
+                    issuer: "https://idp.test",
+                    audience: "https://api.test",
+                  }),
+                }
+              : {}),
+          },
+        },
         sessions: { store: new MemorySessionStore() },
         ...(withStore
           ? { deferral: { store: new MemoryDeferralStore() } }
@@ -69,7 +94,9 @@ describe("the agent-sessions management resource", () => {
               },
             },
           }),
-          opsPlugin({ tiers: { introspection: true } }),
+          opsPlugin({
+            tiers: { introspection: gated ? "ops:introspection" : true },
+          }),
         ],
       })
       .routes([
@@ -89,6 +116,23 @@ describe("the agent-sessions management resource", () => {
     if (port === undefined) throw new Error("no server reported a port");
     return port;
   }
+
+  /**
+   * @case The listing admits its own scope without the introspection tier's
+   * @preconditions A walled server with the introspection tier gated on a scope; callers holding only ops:agent-sessions:read, only an unrelated scope, and none
+   * @expectedResult The capability scope reads the listing and the item (404 for an unknown session), and the same token is refused on the route listing; the unrelated scope is 403 and no credential is 401
+   */
+  test("admits ops:agent-sessions:read on its own", async () => {
+    const port = await start(true, true);
+    const read = "ops:agent-sessions:read";
+    expect((await get(port, "/ops/agent-sessions", read)).status).toBe(200);
+    expect((await get(port, "/ops/agent-sessions/nope", read)).status).toBe(
+      404,
+    );
+    expect((await get(port, "/ops/routes", read)).status).toBe(403);
+    expect((await get(port, "/ops/agent-sessions", "other")).status).toBe(403);
+    expect((await get(port, "/ops/agent-sessions")).status).toBe(401);
+  });
 
   /**
    * @case Sessions are listable with their inbox depth, and one is readable by agent and id
