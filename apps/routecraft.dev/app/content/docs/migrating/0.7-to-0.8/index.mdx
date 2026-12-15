@@ -645,7 +645,7 @@ A plugin route whose id an application route also declares now yields to the app
 
 ## 28. Health, the `/ops` mount and 429 \{#28-ops-mount}
 
-`GET /health` and `GET /health/ready` answer `{ view, status, context, indicators }`. Every route still counts toward `status` on `/health`; `/health/ready` counts only instance-domain components, so a failed route leaves it up. The per-route list is gone from both: read it from `GET /health/routes`, which always answers 200, or with `craft ops health --routes`.
+`GET /health` and `GET /health/ready` answer `{ view, status, context, indicators }`. Every route still counts toward `status` on `/health`; `/health/ready` counts only instance-domain components, so a failed route alone does not take it down. The per-route list is gone from both: read it from `GET /health/routes`, which always answers 200, or with `craft ops health --routes`.
 
 ```json
 { "view": "all", "status": "up", "context": { "status": "up", "domain": "instance" }, "indicators": {} }
