@@ -6,14 +6,7 @@
  */
 import { describe, test, expect, afterEach } from "bun:test";
 import { createHmac } from "node:crypto";
-import {
-  authorityOf,
-  craft,
-  jwt,
-  noop,
-  type AnyRouteBuilder,
-  type Principal,
-} from "@routecraft/routecraft";
+import { craft, jwt, noop, type AnyRouteBuilder } from "@routecraft/routecraft";
 import { testContext, type TestContext } from "@routecraft/testing";
 import type { McpServer } from "../src/mcp/server.ts";
 import type { McpStepUp } from "../src/mcp/step-up.ts";
@@ -93,6 +86,11 @@ describe("MCP step-up authorization", () => {
     tool("notes-write", { scopes: ["notes:read", "notes:write"] }),
     tool("leave", { anyScope: ["leave:read", "leave:read:self"] }),
     tool("admin", { roles: ["admin"], scopes: ["notes:admin"] }),
+    tool("pinned", {
+      scopes: ["notes:read"],
+      predicate: (principal) =>
+        principal.scopes?.includes("notes:pin") ?? false,
+    }),
   ];
 
   /** Boot the server over HTTP with jwt() auth and an optional provider. */
@@ -298,24 +296,45 @@ describe("MCP step-up authorization", () => {
   });
 
   /**
-   * @case The operator listing API takes the grantable scopes too
-   * @preconditions getAvailableTools with a branded principal holding notes:read and grantable notes:write
-   * @expectedResult notes-read and notes-write are listed; with no grantable scopes only notes-read is
+   * @case A predicate that reads scopes is judged on the scopes the challenge asks for
+   * @preconditions The pinned route needs scope notes:read and a predicate requiring notes:pin; the provider grants notes:pin; the token carries notes:read
+   * @expectedResult The tool is neither listed nor challenged, since consent to the asked scopes would not open it
    */
-  test("getAvailableTools reads grantable scopes", async () => {
-    await start();
-    const principal = authorityOf(t!.ctx).brand({
-      kind: "custom",
-      scheme: "bearer",
-      subject: "user-42",
-      scopes: ["notes:read"],
-    } as Principal);
-    const names = (grantable?: readonly string[]) =>
-      server!
-        .getAvailableTools(undefined, { principal, grantable })
-        .map((entry) => entry.name)
-        .sort();
-    expect(names(["notes:write"])).toEqual(["notes-read", "notes-write"]);
-    expect(names()).toEqual(["notes-read"]);
+  test("never asks for scopes that would not open the tool", async () => {
+    const url = await start(grants(["notes:pin"]));
+    expect(await listed(url, "notes:read")).not.toContain("pinned");
+    const res = await call(url, "notes:read", "pinned");
+    expect(res.status).toBe(200);
+    expect(res.challenge).toBeNull();
+  });
+
+  /**
+   * @case Scope values that are not RFC 6749 scope tokens never reach the header
+   * @preconditions The provider returns notes:write plus a value with a double quote and a comma; the token carries notes:read
+   * @expectedResult The challenge asks for notes:read notes:write only
+   */
+  test("keeps hostile scope values out of the challenge", async () => {
+    const url = await start(grants(["notes:write", 'x", error="evil']));
+    const res = await call(url, "notes:read", "notes-write");
+    expect(res.status).toBe(403);
+    expect(res.challenge).toContain('scope="notes:read notes:write"');
+    expect(res.challenge).not.toContain("evil");
+  });
+
+  /**
+   * @case The challenge is observable as auth:rejected
+   * @preconditions The provider grants notes:write; the token carries notes:read; a listener on auth:rejected
+   * @expectedResult One auth:rejected with reason insufficient_scope, scheme bearer and source mcp
+   */
+  test("emits auth:rejected for the challenge", async () => {
+    const url = await start(grants(["notes:write"]));
+    const seen: Array<Record<string, unknown>> = [];
+    t!.ctx.on("auth:rejected", ({ details }) => {
+      seen.push(details as Record<string, unknown>);
+    });
+    await call(url, "notes:read", "notes-write");
+    expect(seen).toEqual([
+      { reason: "insufficient_scope", scheme: "bearer", source: "mcp" },
+    ]);
   });
 });

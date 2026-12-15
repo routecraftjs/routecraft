@@ -291,7 +291,7 @@ type McpServedTool = { entry: McpLocalToolEntry; proxied?: McpProxiedEntry };
  * Who a listing is for: the verified principal, and the scopes the
  * `MCP_STEP_UP` provider says they may be granted, when there is one.
  */
-export interface McpListingCaller {
+interface McpListingCaller {
   readonly principal: Principal | undefined;
   readonly grantable?: readonly string[] | undefined;
 }
@@ -763,20 +763,26 @@ export class McpServer {
 
         const principal = auth?.kind === "admit" ? auth.principal : undefined;
         const token = auth?.kind === "admit" ? auth.credential : undefined;
-        const grantable =
-          principal === undefined
-            ? undefined
-            : await this.grantableFor(principal);
-        if (principal !== undefined && grantable !== undefined) {
-          const challenge = await this.challengeToolCall(
-            request,
-            principal,
-            grantable,
-            ingress,
-            endpoint.mount,
-            corsHeaders,
-          );
-          if (challenge !== null) return challenge;
+        let grantable: readonly string[] | undefined;
+        if (
+          principal?.scheme === "bearer" &&
+          this.host.stepUp?.() !== undefined
+        ) {
+          const call = await rpcCallOf(request);
+          if (call !== undefined) {
+            grantable = await this.grantableFor(principal);
+            if (call.tool !== undefined && grantable !== undefined) {
+              const challenge = this.challengeToolCall(
+                call.tool,
+                principal,
+                grantable,
+                ingress,
+                endpoint.mount,
+                corsHeaders,
+              );
+              if (challenge !== null) return challenge;
+            }
+          }
         }
         const response = await this.mcpHandlers
           .get(endpoint.mount.segment)!
@@ -861,21 +867,7 @@ export class McpServer {
         source: "mcp",
       };
       this.host.logger.warn(detail, "Auth rejected: insufficient scope");
-      this.host.emit("auth:rejected", detail);
-      return Response.json(
-        { error: "insufficient_scope" },
-        {
-          status: 403,
-          headers: {
-            ...corsHeaders,
-            "WWW-Authenticate": this.buildWebWwwAuthenticateHeader(
-              ingress,
-              mount,
-              { error: "insufficient_scope", scope: missing.join(" ") },
-            ),
-          },
-        },
-      );
+      return this.insufficientScope(ingress, mount, corsHeaders, missing);
     }
     return null;
   }
@@ -1495,7 +1487,10 @@ export class McpServer {
    * every tool the mount serves is listed, which is the operator's view.
    * @throws TypeError when no mount carries the segment.
    */
-  getAvailableTools(mount?: string, caller?: McpListingCaller): McpTool[] {
+  getAvailableTools(
+    mount?: string,
+    caller?: { readonly principal: Principal | undefined },
+  ): McpTool[] {
     const found =
       mount === undefined
         ? ROOT_MOUNT
@@ -1601,9 +1596,10 @@ export class McpServer {
   /**
    * The scopes a step-up would add for a route the caller is refused, or
    * `undefined` when there is nothing to step up to: the route admits the
-   * caller already, or no grantable scope would make it. The widened
-   * principal is judged by the same `admits` the listing uses, so a role,
-   * actor or subject the caller lacks is never offered as a scope problem.
+   * caller already, or no grantable scope would make it. The principal as
+   * it would be after consent is judged by the same `admits` the listing
+   * uses, so a role, actor, subject or predicate the caller fails is never
+   * offered as a scope problem.
    * Each `scopes` entry not held is asked for; an `anyScope` set none of
    * whose entries is held asks for every grantable entry, so consent can
    * offer the choice the route allows.
@@ -1620,11 +1616,6 @@ export class McpServer {
     if (offered.size === 0 || this.admits(authorizers, principal)) {
       return undefined;
     }
-    const widened: Principal = {
-      ...principal,
-      scopes: [...held, ...offered],
-    };
-    if (!this.admits(authorizers, widened)) return undefined;
     const needed = new Set<string>();
     for (const options of authorizers) {
       for (const scope of options.scopes ?? []) {
@@ -1635,13 +1626,17 @@ export class McpServer {
         for (const scope of any) if (offered.has(scope)) needed.add(scope);
       }
     }
-    return needed.size === 0 ? undefined : [...needed];
+    if (needed.size === 0) return undefined;
+    const asked: Principal = { ...principal, scopes: [...held, ...needed] };
+    return this.admits(authorizers, asked) ? [...needed] : undefined;
   }
 
   /**
    * What the `MCP_STEP_UP` provider says the caller may be granted, or
    * `undefined` without a provider. A provider that throws is logged and
-   * read as granting nothing, which leaves the route's own refusal.
+   * read as granting nothing, which leaves the route's own refusal; an
+   * answer that is not a list of RFC 6749 scope tokens grants only its
+   * valid entries, since they end up in a response header.
    */
   private async grantableFor(
     principal: Principal,
@@ -1649,7 +1644,13 @@ export class McpServer {
     const provider = this.host.stepUp?.();
     if (provider === undefined) return undefined;
     try {
-      return await provider.grantable(principal);
+      const grantable: unknown = await provider.grantable(principal);
+      return Array.isArray(grantable)
+        ? grantable.filter(
+            (scope): scope is string =>
+              typeof scope === "string" && SCOPE_TOKEN.test(scope),
+          )
+        : [];
     } catch (error) {
       this.host.logger.warn(
         { err: error },
@@ -1667,16 +1668,14 @@ export class McpServer {
    * other request, or a call the route admits or refuses for another reason,
    * passes on to the protocol handler unchanged.
    */
-  private async challengeToolCall(
-    request: Request,
+  private challengeToolCall(
+    name: string,
     principal: Principal,
     grantable: readonly string[],
     ingress: WebIngress,
     mount: McpMount,
     corsHeaders: Record<string, string>,
-  ): Promise<Response | null> {
-    const name = await toolCallName(request);
-    if (name === undefined) return null;
+  ): Response | null {
     const served = this.lookupTool(name, mount);
     if (served === undefined) return null;
     const needed = this.stepUpScopes(
@@ -1685,17 +1684,33 @@ export class McpServer {
       grantable,
     );
     if (needed === undefined) return null;
-    const detail = {
+    this.host.logger.info(
+      { reason: "insufficient_scope", tool: name, scopes: needed },
+      "Auth step-up: the tool needs scopes the caller may be granted",
+    );
+    const held = (principal.scopes ?? []).filter((scope) =>
+      SCOPE_TOKEN.test(scope),
+    );
+    return this.insufficientScope(ingress, mount, corsHeaders, [
+      ...new Set([...held, ...needed]),
+    ]);
+  }
+
+  /**
+   * The MCP 403 insufficient_scope, for the mount's `requiredScopes` check
+   * and a step-up challenge alike, so a client reads one contract.
+   */
+  private insufficientScope(
+    ingress: WebIngress,
+    mount: McpMount,
+    corsHeaders: Record<string, string>,
+    scopes: readonly string[],
+  ): Response {
+    this.host.emit("auth:rejected", {
       reason: "insufficient_scope",
       scheme: "bearer",
       source: "mcp",
-    };
-    this.host.logger.info(
-      { ...detail, tool: name, scopes: needed },
-      "Auth step-up: the tool needs scopes the caller may be granted",
-    );
-    this.host.emit("auth:rejected", detail);
-    const scope = [...new Set([...(principal.scopes ?? []), ...needed])];
+    });
     return Response.json(
       { error: "insufficient_scope" },
       {
@@ -1705,7 +1720,7 @@ export class McpServer {
           "WWW-Authenticate": this.buildWebWwwAuthenticateHeader(
             ingress,
             mount,
-            { error: "insufficient_scope", scope: scope.join(" ") },
+            { error: "insufficient_scope", scope: scopes.join(" ") },
           ),
         },
       },
@@ -2274,13 +2289,18 @@ function grantableOf(
     : undefined;
 }
 
+/** An RFC 6749 scope-token: printable ASCII without space, double quote or backslash. */
+const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
+
 /**
- * The tool a POST names when its JSON-RPC body is a single `tools/call`, or
- * `undefined` for anything else. Reads a clone, so the protocol handler
- * still gets the body; a body that does not parse is the handler's to
- * refuse.
+ * A POST whose JSON-RPC body is a single `tools/list` or `tools/call`, the
+ * two requests step-up reads, with the tool a call names; `undefined` for
+ * anything else. Reads a clone, so the protocol handler still gets the
+ * body; a body that does not parse is the handler's to refuse.
  */
-async function toolCallName(request: Request): Promise<string | undefined> {
+async function rpcCallOf(
+  request: Request,
+): Promise<{ readonly tool?: string } | undefined> {
   if (request.method !== "POST") return undefined;
   let body: unknown;
   try {
@@ -2288,9 +2308,10 @@ async function toolCallName(request: Request): Promise<string | undefined> {
   } catch {
     return undefined;
   }
-  if (!isPlainObject(body) || body["method"] !== "tools/call") return undefined;
+  if (!isPlainObject(body)) return undefined;
+  if (body["method"] === "tools/list") return {};
+  if (body["method"] !== "tools/call") return undefined;
   const params = body["params"];
-  if (!isPlainObject(params)) return undefined;
-  const name = params["name"];
-  return typeof name === "string" ? name : undefined;
+  const name = isPlainObject(params) ? params["name"] : undefined;
+  return typeof name === "string" ? { tool: name } : undefined;
 }
