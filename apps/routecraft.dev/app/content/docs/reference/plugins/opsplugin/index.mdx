@@ -108,7 +108,7 @@ Routes are always `deployment`. Indicators declare their own domain, and default
 | `indicators` | `Indicator[]` | `[]` | Indicators to register. See [`defineIndicator`](#define-indicator). |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a dispatch request's W3C trace context joins the dispatched exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a caller that propagates W3C trace context sends it. `'authenticated'` adopts it only from a caller the dispatch tier's validator verified. |
 
-The mount claims the `/health` and `/ops` prefixes on its server, so a collision with another surface fails at start rather than being decided by dispatch order.
+Health is a mount of its own that claims the `/health` prefix on its server, so a collision with another surface fails at start rather than being decided by dispatch order. `/ops` is an [http mount](/docs/reference/plugins/httpplugin) the ops plugin contributes (named `ops`, or `ops@<server>` on another server), which is why ops brings the http plugin along when the app configures none: routes can serve ops capabilities on it with the whole route chain (see [Ops routes](#ops-routes)), and every path no route claims is answered by the management API below. The mount identifies callers but never walls; each tier decides per path who may pass.
 
 Do not bind that server to `127.0.0.1` and expect probes to reach it. A Kubernetes `httpGet` probe comes from the kubelet against the pod IP and a reverse-proxy check comes from the proxy, so neither reaches loopback. Only a Docker `HEALTHCHECK`, which runs inside the container, does. Bind `0.0.0.0` and keep the port private at the network layer.
 
@@ -402,6 +402,30 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/agent-sessions
   ]
 }
 ```
+
+### Ops routes
+
+A plugin can serve an ops capability as an ordinary route on the `/ops` mount, so `.throttle()`, `.cache()`, telemetry and the rest of the route chain apply to it as to any route. `opsRoute` builds it from the plugin's `bind`:
+
+```ts skip="fragment: queues is illustrative"
+import { definePlugin, OPS, opsRoute } from '@routecraft/routecraft'
+
+export const queuesPlugin = definePlugin({
+  id: 'acme.queues',
+  optional: [OPS],
+  bind(c) {
+    opsRoute(
+      c,
+      { id: 'acme.queues.list', tier: 'introspection', scope: 'ops:queues:read', path: '/queues' },
+      (route) => route.transform(() => queues.list()),
+    )
+  },
+})
+```
+
+Each capability names its own scope, `ops:<area>:<verb>` in lowercase, and any other shape fails the boot with [`RC5053`](/docs/reference/errors#rc-5053). The tier keeps its meaning for the route: a scope string admits a caller carrying either the capability's scope or the tier's, so an operator can hand a dashboard `ops:queues:read` without the whole introspection tier while a tier token keeps working; `true` admits anonymous callers; unset or `false` registers nothing, so the path answers 404. A scope-gated capability's scope is listed in the `/ops` discovery document beside the tier scopes. The route is [`hidden`](/docs/reference/operations/visibility), tagged `ops` (and `read-only` for a `GET`), and the telemetry store leaves `ops`-tagged exchanges out by default.
+
+A route a plugin registered is answered as the framework's door rather than an author's API: a failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header.
 
 ### Not built here
 

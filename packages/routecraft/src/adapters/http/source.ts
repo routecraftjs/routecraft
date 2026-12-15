@@ -174,6 +174,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
       respond,
       discovery: meta?.discovery,
       visibility: meta?.visibility ?? "public",
+      registeredBy: meta?.registeredBy ?? { kind: "app" },
       handler: (body, headers) =>
         sub.emit({
           message: body as HttpRequestBody,

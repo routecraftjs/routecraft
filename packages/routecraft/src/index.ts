@@ -213,6 +213,13 @@ export {
   type IndicatorContribution,
   type OpsService,
 } from "./plugins/ops/store.ts";
+export { OPS_TAG } from "./plugins/ops/tag.ts";
+export {
+  opsRoute,
+  type OpsRouteOptions,
+  type OpsRouteStart,
+  type OpsScope,
+} from "./plugins/ops/route.ts";
 // Paging for contributed resources, so a contributor's collection carries the
 // same cursor contract as the route listing rather than a second one.
 export {

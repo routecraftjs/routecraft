@@ -1,0 +1,9 @@
+---
+"@routecraft/routecraft": minor
+---
+
+`/ops` is now an http mount the ops plugin contributes, so a plugin can serve an ops capability as an ordinary route on it with `opsRoute(c, { id, tier, scope, path }, finish)`. Each capability names its own scope, `ops:<area>:<verb>` (any other shape is `RC5053`), and admits a caller carrying either that scope or its tier's; an open tier admits anonymous callers and an unset tier registers nothing. A scope-gated capability scope is listed in the `/ops` discovery document. The management API (route listing, describe, dispatch, the event tail and contributed resources) answers every path no route claims, unchanged.
+
+A route a plugin registered on an http mount is answered as a framework door: a failure is a 500 carrying its RC code, `RC5059` is a 400 carrying its message, and `HEAD` is served from its `GET`. Application routes keep their wire.
+
+Breaking: ops now requires the `HTTP` port and brings the http plugin with `mounts: {}` when the app configures none. The `OPS` port is `routecraft.ops@3`, adding `mount` and `tier()`. The telemetry store leaves routes tagged `ops` out by default (`OPS_TAG`); setting `telemetry.sqlite.exclude` replaces that default. A wrong method on an ops route's path answers the http dispatcher's 405 body.

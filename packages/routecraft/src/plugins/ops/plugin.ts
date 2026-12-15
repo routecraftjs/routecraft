@@ -21,6 +21,8 @@ import { evaluateEnablementOnce } from "../../enablement.ts";
 import { rcError } from "../../error";
 import { DIRECT } from "../../adapters/direct/registry.ts";
 import { requireWebIngress, WEB_INGRESS } from "../server/registry";
+import { httpPlugin } from "../http/plugin.ts";
+import { HTTP } from "../http/registry.ts";
 import type { PathClaim } from "../server/types";
 import {
   bindIndicator,
@@ -33,22 +35,36 @@ import { createManagementHandler } from "./mount";
 import { createHealthHandler } from "./report";
 import { HealthState } from "./state";
 import { OPS, OpsContributions, type ContributedIndicator } from "./store";
-import { enforcesWall } from "./tier";
 import type { Health, Indicator, OpsPluginOptions, OpsTiers } from "./types";
 
 /**
- * Everything the mount answers. Claimed exhaustively so the server's
- * bind-time validation catches a collision with another surface rather than
- * letting dispatch order decide who owns `/health`.
- *
- * `/ops` carries the management API. The prefix is claimed whole even when
- * every tier is disabled, so a disabled tier answers this mount's 404
- * rather than falling through to whatever else a shared listener carries.
+ * What ops's own mount answers. Health stays a mount of its own because it
+ * must answer before any route runs and whether or not routes are healthy.
+ * Claimed whole so the server's bind-time validation catches a collision
+ * rather than letting dispatch order decide who owns `/health`.
  */
-const CLAIMS: readonly PathClaim[] = [
-  { kind: "prefix", path: "/health" },
-  { kind: "prefix", path: "/ops" },
-];
+const CLAIMS: readonly PathClaim[] = [{ kind: "prefix", path: "/health" }];
+
+/**
+ * The http plugin ops brings along for its `/ops` mount, shared so every
+ * ops install brings the same descriptor and the host installs it once. An
+ * application that configures `http` itself lists its own, which wins.
+ */
+const OPS_HTTP = httpPlugin({ mounts: {} });
+
+/**
+ * The name of the http mount ops contributes at `/ops` on `server`, which
+ * routes on it name in `http({ mount })`. One per server, so two ops
+ * surfaces on two servers each get their own.
+ *
+ * @internal
+ */
+export function opsMountName(server: string): string {
+  return server === "default" ? "ops" : `ops@${server}`;
+}
+
+const notFound = (): Response =>
+  Response.json({ error: "not found" }, { status: 404 });
 
 /** Per-application state. One plugin instance may serve several applications. */
 interface Runtime {
@@ -112,8 +128,9 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
 
   return {
     id: "routecraft.ops",
-    requires: [WEB_INGRESS, DIRECT],
+    requires: [WEB_INGRESS, DIRECT, HTTP],
     provides: [OPS],
+    installs: [OPS_HTTP],
 
     async bind(c: PluginContext) {
       // Everything below is resolved and validated before anything with a
@@ -161,7 +178,11 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         },
       });
       const names = new Set<string>();
-      const contributions = new OpsContributions(state);
+      const contributions = new OpsContributions(
+        state,
+        opsMountName(serverName),
+        tiers,
+      );
       const runtime: Runtime = {
         state,
         contributions,
@@ -337,16 +358,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           : {}),
       });
 
-      // One mount, two surfaces with opposite postures. Management is
-      // offered the request first and answers `undefined` for anything
-      // outside `/ops`, so neither surface has to know the other's routing
-      // table and `/health` keeps answering exactly as it did.
-      const handler = async (
-        req: Request,
-        mountContext: Parameters<typeof health>[1],
-      ): Promise<Response> =>
-        (await management(req, mountContext)) ?? health(req, mountContext);
-
       // The scopes the RFC 9728 document may advertise: exactly the tier
       // gates an operator configured, deduplicated in configuration order.
       // Boolean tiers contribute nothing; there is no scope to name.
@@ -357,19 +368,34 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           ),
         ),
       ];
+      // `/ops` is an http mount, so routes can serve ops capabilities with
+      // the whole route chain. The management API answers every path no
+      // route claims, through the same tiers as before; the mount only
+      // identifies callers, because a tier decides per path who may pass.
+      for (const scope of tierScopes) contributions.advertise(scope);
+      c.require(HTTP).contribute({
+        name: opsMountName(serverName),
+        path: "/ops",
+        server: serverName,
+        identify: "optional",
+        ...(mountAuthOption !== undefined ? { auth: mountAuthOption } : {}),
+        scopesSupported: contributions.scopes,
+        ...(options.traceContext !== undefined
+          ? { traceContext: options.traceContext }
+          : {}),
+        fallback: async (req, mountContext) =>
+          (await management(req, mountContext)) ?? notFound(),
+      });
+      // Health never walls: a probe without a credential gets every status.
       runtime.unmount = ingress.mountHttp({
         id: "ops",
-        // The health paths never wall, so the flag answers for the mount as
-        // a whole only when a management tier actually gates on a scope.
-        // Without that, the registry's inherited-authentication log would
-        // claim a gate this mount never runs.
-        enforcesWall: enforcesWall(tiers),
+        enforcesWall: false,
         ...(mountAuthOption !== undefined ? { auth: mountAuthOption } : {}),
         ...(tierScopes.length > 0
           ? { resourceMetadata: { scopesSupported: tierScopes } }
           : {}),
         claims: () => CLAIMS,
-        handler,
+        handler: health,
       });
     },
 

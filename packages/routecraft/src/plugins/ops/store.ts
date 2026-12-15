@@ -4,7 +4,13 @@ import { port } from "../../kernel/port.ts";
 import type { PortLookup } from "../../kernel/port.ts";
 import type { Duration } from "../../shared/duration.ts";
 import { assertIndicatorName } from "./indicator";
-import type { FailureDomain, Health, OpsResource } from "./types";
+import type {
+  FailureDomain,
+  Health,
+  OpsResource,
+  OpsTier,
+  OpsTiers,
+} from "./types";
 
 /**
  * An indicator another plugin contributes, without the app listing it.
@@ -57,6 +63,16 @@ export interface OpsService {
    */
   readonly health: HealthLedger;
   /**
+   * The name of the http mount at `/ops`, which an ops route names in
+   * `http({ mount })`. {@link opsRoute} reads it for you.
+   */
+  readonly mount: string;
+  /**
+   * A tier's configured value: `true`, a scope string, or `false` /
+   * `undefined` when the tier is off.
+   */
+  tier(name: keyof OpsTiers): OpsTier | undefined;
+  /**
    * Contribute a read-only resource to the management API. See
    * {@link OpsResource} for the contract and where it is served.
    *
@@ -79,7 +95,7 @@ export interface OpsService {
 }
 
 /** The operational surface of an application. */
-export const OPS = port<OpsService>("routecraft.ops@2");
+export const OPS = port<OpsService>("routecraft.ops@3");
 
 /** Names the mount serves itself; a contributed resource cannot take them. */
 const RESERVED_RESOURCE_NAMES = new Set(["routes", "events"]);
@@ -108,8 +124,27 @@ function assertResourceName(name: unknown): void {
 export class OpsContributions implements OpsService {
   readonly resources = new Map<string, OpsResource>();
   readonly indicators = new Map<string, ContributedIndicator>();
+  /**
+   * What the `/ops` discovery document lists in `scopes_supported`: the tier
+   * scopes, then each capability scope an ops route is gated on. Read at
+   * request time, so a route registered after the mount is still listed.
+   */
+  readonly scopes: string[] = [];
 
-  constructor(readonly health: HealthLedger) {}
+  constructor(
+    readonly health: HealthLedger,
+    readonly mount: string,
+    private readonly tiers: OpsTiers,
+  ) {}
+
+  tier(name: keyof OpsTiers): OpsTier | undefined {
+    return this.tiers[name];
+  }
+
+  /** Lists `scope` in the discovery document, once. */
+  advertise(scope: string): void {
+    if (!this.scopes.includes(scope)) this.scopes.push(scope);
+  }
 
   registerResource<TItem>(resource: OpsResource<TItem>): void {
     assertResourceName(resource.name);

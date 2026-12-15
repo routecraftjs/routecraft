@@ -176,13 +176,9 @@ export function createDispatcher(
 
   return async function dispatch(
     req: Request,
-    {
-      authenticate,
-      claimStreamingSlot,
-      fallback,
-      peerAddress,
-    }: DispatchRequest = {},
+    request: DispatchRequest = {},
   ): Promise<Response> {
+    const { authenticate, claimStreamingSlot, fallback, peerAddress } = request;
     const started = performance.now();
     const url = new URL(req.url);
     const method = req.method.toUpperCase() as HttpMethod;
@@ -201,14 +197,35 @@ export function createDispatcher(
       params: Readonly<Record<string, string>>;
     } | null = null;
     const pathMatchMethods: HttpMethod[] = [];
+    let frameworkGet = false;
     for (const entry of opts.registry.values()) {
       const params = entry.matcher.match(pathname);
       if (!params) continue;
       pathMatchMethods.push(entry.method);
+      if (entry.method === "GET" && entry.registeredBy.kind === "plugin") {
+        frameworkGet = true;
+      }
       if (entry.method === method) {
         methodMatch = { entry, params };
         break;
       }
+    }
+
+    if (!methodMatch && method === "HEAD" && frameworkGet) {
+      const answer = await dispatch(
+        new Request(req.url, {
+          method: "GET",
+          headers: req.headers,
+          signal: req.signal,
+        }),
+        request,
+      );
+      await answer.body?.cancel();
+      return new Response(null, {
+        status: answer.status,
+        statusText: answer.statusText,
+        headers: answer.headers,
+      });
     }
 
     // 2. Built-ins answer when no user route matched. Three layers:
@@ -656,6 +673,25 @@ export function createDispatcher(
         });
         return refused;
       }
+      const framework = entry.registeredBy.kind === "plugin";
+      const code = isRoutecraftError(err) ? err.rc : undefined;
+      if (framework && code === "RC5059") {
+        log.debug(
+          { err, routeId: entry.routeId, method, path: pathname },
+          "http source: route refused the caller's page query",
+        );
+        emitCompleted(opts, {
+          method,
+          path: entry.matcher.pattern,
+          status: 400,
+          durationMs: ms(started),
+          routeId: entry.routeId,
+        });
+        return jsonResponse(
+          { error: "bad request", message: (err as Error).message },
+          { status: 400 },
+        );
+      }
       log.error(
         { err, routeId: entry.routeId, method, path: pathname },
         entry.respond !== undefined
@@ -663,7 +699,9 @@ export function createDispatcher(
           : "http source: route handler threw",
       );
       const response = jsonResponse(
-        { error: "internal server error" },
+        framework && code !== undefined
+          ? { error: "internal server error", code }
+          : { error: "internal server error" },
         { status: 500 },
       );
       emitCompleted(opts, {

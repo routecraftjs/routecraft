@@ -456,6 +456,46 @@ describe("telemetry sink exclusion", () => {
       expect.arrayContaining(["kept", "polled", "quiet"]),
     );
   });
+
+  /**
+   * @case With no exclude set, routes tagged ops are left out and everything else is kept
+   * @preconditions The SQLite sink without an exclude option; one route tagged ops beside one plain route
+   * @expectedResult Only the plain route's exchange is recorded
+   */
+  test("leaves out ops-tagged exchanges by default", async () => {
+    await record(
+      {},
+      craft()
+        .id("plain")
+        .from(simple([1]))
+        .to(noop()),
+      craft()
+        .id("probe")
+        .tag("ops")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges().items.map((e) => e.routeId)).toEqual(["plain"]);
+  });
+
+  /**
+   * @case Setting exclude replaces the default, so ops-tagged exchanges are recorded again
+   * @preconditions The SQLite sink with an empty exclude; one route tagged ops
+   * @expectedResult The tagged route's exchange is recorded
+   */
+  test("an explicit exclude replaces the ops default", async () => {
+    await record(
+      { exclude: {} },
+      craft()
+        .id("probe")
+        .tag("ops")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges().items.map((e) => e.routeId)).toEqual(["probe"]);
+  });
 });
 
 describe("TELEMETRY port", () => {

@@ -1,6 +1,6 @@
 import { port } from "../../kernel/port.ts";
 import type { Exchange, ExchangeHeaders } from "../../exchange";
-import type { RouteDiscovery, RouteVisibility } from "../../route";
+import type { RouteDiscovery, RouteOrigin, RouteVisibility } from "../../route";
 import type {
   HttpAuth,
   HttpMethod,
@@ -44,6 +44,13 @@ export interface HttpRouteEntry {
   readonly discovery: RouteDiscovery | undefined;
   /** The route's level; /openapi.json documents only public routes. */
   readonly visibility: RouteVisibility;
+  /**
+   * Who registered the route. A plugin's route is a framework door: a failure
+   * answers with its RC code, `RC5059` answers 400 with its message, and
+   * `HEAD` is served from its `GET`. An application's route keeps the wire its
+   * author owns.
+   */
+  readonly registeredBy: RouteOrigin;
   /** Provided by the source on subscribe; the dispatcher calls it once it has a parsed body. */
   readonly handler: (
     body: unknown,
