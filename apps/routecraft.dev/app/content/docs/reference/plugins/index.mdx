@@ -372,7 +372,7 @@ export const access = definePlugin({
 })
 ```
 
-Any other error the step throws is the instance's, as without the option, and `.retry()` retries it as usual. A refusal is never retried, so an outage the caller should wait out is thrown as a plain error, not refused as `unavailable`. Without `refuses: true` a refusal is an ordinary value: thrown, it is the step's failure; returned, it becomes the body. A raw step takes no `refuses`: it refuses through a validate hook at a [point](#points) it invokes.
+Any other error the step throws is the instance's, as without the option, and `.retry()` retries it as usual. A refusal is never retried, so an outage the caller should wait out is thrown as a plain error, not refused as `unavailable`. Without `refuses: true`, a function-form step treats a refusal as an ordinary value: thrown, it is the step's failure; returned, it becomes the body. A raw step takes no `refuses`: it refuses through a validate hook at a [point](#points) it invokes.
 
 The binding a door trusts lives in the plugin's copy of `@routecraft/routecraft`, so a plugin that bundles a second copy raises refusals no door maps. Declare the package as a peer dependency.
 
