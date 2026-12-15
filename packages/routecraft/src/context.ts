@@ -1474,6 +1474,7 @@ export class CraftContext {
     const canYield = !this.routesSealed;
     const accepted: RouteDefinition[] = [];
     const displaced: Route[] = [];
+    const yielded: Array<{ routeId: string; plugin: string }> = [];
     for (const definition of definitions) {
       const held = this.routes.find((r) => r.definition.id === definition.id);
       if (held === undefined) {
@@ -1482,19 +1483,13 @@ export class CraftContext {
       }
       const heldOrigin = held.definition.registeredBy;
       if (canYield && origin.kind === "app" && heldOrigin?.kind === "plugin") {
-        this.logger.warn(
-          { routeId: definition.id, plugin: heldOrigin.plugin },
-          "Plugin route yields to the application route of the same id",
-        );
+        yielded.push({ routeId: definition.id, plugin: heldOrigin.plugin });
         displaced.push(held);
         accepted.push(definition);
         continue;
       }
       if (canYield && origin.kind === "plugin" && heldOrigin?.kind === "app") {
-        this.logger.warn(
-          { routeId: definition.id, plugin: origin.plugin },
-          "Plugin route yields to the application route of the same id",
-        );
+        yielded.push({ routeId: definition.id, plugin: origin.plugin });
         continue;
       }
       throw rcError("RC1002", undefined, {
@@ -1502,6 +1497,12 @@ export class CraftContext {
       });
     }
 
+    for (const entry of yielded) {
+      this.logger.warn(
+        entry,
+        "Plugin route yields to the application route of the same id",
+      );
+    }
     if (displaced.length > 0) {
       this.routes = this.routes.filter((r) => !displaced.includes(r));
       for (const route of displaced) {

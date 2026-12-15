@@ -367,6 +367,7 @@ export class TelemetryDb {
     source: "registered" | "inline",
     limit = 50,
   ): TelemetryExchangeRecord[] {
+    if (limit < 1) return [];
     // Doubled to absorb duplicate started events for one exchange, which
     // are deduped below, while still returning `limit` distinct runs.
     const rows = this.eventList(

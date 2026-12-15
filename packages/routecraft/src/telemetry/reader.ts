@@ -137,9 +137,9 @@ export interface TelemetryEventQuery {
 
 /** Window for {@link TelemetryReader.traffic}. */
 export interface TelemetryTrafficQuery {
-  /** Number of buckets, oldest first; defaults to 60. */
+  /** Number of buckets, oldest first; defaults to 60, at most 10,000. */
   readonly buckets?: number;
-  /** Width of one bucket in seconds; defaults to 5. */
+  /** Width of one bucket in seconds; defaults to 5, at most 31 days. */
   readonly bucketSeconds?: number;
   /** Only this route's exchanges. */
   readonly routeId?: string;
