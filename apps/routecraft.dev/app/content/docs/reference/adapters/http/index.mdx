@@ -124,6 +124,7 @@ export const account = craft()
 - `routecraft.http.cookies` -- `Record<string, string>` of the request's cookies by name, parsed from its `Cookie` header. See [Cookies](#cookies).
 - `routecraft.http.rawBody` -- `Uint8Array` of the exact wire bytes of the request body. Only present when the route opted in via `http({ rawBody: true })`; empty-body requests carry an empty array. Opt-in because of retention and exposure, not cost: the bytes already exist in memory during parsing, but attaching them pins a buffer of up to `maxBodySize` for the exchange lifetime and surfaces raw payload bytes to anything that logs the exchange headers.
 - `routecraft.auth.principal` -- the authenticated `Principal` (when auth is configured). `ex.auth.principal` reads this header in a route; `principalOf(exchange)` reads it elsewhere.
+- `routecraft.peer.address` -- the caller's address: the socket peer, or behind a reverse proxy the client it names when the server sets [`trustedProxies`](/docs/reference/plugins/serversplugin). Read it with `peerAddressOf(exchange)`; key a `.throttle()` on it with `key: byPeerAddress`. A selector for limits and logs, never authentication.
 
 ### Request body parsing (driven by `Content-Type`)
 

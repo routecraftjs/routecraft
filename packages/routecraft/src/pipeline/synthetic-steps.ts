@@ -10,6 +10,7 @@ import {
   getExchangeRoute,
 } from "../exchange.ts";
 import { rcError } from "../error.ts";
+import { bindRateLimit } from "./rate-limit-refusal.ts";
 import { isRoutecraftError } from "../brand.ts";
 import {
   type OnParseError,
@@ -554,12 +555,32 @@ export function buildThrottleCheckStep(
         ...(controller.label !== undefined ? { label: controller.label } : {}),
       };
 
-      await controller.acquire(exchange, route, {
-        // Intake: a pacing gap is idle time, and cutting it short at the
-        // start of shutdown still runs the exchange.
-        ...(route ? { signal: route.intakeSignal } : {}),
-        ...throttleEmitHooks(context, scoped, true),
-      });
+      const hooks = throttleEmitHooks(context, scoped, true);
+      let rejectedAfterMs: number | undefined;
+      try {
+        await controller.acquire(exchange, route, {
+          // Intake: a pacing gap is idle time, and cutting it short at the
+          // start of shutdown still runs the exchange.
+          ...(route ? { signal: route.intakeSignal } : {}),
+          ...hooks,
+          onRejected: (retryAfterMs, key) => {
+            rejectedAfterMs = retryAfterMs;
+            hooks.onRejected(retryAfterMs, key);
+          },
+        });
+      } catch (error) {
+        if (
+          scope.scope === "route" &&
+          rejectedAfterMs !== undefined &&
+          error instanceof Error
+        ) {
+          bindRateLimit(error, {
+            routeId: scope.routeId,
+            retryAfterMs: rejectedAfterMs,
+          });
+        }
+        throw error;
+      }
 
       return { kind: "continue", exchange } as const;
     },

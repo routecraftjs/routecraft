@@ -24,9 +24,6 @@ export interface NodeServerOptions {
 }
 
 /** Node timeouts do not govern response streaming, so the exemption is inert. */
-const NODE_RUNTIME: HttpServerRuntime = {
-  exemptFromIdleTimeout: () => {},
-};
 
 /**
  * Bridge Node's `http.createServer` into a Web-standard `(Request) => Response`
@@ -115,7 +112,11 @@ async function handle(
       if (!nRes.writableEnded) onAborted();
     });
     const webReq = toWebRequest(nReq, fallbackHost, abort.signal);
-    const webRes = await fetchHandler(webReq, NODE_RUNTIME);
+    const runtime: HttpServerRuntime = {
+      exemptFromIdleTimeout: () => {},
+      peerAddress: () => nReq.socket.remoteAddress,
+    };
+    const webRes = await fetchHandler(webReq, runtime);
     await writeNodeResponse(nRes, webRes, abort.signal);
   } catch {
     // The dispatcher is responsible for normalising everything to a Response;

@@ -173,7 +173,8 @@
     "export": "HTTP",
     "value": "HttpMounts",
     "members": {
-      "mounts": "ReadonlyMap<string, HttpMountRuntime>"
+      "mounts": "ReadonlyMap<string, HttpMountRuntime>",
+      "contribute": "(mount: HttpMountContribution) => void"
     }
   },
   "routecraft.ops@2": {

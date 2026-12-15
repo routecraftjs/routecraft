@@ -403,7 +403,9 @@ Over HTTP the in-route case answers 401 only where a credential could have suppl
 Rate limited
 
 **Why it happens**  
-Service returned 429 or quota exceeded.
+Service returned 429 or quota exceeded, or a `.throttle()` in `mode: 'reject'` refused the exchange.
+
+A route's own route-scope `.throttle()` (declared before `.from()`) is the caller's fault: every http door answers it with `429` and `Retry-After` in whole seconds, and an MCP tool call with the refusal and the wait. A step-scope throttle or an adapter relaying an upstream's limit stays the route's failure.
 
 **Suggestion**  
 Reduce request frequency or configure retry with backoff.

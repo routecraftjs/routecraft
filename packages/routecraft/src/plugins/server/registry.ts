@@ -185,6 +185,29 @@ function issuerOf(
   return "validator" in auth ? auth.issuer : undefined;
 }
 
+/**
+ * The caller's address for one request: the socket peer, or with `hops`
+ * trusted proxies in front, the `hops`-th `X-Forwarded-For` entry from the
+ * right. Every entry from there rightwards was written by a trusted proxy;
+ * anything further left came from the client.
+ */
+function peerAddressFor(
+  request: Request,
+  runtime: HttpServerRuntime | undefined,
+  hops: number,
+): string | undefined {
+  const socket = runtime?.peerAddress(request);
+  if (hops === 0) return socket;
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded === null) return socket;
+  const entries = forwarded
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
+  if (entries.length === 0) return socket;
+  return entries[Math.max(0, entries.length - hops)];
+}
+
 export class HttpMountRegistry implements WebIngress {
   readonly serverName: string;
   boundAddress: { readonly host: string; readonly port: number } | undefined;
@@ -214,6 +237,7 @@ export class HttpMountRegistry implements WebIngress {
   /** Streaming responses currently open on this listener. */
   private streaming = 0;
   private readonly maxStreamingRequests: number;
+  private readonly trustedProxies: number;
 
   constructor(
     serverName: string,
@@ -221,7 +245,9 @@ export class HttpMountRegistry implements WebIngress {
     serverAuth?: ValidatorAuthOptions,
     maxStreamingRequests = DEFAULT_MAX_STREAMING_REQUESTS,
     allowedHostnames?: readonly string[],
+    trustedProxies = 0,
   ) {
+    this.trustedProxies = trustedProxies;
     this.allowedHostnames = resolveAllowedHostnames(allowedHostnames);
     this.serverName = serverName;
     this.host = host;
@@ -512,7 +538,7 @@ export class HttpMountRegistry implements WebIngress {
 
   async dispatch(
     request: Request,
-    runtime?: import("../http/server/index.ts").HttpServerRuntime,
+    runtime?: HttpServerRuntime,
   ): Promise<Response> {
     const path = new URL(request.url).pathname;
     const method = request.method.toUpperCase() as HttpMethod;
@@ -591,6 +617,7 @@ export class HttpMountRegistry implements WebIngress {
       serverName: this.serverName,
       authenticate,
       claimStreamingSlot: () => this.takeStreamingSlot(request, runtime),
+      peerAddress: peerAddressFor(request, runtime, this.trustedProxies),
       authPolicy: this.authPolicyByMount.get(mount.id),
       auth:
         this.authFactsByMount.get(mount.id) ??

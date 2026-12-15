@@ -53,6 +53,19 @@ export interface HttpServerDefinition {
    * different thing entirely.
    */
   maxStreamingRequests?: number;
+  /**
+   * How many reverse proxies stand between callers and this listener.
+   * Defaults to 0: the caller's address is the socket peer's, and
+   * `X-Forwarded-For` is ignored, because any client can send it.
+   *
+   * With `n`, the caller is the `n`-th address from the right of
+   * `X-Forwarded-For`: the client the outermost trusted proxy saw. Entries
+   * left of it were supplied by the client and are never read. A request
+   * without the header reached the listener directly and keeps the socket
+   * peer. Set it to the real number of hops: one too many lets a client
+   * pick its own address.
+   */
+  trustedProxies?: number;
 }
 
 export type ServerDefinitions = Record<string, HttpServerDefinition>;
@@ -203,6 +216,12 @@ export interface HttpMountContext {
    * caller must refuse rather than stream.
    */
   readonly claimStreamingSlot: () => (() => void) | undefined;
+  /**
+   * The caller's address: the socket peer, or the client a trusted proxy
+   * names when the server declares {@link HttpServerDefinition.trustedProxies}.
+   * `undefined` when the runtime cannot tell.
+   */
+  readonly peerAddress: string | undefined;
 }
 
 export interface WebIngress {

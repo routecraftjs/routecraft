@@ -141,6 +141,13 @@ export const HeadersKeys = {
    */
   AUTH_PRINCIPAL: "routecraft.auth.principal",
   /**
+   * The caller's network address as the door that admitted the exchange
+   * resolved it: the socket's peer, or the client a trusted proxy names
+   * when the server declares `trustedProxies`. Absent where no network
+   * caller exists. Read it with {@link peerAddressOf}.
+   */
+  PEER_ADDRESS: "routecraft.peer.address",
+  /**
    * What the default cache key folds in beside the body, for a source that
    * delivers several operations into one route: a route proxying a remote
    * MCP server sets it to the remote tool's name, so two tools called with
@@ -203,6 +210,8 @@ export interface RoutecraftHeaders {
   "routecraft.split_hierarchy"?: readonly string[];
   /** Folded into the default cache key beside the body, when a source sets it. */
   "routecraft.cache.discriminator"?: string;
+  /** The caller's network address, set by a network door; see {@link HeadersKeys.PEER_ADDRESS}. */
+  "routecraft.peer.address"?: string;
 }
 
 /**
@@ -324,6 +333,34 @@ export function principalOf(exchange: {
   readonly headers: ExchangeHeaders;
 }): Principal | undefined {
   return exchange.headers[HeadersKeys.AUTH_PRINCIPAL] as Principal | undefined;
+}
+
+/**
+ * The caller's network address, when a network door admitted the exchange.
+ *
+ * A selector for limits and logs, never authentication: an address says
+ * where a request came from, not who sent it.
+ */
+export function peerAddressOf(exchange: {
+  readonly headers: ExchangeHeaders;
+}): string | undefined {
+  const address = exchange.headers[HeadersKeys.PEER_ADDRESS];
+  return typeof address === "string" ? address : undefined;
+}
+
+/**
+ * A `.throttle()` or `.concurrency()` key that partitions the limit per
+ * caller address. Exchanges with no address share one `"unknown"` bucket.
+ *
+ * @example
+ * ```ts
+ * craft().throttle({ rate: 10, per: "minute", mode: "reject", key: byPeerAddress })
+ * ```
+ */
+export function byPeerAddress(exchange: {
+  readonly headers: ExchangeHeaders;
+}): string {
+  return peerAddressOf(exchange) ?? "unknown";
 }
 
 /**

@@ -251,6 +251,8 @@ export function renderRefusal(refusal: CallerRefusal): string {
       return "Refused: the route needs an identity it was not given.";
     case "refused":
       return `Refused: ${refusal.reason}`;
+    case "rate_limited":
+      return `Refused: the route's rate limit is exceeded; retry after ${String(Math.max(1, Math.ceil(refusal.retryAfterMs / 1000)))}s.`;
   }
 }
 

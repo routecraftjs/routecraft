@@ -93,6 +93,14 @@ export interface DispatcherOptions {
    */
   walled: boolean;
   /**
+   * On a mount without a wall, identify every caller the validator admits,
+   * not only callers of a route that declares `.authorize()`. A missing or
+   * rejected credential leaves the caller anonymous rather than refusing
+   * the request; a route that needs identity still refuses through its own
+   * `.authorize()`.
+   */
+  identifyOptionally?: boolean;
+  /**
    * Where the mount's auth reads an API key. The key is left off the
    * exchange: the wall is its only reader, and an exchange is copied into
    * events and persisted when it defers.
@@ -140,6 +148,21 @@ export interface DispatcherOptions {
   logger?: Logger;
 }
 
+/** What the ingress knows about one request beyond the `Request` itself. */
+export interface DispatchRequest {
+  /** Resolves the request's credential through the mount's auth, memoized. */
+  authenticate?: () => Promise<AuthResult | undefined>;
+  /** Claims a streaming slot; `undefined` back means the listener is full. */
+  claimStreamingSlot?: () => (() => void) | undefined;
+  /**
+   * Answers a request no route on the mount matches, in place of the 404.
+   * A path some route serves under another method still answers 405.
+   */
+  fallback?: () => Response | Promise<Response>;
+  /** The caller's address as the listener resolved it. */
+  peerAddress?: string | undefined;
+}
+
 /**
  * Build the Web-Fetch handler used by both the Bun and Node servers. The
  * dispatcher does not know which server it is talking to -- it only deals in
@@ -148,17 +171,17 @@ export interface DispatcherOptions {
  */
 export function createDispatcher(
   opts: DispatcherOptions,
-): (
-  req: Request,
-  authenticate?: () => Promise<AuthResult | undefined>,
-  claimStreamingSlot?: () => (() => void) | undefined,
-) => Promise<Response> {
+): (req: Request, request?: DispatchRequest) => Promise<Response> {
   const log = opts.logger ?? defaultLogger();
 
   return async function dispatch(
     req: Request,
-    authenticate?: () => Promise<AuthResult | undefined>,
-    claimStreamingSlot?: () => (() => void) | undefined,
+    {
+      authenticate,
+      claimStreamingSlot,
+      fallback,
+      peerAddress,
+    }: DispatchRequest = {},
   ): Promise<Response> {
     const started = performance.now();
     const url = new URL(req.url);
@@ -254,6 +277,7 @@ export function createDispatcher(
         });
         return response;
       }
+      if (fallback !== undefined) return fallback();
       const response = jsonResponse(
         { error: "not found", path: pathname },
         { status: 404 },
@@ -307,6 +331,12 @@ export function createDispatcher(
         });
         return response;
       } else {
+        principal = result.principal;
+        clockToleranceSec = result.clockToleranceSec;
+      }
+    } else if (opts.identifyOptionally) {
+      const result = await resolveAuth();
+      if (result?.kind === "admit") {
         principal = result.principal;
         clockToleranceSec = result.clockToleranceSec;
       }
@@ -407,6 +437,9 @@ export function createDispatcher(
         : {}),
       ...(principal !== undefined
         ? { [HeadersKeys.AUTH_PRINCIPAL]: principal }
+        : {}),
+      ...(peerAddress !== undefined
+        ? { [HeadersKeys.PEER_ADDRESS]: peerAddress }
         : {}),
       // Adopted only from a caller this mount verified, unless it opted
       // out of the rule: see `adoptTraceContext`.

@@ -574,6 +574,7 @@ describe("named server ingress", () => {
       exemptFromIdleTimeout: (req: Request) => {
         exempted.push(new URL(req.url).pathname);
       },
+      peerAddress: () => undefined,
     };
     const ingress = new HttpMountRegistry("streams", ingressHostOf(context));
     ingress.mountHttp({
@@ -592,6 +593,57 @@ describe("named server ingress", () => {
     await ingress.dispatch(new Request("http://local/mcp"), runtime);
     await ingress.dispatch(new Request("http://local/plain"), runtime);
     expect(exempted).toEqual(["/mcp"]);
+  });
+
+  /**
+   * @case The mount context names the caller's address
+   * @preconditions Registries with 0, 1 and 2 trusted proxies; a runtime whose socket peer is 10.0.0.9; requests with and without X-Forwarded-For
+   * @expectedResult 0 hops: the socket peer even with a forged header; 1 hop: the rightmost entry; 2 hops: the second from the right; no header: the socket peer
+   */
+  test("resolves the peer address by trusted proxy hops", async () => {
+    const context = (await testContext().build()).ctx;
+    const runtime = {
+      exemptFromIdleTimeout: () => {},
+      peerAddress: () => "10.0.0.9",
+    };
+    async function peerOf(
+      hops: number,
+      forwarded?: string,
+    ): Promise<string | undefined> {
+      let seen: string | undefined;
+      const ingress = new HttpMountRegistry(
+        "peers",
+        ingressHostOf(context),
+        undefined,
+        undefined,
+        undefined,
+        hops,
+      );
+      ingress.mountHttp({
+        id: "peer",
+        claims: () => [{ kind: "exact", path: "/peer" }],
+        handler: (_request, mount) => {
+          seen = mount.peerAddress;
+          return new Response("ok");
+        },
+      });
+      ingress.validate();
+      await ingress.dispatch(
+        new Request("http://local/peer", {
+          headers:
+            forwarded === undefined ? {} : { "x-forwarded-for": forwarded },
+        }),
+        runtime,
+      );
+      return seen;
+    }
+
+    expect(await peerOf(0, "6.6.6.6")).toBe("10.0.0.9");
+    expect(await peerOf(1, "6.6.6.6, 203.0.113.7")).toBe("203.0.113.7");
+    expect(await peerOf(2, "6.6.6.6, 203.0.113.7, 10.0.0.2")).toBe(
+      "203.0.113.7",
+    );
+    expect(await peerOf(1)).toBe("10.0.0.9");
   });
 
   /**

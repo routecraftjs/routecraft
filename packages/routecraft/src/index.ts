@@ -53,6 +53,8 @@ export {
   isDropped,
   OperationType,
   principalOf,
+  peerAddressOf,
+  byPeerAddress,
   sourceOf,
   wasOutputValidated,
   type RoutecraftHeaders,
@@ -168,7 +170,11 @@ export {
   WEB_INGRESS,
   type IngressHost,
 } from "./plugins/server/registry.ts";
-export { HTTP, type HttpMounts } from "./plugins/http/registry.ts";
+export {
+  HTTP,
+  type HttpMountContribution,
+  type HttpMounts,
+} from "./plugins/http/registry.ts";
 export { normalizeStaticPathPrefix } from "./plugins/server/mount-path.ts";
 export type {
   HttpMount,

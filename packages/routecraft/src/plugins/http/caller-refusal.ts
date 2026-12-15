@@ -60,6 +60,8 @@ export interface CallerRefusalContext {
  * - `insufficient_permissions`: 403 `insufficient_permissions`.
  * - `insufficient_scope`: 403 `insufficient_scope`, in the shape the ops
  *   tier check already answers, naming the scopes.
+ * - `rate_limited`: 429 `RC5013` with `Retry-After` in whole seconds,
+ *   rounded up so a client that waits exactly that long is admitted.
  *
  * @internal
  */
@@ -110,6 +112,18 @@ export function callerRefusalResponse(
       });
     case "refused":
       return hookRefusalResponse(refusal, context);
+    case "rate_limited":
+      return jsonResponse(
+        { error: "too many requests", code: "RC5013" },
+        {
+          status: 429,
+          headers: {
+            "retry-after": String(
+              Math.max(1, Math.ceil(refusal.retryAfterMs / 1000)),
+            ),
+          },
+        },
+      );
   }
 }
 
