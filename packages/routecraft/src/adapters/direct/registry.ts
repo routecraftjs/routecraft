@@ -26,7 +26,6 @@ export function createDirectRegistry(
   // A token per registration rather than a set of names, so a stale
   // disposer from a route that already stopped finds a stranger and leaves
   // the live marker alone.
-  const internal = new Map<string, symbol>();
 
   const channel = (
     key: string,
@@ -70,14 +69,6 @@ export function createDirectRegistry(
       for (const held of capabilities.values()) yield snapshotCapability(held);
     },
     registerCapability(capability) {
-      // Loud, not last-writer-wins: a capability is an external door, and an
-      // endpoint that declared itself internal must not have one quietly
-      // opened beside it.
-      if (internal.has(capability.endpoint)) {
-        throw rcError("RC5003", undefined, {
-          message: `Endpoint "${capability.endpoint}" is declared internal (.visibility("internal")) and cannot also register as a discoverable capability. Declare the route internal or dispatchable, not both.`,
-        });
-      }
       const entry = snapshotCapability(capability);
       capabilities.set(capability.endpoint, entry);
       return () => {
@@ -86,20 +77,5 @@ export function createDirectRegistry(
         }
       };
     },
-    registerInternal(endpoint) {
-      // Whichever half of a contradictory declaration registers second is
-      // the one that fails, so the contradiction is loud in any source order.
-      if (capabilities.has(endpoint)) {
-        throw rcError("RC5003", undefined, {
-          message: `Endpoint "${endpoint}" is already registered as a discoverable capability and cannot also be declared internal (.visibility("internal")). Declare the route internal or dispatchable, not both.`,
-        });
-      }
-      const token = Symbol(endpoint);
-      internal.set(endpoint, token);
-      return () => {
-        if (internal.get(endpoint) === token) internal.delete(endpoint);
-      };
-    },
-    isInternal: (endpoint) => internal.has(endpoint),
   };
 }

@@ -28,7 +28,8 @@ import type {
  */
 export interface HostEnvironment {
   readonly logger: Logger;
-  readonly routes: PluginRoutes;
+  /** The route views; registration goes through {@link registerPluginRoutes}. */
+  readonly routes: Omit<PluginRoutes, "register">;
   /** Register a plugin's routes, stamped as that plugin's. */
   registerPluginRoutes(
     plugin: string,

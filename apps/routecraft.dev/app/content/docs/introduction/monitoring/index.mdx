@@ -138,11 +138,11 @@ export default defineProject({
 })
 ```
 
-`exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange, no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. Nothing is excluded by default.
+`exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (a `context:error` raised by one included), no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. Nothing is excluded by default.
 
 ### Reading the store
 
-`openTelemetryReader()` opens the store read-only and answers typed queries; it never creates the file, a table or an index, and works on a store an earlier version wrote. Lists come in pages: pass `next` back as `cursor` for the following page. Inside the application the telemetry plugin provides the same reader through the `TELEMETRY` port; its `reader` is `undefined` while the SQLite sink is off.
+`openTelemetryReader()` opens the store read-only and answers typed queries; it never creates the file, a table or an index, and works on a store an earlier version wrote. Lists come in pages: pass `next` back as `cursor` for the following page, under the same filter; a cursor replayed under another filter, or a garbled one, is refused with `RC5059`, and a missing file is `RC5014`. Inside the application the telemetry plugin provides the same queries through the `TELEMETRY` port, without `close`, since the plugin owns the connection; its `reader` is `undefined` while the SQLite sink is off.
 
 ```ts
 import { openTelemetryReader } from '@routecraft/routecraft'

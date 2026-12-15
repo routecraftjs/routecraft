@@ -132,12 +132,7 @@ export {
   type ValidateHook,
   type WrapperHook,
 } from "./kernel/hooks.ts";
-export {
-  type Capability,
-  isInternalEndpoint,
-  registerCapability,
-  registerInternalEndpoint,
-} from "./capabilities.ts";
+export { type Capability, registerCapability } from "./capabilities.ts";
 export { registerConfigApplier, type ConfigApplier } from "./config-applier.ts";
 export {
   getProjectDiscoverers,
@@ -823,6 +818,7 @@ export type {
   TelemetryReader,
   TelemetryReaderOptions,
   TelemetryStore,
+  TelemetryQueries,
   TelemetryRouteSummary,
   TelemetryExchangeRecord,
   TelemetryEventRecord,

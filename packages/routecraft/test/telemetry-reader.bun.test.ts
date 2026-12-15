@@ -161,7 +161,7 @@ describe("telemetry reader over a store the sink wrote", () => {
   /**
    * @case Event filters by name and by a detail field
    * @preconditions Two routes recorded
-   * @expectedResult names, namePrefix and details narrow the events to the matching rows only
+   * @expectedResult names, namePrefix and details narrow the events to the matching rows only; an unsafe detail key, a garbled cursor and a cursor replayed under another filter are refused
    */
   test("filters events by name and by a detail field", async () => {
     await record(
@@ -191,8 +191,13 @@ describe("telemetry reader over a store the sink wrote", () => {
       reader!.events({ details: { "routeId') OR 1=1 --": "x" } }),
     ).toThrow(/plain field name/);
     expect(() => reader!.exchanges({ cursor: "not-a-cursor" })).toThrow(
-      /cursor/,
+      /cursor is malformed/,
     );
+    const first = reader.events({ namePrefix: "route:", limit: 1 });
+    expect(first.next).toBeDefined();
+    expect(() =>
+      reader!.events({ namePrefix: "context:", cursor: first.next! }),
+    ).toThrow(/different filter/);
   });
 });
 
@@ -242,7 +247,7 @@ describe("telemetry reader never writes", () => {
   /**
    * @case Opening a store that does not exist
    * @preconditions No file at the path
-   * @expectedResult RC5003, and still no file
+   * @expectedResult RC5014, and still no file
    */
   test("refuses a missing store without creating one", async () => {
     const missing = resolve(testDir, "none.db");
@@ -255,12 +260,20 @@ describe("telemetry reader never writes", () => {
   /**
    * @case The writer brings an older events table up to date
    * @preconditions An events table without exchange_id and correlation_id
-   * @expectedResult Opening the writer adds both columns and their indexes
+   * @expectedResult Opening the writer adds both columns and their indexes, and fills them on the rows already stored so the reader's id filters find old events
    */
   test("the writer backfills the events id columns", async () => {
     const db = new Database(dbPath);
     db.exec(
       "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+    );
+    db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
+    ).run(
+      "2026-01-01T00:00:00.000Z",
+      "ctx",
+      "route:exchange:started",
+      JSON.stringify({ exchangeId: "old-ex", correlationId: "old-corr" }),
     );
     db.close();
 
@@ -278,14 +291,18 @@ describe("telemetry reader never writes", () => {
     expect(columns).toEqual(
       expect.arrayContaining(["exchange_id", "correlation_id", "causation_id"]),
     );
+
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.events({ exchangeId: "old-ex" }).items).toHaveLength(1);
+    expect(reader.events({ correlationId: "old-corr" }).items).toHaveLength(1);
   });
 });
 
 describe("telemetry sink exclusion", () => {
   /**
    * @case Exchanges of excluded routes are not recorded
-   * @preconditions One route per exclusion fact (hidden visibility, plugin registration, tag) beside one ordinary route
-   * @expectedResult Only the ordinary route has exchanges and exchange events; the excluded app routes are still listed
+   * @preconditions One route per exclusion fact (internal visibility, plugin registration, tag) beside ordinary routes; the tagged route and one ordinary route throw
+   * @expectedResult Only the ordinary routes have exchanges and exchange events; the ordinary route's `context:error` is recorded and the excluded one's is not, though it carries only the exchange id; the excluded app routes are still listed
    */
   test("leaves out exchanges by visibility, plugin and tag", async () => {
     const helper = definePlugin({
@@ -331,6 +348,16 @@ describe("telemetry sink exclusion", () => {
           .id("polled")
           .tag("ops")
           .from(simple([1]))
+          .transform(() => {
+            throw new Error("boom");
+          })
+          .to(noop()),
+        craft()
+          .id("kept-fails")
+          .from(simple([1]))
+          .transform(() => {
+            throw new Error("boom");
+          })
           .to(noop()),
       )
       .build();
@@ -339,14 +366,23 @@ describe("telemetry sink exclusion", () => {
     t = undefined;
 
     reader = await openTelemetryReader({ dbPath });
-    const recorded = new Set(reader.exchanges().items.map((e) => e.routeId));
-    expect([...recorded]).toEqual(["kept"]);
+    const kept = reader.exchanges().items;
+    expect(new Set(kept.map((e) => e.routeId))).toEqual(
+      new Set(["kept", "kept-fails"]),
+    );
     const exchangeEvents = reader
       .events({ namePrefix: "route:exchange:", limit: 1000 })
       .items.map((e) => JSON.parse(e.details) as { routeId?: string });
     expect(new Set(exchangeEvents.map((d) => d.routeId))).toEqual(
-      new Set(["kept"]),
+      new Set(["kept", "kept-fails"]),
     );
+    const keptIds = new Set(kept.map((e) => e.id));
+    const errors = reader.events({ names: ["context:error"] }).items;
+    const failedId = kept.find((e) => e.routeId === "kept-fails")!.id;
+    expect(errors.some((e) => e.exchangeId === failedId)).toBe(true);
+    expect(
+      errors.every((e) => e.exchangeId == null || keptIds.has(e.exchangeId)),
+    ).toBe(true);
     expect(reader.routes().map((r) => r.id)).toEqual(
       expect.arrayContaining(["kept", "polled", "quiet"]),
     );

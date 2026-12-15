@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { z } from "zod";
-import { craft, direct, isRoutecraftError, noop } from "@routecraft/routecraft";
+import {
+  craft,
+  definePlugin,
+  direct,
+  isRoutecraftError,
+  noop,
+} from "@routecraft/routecraft";
 import { testContext, type TestContext } from "@routecraft/testing";
 import { agentPlugin, tools } from "../src/index.ts";
 import { currentTimeFn, randomUuidFn } from "./helpers/fn-fixtures.ts";
@@ -461,6 +467,57 @@ describe("tools() resolver - builder form", () => {
 
     const named = tools(["Direct(plumbing)"]).resolve(agentHostOf(t.ctx));
     expect(named.map((r) => r.name)).toEqual(["direct__plumbing"]);
+  });
+
+  /**
+   * @case A plugin's route is hidden by default, and an internal route is never a tool
+   * @preconditions A plugin registers a described direct route with no declared level; the application adds an internal one
+   * @expectedResult catalog.routes lists neither; Direct(<plugin route>) resolves to its tool, while a directTool naming the internal route is refused, so a level is enforced at the door and not only in the listing
+   */
+  test("a plugin route is reachable by name, an internal one is not", async () => {
+    t = await testContext()
+      .with({
+        plugins: [
+          agentPlugin(),
+          definePlugin({
+            id: "acme.blocks",
+            bind(c) {
+              c.routes.register(
+                craft()
+                  .id("acme-lookup")
+                  .description("Look a record up.")
+                  .input(z.object({}))
+                  .from(direct())
+                  .to(noop())
+                  .build()[0]!,
+              );
+            },
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("subroutine")
+          .description("Trusting subroutine.")
+          .input(z.object({}))
+          .visibility("internal")
+          .from(direct())
+          .to(noop()),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    let listed: string[] = [];
+    tools((catalog) => {
+      listed = catalog.routes.map((r) => r.id);
+      return [];
+    }).resolve(agentHostOf(t.ctx));
+    expect(listed).toEqual([]);
+
+    const named = tools(["Direct(acme-lookup)"]).resolve(agentHostOf(t.ctx));
+    expect(named.map((r) => r.name)).toEqual(["direct__acme-lookup"]);
+    expect(() =>
+      tools(["Direct(subroutine)"]).resolve(agentHostOf(t!.ctx)),
+    ).toThrow(/subroutine/);
   });
 
   /**

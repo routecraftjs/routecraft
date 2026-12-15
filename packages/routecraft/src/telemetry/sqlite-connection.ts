@@ -234,12 +234,13 @@ function addMissingColumns(db: TelemetryDatabase): void {
   // second ALTER would fail with a duplicate column and lose its sink.
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const { table, column, definition } of ADDED_COLUMNS) {
+    for (const { table, column, definition, backfill } of ADDED_COLUMNS) {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
         name?: unknown;
       }>;
       if (columns.some((c) => c.name === column)) continue;
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      if (backfill) db.exec(backfill);
     }
     db.exec("COMMIT");
   } catch (err) {

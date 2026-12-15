@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { bootServer, testContext, type TestContext } from "@routecraft/testing";
+import { bootServer, type TestContext } from "@routecraft/testing";
 import {
   craft,
   cron,
   direct,
   noop,
   opsPlugin,
-  registerCapability,
-  registerInternalEndpoint,
   type Exchange,
   type OpsPage,
   type OpsRouteSummary,
@@ -174,34 +172,18 @@ describe('.visibility("internal") on a direct route', () => {
   });
 
   /**
-   * @case One endpoint declared both internal and a discoverable capability is refused loudly, in either order
-   * @preconditions A bare context; registerInternalEndpoint then registerCapability for one endpoint, and the reverse on a second endpoint
-   * @expectedResult RC5003 from whichever registration arrives second. Last-writer-wins would silently reopen the doors the internal declaration closed, on the unguarded subroutine the flag exists to protect
+   * @case The removed `direct({ internal: true })` option is refused at build
+   * @preconditions A route source built with the 0.7 option
+   * @expectedResult RC5003 naming `.visibility("internal")`. Ignoring the option would turn a route its author meant to close into a public one
    */
-  test("refuses a contradictory internal-and-capability declaration", async () => {
-    t = await testContext().build();
-    const ctx = t.ctx;
-
-    registerInternalEndpoint(ctx, "subroutine");
-    let secondCapability: unknown;
+  test("refuses the removed direct({ internal }) option", () => {
+    let error: unknown;
     try {
-      registerCapability(ctx, { endpoint: "subroutine" });
-    } catch (error: unknown) {
-      secondCapability = error;
+      direct({ internal: true } as never);
+    } catch (caught: unknown) {
+      error = caught;
     }
-    expect(rcCodeOf(secondCapability)).toBe("RC5003");
-    expect((secondCapability as Error).message).toMatch(/declared internal/);
-
-    registerCapability(ctx, { endpoint: "capability" });
-    let secondInternal: unknown;
-    try {
-      registerInternalEndpoint(ctx, "capability");
-    } catch (error: unknown) {
-      secondInternal = error;
-    }
-    expect(rcCodeOf(secondInternal)).toBe("RC5003");
-    expect((secondInternal as Error).message).toMatch(
-      /discoverable capability/,
-    );
+    expect(rcCodeOf(error)).toBe("RC5003");
+    expect((error as Error).message).toMatch(/\.visibility\("internal"\)/);
   });
 });

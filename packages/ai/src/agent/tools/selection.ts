@@ -508,7 +508,7 @@ function buildCatalog(ctx: AgentHost): ToolsCatalog {
   // resolves cleanly for ids containing `/`, `:`, etc.
   for (const meta of ctx.tools.capabilities()) {
     // A hidden route is reached by naming it, never offered by enumeration.
-    if (meta.visibility === "hidden") continue;
+    if ((meta.visibility ?? "public") !== "public") continue;
     const tags =
       meta.tags && meta.tags.length > 0
         ? Object.freeze([...meta.tags])
@@ -1426,7 +1426,7 @@ function listKnownNames(ctx: AgentHost): string[] {
   const fnNames = [...(ctx.lookup(AGENTS)?.functions.keys() ?? [])];
   const routeNames = ctx.tools
     .capabilities()
-    .filter((c) => c.visibility !== "hidden")
+    .filter((c) => (c.visibility ?? "public") === "public")
     .map((c) => `Direct(${c.endpoint})`);
   return [...fnNames, ...routeNames].sort();
 }

@@ -1610,45 +1610,32 @@ export class McpServer {
       served.set(entry.endpoint, { entry });
     }
     for (const proxied of this.resolveProxied().values()) {
+      if (mount.kind === "own" && proxied.registration.tool === "*") continue;
+      if (!this.passesToolsFilter(proxied.entry)) continue;
       const name = proxied.entry.endpoint;
+      const bindings = {
+        route: proxied.registration.routeId,
+        server: proxied.registration.serverId,
+        tool: proxied.remote.name,
+        exposed: name,
+      };
       const local = served.get(name);
-      const servesHere =
-        !(mount.kind === "own" && proxied.registration.tool === "*") &&
-        this.passesToolsFilter(proxied.entry);
-      if (
-        servesHere &&
-        local !== undefined &&
-        local.entry.fromPlugin === true
-      ) {
-        this.reportProxyOnce(
-          `proxy:plugin-yields:${name}`,
-          "mcp({ proxy }): a proxied tool's exposed name is a plugin route's; the proxied tool takes it.",
-          {
-            route: proxied.registration.routeId,
-            server: proxied.registration.serverId,
-            tool: proxied.remote.name,
-            exposed: name,
-          },
-        );
-        served.delete(name);
-      }
-      if (served.has(name)) {
+      if (local !== undefined && local.entry.registeredBy?.kind !== "plugin") {
         this.reportProxyOnce(
           `proxy:local-conflict:${name}`,
           "mcp({ proxy }): a proxied tool's exposed name is a local mcp() route's; the route keeps it. Give the proxy a prefix or a name to expose both.",
-          {
-            route: proxied.registration.routeId,
-            server: proxied.registration.serverId,
-            tool: proxied.remote.name,
-            exposed: name,
-          },
+          bindings,
         );
         continue;
       }
-      if (mount.kind === "own" && proxied.registration.tool === "*") continue;
-      if (this.passesToolsFilter(proxied.entry)) {
-        served.set(name, { entry: proxied.entry, proxied });
+      if (local !== undefined) {
+        this.reportProxyOnce(
+          `proxy:plugin-yields:${name}`,
+          "mcp({ proxy }): a proxied tool's exposed name is a plugin route's; the proxied tool takes it.",
+          bindings,
+        );
       }
+      served.set(name, { entry: proxied.entry, proxied });
     }
     return served;
   }

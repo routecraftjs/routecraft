@@ -821,8 +821,6 @@ export class CraftContext {
         exchange?: Exchange,
       ) => this.emit(event, details, exchange),
       routes: {
-        register: (...definitions: RouteDefinition[]) =>
-          this.registerRoutes(...definitions),
         list: () => this.routes.map(view),
         get: (id: string) => {
           const route = this.getRouteById(id);
@@ -1414,7 +1412,7 @@ export class CraftContext {
    * Register routes with this context.
    *
    * @param definitions Route definitions to register
-   * @throws {RoutecraftError} If there are duplicate route IDs or invalid route definitions
+   * @throws {RoutecraftError} RC1002 when an id is already taken; before start a plugin route yields to the application route instead
    *
    * @example
    * ```typescript
@@ -1443,6 +1441,18 @@ export class CraftContext {
     this.registerFrom({ kind: "plugin", plugin }, definitions);
   }
 
+  /**
+   * Register definitions under one origin. A plugin route and an
+   * application route of the same id resolve before the context starts: the
+   * application route stays, the plugin route yields with a warning. Once
+   * the context is starting every clash is `RC1002`, since a running route
+   * cannot be swapped out from under its subscriptions. The batch is
+   * checked whole before anything changes.
+   *
+   * Each accepted definition is copied with the kernel's stamp, so neither
+   * `registeredBy` nor the default level can be set or changed later
+   * through the object the caller handed in.
+   */
   private registerFrom(
     origin: RouteOrigin,
     definitions: readonly RouteDefinition[],
@@ -1455,7 +1465,13 @@ export class CraftContext {
       });
     }
 
+    // Every refusal before any change, so a refused batch leaves the
+    // context as it was.
+    for (const definition of definitions) assertHasSources(definition);
+
+    const canYield = this.startInFlight === undefined;
     const accepted: RouteDefinition[] = [];
+    const displaced: Route[] = [];
     for (const definition of definitions) {
       const held = this.routes.find((r) => r.definition.id === definition.id);
       if (held === undefined) {
@@ -1463,17 +1479,16 @@ export class CraftContext {
         continue;
       }
       const heldOrigin = held.definition.registeredBy;
-      if (origin.kind === "app" && heldOrigin?.kind === "plugin") {
+      if (canYield && origin.kind === "app" && heldOrigin?.kind === "plugin") {
         this.logger.warn(
           { routeId: definition.id, plugin: heldOrigin.plugin },
           "Plugin route yields to the application route of the same id",
         );
-        this.routes = this.routes.filter((r) => r !== held);
-        this.controllers.delete(definition.id);
+        displaced.push(held);
         accepted.push(definition);
         continue;
       }
-      if (origin.kind === "plugin" && heldOrigin?.kind === "app") {
+      if (canYield && origin.kind === "plugin" && heldOrigin?.kind === "app") {
         this.logger.warn(
           { routeId: definition.id, plugin: origin.plugin },
           "Plugin route yields to the application route of the same id",
@@ -1485,27 +1500,17 @@ export class CraftContext {
       });
     }
 
-    for (const definition of accepted) {
-      stampOrigin(definition, origin);
+    if (displaced.length > 0) {
+      this.routes = this.routes.filter((r) => !displaced.includes(r));
+      for (const route of displaced) {
+        this.controllers.delete(route.definition.id);
+      }
     }
-    this.registerAccepted(accepted);
+    this.registerAccepted(accepted.map((d) => stampOrigin(d, origin)));
   }
 
   private registerAccepted(definitions: readonly RouteDefinition[]): void {
-    // 5) Register each definition now that there's no duplication
     for (const definition of definitions) {
-      if (
-        !Array.isArray(definition.sources) ||
-        definition.sources.length === 0 ||
-        definition.sources.some(
-          (source) => !source || typeof source.subscribe !== "function",
-        )
-      ) {
-        throw rcError("RC1001", undefined, {
-          message: `${RC["RC1001"].message}: ${definition.id}`,
-        });
-      }
-
       // Where a park could land, for a definition that did not come from
       // `craft().build()`. A hand-written `RouteDefinition` is a supported
       // shape (this method takes definitions, not builders), and without
@@ -2358,8 +2363,7 @@ function withExchangeFacts<D>(
       : undefined;
   const origin =
     event === "route:exchange:started" &&
-    typeof (details as { routeId?: unknown }).routeId === "string" &&
-    !("visibility" in scoped)
+    typeof (details as { routeId?: unknown }).routeId === "string"
       ? context.getRouteById((details as { routeId: string }).routeId)
           ?.definition
       : undefined;
@@ -2441,17 +2445,32 @@ export function configuredHandlers(
   );
 }
 
+/** @throws RC1001 when a definition has no usable source */
+function assertHasSources(definition: RouteDefinition): void {
+  if (
+    !Array.isArray(definition.sources) ||
+    definition.sources.length === 0 ||
+    definition.sources.some(
+      (source) => !source || typeof source.subscribe !== "function",
+    )
+  ) {
+    throw rcError("RC1001", undefined, {
+      message: `${RC["RC1001"].message}: ${definition.id}`,
+    });
+  }
+}
+
 /**
- * Stamp who registered a definition and the level it defaults to. Written
- * onto the definition, as the continuation sites are, so every reader of the
- * definition sees it; what the caller handed in for `registeredBy` never
- * survives.
+ * The definition as the context holds it: a copy carrying who registered it
+ * and the level it defaults to. Copied rather than written onto the caller's
+ * object, so the caller cannot change either afterwards and one definition
+ * registered in two contexts is stamped in each.
  */
-function stampOrigin(definition: RouteDefinition, origin: RouteOrigin): void {
-  const writable = definition as {
-    visibility?: RouteVisibility;
-    registeredBy?: RouteOrigin;
-  };
-  writable.registeredBy = origin;
-  writable.visibility ??= origin.kind === "app" ? "public" : "hidden";
+function stampOrigin(
+  definition: RouteDefinition,
+  origin: RouteOrigin,
+): RouteDefinition {
+  const visibility: RouteVisibility =
+    definition.visibility ?? (origin.kind === "app" ? "public" : "hidden");
+  return { ...definition, registeredBy: origin, visibility };
 }

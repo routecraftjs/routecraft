@@ -941,7 +941,7 @@ describe("the ops management API", () => {
 
   /**
    * @case A dispatch against an internal route answers 409 with the dispatch's own message
-   * @preconditions An open dispatch tier; the target declares direct({ internal: true }), so it has a door that only other routes may use
+   * @preconditions An open dispatch tier; the target declares .visibility("internal"), so it has a door that only other routes may use
    * @expectedResult 409 not dispatchable carrying RC5060 and the message naming the route as internal, which is the caller's actionable answer
    */
   test("still answers 409 for an internal route", async () => {

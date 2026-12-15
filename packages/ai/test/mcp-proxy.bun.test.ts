@@ -568,7 +568,7 @@ describe("a route that proxies a remote MCP server", () => {
   /**
    * @case A plugin's mcp() route yields a name to a proxied tool
    * @preconditions A plugin registers a route named docs_search with an mcp() source, and the application has a star route over docs
-   * @expectedResult tools/list carries one docs_search, the proxied one; a call reaches the docs client; a warning names the proxy route
+   * @expectedResult tools/list carries one docs_search, the proxied one; a call reaches the docs client; a warning names the proxy route, and no warning claims the route kept the name
    */
   test("a plugin route yields its name to a proxied tool", async () => {
     const contributes = definePlugin({
@@ -609,6 +609,11 @@ describe("a route that proxies a remote MCP server", () => {
       route: "docs",
       exposed: "docs_search",
     });
+    const contradicted = t.contextLogger.warn.mock.calls.some(
+      (c: unknown[]) =>
+        typeof c[1] === "string" && c[1].includes("the route keeps it"),
+    );
+    expect(contradicted).toBe(false);
   });
 
   /**

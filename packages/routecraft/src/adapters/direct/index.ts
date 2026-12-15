@@ -10,6 +10,7 @@ import { DirectSourceAdapter } from "./source";
 import { DirectEnricherAdapter } from "./enricher";
 import type { DirectEndpoint, DirectServerOptions } from "./types";
 import { tagAdapter, factoryArgs } from "../shared/factory-tag";
+import { rcError } from "../../error";
 
 /**
  * Creates a direct adapter for synchronous, in-process inter-route messaging.
@@ -107,7 +108,13 @@ export function direct<TIn = unknown, TOut = TIn>(
       factoryArgs(arg),
     );
   }
-  // Undefined or options object -> Source (endpoint resolved from route id).
+  // A 0.7 project that still passes it would otherwise get a public route.
+  if (arg !== undefined && "internal" in arg) {
+    throw rcError("RC5003", undefined, {
+      message:
+        'direct({ internal }) was removed in 0.8. Declare the route .visibility("internal") instead.',
+    });
+  }
   return tagAdapter(
     new DirectSourceAdapter<TIn>(arg ?? {}),
     direct,

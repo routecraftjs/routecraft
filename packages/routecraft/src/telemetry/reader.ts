@@ -11,6 +11,13 @@ import type {
   SqliteStatement,
 } from "../shared/sqlite/types.ts";
 import { DEFAULT_TELEMETRY_DB_PATH } from "./sqlite-connection.ts";
+import {
+  type CursorScope,
+  cursorScope,
+  decodeCursor,
+  encodeCursor,
+  malformedCursor,
+} from "../plugins/ops/pagination.ts";
 
 /** One route as the store has seen it, across every run of the application. */
 export interface TelemetryRouteSummary {
@@ -155,19 +162,19 @@ export interface TelemetryTraffic {
  * empty where that store lacks a table or a column.
  */
 export interface TelemetryReader {
-  /** Every route the store has seen, most recently registered first. */
-  routes(): TelemetryRouteSummary[];
+  /** Every route the store has seen, most recently registered first; `avgDurationMs` over the last `windowSeconds` (default 300). */
+  routes(windowSeconds?: number): TelemetryRouteSummary[];
   /** Exchanges, newest first. */
   exchanges(
     query?: TelemetryExchangeQuery,
   ): TelemetryPage<TelemetryExchangeRecord>;
-  /** One exchange, or null when it is not recorded. */
+  /** One exchange, or null when it is not recorded; the latest run when several contexts recorded the same id. */
   exchange(id: string): TelemetryExchangeRecord | null;
   /** Events, by id. */
   events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
   /** The highest event id stored, 0 when there are none. */
   lastEventId(): number;
-  /** The stored snapshot of an exchange, or null when none was captured. */
+  /** The stored snapshot of an exchange, or null when none was captured; the latest when several contexts captured one. */
   snapshot(exchangeId: string): TelemetrySnapshotRecord | null;
   /** Counts over the whole store; averages and percentiles over the last `windowSeconds` (default 300). */
   metrics(windowSeconds?: number): TelemetryMetrics;
@@ -177,14 +184,36 @@ export interface TelemetryReader {
   close(): void;
 }
 
+/** The reader's queries, without `close`: what code sharing the plugin's reader may call. */
+export type TelemetryQueries = Omit<TelemetryReader, "close">;
+
 /** What the telemetry plugin provides through {@link TELEMETRY}. */
 export interface TelemetryStore {
   /**
    * The store, read-only, or undefined when the SQLite sink is off: switched
    * off, no driver on this runtime, or an in-memory store private to the
-   * writer.
+   * writer. The plugin owns the connection and closes it on stop.
    */
-  readonly reader: TelemetryReader | undefined;
+  readonly reader: TelemetryQueries | undefined;
+}
+
+/**
+ * A view of a reader that offers its queries and not `close`, so a consumer
+ * of the shared reader cannot end it for everyone.
+ *
+ * @internal
+ */
+export function queriesOf(reader: TelemetryReader): TelemetryQueries {
+  return {
+    routes: (windowSeconds) => reader.routes(windowSeconds),
+    exchanges: (query) => reader.exchanges(query),
+    exchange: (id) => reader.exchange(id),
+    events: (query) => reader.events(query),
+    lastEventId: () => reader.lastEventId(),
+    snapshot: (exchangeId) => reader.snapshot(exchangeId),
+    metrics: (windowSeconds) => reader.metrics(windowSeconds),
+    traffic: (query) => reader.traffic(query),
+  };
 }
 
 /** The telemetry store for code running in the application, provided by the telemetry plugin. */
@@ -198,6 +227,8 @@ export interface TelemetryReaderOptions {
   readonly loaders?: SqliteDriverLoaders;
 }
 
+/** The recent window averages and percentiles cover when the caller names none. */
+const RECENT_WINDOW_SECONDS = 300;
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 const DETAIL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -207,7 +238,7 @@ const DETAIL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *
  * @param options - Where the store is
  * @returns A reader over it
- * @throws RC5003 when the file does not exist; a reader never creates one
+ * @throws RC5014 when the file does not exist; a reader never creates one
  */
 export async function openTelemetryReader(
   options: TelemetryReaderOptions = {},
@@ -216,7 +247,7 @@ export async function openTelemetryReader(
     options.dbPath ?? DEFAULT_TELEMETRY_DB_PATH,
   );
   if (!existsSync(dbPath)) {
-    throw rcError("RC5003", undefined, {
+    throw rcError("RC5014", undefined, {
       message: `No telemetry store at ${dbPath}. Start the application with the telemetry plugin first.`,
     });
   }
@@ -240,7 +271,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
     this.shape = readShape(db);
   }
 
-  routes(): TelemetryRouteSummary[] {
+  routes(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryRouteSummary[] {
     if (!this.shape.routes) return [];
     return this.statement(
       "routes",
@@ -271,7 +302,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
       LEFT JOIN exchange_counts ec ON ur.id = ec.route_id
       LEFT JOIN recent_avg ra ON ur.id = ra.route_id
       ORDER BY ur.registered_at DESC`,
-    ).all(isoSecondsAgo(300)) as TelemetryRouteSummary[];
+    ).all(isoSecondsAgo(windowSeconds)) as TelemetryRouteSummary[];
   }
 
   exchanges(
@@ -291,11 +322,14 @@ export class SqliteTelemetryReader implements TelemetryReader {
     }
     if (query.ids !== undefined) {
       if (query.ids.length === 0) return { items: [] };
-      where.push(`id IN (${query.ids.map(() => "?").join(",")})`);
-      params.push(...query.ids);
+      // One bound parameter however many ids, so a long list cannot reach
+      // SQLite's limit on host parameters.
+      where.push("id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(query.ids));
     }
+    const scope = exchangeScope(query);
     if (query.cursor !== undefined) {
-      const [startedAt, id] = decodeExchangeCursor(query.cursor);
+      const [startedAt, id] = decodeExchangeCursor(query.cursor, scope);
       where.push("(started_at < ? OR (started_at = ? AND id < ?))");
       params.push(startedAt, startedAt, id);
     }
@@ -309,7 +343,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
     return rows.length > limit && last
-      ? { items, next: encodeCursor([last.startedAt, last.id]) }
+      ? {
+          items,
+          next: encodeCursor(JSON.stringify([last.startedAt, last.id]), scope),
+        }
       : { items };
   }
 
@@ -317,7 +354,8 @@ export class SqliteTelemetryReader implements TelemetryReader {
     if (!this.shape.exchanges) return null;
     const row = this.statement(
       "exchange",
-      `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ? LIMIT 1`,
+      `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ?
+       ORDER BY started_at DESC LIMIT 1`,
     ).get(id) as TelemetryExchangeRecord | undefined;
     return row ?? null;
   }
@@ -332,9 +370,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
       where.push("id > ?");
       params.push(query.after);
     }
+    const scope = eventScope(query);
     if (query.cursor !== undefined) {
       where.push(order === "desc" ? "id < ?" : "id > ?");
-      params.push(decodeEventCursor(query.cursor));
+      params.push(decodeEventCursor(query.cursor, scope));
     }
     if (query.exchangeId !== undefined) {
       const ids =
@@ -397,7 +436,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
     return rows.length > limit && last
-      ? { items, next: encodeCursor([last.id]) }
+      ? { items, next: encodeCursor(String(last.id), scope) }
       : { items };
   }
 
@@ -415,7 +454,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const row = this.statement(
       "snapshot",
       `SELECT headers, body, truncated FROM exchange_snapshots
-       WHERE exchange_id = ? LIMIT 1`,
+       WHERE exchange_id = ? ORDER BY captured_at DESC LIMIT 1`,
     ).get(exchangeId) as
       { headers: string; body: string | null; truncated: number } | undefined;
     if (!row) return null;
@@ -426,7 +465,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
     };
   }
 
-  metrics(windowSeconds = 300): TelemetryMetrics {
+  metrics(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryMetrics {
     const since = isoSecondsAgo(windowSeconds);
     const counts =
       this.shape.routes && this.shape.exchanges
@@ -608,40 +647,67 @@ function escapeLike(s: string): string {
   return s.replace(/[%_\\]/g, "\\$&");
 }
 
-function encodeCursor(parts: ReadonlyArray<string | number>): string {
-  return Buffer.from(JSON.stringify(parts)).toString("base64url");
+/**
+ * The result set an exchange cursor pages: every filter but the cursor and
+ * the page size, so a cursor replayed under another filter is refused.
+ */
+function exchangeScope(query: TelemetryExchangeQuery): CursorScope {
+  return cursorScope(
+    "telemetry.exchanges",
+    query.routeId,
+    query.status,
+    query.ids === undefined ? undefined : JSON.stringify(query.ids),
+  );
 }
 
-function decodeCursor(cursor: string): unknown[] {
+/** The result set an event cursor pages; see {@link exchangeScope}. */
+function eventScope(query: TelemetryEventQuery): CursorScope {
+  const filter = query;
+  const details = filter.details
+    ? Object.entries(filter.details).sort(([a], [b]) => (a < b ? -1 : 1))
+    : undefined;
+  return cursorScope(
+    "telemetry.events",
+    filter.order ?? "desc",
+    filter.after,
+    filter.exchangeId === undefined
+      ? undefined
+      : JSON.stringify(filter.exchangeId),
+    filter.correlationId,
+    filter.names === undefined ? undefined : JSON.stringify(filter.names),
+    filter.namePrefix,
+    filter.nameContains,
+    filter.text,
+    details === undefined ? undefined : JSON.stringify(details),
+  );
+}
+
+/** @throws RC5059 when the cursor is malformed or from another query */
+function decodeExchangeCursor(
+  cursor: string,
+  scope: CursorScope,
+): [string, string] {
+  const key = decodeCursor(cursor, scope);
+  let parts: unknown;
   try {
-    const parts = JSON.parse(
-      Buffer.from(cursor, "base64url").toString("utf8"),
-    ) as unknown;
-    if (Array.isArray(parts)) return parts;
+    parts = JSON.parse(key);
   } catch {
-    // Reported below with the rest of the malformed cursors.
+    malformedCursor();
   }
-  throw rcError("RC5003", undefined, {
-    message: "Telemetry cursor is not one this reader issued.",
-  });
+  if (
+    Array.isArray(parts) &&
+    typeof parts[0] === "string" &&
+    typeof parts[1] === "string"
+  ) {
+    return [parts[0], parts[1]];
+  }
+  return malformedCursor();
 }
 
-function decodeExchangeCursor(cursor: string): [string, string] {
-  const [startedAt, id] = decodeCursor(cursor);
-  if (typeof startedAt === "string" && typeof id === "string") {
-    return [startedAt, id];
-  }
-  throw rcError("RC5003", undefined, {
-    message: "Telemetry cursor is not one this reader issued.",
-  });
-}
-
-function decodeEventCursor(cursor: string): number {
-  const [id] = decodeCursor(cursor);
-  if (typeof id === "number" && Number.isInteger(id)) return id;
-  throw rcError("RC5003", undefined, {
-    message: "Telemetry cursor is not one this reader issued.",
-  });
+/** @throws RC5059 when the cursor is malformed or from another query */
+function decodeEventCursor(cursor: string, scope: CursorScope): number {
+  const id = Number(decodeCursor(cursor, scope));
+  return Number.isInteger(id) ? id : malformedCursor();
 }
 
 function percentile(sorted: number[], p: number): number | null {

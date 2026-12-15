@@ -16,9 +16,6 @@ import type {
   Metrics,
 } from "./types.js";
 
-type TelemetryExchange = TelemetryExchangeRecord;
-type EventRow = TelemetryEventRecord;
-
 const AGENT_LIFECYCLE = [
   "route:agent:started",
   "route:agent:finished",
@@ -60,7 +57,7 @@ function snapshotField(
  * Correlate a time-ordered list of `agent:tool:*` events into one row per
  * `toolCallId`, merging the invoked event with its later result/error.
  */
-function correlateToolCalls(rows: EventRow[]): ToolCallRow[] {
+function correlateToolCalls(rows: TelemetryEventRecord[]): ToolCallRow[] {
   const byCall = new Map<string, ToolCallRow>();
   const order: string[] = [];
   for (const row of rows) {
@@ -182,12 +179,12 @@ export class TelemetryDb {
   }
 
   /** Exchanges of one route, most recent first; a negative limit reads them all. */
-  getExchangesByRoute(routeId: string, limit = -1): TelemetryExchange[] {
+  getExchangesByRoute(routeId: string, limit = -1): TelemetryExchangeRecord[] {
     return this.exchangeList({ routeId }, limit);
   }
 
   /** Exchanges across all routes, most recent first. */
-  getAllExchanges(limit = -1): TelemetryExchange[] {
+  getAllExchanges(limit = -1): TelemetryExchangeRecord[] {
     return this.exchangeList({}, limit);
   }
 
@@ -195,12 +192,12 @@ export class TelemetryDb {
    * Failed exchanges across all routes, most recent first, child exchanges
    * from split and multicast included.
    */
-  getFailedExchanges(limit = -1): TelemetryExchange[] {
+  getFailedExchanges(limit = -1): TelemetryExchangeRecord[] {
     return this.exchangeList({ status: "failed" }, limit);
   }
 
   /** One exchange by id, or null when it is not (yet) recorded. */
-  getExchangeById(id: string): TelemetryExchange | null {
+  getExchangeById(id: string): TelemetryExchangeRecord | null {
     return this.reader.exchange(id);
   }
 
@@ -369,7 +366,7 @@ export class TelemetryDb {
     agentKey: string,
     source: "registered" | "inline",
     limit = 50,
-  ): TelemetryExchange[] {
+  ): TelemetryExchangeRecord[] {
     // Doubled to absorb duplicate started events for one exchange, which
     // are deduped below, while still returning `limit` distinct runs.
     const rows = this.reader.events({
@@ -568,7 +565,7 @@ export class TelemetryDb {
   private exchangeList(
     query: TelemetryExchangeQuery,
     limit: number,
-  ): TelemetryExchange[] {
+  ): TelemetryExchangeRecord[] {
     return collect(
       (cursor) =>
         this.reader.exchanges({ ...query, ...cursorOf(cursor), limit }),
@@ -576,7 +573,10 @@ export class TelemetryDb {
     );
   }
 
-  private eventList(query: TelemetryEventQuery, limit: number): EventRow[] {
+  private eventList(
+    query: TelemetryEventQuery,
+    limit: number,
+  ): TelemetryEventRecord[] {
     return collect(
       (cursor) => this.reader.events({ ...query, ...cursorOf(cursor), limit }),
       limit,
@@ -615,7 +615,7 @@ function emptyRunInfo(exchangeId: string): AgentRunInfo {
   };
 }
 
-function applyRunEvent(info: AgentRunInfo, row: EventRow): void {
+function applyRunEvent(info: AgentRunInfo, row: TelemetryEventRecord): void {
   const d = parseDetails(row.details);
   const suffix = row.eventName.split(":").pop();
   info.model = asString(d["model"]) ?? info.model;

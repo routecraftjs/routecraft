@@ -2,7 +2,6 @@ import { HeadersKeys, isRouteBound, type Exchange } from "../../exchange";
 import { TRACE_PARENT_HEADER } from "../../trace-context";
 import type { Source, Subscription } from "../../operations/from";
 import { rcError } from "../../error";
-import { registerInternalEndpoint } from "../../capabilities";
 import type { DirectServerOptions } from "./types";
 import { getDirectChannel, registerRoute, sanitizeEndpoint } from "./shared";
 
@@ -31,7 +30,7 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
    * Subscribe the route's endpoint, and keep the registry honest about it.
    *
    * One rule, stated here rather than at each of the sites that keep it:
-   * the registry entry (a capability, or an internal marker) is written
+   * the registry entry (the capability) is written
    * only once the subscription can actually answer, and is disposed on
    * every path that leaves nothing to answer it. A stopped route that
    * stayed listed was offered to agents and reported dispatchable by the
@@ -61,20 +60,16 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
       return;
     }
 
-    // Discovery speaks raw route ids; the sanitised key is only for the
-    // channel map. An internal route registers its internal-ness INSTEAD
-    // of a capability: the in-process endpoint below works unchanged,
-    // while ops dispatch and directTool resolution find no capability and
-    // can refuse by name. A hidden route is a capability like a public one,
-    // carrying its level so the listings leave it out.
-    // The channel first: a configured `channelType` constructor can throw,
-    // and a registry entry written before it would outlive a route that
-    // never subscribed, which is the defect this whole path exists to stop.
+    // The channel before the registry entry: a throwing `channelType`
+    // constructor would otherwise leave an entry for a route that never
+    // subscribed.
     const channel = getDirectChannel<T>(context, endpoint, this.options);
 
+    // An internal route answers in-process but registers no capability, so
+    // no external door (ops dispatch, directTool) can find it.
     const unregister =
       meta.visibility === "internal"
-        ? registerInternalEndpoint(context, meta.routeId)
+        ? () => {}
         : registerRoute(
             context,
             meta.routeId,

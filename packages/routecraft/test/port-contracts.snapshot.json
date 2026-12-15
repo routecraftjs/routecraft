@@ -156,9 +156,7 @@
       "send": "(endpoint: string, exchange: Exchange) => Promise<Exchange>",
       "capability": "(endpoint: string) => Capability | undefined",
       "capabilities": "() => IterableIterator<Capability>",
-      "registerCapability": "(capability: Capability) => () => void",
-      "registerInternal": "(endpoint: string) => () => void",
-      "isInternal": "(endpoint: string) => boolean"
+      "registerCapability": "(capability: Capability) => () => void"
     }
   },
   "routecraft.enforcement@1": {
@@ -212,7 +210,7 @@
     "export": "TELEMETRY",
     "value": "TelemetryStore",
     "members": {
-      "reader": "TelemetryReader | undefined"
+      "reader": "TelemetryQueries | undefined"
     }
   },
   "routecraft.trace.spans@1": {

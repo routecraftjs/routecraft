@@ -25,7 +25,8 @@ import type {
   TelemetryEvent,
 } from "./types.ts";
 import {
-  SqliteTelemetryReader,
+  openTelemetryReader,
+  queriesOf,
   TELEMETRY,
   type TelemetryReader,
 } from "./reader.ts";
@@ -33,7 +34,6 @@ import {
   DEFAULT_TELEMETRY_DB_PATH,
   SqliteConnection,
 } from "./sqlite-connection.ts";
-import { resolveSqliteDriver } from "../shared/sqlite/driver.ts";
 import { resolveDatabasePath } from "../shared/sqlite/database.ts";
 import { SqliteSpanProcessor, ATTR, SPAN_KIND } from "./sqlite-processor.ts";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
@@ -126,6 +126,9 @@ class TelemetryRun {
   private routes: PluginContext["routes"] | undefined;
   // Whether the SQLite sink leaves a route's exchanges out, by route id
   private excludedRoutes = new Map<string, boolean>();
+  // Recent exchanges of excluded routes, for events that carry only the
+  // exchange id (context:error)
+  private excludedExchanges = new Set<string>();
 
   // Track active spans for route lifecycle (long-lived)
   private routeSpans = new Map<string, Span>();
@@ -165,7 +168,7 @@ class TelemetryRun {
           this.batchSize,
           this.flushIntervalMs,
         );
-        this.reader = await openReadOnly(sqlite.dbPath);
+        this.reader = await openReadOnly(sqlite.dbPath, ctx.logger);
       } else {
         ctx.logger.warn(
           {},
@@ -188,7 +191,9 @@ class TelemetryRun {
       this.tracer = trace.getTracer("routecraft", TRACER_VERSION);
     }
 
-    ctx.provide(TELEMETRY, { reader: this.reader });
+    ctx.provide(TELEMETRY, {
+      reader: this.reader ? queriesOf(this.reader) : undefined,
+    });
 
     // Outbound calls name the live exchange span in their traceparent.
     ctx.provide(TRACE_SPANS, {
@@ -228,6 +233,7 @@ class TelemetryRun {
     this.reader?.close();
     this.reader = undefined;
     this.excludedRoutes.clear();
+    this.excludedExchanges.clear();
 
     if (this.connection) {
       this.connection.close();
@@ -259,6 +265,27 @@ class TelemetryRun {
     return excluded;
   }
 
+  /**
+   * Whether an exchange's event belongs to an excluded route. Some events
+   * carry the exchange id alone, and `context:error` can follow the
+   * terminal event, so the verdict is remembered past the exchange's end in
+   * a set bounded to the most recent {@link EXCLUDED_EXCHANGES_HELD}.
+   */
+  private excludesExchange(
+    exchangeId: string,
+    details: Record<string, unknown> | null,
+  ): boolean {
+    if (!this.exclude) return false;
+    if (this.excludedExchanges.has(exchangeId)) return true;
+    if (!this.isExcluded(details?.["routeId"])) return false;
+    this.excludedExchanges.add(exchangeId);
+    if (this.excludedExchanges.size > EXCLUDED_EXCHANGES_HELD) {
+      const oldest = this.excludedExchanges.values().next().value;
+      if (oldest !== undefined) this.excludedExchanges.delete(oldest);
+    }
+    return true;
+  }
+
   // -- Raw event log (events table) --
 
   private subscribeAll(ctx: PluginContext): void {
@@ -273,17 +300,11 @@ class TelemetryRun {
         }) => {
           if (!this.eventWriter) return;
           const d = payload.details as Record<string, unknown> | null;
-          if (
-            d &&
-            typeof d["exchangeId"] === "string" &&
-            this.isExcluded(d["routeId"])
-          ) {
-            return;
-          }
           const exchangeId =
             d && typeof d["exchangeId"] === "string"
               ? d["exchangeId"]
               : undefined;
+          if (exchangeId && this.excludesExchange(exchangeId, d)) return;
           const corrId =
             d && typeof d["correlationId"] === "string"
               ? d["correlationId"]
@@ -337,6 +358,8 @@ class TelemetryRun {
               [ATTR.CONTEXT_ID]: payload.contextId,
             },
           });
+          // A route registered again in the same context replaces its span.
+          this.routeSpans.get(key)?.end();
           this.routeSpans.set(key, span);
         }
       }) as EventHandler<EventName>),
@@ -815,11 +838,28 @@ function excludes(
  * code reading through the port cannot write by mistake. An in-memory store
  * is private to the writer's connection and has no reader.
  */
+/** How many excluded exchange ids the event filter remembers. */
+const EXCLUDED_EXCHANGES_HELD = 10_000;
+
+/**
+ * The plugin's own reader over the store it writes. A store private to the
+ * writer (`:memory:`) has nothing to share, and a reader that fails to open
+ * costs the readers, never the sink.
+ */
 async function openReadOnly(
   dbPath: string | undefined,
+  logger: PluginContext["logger"],
 ): Promise<TelemetryReader | undefined> {
-  const path = resolveDatabasePath(dbPath ?? DEFAULT_TELEMETRY_DB_PATH);
-  if (path === ":memory:") return undefined;
-  const { Database } = await resolveSqliteDriver("telemetry reader (sqlite)");
-  return new SqliteTelemetryReader(new Database(path, { readonly: true }));
+  if (resolveDatabasePath(dbPath ?? DEFAULT_TELEMETRY_DB_PATH) === ":memory:") {
+    return undefined;
+  }
+  try {
+    return await openTelemetryReader(dbPath !== undefined ? { dbPath } : {});
+  } catch (error: unknown) {
+    logger.warn(
+      { err: error },
+      "Telemetry reader could not open the store; TELEMETRY provides no reader.",
+    );
+    return undefined;
+  }
 }

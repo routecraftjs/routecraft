@@ -46,7 +46,7 @@ craft().id('my-route').from(timer())
 Duplicate route id
 
 **Why it happens**  
-Two or more routes share the same id.
+Two or more routes share the same id. One case is not an error: while the context starts, a route a plugin registered yields to an application route of the same id, with a warning. Once the context has started, an application route registered under a plugin route's id fails with this code like any other clash.
 
 **Suggestion**  
 Ensure each route id is unique or set `routeOptions.id`.
@@ -956,7 +956,7 @@ A route declared [`.visibility('internal')`](/docs/reference/operations/visibili
 This is distinct from a 404, which means no route by that id is registered at all. The two need different answers, so they are told apart rather than collapsed.
 
 **Suggestion**  
-For a route with no direct source, add `.from(direct())` if it should be callable, or dispatch to one that already is. For a route declared internal, dispatch the boundary route that fronts it; the internal route is only composable from another route. `GET /ops/routes?dispatchable=true` lists exactly the routes that will accept the call, and `dispatchable` is on every route representation.
+For a route with no direct source, add `.from(direct())` if it should be callable, or dispatch to one that already is. For a route declared internal, dispatch the boundary route that fronts it; the internal route is only composable from another route. `GET /ops/routes?dispatchable=true` lists the public routes that will accept the call; a hidden route accepts it too but is left out of the listing, and `GET /ops/routes/{id}` reports `dispatchable` for any route by id.
 
 ## RC5061
 HTTP client response body exceeds maxBodySize

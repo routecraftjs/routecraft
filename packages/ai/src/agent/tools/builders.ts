@@ -399,7 +399,10 @@ function readDirectRoute(
         message: `directTool: route "${routeId}" exists but is not a discoverable direct() capability: it is declared internal (.visibility("internal")), is disabled, or has no direct() source, so it cannot be exposed as a tool (referenced as fn "${fnId}"). Expose a boundary route carrying .input(), .description() and .authorize() instead, and point the tool at that.`,
       });
     }
-    const known = capabilities.map((c) => c.endpoint).sort();
+    const known = capabilities
+      .filter((c) => (c.visibility ?? "public") === "public")
+      .map((c) => c.endpoint)
+      .sort();
     throw rcError("RC5003", undefined, {
       message:
         `directTool: unknown direct route id "${routeId}" (referenced as fn "${fnId}"). ` +

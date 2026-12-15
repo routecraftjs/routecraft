@@ -109,9 +109,23 @@ export const ADDED_COLUMNS: ReadonlyArray<{
   readonly table: string;
   readonly column: string;
   readonly definition: string;
+  /** Fills the new column on the rows already stored, run once right after it is added. */
+  readonly backfill?: string;
 }> = [
-  { table: "events", column: "exchange_id", definition: "TEXT" },
-  { table: "events", column: "correlation_id", definition: "TEXT" },
+  {
+    table: "events",
+    column: "exchange_id",
+    definition: "TEXT",
+    backfill:
+      "UPDATE events SET exchange_id = json_extract(details, '$.exchangeId') WHERE json_valid(details)",
+  },
+  {
+    table: "events",
+    column: "correlation_id",
+    definition: "TEXT",
+    backfill:
+      "UPDATE events SET correlation_id = json_extract(details, '$.correlationId') WHERE json_valid(details)",
+  },
   { table: "events", column: "causation_id", definition: "TEXT" },
   { table: "exchanges", column: "causation_id", definition: "TEXT" },
 ];

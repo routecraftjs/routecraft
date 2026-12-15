@@ -5,6 +5,7 @@ export {
   type TelemetryReader,
   type TelemetryReaderOptions,
   type TelemetryStore,
+  type TelemetryQueries,
   type TelemetryRouteSummary,
   type TelemetryExchangeRecord,
   type TelemetryEventRecord,

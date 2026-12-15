@@ -200,7 +200,7 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
     if (discovery?.input !== undefined) entry.input = discovery.input;
     if (discovery?.output !== undefined) entry.output = discovery.output;
     if (this.options.ui !== undefined) entry.ui = this.options.ui;
-    if (meta.registeredBy?.kind === "plugin") entry.fromPlugin = true;
+    if (meta.registeredBy !== undefined) entry.registeredBy = meta.registeredBy;
 
     await this.holdUntilAborted(sub, () => service.registerLocal(entry));
   }
