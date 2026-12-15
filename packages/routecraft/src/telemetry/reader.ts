@@ -1,0 +1,654 @@
+import { existsSync } from "node:fs";
+import { rcError } from "../error.ts";
+import { port } from "../kernel/port.ts";
+import { resolveDatabasePath } from "../shared/sqlite/database.ts";
+import {
+  type SqliteDriverLoaders,
+  resolveSqliteDriver,
+} from "../shared/sqlite/driver.ts";
+import type {
+  SqliteDatabase,
+  SqliteStatement,
+} from "../shared/sqlite/types.ts";
+import { DEFAULT_TELEMETRY_DB_PATH } from "./sqlite-connection.ts";
+
+/** One route as the store has seen it, across every run of the application. */
+export interface TelemetryRouteSummary {
+  readonly id: string;
+  /** The status of the most recent registration: registered, started or stopped. */
+  readonly status: string;
+  readonly totalExchanges: number;
+  readonly completedExchanges: number;
+  readonly failedExchanges: number;
+  readonly droppedExchanges: number;
+  /** Mean duration over the recent window, null when nothing ran in it. */
+  readonly avgDurationMs: number | null;
+}
+
+/** One exchange row. */
+export interface TelemetryExchangeRecord {
+  readonly id: string;
+  readonly routeId: string;
+  readonly contextId: string;
+  readonly correlationId: string;
+  readonly causationId: string | null;
+  /** started, completed, failed or dropped. */
+  readonly status: string;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly durationMs: number | null;
+  readonly error: string | null;
+}
+
+/** One event row; `details` is the JSON text the sink stored. */
+export interface TelemetryEventRecord {
+  readonly id: number;
+  readonly timestamp: string;
+  readonly contextId: string;
+  readonly eventName: string;
+  readonly details: string;
+  readonly exchangeId: string | null;
+  readonly correlationId: string | null;
+}
+
+/** The headers and body stored for an exchange, when capture was on. */
+export interface TelemetrySnapshotRecord {
+  readonly headers: string;
+  readonly body: string | null;
+  readonly truncated: boolean;
+}
+
+/** Store-wide counts plus duration percentiles over the recent window. */
+export interface TelemetryMetrics {
+  readonly totalRoutes: number;
+  readonly totalExchanges: number;
+  readonly completedExchanges: number;
+  readonly failedExchanges: number;
+  readonly droppedExchanges: number;
+  readonly avgDurationMs: number | null;
+  readonly errorRate: number;
+  readonly p90DurationMs: number | null;
+  readonly p95DurationMs: number | null;
+  readonly p99DurationMs: number | null;
+}
+
+/**
+ * One page of a list. `next` is present when more rows follow; pass it back
+ * as `cursor` to read them. A cursor belongs to the query that produced it.
+ */
+export interface TelemetryPage<T> {
+  readonly items: T[];
+  readonly next?: string;
+}
+
+/** Filters and paging for {@link TelemetryReader.exchanges}, newest first. */
+export interface TelemetryExchangeQuery {
+  readonly routeId?: string;
+  readonly status?: "started" | "completed" | "failed" | "dropped";
+  /** Only these exchanges. */
+  readonly ids?: readonly string[];
+  /** Rows per page; defaults to 100, at most 1000. */
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
+/**
+ * Filters and paging for {@link TelemetryReader.events}. Filters combine
+ * with AND. Event ids only grow, so `after` is how a tail polls for new
+ * rows.
+ */
+export interface TelemetryEventQuery {
+  /** Only events with an id above this one. */
+  readonly after?: number;
+  /** Order by id; defaults to `"desc"`, newest first. */
+  readonly order?: "asc" | "desc";
+  /** Only events of these exchanges. */
+  readonly exchangeId?: string | readonly string[];
+  /**
+   * Only events of one journey: every exchange carrying this correlation
+   * id, and the root exchange whose own id it is.
+   */
+  readonly correlationId?: string;
+  /** Only events with exactly one of these names. */
+  readonly names?: readonly string[];
+  /** Only events whose name starts with this text. */
+  readonly namePrefix?: string;
+  /** Only events whose name contains this text. */
+  readonly nameContains?: string;
+  /** Only events whose name or stored details contain this text. */
+  readonly text?: string;
+  /**
+   * Only events whose details carry these top-level fields with these
+   * values; null matches a field that is absent or null. Keys are plain
+   * identifiers.
+   */
+  readonly details?: Readonly<Record<string, string | null>>;
+  /** Rows per page; defaults to 100, at most 1000. */
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
+/** Window for {@link TelemetryReader.traffic}. */
+export interface TelemetryTrafficQuery {
+  /** Number of buckets, oldest first; defaults to 60. */
+  readonly buckets?: number;
+  /** Width of one bucket in seconds; defaults to 5. */
+  readonly bucketSeconds?: number;
+  /** Only this route's exchanges. */
+  readonly routeId?: string;
+}
+
+/** Exchange counts per bucket over the window, oldest first. */
+export interface TelemetryTraffic {
+  readonly counts: number[];
+  /** Failed exchanges that started inside the window. */
+  readonly failed: number;
+}
+
+/**
+ * Read-only access to the telemetry store the telemetry plugin writes.
+ *
+ * Every method answers from what is stored and nothing more: an exchange
+ * snapshot exists only when the sink captured it, and an exchange the sink
+ * excluded is not there. The reader never writes; it opens the file
+ * read-only and works on a store an older version created, answering
+ * empty where that store lacks a table or a column.
+ */
+export interface TelemetryReader {
+  /** Every route the store has seen, most recently registered first. */
+  routes(): TelemetryRouteSummary[];
+  /** Exchanges, newest first. */
+  exchanges(
+    query?: TelemetryExchangeQuery,
+  ): TelemetryPage<TelemetryExchangeRecord>;
+  /** One exchange, or null when it is not recorded. */
+  exchange(id: string): TelemetryExchangeRecord | null;
+  /** Events, by id. */
+  events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
+  /** The highest event id stored, 0 when there are none. */
+  lastEventId(): number;
+  /** The stored snapshot of an exchange, or null when none was captured. */
+  snapshot(exchangeId: string): TelemetrySnapshotRecord | null;
+  /** Counts over the whole store; averages and percentiles over the last `windowSeconds` (default 300). */
+  metrics(windowSeconds?: number): TelemetryMetrics;
+  /** Exchange counts in fixed buckets ending now. */
+  traffic(query?: TelemetryTrafficQuery): TelemetryTraffic;
+  /** Close the underlying connection. */
+  close(): void;
+}
+
+/** What the telemetry plugin provides through {@link TELEMETRY}. */
+export interface TelemetryStore {
+  /**
+   * The store, read-only, or undefined when the SQLite sink is off: switched
+   * off, no driver on this runtime, or an in-memory store private to the
+   * writer.
+   */
+  readonly reader: TelemetryReader | undefined;
+}
+
+/** The telemetry store for code running in the application, provided by the telemetry plugin. */
+export const TELEMETRY = port<TelemetryStore>("routecraft.telemetry@1");
+
+/** Options for {@link openTelemetryReader}. */
+export interface TelemetryReaderOptions {
+  /** The store to read; defaults to `.routecraft/telemetry.db` under the working directory. */
+  readonly dbPath?: string;
+  /** Driver loader injection point for tests. */
+  readonly loaders?: SqliteDriverLoaders;
+}
+
+const DEFAULT_LIMIT = 100;
+const MAX_LIMIT = 1000;
+const DETAIL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Open the telemetry store read-only.
+ *
+ * @param options - Where the store is
+ * @returns A reader over it
+ * @throws RC5003 when the file does not exist; a reader never creates one
+ */
+export async function openTelemetryReader(
+  options: TelemetryReaderOptions = {},
+): Promise<TelemetryReader> {
+  const dbPath = resolveDatabasePath(
+    options.dbPath ?? DEFAULT_TELEMETRY_DB_PATH,
+  );
+  if (!existsSync(dbPath)) {
+    throw rcError("RC5003", undefined, {
+      message: `No telemetry store at ${dbPath}. Start the application with the telemetry plugin first.`,
+    });
+  }
+  const { Database } = await resolveSqliteDriver(
+    "telemetry reader (sqlite)",
+    options.loaders,
+  );
+  return new SqliteTelemetryReader(new Database(dbPath, { readonly: true }));
+}
+
+/**
+ * The reader over a SQLite connection opened read-only.
+ *
+ * @internal
+ */
+export class SqliteTelemetryReader implements TelemetryReader {
+  private readonly statements = new Map<string, SqliteStatement>();
+  private readonly shape: StoreShape;
+
+  constructor(private readonly db: SqliteDatabase) {
+    this.shape = readShape(db);
+  }
+
+  routes(): TelemetryRouteSummary[] {
+    if (!this.shape.routes) return [];
+    return this.statement(
+      "routes",
+      `WITH unique_routes AS (
+        SELECT id, MAX(registered_at) AS registered_at,
+          (SELECT r2.status FROM routes r2 WHERE r2.id = r.id
+           ORDER BY r2.registered_at DESC LIMIT 1) AS status
+        FROM routes r GROUP BY id
+      ),
+      exchange_counts AS (
+        SELECT route_id, COUNT(*) AS total,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN status = 'dropped' THEN 1 ELSE 0 END) AS dropped
+        FROM exchanges GROUP BY route_id
+      ),
+      recent_avg AS (
+        SELECT route_id, AVG(duration_ms) AS avgDur FROM exchanges
+        WHERE started_at >= ? GROUP BY route_id
+      )
+      SELECT ur.id, ur.status,
+        COALESCE(ec.total, 0) AS totalExchanges,
+        COALESCE(ec.completed, 0) AS completedExchanges,
+        COALESCE(ec.failed, 0) AS failedExchanges,
+        COALESCE(ec.dropped, 0) AS droppedExchanges,
+        ra.avgDur AS avgDurationMs
+      FROM unique_routes ur
+      LEFT JOIN exchange_counts ec ON ur.id = ec.route_id
+      LEFT JOIN recent_avg ra ON ur.id = ra.route_id
+      ORDER BY ur.registered_at DESC`,
+    ).all(isoSecondsAgo(300)) as TelemetryRouteSummary[];
+  }
+
+  exchanges(
+    query: TelemetryExchangeQuery = {},
+  ): TelemetryPage<TelemetryExchangeRecord> {
+    if (!this.shape.exchanges) return { items: [] };
+    const limit = pageLimit(query.limit);
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (query.routeId !== undefined) {
+      where.push("route_id = ?");
+      params.push(query.routeId);
+    }
+    if (query.status !== undefined) {
+      where.push("status = ?");
+      params.push(query.status);
+    }
+    if (query.ids !== undefined) {
+      if (query.ids.length === 0) return { items: [] };
+      where.push(`id IN (${query.ids.map(() => "?").join(",")})`);
+      params.push(...query.ids);
+    }
+    if (query.cursor !== undefined) {
+      const [startedAt, id] = decodeExchangeCursor(query.cursor);
+      where.push("(started_at < ? OR (started_at = ? AND id < ?))");
+      params.push(startedAt, startedAt, id);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT ${this.exchangeColumns()} FROM exchanges
+         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY started_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...params, limit + 1) as TelemetryExchangeRecord[];
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return rows.length > limit && last
+      ? { items, next: encodeCursor([last.startedAt, last.id]) }
+      : { items };
+  }
+
+  exchange(id: string): TelemetryExchangeRecord | null {
+    if (!this.shape.exchanges) return null;
+    const row = this.statement(
+      "exchange",
+      `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ? LIMIT 1`,
+    ).get(id) as TelemetryExchangeRecord | undefined;
+    return row ?? null;
+  }
+
+  events(query: TelemetryEventQuery = {}): TelemetryPage<TelemetryEventRecord> {
+    if (!this.shape.events) return { items: [] };
+    const limit = pageLimit(query.limit);
+    const order = query.order ?? "desc";
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (query.after !== undefined) {
+      where.push("id > ?");
+      params.push(query.after);
+    }
+    if (query.cursor !== undefined) {
+      where.push(order === "desc" ? "id < ?" : "id > ?");
+      params.push(decodeEventCursor(query.cursor));
+    }
+    if (query.exchangeId !== undefined) {
+      const ids =
+        typeof query.exchangeId === "string"
+          ? [query.exchangeId]
+          : [...query.exchangeId];
+      if (ids.length === 0) return { items: [] };
+      where.push(`(${ids.map(() => this.exchangeMatch()).join(" OR ")})`);
+      for (const id of ids) params.push(...this.exchangeMatchParams(id));
+    }
+    if (query.correlationId !== undefined) {
+      if (this.shape.eventIds) {
+        where.push("(exchange_id = ? OR correlation_id = ?)");
+        params.push(query.correlationId, query.correlationId);
+      } else {
+        where.push("details LIKE ? ESCAPE '\\'");
+        params.push(`%${escapeLike(query.correlationId)}%`);
+      }
+    }
+    if (query.names !== undefined) {
+      if (query.names.length === 0) return { items: [] };
+      where.push(`event_name IN (${query.names.map(() => "?").join(",")})`);
+      params.push(...query.names);
+    }
+    if (query.namePrefix !== undefined) {
+      where.push("event_name LIKE ? ESCAPE '\\'");
+      params.push(`${escapeLike(query.namePrefix)}%`);
+    }
+    if (query.nameContains !== undefined) {
+      where.push("event_name LIKE ? ESCAPE '\\'");
+      params.push(`%${escapeLike(query.nameContains)}%`);
+    }
+    if (query.text !== undefined) {
+      const pattern = `%${escapeLike(query.text)}%`;
+      where.push(
+        "(event_name LIKE ? ESCAPE '\\' OR details LIKE ? ESCAPE '\\')",
+      );
+      params.push(pattern, pattern);
+    }
+    for (const [key, value] of Object.entries(query.details ?? {})) {
+      if (!DETAIL_KEY.test(key)) {
+        throw rcError("RC5003", undefined, {
+          message: `Telemetry event filter: "${key}" is not a plain field name.`,
+        });
+      }
+      if (value === null) {
+        where.push(`json_extract(details, '$.${key}') IS NULL`);
+      } else {
+        where.push(`json_extract(details, '$.${key}') = ?`);
+        params.push(value);
+      }
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT ${this.eventColumns()} FROM events
+         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY id ${order === "desc" ? "DESC" : "ASC"} LIMIT ?`,
+      )
+      .all(...params, limit + 1) as TelemetryEventRecord[];
+    const items = rows.slice(0, limit);
+    const last = items[items.length - 1];
+    return rows.length > limit && last
+      ? { items, next: encodeCursor([last.id]) }
+      : { items };
+  }
+
+  lastEventId(): number {
+    if (!this.shape.events) return 0;
+    const row = this.statement(
+      "lastEventId",
+      "SELECT COALESCE(MAX(id), 0) AS id FROM events",
+    ).get() as { id: number };
+    return row.id;
+  }
+
+  snapshot(exchangeId: string): TelemetrySnapshotRecord | null {
+    if (!this.shape.snapshots) return null;
+    const row = this.statement(
+      "snapshot",
+      `SELECT headers, body, truncated FROM exchange_snapshots
+       WHERE exchange_id = ? LIMIT 1`,
+    ).get(exchangeId) as
+      { headers: string; body: string | null; truncated: number } | undefined;
+    if (!row) return null;
+    return {
+      headers: row.headers,
+      body: row.body,
+      truncated: row.truncated !== 0,
+    };
+  }
+
+  metrics(windowSeconds = 300): TelemetryMetrics {
+    const since = isoSecondsAgo(windowSeconds);
+    const counts =
+      this.shape.routes && this.shape.exchanges
+        ? (this.statement(
+            "metrics",
+            `SELECT
+              (SELECT COUNT(DISTINCT id) FROM routes) AS totalRoutes,
+              (SELECT COUNT(*) FROM exchanges) AS totalExchanges,
+              (SELECT COUNT(*) FROM exchanges WHERE status = 'completed') AS completedExchanges,
+              (SELECT COUNT(*) FROM exchanges WHERE status = 'failed') AS failedExchanges,
+              (SELECT COUNT(*) FROM exchanges WHERE status = 'dropped') AS droppedExchanges,
+              (SELECT AVG(duration_ms) FROM exchanges WHERE started_at >= ?) AS avgDurationMs`,
+          ).get(since) as Omit<
+            TelemetryMetrics,
+            "errorRate" | "p90DurationMs" | "p95DurationMs" | "p99DurationMs"
+          >)
+        : {
+            totalRoutes: 0,
+            totalExchanges: 0,
+            completedExchanges: 0,
+            failedExchanges: 0,
+            droppedExchanges: 0,
+            avgDurationMs: null,
+          };
+    const durations = this.shape.exchanges
+      ? (
+          this.statement(
+            "durations",
+            `SELECT duration_ms AS d FROM exchanges
+             WHERE duration_ms IS NOT NULL AND started_at >= ?
+             ORDER BY duration_ms ASC`,
+          ).all(since) as Array<{ d: number }>
+        ).map((r) => r.d)
+      : [];
+    return {
+      ...counts,
+      errorRate:
+        counts.totalExchanges > 0
+          ? counts.failedExchanges / counts.totalExchanges
+          : 0,
+      p90DurationMs: percentile(durations, 0.9),
+      p95DurationMs: percentile(durations, 0.95),
+      p99DurationMs: percentile(durations, 0.99),
+    };
+  }
+
+  traffic(query: TelemetryTrafficQuery = {}): TelemetryTraffic {
+    const buckets = positiveInt(query.buckets, 60);
+    const width = positiveInt(query.bucketSeconds, 5);
+    const counts = new Array<number>(buckets).fill(0);
+    if (!this.shape.exchanges) return { counts, failed: 0 };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const windowStart =
+      Math.floor(nowSec / width) * width - (buckets - 1) * width;
+    const from = new Date(windowStart * 1000).toISOString();
+    const route = query.routeId !== undefined ? "AND route_id = ?" : "";
+    const routeParams = query.routeId !== undefined ? [query.routeId] : [];
+    const rows = this.db
+      .prepare(
+        `SELECT CAST((CAST(strftime('%s', started_at) AS INTEGER) - ?) / ? AS INTEGER) AS bucket,
+                COUNT(*) AS cnt,
+                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+         FROM exchanges WHERE started_at >= ? ${route}
+         GROUP BY bucket`,
+      )
+      .all(windowStart, width, from, ...routeParams) as Array<{
+      bucket: number;
+      cnt: number;
+      failed: number;
+    }>;
+    let failed = 0;
+    for (const row of rows) {
+      if (row.bucket >= 0 && row.bucket < buckets) {
+        counts[row.bucket] = (counts[row.bucket] ?? 0) + row.cnt;
+        failed += row.failed;
+      }
+    }
+    return { counts, failed };
+  }
+
+  close(): void {
+    this.statements.clear();
+    this.db.close();
+  }
+
+  private statement(key: string, sql: string): SqliteStatement {
+    let s = this.statements.get(key);
+    if (!s) {
+      s = this.db.prepare(sql);
+      this.statements.set(key, s);
+    }
+    return s;
+  }
+
+  private exchangeColumns(): string {
+    return `id, route_id AS routeId, context_id AS contextId,
+      correlation_id AS correlationId,
+      ${this.shape.exchangeCausation ? "causation_id" : "NULL"} AS causationId,
+      status, started_at AS startedAt, completed_at AS completedAt,
+      duration_ms AS durationMs, error`;
+  }
+
+  private eventColumns(): string {
+    return this.shape.eventIds
+      ? `id, timestamp, context_id AS contextId, event_name AS eventName,
+         details, exchange_id AS exchangeId, correlation_id AS correlationId`
+      : `id, timestamp, context_id AS contextId, event_name AS eventName,
+         details, NULL AS exchangeId, NULL AS correlationId`;
+  }
+
+  private exchangeMatch(): string {
+    return this.shape.eventIds
+      ? "exchange_id = ?"
+      : "details LIKE ? ESCAPE '\\'";
+  }
+
+  private exchangeMatchParams(id: string): unknown[] {
+    return this.shape.eventIds ? [id] : [`%${escapeLike(id)}%`];
+  }
+}
+
+/** Which tables and later columns the store has; an older store lacks some. */
+interface StoreShape {
+  readonly events: boolean;
+  readonly routes: boolean;
+  readonly exchanges: boolean;
+  readonly snapshots: boolean;
+  /** events.exchange_id and events.correlation_id. */
+  readonly eventIds: boolean;
+  readonly exchangeCausation: boolean;
+}
+
+function readShape(db: SqliteDatabase): StoreShape {
+  const tables = new Set(
+    (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as Array<{ name: string }>
+    ).map((t) => t.name),
+  );
+  const columns = (table: string): Set<string> =>
+    tables.has(table)
+      ? new Set(
+          (
+            db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+              name: string;
+            }>
+          ).map((c) => c.name),
+        )
+      : new Set();
+  const eventColumns = columns("events");
+  return {
+    events: tables.has("events"),
+    routes: tables.has("routes"),
+    exchanges: tables.has("exchanges"),
+    snapshots: tables.has("exchange_snapshots"),
+    eventIds:
+      eventColumns.has("exchange_id") && eventColumns.has("correlation_id"),
+    exchangeCausation: columns("exchanges").has("causation_id"),
+  };
+}
+
+function pageLimit(limit: number | undefined): number {
+  return Math.min(positiveInt(limit, DEFAULT_LIMIT), MAX_LIMIT);
+}
+
+function positiveInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  const n = Math.trunc(value);
+  return n > 0 ? n : fallback;
+}
+
+/** `started_at` is ISO 8601 with a Z, so text comparison orders it correctly. */
+function isoSecondsAgo(seconds: number): string {
+  return new Date(Date.now() - seconds * 1000).toISOString();
+}
+
+function escapeLike(s: string): string {
+  return s.replace(/[%_\\]/g, "\\$&");
+}
+
+function encodeCursor(parts: ReadonlyArray<string | number>): string {
+  return Buffer.from(JSON.stringify(parts)).toString("base64url");
+}
+
+function decodeCursor(cursor: string): unknown[] {
+  try {
+    const parts = JSON.parse(
+      Buffer.from(cursor, "base64url").toString("utf8"),
+    ) as unknown;
+    if (Array.isArray(parts)) return parts;
+  } catch {
+    // Reported below with the rest of the malformed cursors.
+  }
+  throw rcError("RC5003", undefined, {
+    message: "Telemetry cursor is not one this reader issued.",
+  });
+}
+
+function decodeExchangeCursor(cursor: string): [string, string] {
+  const [startedAt, id] = decodeCursor(cursor);
+  if (typeof startedAt === "string" && typeof id === "string") {
+    return [startedAt, id];
+  }
+  throw rcError("RC5003", undefined, {
+    message: "Telemetry cursor is not one this reader issued.",
+  });
+}
+
+function decodeEventCursor(cursor: string): number {
+  const [id] = decodeCursor(cursor);
+  if (typeof id === "number" && Number.isInteger(id)) return id;
+  throw rcError("RC5003", undefined, {
+    message: "Telemetry cursor is not one this reader issued.",
+  });
+}
+
+function percentile(sorted: number[], p: number): number | null {
+  if (sorted.length === 0) return null;
+  const idx = p * (sorted.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  const low = sorted[lo]!;
+  return lo === hi ? low : low + (sorted[hi]! - low) * (idx - lo);
+}

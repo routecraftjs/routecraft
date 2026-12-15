@@ -810,11 +810,29 @@ export {
   type EventSourceOptions,
 } from "./adapters/sources/event/index.ts";
 
-export { telemetryPlugin } from "./telemetry/index.ts";
+export {
+  telemetryPlugin,
+  openTelemetryReader,
+  TELEMETRY,
+} from "./telemetry/index.ts";
 export type {
+  TelemetryExclude,
   TelemetryOptions,
   TelemetrySqliteOptions,
   TelemetryEvent,
+  TelemetryReader,
+  TelemetryReaderOptions,
+  TelemetryStore,
+  TelemetryRouteSummary,
+  TelemetryExchangeRecord,
+  TelemetryEventRecord,
+  TelemetrySnapshotRecord,
+  TelemetryMetrics,
+  TelemetryPage,
+  TelemetryExchangeQuery,
+  TelemetryEventQuery,
+  TelemetryTrafficQuery,
+  TelemetryTraffic,
 } from "./telemetry/index.ts";
 
 // The minimal sqlite surface every storage subsystem shares. Published

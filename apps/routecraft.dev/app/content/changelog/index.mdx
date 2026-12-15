@@ -41,6 +41,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **`.validate()` can refuse the caller** -- a validator that returns or throws `refuse(reason, { kind })` fails the run with `RC5068`, and the door that dispatched the route answers with the kind and the reason instead of a 500.
 - **`.cache({ when })`** -- a per-exchange condition beside `key`; `false` skips the read and the write and emits `route:cache:bypassed`. The default key folds in `routecraft.cache.discriminator` when a source sets it, so every default-key entry misses once after the upgrade.
 - **Types** -- `direct<T>()` types a source without a schema, `.to()` infers the body into a fetch-only adapter's callbacks, the brand guards such as `isRoutecraftError` narrow, a function `path` on `file()` as a source is a compile error, and `routes(a, b, c)` registers all three.
+- **Telemetry reader** -- `openTelemetryReader()` and the `TELEMETRY` port read the telemetry store read-only, with typed filters and cursor pages, and `telemetry.sqlite.exclude` leaves the exchanges of chosen routes out of it. See [monitoring](/docs/next/introduction/monitoring#reading-the-store).
 - **`isTransient(error)`** -- the rule `.retry()` and `.circuitBreaker()` apply by default is exported, and `route:retry:stopped` says why a retry stopped.
 
 ### AI & MCP <Badge color="red">Breaking</Badge>
@@ -77,6 +78,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **`argv()`** -- `craft run <file> --field=value`, or JSON on stdin, reaches the route as one exchange, with `--help` from the `.input()` schema. See [argv](/docs/next/reference/adapters/argv).
 - **Hooks scoped by source** -- `sources: ["routecraft.adapter.argv"]` on a hook runs it only for exchanges that source admitted, and `sourceOf(exchange)` reads the same value, so a plugin can supply the operator's principal on the command line without opening the route's other doors. See [argv](/docs/next/reference/adapters/argv#no-principal).
 - **Plugin tooling** -- a plugin declares commands and logins; `craft <namespace> <command>` and `craft connect` run them without starting the project.
+- **`craft tui` only reads** -- it opens the telemetry store read-only through the framework's reader instead of adding indexes and columns to a running application's database.
 - **`craft run --config <path>` and `--no-config`** -- a route file run on its own runs in the project it was built with.
 
 ### Adapters

@@ -8,17 +8,33 @@ import {
   type Span,
   SpanStatusCode,
 } from "@opentelemetry/api";
+import { routeTags } from "../kernel/hooks.ts";
 import { TRACE_SPANS, parseTraceparent } from "../trace-context.ts";
 import type { ApplicationKey } from "../kernel/application.ts";
 import {
   definePlugin,
   type Plugin,
   type PluginContext,
+  type RouteDefinitionView,
 } from "../kernel/plugin.ts";
 import { safeStringify } from "../shared/safe-json.ts";
 import type { EventName, EventHandler, ExchangeSnapshot } from "../types.ts";
-import type { TelemetryOptions, TelemetryEvent } from "./types.ts";
-import { SqliteConnection } from "./sqlite-connection.ts";
+import type {
+  TelemetryExclude,
+  TelemetryOptions,
+  TelemetryEvent,
+} from "./types.ts";
+import {
+  SqliteTelemetryReader,
+  TELEMETRY,
+  type TelemetryReader,
+} from "./reader.ts";
+import {
+  DEFAULT_TELEMETRY_DB_PATH,
+  SqliteConnection,
+} from "./sqlite-connection.ts";
+import { resolveSqliteDriver } from "../shared/sqlite/driver.ts";
+import { resolveDatabasePath } from "../shared/sqlite/database.ts";
 import { SqliteSpanProcessor, ATTR, SPAN_KIND } from "./sqlite-processor.ts";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { version as TRACER_VERSION } from "../../package.json";
@@ -99,12 +115,17 @@ class TelemetryRun {
   private readonly flushIntervalMs: number;
   private readonly captureSnapshots: boolean;
   private readonly maxSnapshotBytes: number;
+  private readonly exclude: TelemetryExclude | undefined;
 
   private connection: SqliteConnection | undefined;
   private spanProcessor: SqliteSpanProcessor | undefined;
   private eventWriter: SqliteEventWriter | undefined;
   private tracer: Tracer | undefined;
   private unsubscribers: Array<() => void> = [];
+  private reader: TelemetryReader | undefined;
+  private routes: PluginContext["routes"] | undefined;
+  // Whether the SQLite sink leaves a route's exchanges out, by route id
+  private excludedRoutes = new Map<string, boolean>();
 
   // Track active spans for route lifecycle (long-lived)
   private routeSpans = new Map<string, Span>();
@@ -120,9 +141,11 @@ class TelemetryRun {
     this.flushIntervalMs = settings.flushIntervalMs;
     this.captureSnapshots = settings.captureSnapshots;
     this.maxSnapshotBytes = settings.maxSnapshotBytes;
+    this.exclude = options.sqlite?.exclude;
   }
 
   async bind(ctx: PluginContext): Promise<void> {
+    this.routes = ctx.routes;
     // -- SQLite path --
     if (!this.options.disableSqlite) {
       const sqlite = this.options.sqlite ?? {};
@@ -142,6 +165,7 @@ class TelemetryRun {
           this.batchSize,
           this.flushIntervalMs,
         );
+        this.reader = await openReadOnly(sqlite.dbPath);
       } else {
         ctx.logger.warn(
           {},
@@ -163,6 +187,8 @@ class TelemetryRun {
       // (no-op if no SDK installed)
       this.tracer = trace.getTracer("routecraft", TRACER_VERSION);
     }
+
+    ctx.provide(TELEMETRY, { reader: this.reader });
 
     // Outbound calls name the live exchange span in their traceparent.
     ctx.provide(TRACE_SPANS, {
@@ -199,10 +225,38 @@ class TelemetryRun {
       this.eventWriter = undefined;
     }
 
+    this.reader?.close();
+    this.reader = undefined;
+    this.excludedRoutes.clear();
+
     if (this.connection) {
       this.connection.close();
       this.connection = undefined;
     }
+  }
+
+  /** The SQLite sink for an exchange event, unless its route is excluded. */
+  private sinkFor(payload: {
+    details: unknown;
+  }): SqliteSpanProcessor | undefined {
+    const routeId = (payload.details as { routeId?: unknown }).routeId;
+    return this.isExcluded(routeId) ? undefined : this.spanProcessor;
+  }
+
+  /**
+   * Whether the sink leaves this route's exchanges out. Read from the
+   * route itself on first sight, so a route a plugin registered before this
+   * one bound is judged the same as any other.
+   */
+  private isExcluded(routeId: unknown): boolean {
+    if (!this.exclude || typeof routeId !== "string") return false;
+    let excluded = this.excludedRoutes.get(routeId);
+    if (excluded === undefined) {
+      const definition = this.routes?.get(routeId)?.definition;
+      excluded = definition !== undefined && excludes(this.exclude, definition);
+      this.excludedRoutes.set(routeId, excluded);
+    }
+    return excluded;
   }
 
   // -- Raw event log (events table) --
@@ -219,6 +273,13 @@ class TelemetryRun {
         }) => {
           if (!this.eventWriter) return;
           const d = payload.details as Record<string, unknown> | null;
+          if (
+            d &&
+            typeof d["exchangeId"] === "string" &&
+            this.isExcluded(d["routeId"])
+          ) {
+            return;
+          }
           const exchangeId =
             d && typeof d["exchangeId"] === "string"
               ? d["exchangeId"]
@@ -410,7 +471,7 @@ class TelemetryRun {
         const key = `${exchangeId}:${payload.contextId}`;
 
         // SQLite
-        this.spanProcessor?.writeExchange(
+        this.sinkFor(payload)?.writeExchange(
           exchangeId,
           routeId,
           payload.contextId,
@@ -454,7 +515,7 @@ class TelemetryRun {
         };
       }) => {
         const { exchangeId, correlationId, causationId } = payload.details;
-        this.spanProcessor?.correlateExchange(
+        this.sinkFor(payload)?.correlateExchange(
           exchangeId,
           payload.contextId,
           correlationId,
@@ -490,7 +551,7 @@ class TelemetryRun {
           const key = `${exchangeId}:${payload.contextId}`;
 
           // SQLite
-          this.spanProcessor?.completeExchange(
+          this.sinkFor(payload)?.completeExchange(
             exchangeId,
             payload.contextId,
             payload.ts,
@@ -498,7 +559,7 @@ class TelemetryRun {
           );
 
           // Snapshot
-          if (exchange) {
+          if (exchange && this.sinkFor(payload)) {
             this.captureExchangeSnapshot(exchange, payload.contextId);
           }
 
@@ -536,7 +597,7 @@ class TelemetryRun {
             error instanceof Error ? error.message : String(error);
 
           // SQLite
-          this.spanProcessor?.failExchange(
+          this.sinkFor(payload)?.failExchange(
             exchangeId,
             payload.contextId,
             payload.ts,
@@ -545,7 +606,7 @@ class TelemetryRun {
           );
 
           // Snapshot
-          if (exchange) {
+          if (exchange && this.sinkFor(payload)) {
             this.captureExchangeSnapshot(exchange, payload.contextId);
           }
 
@@ -586,7 +647,7 @@ class TelemetryRun {
           const dropReason = reason ?? "dropped";
 
           // SQLite
-          this.spanProcessor?.dropExchange(
+          this.sinkFor(payload)?.dropExchange(
             exchangeId,
             payload.contextId,
             payload.ts,
@@ -594,7 +655,7 @@ class TelemetryRun {
           );
 
           // Snapshot
-          if (exchange) {
+          if (exchange && this.sinkFor(payload)) {
             this.captureExchangeSnapshot(exchange, payload.contextId);
           }
 
@@ -647,7 +708,7 @@ export function telemetryPlugin(options: TelemetryOptions = {}): Plugin {
   const runs = new WeakMap<ApplicationKey, TelemetryRun>();
   return definePlugin({
     id: "routecraft.telemetry",
-    provides: [TRACE_SPANS],
+    provides: [TRACE_SPANS, TELEMETRY],
     async bind(c) {
       const run = new TelemetryRun(options, settings);
       runs.set(c.application, run);
@@ -729,4 +790,36 @@ function withoutExchangeCopy(details: unknown): unknown {
     }
   }
   return { ...details, _snapshot: kept };
+}
+
+/**
+ * Whether the sink leaves a route's exchanges out. A route matches when any
+ * one listed fact holds for it.
+ */
+function excludes(
+  exclude: TelemetryExclude,
+  route: RouteDefinitionView,
+): boolean {
+  if (exclude.visibility?.includes(route.visibility ?? "public")) return true;
+  const origin = route.registeredBy;
+  if (origin?.kind === "plugin" && exclude.plugins !== undefined) {
+    if (exclude.plugins === true || exclude.plugins.includes(origin.plugin)) {
+      return true;
+    }
+  }
+  return routeTags(route).some((tag) => exclude.tags?.includes(tag));
+}
+
+/**
+ * A second, read-only connection on the store the writer just opened, so
+ * code reading through the port cannot write by mistake. An in-memory store
+ * is private to the writer's connection and has no reader.
+ */
+async function openReadOnly(
+  dbPath: string | undefined,
+): Promise<TelemetryReader | undefined> {
+  const path = resolveDatabasePath(dbPath ?? DEFAULT_TELEMETRY_DB_PATH);
+  if (path === ":memory:") return undefined;
+  const { Database } = await resolveSqliteDriver("telemetry reader (sqlite)");
+  return new SqliteTelemetryReader(new Database(path, { readonly: true }));
 }

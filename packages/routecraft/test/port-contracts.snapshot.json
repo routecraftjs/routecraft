@@ -208,6 +208,13 @@
       "concurrency": "(options: ResolvedConcurrencyOptions) => Position"
     }
   },
+  "routecraft.telemetry@1": {
+    "export": "TELEMETRY",
+    "value": "TelemetryStore",
+    "members": {
+      "reader": "TelemetryReader | undefined"
+    }
+  },
   "routecraft.trace.spans@1": {
     "export": "TRACE_SPANS",
     "value": "TraceSpans",

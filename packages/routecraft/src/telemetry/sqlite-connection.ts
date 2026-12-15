@@ -12,7 +12,7 @@ import type { Logger } from "../logger.ts";
 /**
  * Default path for the telemetry database, relative to cwd.
  */
-const DEFAULT_DB_PATH = ".routecraft/telemetry.db";
+export const DEFAULT_TELEMETRY_DB_PATH = ".routecraft/telemetry.db";
 
 /**
  * Options accepted by {@link SqliteConnection.open}.
@@ -91,7 +91,7 @@ export class SqliteConnection {
     logger?: Pick<Logger, "warn">,
     loaders?: SqliteDriverLoaders,
   ): Promise<SqliteConnection | null> {
-    const dbPathRaw = options?.dbPath ?? DEFAULT_DB_PATH;
+    const dbPathRaw = options?.dbPath ?? DEFAULT_TELEMETRY_DB_PATH;
     const dbPath = resolveDatabasePath(dbPathRaw);
     const walMode = options?.walMode !== false;
 

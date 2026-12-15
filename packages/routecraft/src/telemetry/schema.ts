@@ -110,12 +110,18 @@ export const ADDED_COLUMNS: ReadonlyArray<{
   readonly column: string;
   readonly definition: string;
 }> = [
+  { table: "events", column: "exchange_id", definition: "TEXT" },
+  { table: "events", column: "correlation_id", definition: "TEXT" },
   { table: "events", column: "causation_id", definition: "TEXT" },
   { table: "exchanges", column: "causation_id", definition: "TEXT" },
 ];
 
 /** DDL that depends on an added column, run after the columns are in place. */
-export const POST_MIGRATION_DDL = [CREATE_EXCHANGES_CAUSATION_INDEX] as const;
+export const POST_MIGRATION_DDL = [
+  CREATE_EVENTS_EXCHANGE_ID_INDEX,
+  CREATE_EVENTS_CORRELATION_ID_INDEX,
+  CREATE_EXCHANGES_CAUSATION_INDEX,
+] as const;
 
 /** All DDL statements in execution order. */
 export const ALL_DDL = [
@@ -129,7 +135,5 @@ export const ALL_DDL = [
   CREATE_EXCHANGES_STARTED_AT_INDEX,
   CREATE_EXCHANGES_ROUTE_STARTED_INDEX,
   CREATE_EXCHANGES_CORRELATION_INDEX,
-  CREATE_EVENTS_EXCHANGE_ID_INDEX,
-  CREATE_EVENTS_CORRELATION_ID_INDEX,
   CREATE_EXCHANGE_SNAPSHOTS_TABLE,
 ] as const;
