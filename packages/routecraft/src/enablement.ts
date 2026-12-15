@@ -450,6 +450,7 @@ export class RouteEnablementCoordinator<
    */
   async refresh(route: R): Promise<EnablementState> {
     const id = route.definition.id;
+    const epoch = this.#epochs.get(id);
     // Serialised per route. Three drivers reach this concurrently (an
     // interval tick, a cron fire, an operator's on-demand re-check) and a
     // transition is long: a disable holds until its drain grace elapses.
@@ -460,7 +461,7 @@ export class RouteEnablementCoordinator<
     // effect rather than being silently swallowed by an in-flight tick.
     const chained = (this.#inFlight.get(id) ?? Promise.resolve())
       .catch(() => undefined)
-      .then(() => this.#refreshNow(route));
+      .then(() => this.#refreshNow(route, epoch));
     this.#inFlight.set(id, chained);
     try {
       return await chained;
@@ -472,13 +473,20 @@ export class RouteEnablementCoordinator<
   }
 
   /** One transition, with no other transition for this route in flight. */
-  async #refreshNow(route: R): Promise<EnablementState> {
+  async #refreshNow(
+    route: R,
+    epoch: number | undefined,
+  ): Promise<EnablementState> {
     const enablement = route.definition.enablement;
     if (!enablement) return { enabled: true };
     if (this.#stopped) {
       return this.#states.get(route.definition.id) ?? { enabled: true };
     }
-    const epoch = this.#epochs.get(route.definition.id);
+    // Captured when the refresh was queued: a forget() in between means the
+    // route this call evaluates has been replaced.
+    if (this.#epochs.get(route.definition.id) !== epoch) {
+      return this.#states.get(route.definition.id) ?? { enabled: true };
+    }
     const next = await evaluateEnablement(
       enablement,
       this.#logPredicateThrow(route),
@@ -515,11 +523,6 @@ export class RouteEnablementCoordinator<
   }
 
   /**
-   * Drop every refresh timer. Called from context shutdown, before the
-   * routes are torn down, so no transition can start against a context that
-   * is on its way out.
-   */
-  /**
    * Drop everything held for a route id whose route was replaced: its state,
    * its refresh timers, and any evaluation still in flight, which may finish
    * later but no longer records. The replacement starts from its own
@@ -536,6 +539,11 @@ export class RouteEnablementCoordinator<
     this.#crons.delete(routeId);
   }
 
+  /**
+   * Drop every refresh timer. Called from context shutdown, before the
+   * routes are torn down, so no transition can start against a context that
+   * is on its way out.
+   */
   stop(): void {
     this.#stopped = true;
     for (const timer of this.#intervals.values()) clearInterval(timer);

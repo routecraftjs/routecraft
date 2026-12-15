@@ -288,6 +288,35 @@ describe("route provenance and the yield rule", () => {
   });
 
   /**
+   * @case A re-evaluation queued for a plugin route finishes after an application route replaced it
+   * @preconditions A plugin route "orders" whose predicate disables it; reevaluateEnablement started but not awaited, then the application registers "orders" without a predicate
+   * @expectedResult The application's "orders" is enabled once the queued re-evaluation settles
+   */
+  test("a queued re-evaluation does not record for the replacement", async () => {
+    const plugin = definePlugin({
+      id: "acme.blocks",
+      bind(c) {
+        c.routes.register(
+          craft()
+            .id("orders")
+            .enabled(() => "ORDERS_TOKEN is not set")
+            .from(direct())
+            .to(noop())
+            .build()[0]!,
+        );
+      },
+    });
+    const ctx = new CraftContext({ plugins: [plugin] });
+    await ctx.initPlugins();
+    const pending = ctx.reevaluateEnablement("orders");
+    ctx.registerRoutes(
+      craft().id("orders").from(direct()).to(noop()).build()[0]!,
+    );
+    await pending;
+    expect(ctx.isRouteEnabled("orders")).toBe(true);
+  });
+
+  /**
    * @case A batch with an invalid route and a yielding clash
    * @preconditions A plugin route "orders"; the application registers its own "orders" together with a route that has no source
    * @expectedResult RC1001 and the plugin's "orders" is still held: a refused batch changes nothing
