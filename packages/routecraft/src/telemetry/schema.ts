@@ -103,19 +103,40 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_causation_id ON exchanges(causation_id)
  * Columns added after a table first shipped, by table. A database created by
  * an earlier version has the table without them, and `CREATE TABLE IF NOT
  * EXISTS` leaves it as it is, so each is added in place when missing.
- * Additive and nullable only: an older row reads the column as NULL.
+ * Additive and nullable only: an older row reads the column as NULL, unless
+ * the entry carries a `backfill` that fills it from what the row already holds.
  */
 export const ADDED_COLUMNS: ReadonlyArray<{
   readonly table: string;
   readonly column: string;
   readonly definition: string;
+  /** Fills the new column on the rows already stored, run once right after it is added. */
+  readonly backfill?: string;
 }> = [
+  {
+    table: "events",
+    column: "exchange_id",
+    definition: "TEXT",
+    backfill:
+      "UPDATE events SET exchange_id = json_extract(details, '$.exchangeId') WHERE json_valid(details)",
+  },
+  {
+    table: "events",
+    column: "correlation_id",
+    definition: "TEXT",
+    backfill:
+      "UPDATE events SET correlation_id = json_extract(details, '$.correlationId') WHERE json_valid(details)",
+  },
   { table: "events", column: "causation_id", definition: "TEXT" },
   { table: "exchanges", column: "causation_id", definition: "TEXT" },
 ];
 
 /** DDL that depends on an added column, run after the columns are in place. */
-export const POST_MIGRATION_DDL = [CREATE_EXCHANGES_CAUSATION_INDEX] as const;
+export const POST_MIGRATION_DDL = [
+  CREATE_EVENTS_EXCHANGE_ID_INDEX,
+  CREATE_EVENTS_CORRELATION_ID_INDEX,
+  CREATE_EXCHANGES_CAUSATION_INDEX,
+] as const;
 
 /** All DDL statements in execution order. */
 export const ALL_DDL = [
@@ -129,7 +150,5 @@ export const ALL_DDL = [
   CREATE_EXCHANGES_STARTED_AT_INDEX,
   CREATE_EXCHANGES_ROUTE_STARTED_INDEX,
   CREATE_EXCHANGES_CORRELATION_INDEX,
-  CREATE_EVENTS_EXCHANGE_ID_INDEX,
-  CREATE_EVENTS_CORRELATION_ID_INDEX,
   CREATE_EXCHANGE_SNAPSHOTS_TABLE,
 ] as const;

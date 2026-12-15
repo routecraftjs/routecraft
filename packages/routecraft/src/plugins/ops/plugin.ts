@@ -326,8 +326,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           routes: c.routes,
           execution: c.execution,
           observe: c.observe,
-          isInternalEndpoint: (endpoint) =>
-            c.require(DIRECT).isInternal(endpoint),
           resource: (name) => contributions.resources.get(name),
         }),
         tiers,

@@ -1,5 +1,21 @@
 import type { Duration } from "../shared/duration.ts";
 import type { TracerProvider } from "@opentelemetry/api";
+import type { RouteVisibility, Tag } from "../route.ts";
+
+/**
+ * Routes whose exchanges the SQLite sink leaves out: no exchange row, no
+ * event carrying the exchange, no snapshot. A route is left out when any one
+ * listed fact holds for it. The route itself is still recorded, and traces
+ * exported through a `tracerProvider` are not affected.
+ */
+export interface TelemetryExclude {
+  /** Routes at one of these visibility levels. */
+  readonly visibility?: readonly RouteVisibility[];
+  /** `true` for every route a plugin registered, or the ids of the plugins whose routes are left out. */
+  readonly plugins?: true | readonly string[];
+  /** Routes carrying any of these tags. */
+  readonly tags?: readonly Tag[];
+}
 
 /**
  * SQLite-specific options for the telemetry plugin.
@@ -59,6 +75,12 @@ export interface TelemetrySqliteOptions {
    * Defaults to `65536` (64 KB).
    */
   maxSnapshotBytes?: number;
+
+  /**
+   * Routes whose exchanges are not recorded, such as the routes an
+   * operations dashboard polls. Nothing is excluded by default.
+   */
+  exclude?: TelemetryExclude;
 }
 
 /**

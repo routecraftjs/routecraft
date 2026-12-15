@@ -21,7 +21,7 @@ export default defineProject({
 })
 ```
 
-The database is written to `.routecraft/telemetry.db` by default, which is where `craft tui` looks. See [Monitoring](/docs/introduction/monitoring#telemetry) for full plugin options.
+The database is written to `.routecraft/telemetry.db` by default, which is where `craft tui` looks. The TUI opens it read-only through the framework's [telemetry reader](/docs/introduction/monitoring#reading-the-store) and never changes it; a database an earlier version wrote is brought up to date by the application's telemetry plugin the next time it starts. See [Monitoring](/docs/introduction/monitoring#telemetry) for full plugin options.
 
 ## Launching the TUI
 

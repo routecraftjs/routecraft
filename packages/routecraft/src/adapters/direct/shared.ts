@@ -1,7 +1,7 @@
 import type { CraftContext } from "../../context";
 import { registerCapability, type Capability } from "../../capabilities";
 import { rcError } from "../../error";
-import type { RouteDiscovery } from "../../route";
+import type { RouteDiscovery, RouteVisibility } from "../../route";
 import type { DirectChannel, DirectBaseOptions } from "./types";
 import type { Exchange } from "../../exchange";
 import { DIRECT } from "../../kernel/direct.ts";
@@ -45,8 +45,9 @@ export function registerRoute(
   context: CraftContext,
   endpoint: string,
   discovery?: RouteDiscovery,
+  visibility: RouteVisibility = "public",
 ): () => void {
-  const capability: Capability = { endpoint };
+  const capability: Capability = { endpoint, visibility };
   if (discovery?.title !== undefined) capability.title = discovery.title;
   if (discovery?.description !== undefined) {
     capability.description = discovery.description;

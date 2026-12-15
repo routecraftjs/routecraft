@@ -132,12 +132,7 @@ export {
   type ValidateHook,
   type WrapperHook,
 } from "./kernel/hooks.ts";
-export {
-  type Capability,
-  isInternalEndpoint,
-  registerCapability,
-  registerInternalEndpoint,
-} from "./capabilities.ts";
+export { type Capability, registerCapability } from "./capabilities.ts";
 export { registerConfigApplier, type ConfigApplier } from "./config-applier.ts";
 export {
   getProjectDiscoverers,
@@ -303,6 +298,8 @@ export {
   type RouteErrorOptions,
   type ForwardFn,
   type RouteDiscovery,
+  type RouteVisibility,
+  type RouteOrigin,
   type RouteSchemas,
   type KnownTag,
   type Tag,
@@ -808,11 +805,30 @@ export {
   type EventSourceOptions,
 } from "./adapters/sources/event/index.ts";
 
-export { telemetryPlugin } from "./telemetry/index.ts";
+export {
+  telemetryPlugin,
+  openTelemetryReader,
+  TELEMETRY,
+} from "./telemetry/index.ts";
 export type {
+  TelemetryExclude,
   TelemetryOptions,
   TelemetrySqliteOptions,
   TelemetryEvent,
+  TelemetryReader,
+  TelemetryReaderOptions,
+  TelemetryStore,
+  TelemetryQueries,
+  TelemetryRouteSummary,
+  TelemetryExchangeRecord,
+  TelemetryEventRecord,
+  TelemetrySnapshotRecord,
+  TelemetryMetrics,
+  TelemetryPage,
+  TelemetryExchangeQuery,
+  TelemetryEventQuery,
+  TelemetryTrafficQuery,
+  TelemetryTraffic,
 } from "./telemetry/index.ts";
 
 // The minimal sqlite surface every storage subsystem shares. Published

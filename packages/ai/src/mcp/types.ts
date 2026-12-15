@@ -4,7 +4,7 @@ import type {
   Duration,
   EnablementDeclaration,
 } from "@routecraft/routecraft";
-import type { Exchange, Tag } from "@routecraft/routecraft";
+import type { Exchange, RouteOrigin, Tag } from "@routecraft/routecraft";
 import type {
   Principal,
   TraceContextMode,
@@ -98,6 +98,11 @@ export interface McpLocalToolEntry {
    * The route's own gate still runs on every call.
    */
   authorize?: readonly AuthorizeOptions[];
+  /**
+   * Who registered the route behind this tool. A plugin's route yields its
+   * name to a proxied tool instead of the proxied tool being dropped.
+   */
+  registeredBy?: RouteOrigin;
   /**
    * Invocation handler. Receives the request body and the tool/request/auth
    * headers the MCP server set, runs the route on its own exchange, and

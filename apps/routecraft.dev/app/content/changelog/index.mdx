@@ -20,6 +20,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **`craft.config.ts` default-exports `defineProject(...)`** -- `defineConfig`, a plain default-exported object and the `craftConfig` named export are refused with `RC1120`. `telemetry()` is the `telemetry` key or `telemetryPlugin()`. See [the project export](/docs/next/migrating/0.7-to-0.8#19-project-export).
 - **`ex.principal` is `ex.auth.principal`** -- the principal is the auth plugin's facet; code holding a plain `Exchange` reads `principalOf(exchange)`. See [principal](/docs/next/migrating/0.7-to-0.8#2-principal).
 - **`registerDsl` is removed, and shared store keys are ports** -- route methods come from a plugin's `steps`, and state one plugin hands another is a typed `port<T>()`. See [steps](/docs/next/migrating/0.7-to-0.8#4-steps) and [ports](/docs/next/migrating/0.7-to-0.8#5-ports).
+- **Route visibility** -- `.visibility('public' | 'hidden' | 'internal')` replaces `direct({ internal: true })` on any source. A plugin's routes default to hidden, so the ops listing, OpenAPI and the agent catalogue leave them out, and a plugin route yields to an application route of the same id. See [visibility](/docs/next/migrating/0.7-to-0.8#27-visibility).
 - **`remotes` is removed** -- one instance reaches another over MCP: the sharing instance serves its routes with `mcp()`, the calling one names it under `mcp.clients` and proxies its tools with a route. `remotesPlugin`, the `REMOTES` port, `Remote(<name>)` and `RC5062` to `RC5064` go with it, and `OPS` and `DIRECT` move to `@2`. See [remotes](/docs/next/migrating/0.7-to-0.8#26-remotes).
 - **Logging** -- `.log()` takes a level and a message, the `logger` export and `log()` / `debug()` are removed, and `defineProject({ logger })` sets the logger. See [logging](/docs/next/migrating/0.7-to-0.8#17-logging).
 - **The defer contract** -- `.defer({ schema })` is `.defer({ input })`, a resume request is `{ token, input }`, and `ex.deferral.result` is `ex.deferral.input`. A step or adapter that defers declares it. See [the defer contract](/docs/next/migrating/0.7-to-0.8#18-defer-contract).
@@ -33,13 +34,14 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 ### Core
 
 - **Ports, hooks and facets** -- plugins share values through versioned ports, add hooks to the slots of the fixed chain, declare typed builder steps, and expose a facet on the exchange. A plugin can replace what fills `.authorize()`, the resilience operations and the cache store. See [plugins](/docs/next/advanced/plugins).
-- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#27-what-is-new-in-080).
+- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#28-what-is-new-in-080).
 - **`auth:rejected` says why** -- the event carries a bounded `code` and `claim` for a refused JWT, never the token or the verifier's message. See [events](/docs/next/reference/events).
 - **An error can become a deferral** -- `recovery.defer()` in an `.error()` handler, or a plugin's `error` hook, parks the failing exchange instead of ending it, and `route:exchange:denied` announces a deferral settled as denied.
 - **Bytes survive a deferral** -- a `Buffer` or `Uint8Array` in the body or headers is stored and revived, so a mail message with attachments and an agent prompted with a file can defer.
 - **`.validate()` can refuse the caller** -- a validator that returns or throws `refuse(reason, { kind })` fails the run with `RC5068`, and the door that dispatched the route answers with the kind and the reason instead of a 500.
 - **`.cache({ when })`** -- a per-exchange condition beside `key`; `false` skips the read and the write and emits `route:cache:bypassed`. The default key folds in `routecraft.cache.discriminator` when a source sets it, so every default-key entry misses once after the upgrade.
 - **Types** -- `direct<T>()` types a source without a schema, `.to()` infers the body into a fetch-only adapter's callbacks, the brand guards such as `isRoutecraftError` narrow, a function `path` on `file()` as a source is a compile error, and `routes(a, b, c)` registers all three.
+- **Telemetry reader** -- `openTelemetryReader()` and the `TELEMETRY` port read the telemetry store read-only, with typed filters and cursor pages, and `telemetry.sqlite.exclude` leaves the exchanges of chosen routes out of it. See [monitoring](/docs/next/introduction/monitoring#reading-the-store).
 - **`isTransient(error)`** -- the rule `.retry()` and `.circuitBreaker()` apply by default is exported, and `route:retry:stopped` says why a retry stopped.
 
 ### AI & MCP <Badge color="red">Breaking</Badge>
@@ -76,6 +78,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **`argv()`** -- `craft run <file> --field=value`, or JSON on stdin, reaches the route as one exchange, with `--help` from the `.input()` schema. See [argv](/docs/next/reference/adapters/argv).
 - **Hooks scoped by source** -- `sources: ["routecraft.adapter.argv"]` on a hook runs it only for exchanges that source admitted, and `sourceOf(exchange)` reads the same value, so a plugin can supply the operator's principal on the command line without opening the route's other doors. See [argv](/docs/next/reference/adapters/argv#no-principal).
 - **Plugin tooling** -- a plugin declares commands and logins; `craft <namespace> <command>` and `craft connect` run them without starting the project.
+- **`craft tui` only reads** -- it opens the telemetry store read-only through the framework's reader instead of adding indexes and columns to a running application's database.
 - **`craft run --config <path>` and `--no-config`** -- a route file run on its own runs in the project it was built with.
 
 ### Adapters

@@ -12,7 +12,7 @@ import type { Logger } from "../logger.ts";
 /**
  * Default path for the telemetry database, relative to cwd.
  */
-const DEFAULT_DB_PATH = ".routecraft/telemetry.db";
+export const DEFAULT_TELEMETRY_DB_PATH = ".routecraft/telemetry.db";
 
 /**
  * Options accepted by {@link SqliteConnection.open}.
@@ -91,7 +91,7 @@ export class SqliteConnection {
     logger?: Pick<Logger, "warn">,
     loaders?: SqliteDriverLoaders,
   ): Promise<SqliteConnection | null> {
-    const dbPathRaw = options?.dbPath ?? DEFAULT_DB_PATH;
+    const dbPathRaw = options?.dbPath ?? DEFAULT_TELEMETRY_DB_PATH;
     const dbPath = resolveDatabasePath(dbPathRaw);
     const walMode = options?.walMode !== false;
 
@@ -234,12 +234,13 @@ function addMissingColumns(db: TelemetryDatabase): void {
   // second ALTER would fail with a duplicate column and lose its sink.
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const { table, column, definition } of ADDED_COLUMNS) {
+    for (const { table, column, definition, backfill } of ADDED_COLUMNS) {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
         name?: unknown;
       }>;
       if (columns.some((c) => c.name === column)) continue;
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      if (backfill) db.exec(backfill);
     }
     db.exec("COMMIT");
   } catch (err) {

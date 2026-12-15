@@ -1,13 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { bootServer, testContext, type TestContext } from "@routecraft/testing";
+import { bootServer, type TestContext } from "@routecraft/testing";
 import {
   craft,
   cron,
   direct,
   noop,
   opsPlugin,
-  registerCapability,
-  registerInternalEndpoint,
   type Exchange,
   type OpsPage,
   type OpsRouteSummary,
@@ -16,12 +14,12 @@ import { rcCodeOf } from "../src/brand.ts";
 import { getExchangeRoute } from "../src/exchange.ts";
 
 /**
- * `direct({ internal: true })`: a trusting subroutine keeps its in-process
+ * `.visibility("internal")`: a trusting subroutine keeps its in-process
  * endpoint and closes both external doors (ops dispatch, agent tools). The
  * cases that matter are the two refusals naming internal-ness, and the
  * proof that composition from another route is untouched.
  */
-describe("direct({ internal: true })", () => {
+describe('.visibility("internal") on a direct route', () => {
   let t: TestContext | undefined;
 
   afterEach(async () => {
@@ -54,7 +52,8 @@ describe("direct({ internal: true })", () => {
         .routes([
           craft()
             .id("resolve-order")
-            .from(direct({ internal: true }))
+            .visibility("internal")
+            .from(direct())
             .transform((body) => ({ resolved: true, input: body })),
           craft().id("orders").from(direct()).to(direct("resolve-order")),
           craft()
@@ -115,29 +114,33 @@ describe("direct({ internal: true })", () => {
   });
 
   /**
-   * @case An internal route is absent from the capability registry and visible as not dispatchable
+   * @case An internal route is absent from the capability registry and from the listing
    * @preconditions The instance above, introspection open
-   * @expectedResult capabilities() lacks the subroutine while the listing still shows it with dispatchable false, and the dispatchable=false filter finds it alongside the cron route
+   * @expectedResult capabilities() and the route listing lack the subroutine, the dispatchable=false filter finds only the cron route, and the route is still described by id as not dispatchable
    */
-  test("skips the capability registry and reports dispatchable: false", async () => {
+  test("skips the capability registry and the listing", async () => {
     const port = await start();
     const endpoints = t!.ctx.capabilities().map((c) => c.endpoint);
     expect(endpoints).toContain("orders");
     expect(endpoints).not.toContain("resolve-order");
 
     const listing = await call<OpsPage<OpsRouteSummary>>(port, "/ops/routes");
-    const byId = new Map(listing.body.items.map((r) => [r.id, r]));
-    expect(byId.get("resolve-order")?.dispatchable).toBe(false);
-    expect(byId.get("orders")?.dispatchable).toBe(true);
+    const ids = listing.body.items.map((r) => r.id);
+    expect(ids).toContain("orders");
+    expect(ids).not.toContain("resolve-order");
 
     const filtered = await call<OpsPage<OpsRouteSummary>>(
       port,
       "/ops/routes?dispatchable=false",
     );
-    expect(filtered.body.items.map((r) => r.id).sort()).toEqual([
-      "nightly",
-      "resolve-order",
-    ]);
+    expect(filtered.body.items.map((r) => r.id)).toEqual(["nightly"]);
+
+    const described = await call<OpsRouteSummary>(
+      port,
+      "/ops/routes/resolve-order",
+    );
+    expect(described.status).toBe(200);
+    expect(described.body.dispatchable).toBe(false);
   });
 
   /**
@@ -169,34 +172,18 @@ describe("direct({ internal: true })", () => {
   });
 
   /**
-   * @case One endpoint declared both internal and a discoverable capability is refused loudly, in either order
-   * @preconditions A bare context; registerInternalEndpoint then registerCapability for one endpoint, and the reverse on a second endpoint
-   * @expectedResult RC5003 from whichever registration arrives second. Last-writer-wins would silently reopen the doors the internal declaration closed, on the unguarded subroutine the flag exists to protect
+   * @case The removed `direct({ internal: true })` option is refused at build
+   * @preconditions A route source built with the 0.7 option
+   * @expectedResult RC5003 naming `.visibility("internal")`. Ignoring the option would turn a route its author meant to close into a public one
    */
-  test("refuses a contradictory internal-and-capability declaration", async () => {
-    t = await testContext().build();
-    const ctx = t.ctx;
-
-    registerInternalEndpoint(ctx, "subroutine");
-    let secondCapability: unknown;
+  test("refuses the removed direct({ internal }) option", () => {
+    let error: unknown;
     try {
-      registerCapability(ctx, { endpoint: "subroutine" });
-    } catch (error: unknown) {
-      secondCapability = error;
+      direct({ internal: true } as never);
+    } catch (caught: unknown) {
+      error = caught;
     }
-    expect(rcCodeOf(secondCapability)).toBe("RC5003");
-    expect((secondCapability as Error).message).toMatch(/declared internal/);
-
-    registerCapability(ctx, { endpoint: "capability" });
-    let secondInternal: unknown;
-    try {
-      registerInternalEndpoint(ctx, "capability");
-    } catch (error: unknown) {
-      secondInternal = error;
-    }
-    expect(rcCodeOf(secondInternal)).toBe("RC5003");
-    expect((secondInternal as Error).message).toMatch(
-      /discoverable capability/,
-    );
+    expect(rcCodeOf(error)).toBe("RC5003");
+    expect((error as Error).message).toMatch(/\.visibility\("internal"\)/);
   });
 });

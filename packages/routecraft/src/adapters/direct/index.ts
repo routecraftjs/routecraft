@@ -10,17 +10,19 @@ import { DirectSourceAdapter } from "./source";
 import { DirectEnricherAdapter } from "./enricher";
 import type { DirectEndpoint, DirectServerOptions } from "./types";
 import { tagAdapter, factoryArgs } from "../shared/factory-tag";
+import { rcError } from "../../error";
 
 /**
  * Creates a direct adapter for synchronous, in-process inter-route messaging.
  *
- * - **Source (for `.from()`):** Call with channel options (`channelType`,
- *   `internal`) or with no arguments. The endpoint is always the route id;
+ * - **Source (for `.from()`):** Call with channel options (`channelType`)
+ *   or with no arguments. The endpoint is always the route id;
  *   discoverable metadata (title, description, input, output) lives on the
  *   route via `.title()`, `.description()`, `.input()`, `.output()`.
- *   `direct({ internal: true })` keeps the in-process endpoint and closes
- *   the external doors: not dispatchable through ops, not resolvable as an
- *   agent `directTool`; only composable from another route.
+ *   A route declared `.visibility("internal")` keeps the in-process
+ *   endpoint and closes the external doors: not dispatchable through ops,
+ *   not resolvable as an agent `directTool`; only composable from another
+ *   route.
  *   `direct<T>()` types the body without a schema. It is compile-time only:
  *   nothing validates the inbound body against `T`. A `.input({ body })`
  *   schema staged before `.from()` wins over it (the engine validates that
@@ -106,7 +108,13 @@ export function direct<TIn = unknown, TOut = TIn>(
       factoryArgs(arg),
     );
   }
-  // Undefined or options object -> Source (endpoint resolved from route id).
+  // A 0.7 project that still passes it would otherwise get a public route.
+  if (typeof arg === "object" && arg !== null && "internal" in arg) {
+    throw rcError("RC5003", undefined, {
+      message:
+        'direct({ internal }) was removed in 0.8. Declare the route .visibility("internal") instead.',
+    });
+  }
   return tagAdapter(
     new DirectSourceAdapter<TIn>(arg ?? {}),
     direct,

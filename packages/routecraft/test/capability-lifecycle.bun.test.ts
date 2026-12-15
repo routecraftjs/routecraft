@@ -3,11 +3,9 @@ import { bootServer, testContext, type TestContext } from "@routecraft/testing";
 import {
   craft,
   direct,
-  isInternalEndpoint,
   noop,
   opsPlugin,
   registerCapability,
-  registerInternalEndpoint,
   type OpsPage,
   type OpsRouteSummary,
 } from "../src/index.ts";
@@ -63,29 +61,6 @@ describe("capability registration lifecycle", () => {
   });
 
   /**
-   * @case A stopped internal route stops being marked internal
-   * @preconditions A running `direct({ internal: true })` route, then stopped
-   * @expectedResult The marker goes with the route. It is what the external doors refuse by name, and a marker for a route that no longer exists refuses on behalf of nothing
-   */
-  test("clears the internal marker when the route stops", async () => {
-    t = await testContext()
-      .routes([
-        craft()
-          .id("subroutine")
-          .from(direct({ internal: true }))
-          .to(noop()),
-      ])
-      .build();
-    await t.startAndWaitReady();
-
-    expect(isInternalEndpoint(t.ctx, "subroutine")).toBe(true);
-
-    await routeOf(t, "subroutine").stop();
-
-    expect(isInternalEndpoint(t.ctx, "subroutine")).toBe(false);
-  });
-
-  /**
    * @case The ops listing calls a stopped route undispatchable and still lists it
    * @preconditions An instance with the introspection and dispatch tiers open and one `direct()` route, stopped after boot
    * @expectedResult The route is still listed, with `dispatchable: false`, and a dispatch is refused RC5060 naming the route as not running rather than advising a `.from(direct())` it already has. `enabled` is computed from the route's own predicate and is unaffected, which is why removing the registry entry does not cost the listing a state it needs
@@ -134,25 +109,24 @@ describe("capability registration lifecycle", () => {
 
   /**
    * @case A subscription that is already aborted registers nothing
-   * @preconditions `DirectSourceAdapter.subscribe()` called with an aborted signal, both as a capability and as an internal endpoint
-   * @expectedResult Neither registry gains an entry. The adapter returns before it subscribes a handler, so an entry written ahead of that check would describe a door that never opened and would have no unsubscribe to clean it up
+   * @preconditions `DirectSourceAdapter.subscribe()` called with an aborted signal, at every visibility level
+   * @expectedResult The registry gains no entry. The adapter returns before it subscribes a handler, so an entry written ahead of that check would describe a door that never opened and would have no unsubscribe to clean it up
    */
   test("registers nothing for a subscription that is already aborted", async () => {
-    for (const internal of [false, true]) {
+    for (const visibility of ["public", "hidden", "internal"] as const) {
       const context = new CraftContext({});
       const controller = new AbortController();
       controller.abort();
 
-      await new DirectSourceAdapter({ internal }).subscribe({
+      await new DirectSourceAdapter().subscribe({
         context,
         signal: controller.signal,
-        meta: { routeId: "greet" },
+        meta: { routeId: "greet", visibility },
         emit: async () => undefined,
         ready: () => undefined,
       } as never);
 
       expect(context.capabilities()).toEqual([]);
-      expect(isInternalEndpoint(context, "greet")).toBe(false);
     }
   });
 
@@ -172,22 +146,6 @@ describe("capability registration lifecycle", () => {
     expect(context.capabilities()).toMatchObject([
       { endpoint: "hello", description: "second" },
     ]);
-  });
-
-  /**
-   * @case The internal marker follows the same ownership rule
-   * @preconditions A context with its plugins installed; one endpoint marked internal twice, then the first registration's disposer run
-   * @expectedResult The marker stands. A set of names could not tell the two registrations apart, which is why the registry holds an identity token per registration
-   */
-  test("an internal disposer whose marker was replaced removes nothing", async () => {
-    const context = new CraftContext({});
-    await context.initPlugins();
-
-    const disposeFirst = registerInternalEndpoint(context, "subroutine");
-    registerInternalEndpoint(context, "subroutine");
-    disposeFirst();
-
-    expect(isInternalEndpoint(context, "subroutine")).toBe(true);
   });
 
   /**

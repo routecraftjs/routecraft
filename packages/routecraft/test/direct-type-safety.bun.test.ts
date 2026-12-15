@@ -45,11 +45,11 @@ describe("Direct adapter type safety", () => {
 
   /**
    * @case direct<T>(options) with channel options is typed as Source<T>
-   * @preconditions direct<{ name: string }>({ internal: true })
+   * @preconditions direct<{ name: string }>({})
    * @expectedResult Type matches Source<{ name: string }>
    */
   test("direct<T>(options) returns Source<T>", () => {
-    expectTypeOf(direct<{ name: string }>({ internal: true })).toMatchTypeOf<
+    expectTypeOf(direct<{ name: string }>({})).toMatchTypeOf<
       Source<{ name: string }>
     >();
   });

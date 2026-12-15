@@ -29,6 +29,7 @@ import {
   type ErrorHandler,
   type RouteErrorOptions,
   type RouteDiscovery,
+  type RouteVisibility,
   type RouteSchemas,
   type Tag,
 } from "./route.ts";
@@ -563,6 +564,8 @@ export interface PreFromStaging<S extends BuilderState = BuilderState> {
   description(value: string): this;
   /** Gate the next route on a predicate. See {@link RouteBuilder.enabled}. */
   enabled(predicate: EnablementPredicate, options?: EnablementOptions): this;
+  /** Set who may find the next route. See {@link RouteBuilder.visibility}. */
+  visibility(level: RouteVisibility): this;
   /**
    * Declare input schemas for the next route and retype the chain. When a
    * body schema is given (bare, or as `{ body }`), the schema's inferred
@@ -722,6 +725,7 @@ export class RouteBuilder<
         discovery?: RouteDiscovery;
         enablement?: RouteEnablement;
         authorizers?: AuthorizeOptions[];
+        visibility?: RouteVisibility;
       }
     | undefined;
 
@@ -766,6 +770,42 @@ export class RouteBuilder<
    */
   description(value: string): PreFromBuilder<NextRouteState<S>> {
     this.mergeDiscovery({ description: value });
+    return this.prelude();
+  }
+
+  /**
+   * Set who may find the next route and which implicit doors reach it.
+   *
+   * `"public"` is listed by the ops route listing, OpenAPI and the agent
+   * catalogue. `"hidden"` is left out of those listings while ops dispatch by
+   * id and `directTool` still reach it. `"internal"` is hidden and closed to
+   * both, so only another route calls it. Sources the route declares itself
+   * serve at every level, and public means listed, not unauthenticated.
+   *
+   * Without it, a route the application registers is `"public"` and one a
+   * plugin registers is `"hidden"`.
+   *
+   * @example
+   * ```typescript
+   * craft()
+   *   .id('transcribe-turn')
+   *   .visibility('internal')
+   *   .from(direct())
+   *   .to(transcribe);
+   * ```
+   */
+  visibility(level: RouteVisibility): PreFromBuilder<NextRouteState<S>> {
+    if (level !== "public" && level !== "hidden" && level !== "internal") {
+      throw rcError("RC2001", undefined, {
+        message: `.visibility() takes "public", "hidden" or "internal", got ${JSON.stringify(level)}.`,
+      });
+    }
+    if (this.pendingOptions?.visibility !== undefined) {
+      throw rcError("RC2001", undefined, {
+        message: `Route metadata already declared: .visibility() can only be called once per route.`,
+      });
+    }
+    this.pendingOptions = { ...(this.pendingOptions ?? {}), visibility: level };
     return this.prelude();
   }
 
@@ -1441,6 +1481,7 @@ export class RouteBuilder<
     const discovery = this.pendingOptions?.discovery;
     const enablement = this.pendingOptions?.enablement;
     const authorizers = this.pendingOptions?.authorizers ?? [];
+    const visibility = this.pendingOptions?.visibility;
 
     // Multi-ingress routes feed one shared pipeline, so they need one shared
     // input contract. Require `.input()` (with a body schema) so every
@@ -1471,6 +1512,7 @@ export class RouteBuilder<
       ...(errorPathSchema ? { errorPathSchema } : {}),
       ...(discovery ? { discovery } : {}),
       ...(enablement ? { enablement } : {}),
+      ...(visibility ? { visibility } : {}),
       // The definition carries what each position should do, never the
       // thing that does it: providers fill the positions per application,
       // in the order `.standards/pre-from-filter-chain.md` fixes.

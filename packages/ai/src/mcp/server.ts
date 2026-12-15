@@ -1154,13 +1154,17 @@ export class McpServer {
     // A view belongs to a tool a route defines, so a client mount, which
     // lists only proxied tools, has none to serve. A view of a tool the
     // caller is not listed is not listed either: its name, title and URI
-    // would tell the caller what the tool listing withheld.
-    const viewEntries = (): McpLocalToolEntry[] =>
-      mount.kind === "client"
-        ? []
-        : this.getExposedLocalEntries().filter((entry) =>
-            this.admits(entry.authorize, principal),
-          );
+    // would tell the caller what the tool listing withheld, and neither is
+    // the view of a plugin route a proxied tool took the name of.
+    const viewEntries = (): McpLocalToolEntry[] => {
+      if (mount.kind === "client") return [];
+      const served = this.servedOn(mount);
+      return this.getExposedLocalEntries().filter(
+        (entry) =>
+          served.get(entry.endpoint)?.proxied === undefined &&
+          this.admits(entry.authorize, principal),
+      );
+    };
     server.setRequestHandler("resources/list", () => ({
       resources: viewEntries()
         .filter((entry) => entry.ui !== undefined)
@@ -1610,24 +1614,32 @@ export class McpServer {
       served.set(entry.endpoint, { entry });
     }
     for (const proxied of this.resolveProxied().values()) {
+      if (mount.kind === "own" && proxied.registration.tool === "*") continue;
+      if (!this.passesToolsFilter(proxied.entry)) continue;
       const name = proxied.entry.endpoint;
-      if (served.has(name)) {
+      const bindings = {
+        route: proxied.registration.routeId,
+        server: proxied.registration.serverId,
+        tool: proxied.remote.name,
+        exposed: name,
+      };
+      const local = served.get(name);
+      if (local !== undefined && local.entry.registeredBy?.kind !== "plugin") {
         this.reportProxyOnce(
           `proxy:local-conflict:${name}`,
           "mcp({ proxy }): a proxied tool's exposed name is a local mcp() route's; the route keeps it. Give the proxy a prefix or a name to expose both.",
-          {
-            route: proxied.registration.routeId,
-            server: proxied.registration.serverId,
-            tool: proxied.remote.name,
-            exposed: name,
-          },
+          bindings,
         );
         continue;
       }
-      if (mount.kind === "own" && proxied.registration.tool === "*") continue;
-      if (this.passesToolsFilter(proxied.entry)) {
-        served.set(name, { entry: proxied.entry, proxied });
+      if (local !== undefined) {
+        this.reportProxyOnce(
+          `proxy:plugin-yields:${name}`,
+          "mcp({ proxy }): a proxied tool's exposed name is a plugin route's; the proxied tool takes it.",
+          bindings,
+        );
       }
+      served.set(name, { entry: proxied.entry, proxied });
     }
     return served;
   }

@@ -46,7 +46,7 @@ craft().id('my-route').from(timer())
 Duplicate route id
 
 **Why it happens**  
-Two or more routes share the same id.
+Two or more routes share the same id. One case is not an error: while the context starts, a route a plugin registered yields to an application route of the same id, with a warning. Once the context has started, an application route registered under a plugin route's id fails with this code like any other clash.
 
 **Suggestion**  
 Ensure each route id is unique or set `routeOptions.id`.
@@ -347,7 +347,7 @@ Adjust the schema or coerce input; check data shapes. For Zod: use `z.object()`,
 Adapter misconfigured
 
 **Why it happens**  
-Adapter was used in the wrong role (e.g. dynamic endpoint as source), required options are missing, or the adapter does not support this usage. An `agent()` or `mcp()` step also raises it, on its first exchange, when the application has not installed the plugin it runs on. Also raised at `context.start()` when a `directTool` names a route declared [`direct({ internal: true })`](/docs/reference/adapters/direct), and when one endpoint declares itself both internal and a discoverable capability (e.g. two direct sources on one route, one internal and one not). Also raised at start when a surface mounts HTTP on a server `servers` does not declare, or when two surfaces claim the same path on one server; see [Mounts and claims](/docs/reference/plugins/serversplugin#mounts-and-claims). Also raised when `.header()` names an engine-owned key, `routecraft.correlation_id` and `routecraft.causation_id` among them, and when a source, `CraftClient` or [`.correlate()`](/docs/reference/operations/correlate) supplies a correlation or causation id that is not 1 to 128 characters from `[A-Za-z0-9._~:-]`. Also raised when two plugin [logins](/docs/reference/plugins#tooling) share an `id`, which `craft connect <id>` could not tell apart, or an `owner`, whose credential they would share.
+Adapter was used in the wrong role (e.g. dynamic endpoint as source), required options are missing, or the adapter does not support this usage. An `agent()` or `mcp()` step also raises it, on its first exchange, when the application has not installed the plugin it runs on. Also raised at `context.start()` when a `directTool` names a route declared [`.visibility('internal')`](/docs/reference/operations/visibility). Also raised by `registerCapability` when the capability it is handed is declared internal or its endpoint is served by an internal route, and when an internal route starts on an endpoint that already holds a capability: an internal route registers no capability, whichever registers first. Also raised at start when a surface mounts HTTP on a server `servers` does not declare, or when two surfaces claim the same path on one server; see [Mounts and claims](/docs/reference/plugins/serversplugin#mounts-and-claims). Also raised when `.header()` names an engine-owned key, `routecraft.correlation_id` and `routecraft.causation_id` among them, and when a source, `CraftClient` or [`.correlate()`](/docs/reference/operations/correlate) supplies a correlation or causation id that is not 1 to 128 characters from `[A-Za-z0-9._~:-]`. Also raised when two plugin [logins](/docs/reference/plugins#tooling) share an `id`, which `craft connect <id>` could not tell apart, or an `owner`, whose credential they would share.
 
 **Suggestion**  
 Check required options and correct role usage (`.from()` vs `.to()`). For a missing plugin, add `agent: {}` or `mcp: {}` to the project. To join an exchange to another journey, use `.correlate()` rather than `.header()`, and hash an id longer than 128 characters before supplying it. Example: direct sources take no endpoint string (`.from(direct())` or `.from(direct(options))`); dynamic endpoints are only valid on destinations (`.to()`, `.tap()`). For a `directTool` naming an internal route, expose a boundary route carrying `.input()`, `.description()` and `.authorize()`, and point the tool at that. Give each client or login its own name.
@@ -951,12 +951,12 @@ Route is not dispatchable
 **Why it happens**  
 `POST /ops/routes/{id}/exchanges` targeted a route that exists but has no door for an exchange to arrive through. A `direct()` ingress is what makes a route id dispatchable; a route sourced from `cron()`, `mail()` or `http()` runs from its own trigger, and there is nothing for a dispatch to hand a message to.
 
-A route declared [`direct({ internal: true })`](/docs/reference/adapters/direct) raises the same code with a different message: it has a direct source and closed the door on purpose, so the refusal names the declaration instead of suggesting a source the route already carries.
+A route declared [`.visibility('internal')`](/docs/reference/operations/visibility) raises the same code with a different message: it has a direct source and closed the door on purpose, so the refusal names the declaration instead of suggesting a source the route already carries.
 
 This is distinct from a 404, which means no route by that id is registered at all. The two need different answers, so they are told apart rather than collapsed.
 
 **Suggestion**  
-For a route with no direct source, add `.from(direct())` if it should be callable, or dispatch to one that already is. For a route declared internal, dispatch the boundary route that fronts it; the internal route is only composable from another route. `GET /ops/routes?dispatchable=true` lists exactly the routes that will accept the call, and `dispatchable` is on every route representation.
+For a route with no direct source, add `.from(direct())` if it should be callable, or dispatch to one that already is. For a route declared internal, dispatch the boundary route that fronts it; the internal route is only composable from another route. `GET /ops/routes?dispatchable=true` lists the public routes that will accept the call; a hidden route accepts it too but is left out of the listing, and `GET /ops/routes/{id}` reports `dispatchable` for any route by id.
 
 ## RC5061
 HTTP client response body exceeds maxBodySize

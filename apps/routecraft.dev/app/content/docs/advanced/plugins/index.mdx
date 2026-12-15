@@ -647,6 +647,8 @@ export const adminRoutes = definePlugin({
 })
 ```
 
+A plugin's route is `'hidden'` unless it declares a [visibility](/docs/reference/operations/visibility): it answers by id but the ops listing, OpenAPI and the agent catalogue leave it out. Declare `.visibility('public')` for a route meant to be listed, `'internal'` for one only another route calls. While the context starts, a plugin route yields to an application route of the same id, with a warning; after start that clash is `RC1002`.
+
 `c.routes.list()` and `c.routes.get(id)` give read-only views of what is registered, read-only down the graph: a step pushed through the view is `RC1110`, because the application compiled the graph it holds. During `bind` they show only routes other plugins registered, because the application's own routes are registered after every plugin has bound.
 
 ## Setting global adapter defaults

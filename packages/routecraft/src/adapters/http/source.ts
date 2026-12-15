@@ -173,6 +173,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
       signature: this.options.signature,
       respond,
       discovery: meta?.discovery,
+      visibility: meta?.visibility ?? "public",
       handler: (body, headers) =>
         sub.emit({
           message: body as HttpRequestBody,

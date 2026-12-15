@@ -1,6 +1,6 @@
 import { port } from "../../kernel/port.ts";
 import type { Exchange, ExchangeHeaders } from "../../exchange";
-import type { RouteDiscovery } from "../../route";
+import type { RouteDiscovery, RouteVisibility } from "../../route";
 import type { HttpMethod, HttpResponder } from "../../adapters/http/types";
 import type { PathMatcher } from "./path-matcher";
 import type { HttpWebhookSignatureOptions } from "./webhook-signature";
@@ -36,6 +36,8 @@ export interface HttpRouteEntry {
   readonly respond: HttpResponder | undefined;
   /** Route-level discovery bundle, used by /openapi.json. */
   readonly discovery: RouteDiscovery | undefined;
+  /** The route's level; /openapi.json documents only public routes. */
+  readonly visibility: RouteVisibility;
   /** Provided by the source on subscribe; the dispatcher calls it once it has a parsed body. */
   readonly handler: (
     body: unknown,

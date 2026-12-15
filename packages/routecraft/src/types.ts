@@ -1,7 +1,7 @@
 import type { Exchange, ExchangeHeaders } from "./exchange.ts";
 import type { OperationType } from "./exchange.ts";
 import type { CraftContext } from "./context.ts";
-import type { RouteDefinition } from "./route.ts";
+import type { RouteDefinition, RouteOrigin, RouteVisibility } from "./route.ts";
 import type { Route } from "./route.ts";
 import type { OnParseError } from "./adapters/shared/parse.ts";
 import type { DeferTicket } from "./kernel/continuation/sites.ts";
@@ -763,6 +763,14 @@ export interface EventDetailsMap {
      * exchange was first admitted through.
      */
     source?: string;
+    /**
+     * The route's level, so a sink or a tail can leave hidden and internal
+     * routes out without a lookup. Absent for a route the context does not
+     * hold.
+     */
+    visibility?: RouteVisibility;
+    /** Who registered the route. Absent for a route the context does not hold. */
+    registeredBy?: RouteOrigin;
   };
   "route:exchange:completed": ExchangeLifecycle &
     ExchangeSnapshotEnvelope & {

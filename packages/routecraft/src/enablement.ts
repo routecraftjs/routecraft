@@ -333,6 +333,8 @@ export class RouteEnablementCoordinator<
   readonly #crons = new Map<string, CronType>();
   /** Newest in-flight transition per route id; see {@link refresh}. */
   readonly #inFlight = new Map<string, Promise<EnablementState>>();
+  /** Bumped by {@link forget}, so an evaluation that began before it cannot record. */
+  readonly #epochs = new Map<string, number>();
   #stopped = false;
 
   /**
@@ -448,6 +450,7 @@ export class RouteEnablementCoordinator<
    */
   async refresh(route: R): Promise<EnablementState> {
     const id = route.definition.id;
+    const epoch = this.#epochs.get(id);
     // Serialised per route. Three drivers reach this concurrently (an
     // interval tick, a cron fire, an operator's on-demand re-check) and a
     // transition is long: a disable holds until its drain grace elapses.
@@ -458,7 +461,7 @@ export class RouteEnablementCoordinator<
     // effect rather than being silently swallowed by an in-flight tick.
     const chained = (this.#inFlight.get(id) ?? Promise.resolve())
       .catch(() => undefined)
-      .then(() => this.#refreshNow(route));
+      .then(() => this.#refreshNow(route, epoch));
     this.#inFlight.set(id, chained);
     try {
       return await chained;
@@ -470,16 +473,25 @@ export class RouteEnablementCoordinator<
   }
 
   /** One transition, with no other transition for this route in flight. */
-  async #refreshNow(route: R): Promise<EnablementState> {
+  async #refreshNow(
+    route: R,
+    epoch: number | undefined,
+  ): Promise<EnablementState> {
     const enablement = route.definition.enablement;
     if (!enablement) return { enabled: true };
     if (this.#stopped) {
+      return this.#states.get(route.definition.id) ?? { enabled: true };
+    }
+    // Captured when the refresh was queued: a forget() in between means the
+    // route this call evaluates has been replaced.
+    if (this.#epochs.get(route.definition.id) !== epoch) {
       return this.#states.get(route.definition.id) ?? { enabled: true };
     }
     const next = await evaluateEnablement(
       enablement,
       this.#logPredicateThrow(route),
     );
+    if (this.#epochs.get(route.definition.id) !== epoch) return next;
     // Re-checked after the predicate: it is user code of unbounded duration,
     // so a shutdown can complete while it runs. Without this a slow predicate
     // resolving after `context:stopped` restarts the route behind the
@@ -508,6 +520,23 @@ export class RouteEnablementCoordinator<
         .map((route) => this.refresh(route)),
     );
     return new Map(this.#states);
+  }
+
+  /**
+   * Drop everything held for a route id whose route was replaced: its state,
+   * its refresh timers, and any evaluation still in flight, which may finish
+   * later but no longer records. The replacement starts from its own
+   * declaration.
+   */
+  forget(routeId: string): void {
+    this.#epochs.set(routeId, (this.#epochs.get(routeId) ?? 0) + 1);
+    this.#states.delete(routeId);
+    this.#inFlight.delete(routeId);
+    const timer = this.#intervals.get(routeId);
+    if (timer !== undefined) clearInterval(timer);
+    this.#intervals.delete(routeId);
+    this.#crons.get(routeId)?.stop();
+    this.#crons.delete(routeId);
   }
 
   /**
