@@ -158,7 +158,6 @@ export { type HttpConfig } from "./adapters/http/types.ts";
 import "./plugins/server/config.ts";
 import "./plugins/http/config.ts";
 import "./plugins/ops/config.ts";
-import "./plugins/remotes/config.ts";
 import "./adapters/cron/config.ts";
 import "./adapters/direct/config.ts";
 import "./adapters/mail/config.ts";
@@ -269,8 +268,8 @@ export {
   OPS_SCOPE_EVENTS,
   OPS_SCOPE_INTROSPECTION,
 } from "./plugins/ops/types.ts";
-// The client of that API, shared with the CLI and the remotes plugin so the
-// wire is spoken in one place.
+// The client of that API, shared with the CLI so the wire is spoken in one
+// place.
 export {
   createOpsHttpClient,
   isLoopbackHostname,
@@ -281,18 +280,7 @@ export {
   type OpsHttpClient,
   type OpsHttpClientOptions,
 } from "./plugins/ops/client.ts";
-export { remotesPlugin } from "./plugins/remotes/plugin.ts";
-export { standardSchemaFromJsonSchema } from "./plugins/remotes/schema.ts";
-export {
-  REMOTES,
-  type RemoteRoute,
-  type Remotes,
-} from "./plugins/remotes/store.ts";
-export type {
-  RemoteDefinition,
-  RemotesConfig,
-  RemotesPluginOptions,
-} from "./plugins/remotes/types.ts";
+export { standardSchemaFromJsonSchema } from "./shared/standard-schema.ts";
 /** @deprecated Use `CraftConfig.direct` instead. Will be removed in next major version. */
 export { type DirectConfig } from "./adapters/direct/types.ts";
 

@@ -151,7 +151,7 @@ only when it holds a map of names the author invents.
 Singular: `llm`, `embedding`, `agent`, `mcp`, `acp`, `http`, `ops`,
 `telemetry`, `cron`, `mail`, `direct`, `carddav`, `shutdown`, `deferral`.
 Plural:
-`servers` (`{ public, internal }`) and `remotes` (`{ origin, upstream }`).
+`servers` (`{ public, internal }`).
 
 How many things a subsystem manages does not decide it. `agent` holds the
 whole agent and tool registry, and `llm` configures every provider, and both

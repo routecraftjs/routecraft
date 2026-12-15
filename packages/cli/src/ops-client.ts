@@ -2,8 +2,7 @@
  * The CLI's view of a running instance's ops server.
  *
  * The client itself lives in core (`createOpsHttpClient`), beside the
- * server it speaks to, because the remotes plugin drives the same wire
- * from inside a running context. What stays here is what only the CLI
+ * server it speaks to, so the wire is spoken in one place. What stays here is what only the CLI
  * knows: where the address and the token came from, and the remedies a
  * person at a terminal can act on.
  */

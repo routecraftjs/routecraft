@@ -146,14 +146,12 @@
       "close": "() => Promise<void>"
     }
   },
-  "routecraft.direct@1": {
+  "routecraft.direct@2": {
     "export": "DIRECT",
     "value": "DirectRegistry",
     "members": {
       "channelType": "DirectChannelType<DirectChannel<unknown>> | undefined",
       "existing": "(key: string) => DirectChannel<Exchange> | undefined",
-      "install": "(key: string, channel: DirectChannel<Exchange>) => void",
-      "uninstall": "(key: string, channel: DirectChannel<Exchange>, restore?: DirectChannel<Exchange>) => void",
       "channel": "(key: string, channelType?: DirectChannelType<DirectChannel>) => DirectChannel<Exchange>",
       "send": "(endpoint: string, exchange: Exchange) => Promise<Exchange>",
       "capability": "(endpoint: string) => Capability | undefined",
@@ -179,15 +177,14 @@
       "mounts": "ReadonlyMap<string, HttpMountRuntime>"
     }
   },
-  "routecraft.ops@1": {
+  "routecraft.ops@2": {
     "export": "OPS",
     "value": "OpsService",
     "members": {
       "health": "HealthLedger",
       "registerResource": "<TItem>(resource: OpsResource<TItem>) => void",
       "hasResource": "(name: string) => boolean",
-      "contributeIndicator": "(definition: IndicatorContribution) => (health: Health) => void",
-      "contributeRemoteRoutes": "(routes: () => ReadonlyMap<string, RemoteRoute>) => void"
+      "contributeIndicator": "(definition: IndicatorContribution) => (health: Health) => void"
     }
   },
   "routecraft.os.shell@1": {
@@ -197,13 +194,6 @@
       "isolation?": "IsolationName",
       "timeout?": "Duration",
       "maxOutputBytes?": "number"
-    }
-  },
-  "routecraft.remotes@1": {
-    "export": "REMOTES",
-    "value": "Remotes",
-    "members": {
-      "routes": "() => ReadonlyMap<string, RemoteRoute>"
     }
   },
   "routecraft.resilience@1": {

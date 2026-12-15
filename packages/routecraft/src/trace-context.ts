@@ -251,10 +251,10 @@ export function traceContextOf(exchange: Exchange): TraceContextCarrier {
  */
 export interface TraceContextConfig {
   /**
-   * Whether the `http()` client, the MCP clients and the remotes channel
+   * Whether the `http()` client and the MCP clients
    * send `traceparent` and `tracestate` when nothing more specific says.
    * `false` keeps journey ids from every third party at once; a call's own
-   * `traceContext`, then its MCP client's or remote's, still wins. Defaults
+   * `traceContext`, then its MCP client's, still wins. Defaults
    * to `true`. Inbound adoption is each door's own option.
    */
   readonly outbound?: boolean;
@@ -263,7 +263,7 @@ export interface TraceContextConfig {
 /**
  * Whether an outbound call sends its trace context: the first setting that
  * says, most specific first (the call's own `traceContext`, then its MCP
- * client's or remote's), else the context's `traceContext.outbound`, else
+ * client's), else the context's `traceContext.outbound`, else
  * yes.
  *
  * @param context - What carries the application's `traceContext.outbound`, if anything does

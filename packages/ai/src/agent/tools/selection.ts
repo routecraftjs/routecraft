@@ -49,7 +49,6 @@ import {
   FN_BACKGROUND,
   isLazyFn,
   resolveFnOptions,
-  withheldRouteReason,
   type FnEntry,
   type RegisteredFn,
 } from "./types.ts";
@@ -83,17 +82,6 @@ export const DIRECT_TOOL_PREFIX = `direct${TOOL_NAME_SEPARATOR}`;
  * @internal
  */
 export const MCP_TOOL_PREFIX = `mcp${TOOL_NAME_SEPARATOR}`;
-
-/**
- * Wire-form prefix for a capability imported from another instance and
- * referenced under its qualified endpoint: `Direct(lab:hello)` and every
- * expansion of `Remote(lab)` become `remote__lab__hello`. The default
- * remote's routes referenced bare keep the `direct__` form, because to
- * the agent they are local.
- *
- * @internal
- */
-export const REMOTE_TOOL_PREFIX = `remote${TOOL_NAME_SEPARATOR}`;
 
 /**
  * Reject a `Direct(<routeId>)` reference whose route id cannot survive
@@ -143,10 +131,7 @@ export type { ToolGuard } from "../../fn/types.ts";
  * One entry in the agent's `tools([...])` list.
  *
  * - bare string: name lookup. Plain ids resolve against the fn registry;
- *   `Direct(<routeId>)` wraps a direct route via `directTool`, a route
- *   imported from another instance included (`Direct(hello)` for the
- *   default remote, `Direct(lab:hello)` qualified); `Remote(<name>)`
- *   expands to every route imported from that remote;
+ *   `Direct(<routeId>)` wraps a direct route via `directTool`;
  *   `MCP(server:tool)` / `MCP(server)` and the raw `mcp__server__tool`
  *   / `mcp__server` / `mcp__server__*` forms resolve against
  *   the MCP plugin's tool registry (populated by `defineProject({ mcp })` /
@@ -209,15 +194,12 @@ export interface ToolsCatalog {
   }>;
   /**
    * Discoverable direct routes (see `CraftContext.capabilities()`).
-   * Reference them in a `ToolsItem` as `"Direct(<id>)"`. A route imported
-   * from another instance carries `remote`, and its id is the local
-   * endpoint (`lab:hello`, or bare for the default remote).
+   * Reference them in a `ToolsItem` as `"Direct(<id>)"`.
    */
   readonly routes: ReadonlyArray<{
     readonly id: string;
     readonly description?: string;
     readonly tags?: readonly Tag[];
-    readonly remote?: string;
   }>;
   /**
    * MCP tools populated by `mcpPlugin({ clients })`. Reference them in
@@ -407,12 +389,6 @@ function selection(arg: ToolsItem[] | ToolsBuilder): ToolSelection {
             }
             continue;
           }
-          if (isRemoteRefName(item) && !fnRegistryHas(ctx, item)) {
-            for (const tool of resolveRemoteRefs(ctx, item, undefined)) {
-              record(out, tool);
-            }
-            continue;
-          }
           const named = resolveByName(ctx, item, undefined);
           if (named !== undefined) record(out, named);
           continue;
@@ -437,9 +413,7 @@ function selection(arg: ToolsItem[] | ToolsBuilder): ToolSelection {
         }
         const mcpRef =
           isMcpRefName(item.name) && !fnRegistryHas(ctx, item.name);
-        const remoteRef =
-          isRemoteRefName(item.name) && !fnRegistryHas(ctx, item.name);
-        if ((mcpRef || remoteRef) && item.background !== undefined) {
+        if (mcpRef && item.background !== undefined) {
           throw rcError("RC5003", undefined, {
             message: `tools(): { name: "${item.name}", background } applies to a Direct(<routeId>) reference only.`,
           });
@@ -454,19 +428,6 @@ function selection(arg: ToolsItem[] | ToolsBuilder): ToolSelection {
             });
           }
           for (const tool of resolveMcpRefs(ctx, item.name, item.guard)) {
-            record(out, tool);
-          }
-          continue;
-        }
-        // A whole-remote ref expands to many tools, so one description
-        // cannot apply; name the route with Direct(<name>:<id>) instead.
-        if (remoteRef) {
-          if (item.description !== undefined) {
-            throw rcError("RC5003", undefined, {
-              message: `tools(): { name: "${item.name}", description } is not supported for a whole-remote reference; it expands to every route of the remote. Reference one route with { name: "Direct(<name>:<id>)", description }.`,
-            });
-          }
-          for (const tool of resolveRemoteRefs(ctx, item.name, item.guard)) {
             record(out, tool);
           }
           continue;
@@ -516,7 +477,7 @@ function buildCatalog(ctx: AgentHost): ToolsCatalog {
       // agent in the context, a markdown agent's frontmatter included.
       if (
         isLazyFn(entry) &&
-        withheldRouteReason(ctx.tools, entry.targetId) !== undefined
+        ctx.tools.disabledReason(entry.targetId) !== undefined
       ) {
         continue;
       }
@@ -555,7 +516,6 @@ function buildCatalog(ctx: AgentHost): ToolsCatalog {
         id: meta.endpoint,
         ...(meta.description ? { description: meta.description } : {}),
         ...(tags !== undefined ? { tags } : {}),
-        ...(meta.remote !== undefined ? { remote: meta.remote } : {}),
       }),
     );
   }
@@ -700,25 +660,7 @@ function combineGuards(
 }
 
 /**
- * Add a resolved tool, composing rather than replacing when the name is
- * already present.
- *
- * Repeated entries for one tool collide here. Overwriting silently dropped
- * whatever the earlier entry carried, including an explicit guard, which
- * would quietly widen the grant depending on which line came last.
- *
- * @internal
- */
-/**
- * Wrap one capability as a tool, under the wire name its origin decides.
- *
- * A local route, and the default remote's routes advertised bare, keep
- * the `direct__<routeId>` form. A route referenced under a remote's
- * qualified endpoint (`lab:hello`) cannot: the colon is outside the
- * provider charset, so the wire name is `remote__<name>__<id>`, one
- * separator per part, mirroring `mcp__<server>__<tool>`. The remote's
- * name is constrained at configuration the way an MCP client's is, which
- * is what leaves the id half free.
+ * Wrap one capability as a tool under its `direct__<routeId>` wire name.
  *
  * @internal
  */
@@ -730,124 +672,14 @@ function resolveDirect(
   background?: boolean,
 ): ResolvedTool | undefined {
   if (withheldByEnablement(ctx, ref, routeId)) return undefined;
-  const remote = remoteOf(ctx, routeId);
-  const qualifiedBy = `${remote ?? ""}:`;
-  const toolName =
-    remote !== undefined && routeId.startsWith(qualifiedBy)
-      ? `${REMOTE_TOOL_PREFIX}${remote}${TOOL_NAME_SEPARATOR}${routeId.slice(qualifiedBy.length)}`
-      : `${DIRECT_TOOL_PREFIX}${routeId}`;
+  const toolName = `${DIRECT_TOOL_PREFIX}${routeId}`;
   assertValidDirectToolName(ref, routeId, toolName);
   const wrapper = directTool(
     routeId,
     background !== undefined ? { background } : undefined,
   );
   const fn = wrapper.resolve(ctx.tools, toolName);
-  return toResolvedTool(toolName, fn, guard, directSource(routeId, remote));
-}
-
-/** The remote a capability was imported from, or `undefined` for a local one. */
-function remoteOf(ctx: AgentHost, routeId: string): string | undefined {
-  return ctx.tools.capabilities().find((c) => c.endpoint === routeId)?.remote;
-}
-
-function directSource(
-  routeId: string,
-  remote: string | undefined,
-): AgentToolSource {
-  return {
-    kind: "direct",
-    routeId,
-    ...(remote !== undefined ? { remote } : {}),
-  };
-}
-
-/**
- * Recognise a `Remote(<name>)` reference: every route imported from one
- * remote, the way `MCP(server)` is every tool on one client.
- *
- * @internal
- */
-function isRemoteRefName(name: string): boolean {
-  return name.startsWith("Remote(") && name.endsWith(")");
-}
-
-/**
- * Expand `Remote(<name>)` (also `Remote(<name>:*)`) to every capability
- * the named remote imported, under their qualified endpoints. The
- * default remote's bare aliases are skipped so its routes are not offered
- * twice; `Direct(<id>)` is how the bare form is named.
- *
- * A route whose id cannot survive as a tool name is dropped with a
- * warning rather than thrown, for the reason the MCP expansion gives:
- * the name comes from the remote, `resolve` runs per dispatch, and a
- * throw would let one route renamed on the remote fail every dispatch of
- * every agent bound to it. Reported once per context and name.
- *
- * @internal
- */
-function resolveRemoteRefs(
-  ctx: AgentHost,
-  ref: string,
-  guard: ToolGuard | undefined,
-): ResolvedTool[] {
-  const inner = ref.slice("Remote(".length, -1).trim();
-  const colon = inner.indexOf(":");
-  const remote = colon === -1 ? inner : inner.slice(0, colon).trim();
-  const selector = colon === -1 ? "*" : inner.slice(colon + 1).trim();
-  if (remote === "" || selector !== "*") {
-    throw rcError("RC5003", undefined, {
-      message: `tools(): remote reference "${ref}" must use "Remote(<name>)" for every route of a remote; name one route with "Direct(<name>:<id>)".`,
-    });
-  }
-  const prefix = `${remote}:`;
-  const imported = ctx.tools
-    .capabilities()
-    .filter((c) => c.remote === remote && c.endpoint.startsWith(prefix));
-  if (imported.length === 0) {
-    const known = [
-      ...new Set(
-        ctx.tools
-          .capabilities()
-          .map((c) => c.remote)
-          .filter((name): name is string => name !== undefined),
-      ),
-    ].sort();
-    throw rcError("RC5003", undefined, {
-      message:
-        `tools(): remote reference "${ref}" but remote "${remote}" has no imported routes. ` +
-        (known.length > 0
-          ? `Remotes with routes: ${known.map((k) => `"${k}"`).join(", ")}.`
-          : `No remote has imported routes in this context; configure defineProject({ remotes }) and check the remote is reachable.`),
-    });
-  }
-  const out: ResolvedTool[] = [];
-  for (const capability of imported) {
-    const toolName = `${REMOTE_TOOL_PREFIX}${remote}${TOOL_NAME_SEPARATOR}${capability.endpoint.slice(prefix.length)}`;
-    const violation = describeToolNameViolation(toolName);
-    if (violation !== undefined) {
-      const reported =
-        reportedRemoteNames.get(ctx.application) ?? new Set<string>();
-      reportedRemoteNames.set(ctx.application, reported);
-      if (!reported.has(toolName)) {
-        reported.add(toolName);
-        ctx.logger.warn(
-          { remote, routeId: capability.endpoint, toolName },
-          `Remote route id is not usable as a provider tool name (${violation}); dropping it from the agent's tool list. Expose it through a capability under a tool-safe name if the agent needs it.`,
-        );
-      }
-      continue;
-    }
-    const fn = directTool(capability.endpoint).resolve(ctx.tools, toolName);
-    out.push(
-      toResolvedTool(
-        toolName,
-        fn,
-        guard,
-        directSource(capability.endpoint, remote),
-      ),
-    );
-  }
-  return out;
+  return toResolvedTool(toolName, fn, guard, { kind: "direct", routeId });
 }
 
 /**
@@ -877,7 +709,7 @@ function withheldByEnablement(
   ref: string,
   routeId: string,
 ): boolean {
-  const reason = withheldRouteReason(ctx.tools, routeId);
+  const reason = ctx.tools.disabledReason(routeId);
   let seen = reportedDisabledRefs.get(ctx.application);
   if (reason === undefined) {
     seen?.delete(ref);
@@ -897,9 +729,16 @@ function withheldByEnablement(
   return true;
 }
 
-/** Unusable remote route names already warned about, per context. */
-const reportedRemoteNames = new WeakMap<ApplicationKey, Set<string>>();
-
+/**
+ * Add a resolved tool, composing rather than replacing when the name is
+ * already present.
+ *
+ * Repeated entries for one tool collide here. Overwriting silently dropped
+ * whatever the earlier entry carried, including an explicit guard, which
+ * would quietly widen the grant depending on which line came last.
+ *
+ * @internal
+ */
 function record(out: Map<string, ResolvedTool>, tool: ResolvedTool): void {
   const existing = out.get(tool.name);
   if (!existing) {
@@ -971,12 +810,10 @@ function resolveFnEntry(
         // capability: it reaches the same route, only under a different
         // name. Reporting it as `fn` would let an alias slip past a
         // policy that denies `direct`.
-        return toResolvedTool(
-          name,
-          fn,
-          guard,
-          directSource(entry.targetId, remoteOf(ctx, entry.targetId)),
-        );
+        return toResolvedTool(name, fn, guard, {
+          kind: "direct",
+          routeId: entry.targetId,
+        });
       default: {
         const exhaustive: never = entry.kind;
         throw rcError("RC5003", undefined, {
@@ -1587,12 +1424,5 @@ function listKnownNames(ctx: AgentHost): string[] {
   const fnNames = [...(ctx.lookup(AGENTS)?.functions.keys() ?? [])];
   const capabilities = ctx.tools.capabilities();
   const routeNames = capabilities.map((c) => `Direct(${c.endpoint})`);
-  const remoteNames = [
-    ...new Set(
-      capabilities
-        .map((c) => c.remote)
-        .filter((name): name is string => name !== undefined),
-    ),
-  ].map((name) => `Remote(${name})`);
-  return [...fnNames, ...routeNames, ...remoteNames].sort();
+  return [...fnNames, ...routeNames].sort();
 }

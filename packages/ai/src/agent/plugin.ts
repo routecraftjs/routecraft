@@ -2,7 +2,6 @@ import {
   AUTHORITY,
   CONTINUATIONS,
   OPS,
-  REMOTES,
   parsePageQuery,
   type Plugin,
   type PluginContext,
@@ -30,7 +29,6 @@ import { agentHosts } from "./host.ts";
 import {
   isLazyFn,
   resolveFnOptions,
-  withheldRouteReason,
   type FnEntry,
   type ToolHost,
 } from "./tools/types.ts";
@@ -228,9 +226,7 @@ function createAgentRuntimePlugin(): Plugin {
     id: "routecraft.ai.agent",
     provides: [AGENTS],
     requires: [SESSION_STORE],
-    // REMOTES orders the remotes plugin first, so its imported routes are
-    // capabilities by the time start() resolves directTool references.
-    optional: [AUTHORITY, CONTINUATIONS, OPS, REMOTES],
+    optional: [AUTHORITY, CONTINUATIONS, OPS],
     installs: [defaultSessionsPlugin()],
     bind(c: PluginContext) {
       // Opened here rather than on first use, so it is retained on the store
@@ -446,7 +442,7 @@ function resolveLazyTools(
     // comes up. What its definition already says is checked now, so a
     // route missing its description or input, or a synchronous tool over a
     // route that can park, still fails the start.
-    if (withheldRouteReason(tools, entry.targetId) !== undefined) {
+    if (tools.disabledReason(entry.targetId) !== undefined) {
       const view = c.routes.get(entry.targetId);
       entry.checkTarget?.(tools, view?.definition.discovery, id);
       registry.awaitingRoute.add(id);

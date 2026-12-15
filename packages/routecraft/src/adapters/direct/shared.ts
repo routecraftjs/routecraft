@@ -75,9 +75,6 @@ export { sanitizeEndpoint } from "../../kernel/direct.ts";
  * last route to subscribe to an endpoint will receive messages.
  * Previous subscribers are automatically replaced (last one wins).
  *
- * Exported for the remotes plugin, which hands one to a local route that
- * subscribes onto an endpoint a remote already holds.
- *
  * @internal
  */
 export class InMemoryDirectChannel<T> implements DirectChannel<T> {

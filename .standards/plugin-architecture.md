@@ -448,7 +448,6 @@ a step of yours, is seen the same way.
 | `routecraft.servers`                                                     | `WEB_INGRESS`                                                        |                                                   |
 | `routecraft.http`                                                        | `HTTP`                                                               |                                                   |
 | `routecraft.ops`                                                         | `OPS` (health, resources, indicators)                                |                                                   |
-| `routecraft.remotes`                                                     | `REMOTES`                                                            |                                                   |
 | `routecraft.cron`, `.mail`, `.carddav`                                   | their adapter port                                                   |                                                   |
 | `routecraft.ai.llm`, `.embedding`, `.mcp`, `.agent`, `.sessions`, `.acp` | their ports                                                          |                                                   |
 | `routecraft.os.shell`                                                    | `SHELL`                                                              |                                                   |
