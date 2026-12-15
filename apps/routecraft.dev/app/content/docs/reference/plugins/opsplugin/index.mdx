@@ -106,7 +106,7 @@ Routes are always `deployment`. Indicators declare their own domain, and default
 | `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`. |
 | `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the live event tail. See [Tailing events](#tailing-events). |
 | `indicators` | `Indicator[]` | `[]` | Indicators to register. See [`defineIndicator`](#define-indicator). |
-| `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a dispatch request's W3C trace context joins the dispatched exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a [remote](/docs/reference/plugins/remotesplugin) sends it. `'authenticated'` adopts it only from a caller the dispatch tier's validator verified. |
+| `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a dispatch request's W3C trace context joins the dispatched exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a caller that propagates W3C trace context sends it. `'authenticated'` adopts it only from a caller the dispatch tier's validator verified. |
 
 The mount claims the `/health` and `/ops` prefixes on its server, so a collision with another surface fails at start rather than being decided by dispatch order.
 
@@ -269,8 +269,6 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/routes'
 
 **Not every route is dispatchable.** A `direct()` ingress makes the route id into a door; a cron-, mail- or http-sourced route runs from its own trigger and has none. That is a fact about the route, so it rides on the representation rather than splitting the collection in two, and a dispatch against a route without a door is refused distinguishably with [`RC5060`](/docs/reference/errors#rc-5060).
 
-**An imported route names its origin.** A route another instance exposes and [`remotes`](/docs/reference/plugins/remotesplugin) made dispatchable here is listed beside the local ones, under its local endpoint (`lab:hello`, or bare for the default remote), as `dispatchable: true` with `sources: ["remote"]` and a `remote` field naming the instance it came from; `?source=remote` lists exactly those. Dispatching one through this door runs it on the remote, which is the intentional re-exposure the remotes page describes.
-
 **A route can close its door on purpose.** [`direct({ internal: true })`](/docs/reference/adapters/direct) keeps the in-process endpoint (other routes compose against it unchanged) and skips the capability registry, so the route shows `dispatchable: false` here and a dispatch refuses with `RC5060` naming the declaration rather than advising a direct source the route already has. It is the opt-out for a trusting subroutine whose boundary route carries `.input()`, `.description()` and `.authorize()`; dispatch the boundary route instead.
 
 Query parameters narrow the one collection:
@@ -279,7 +277,7 @@ Query parameters narrow the one collection:
 | --- | --- |
 | `dispatchable` | `true` or `false`. Only routes that do, or do not, have a dispatch door |
 | `id` | Exact route id. Not a prefix |
-| `source` | Routes carrying a source of this kind (`direct`, `cron`, `mail`, ...); `remote` for routes imported from another instance |
+| `source` | Routes carrying a source of this kind (`direct`, `cron`, `mail`, ...) |
 | `limit` | Page size. A positive integer, at most 200. Defaults to 50 |
 | `after` | The `nextCursor` from the previous page |
 
@@ -306,7 +304,7 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/routes/greet'
 }
 ```
 
-The detail adds the declared schemas, rendered to JSON Schema where the library exposes one, and **`hooks`: every [plugin hook](/docs/advanced/plugins#hooks) that runs on this route, in the order it runs**, slot by slot in chain order and then point by point. Nothing in a route's own code shows which plugins hook it, so when a call is refused with [`RC5068`](/docs/reference/errors#rc-5068) this is where an operator finds the hook, under the `id` that `hooks.disable` and `hooks.order` address. A `perAttempt` wrapper carries no `phase`. An imported route has no `hooks`: its hooks run on the remote. The field is served under the `introspection` tier, which is off by default: a hook's id is operator data, and the refused caller's door never carries it, so open the tier to a credential, never to the public `default` server. A point hook is listed on every route its `routes` or `tags` filter matches, whether or not that route's steps invoke the point.
+The detail adds the declared schemas, rendered to JSON Schema where the library exposes one, and **`hooks`: every [plugin hook](/docs/advanced/plugins#hooks) that runs on this route, in the order it runs**, slot by slot in chain order and then point by point. Nothing in a route's own code shows which plugins hook it, so when a call is refused with [`RC5068`](/docs/reference/errors#rc-5068) this is where an operator finds the hook, under the `id` that `hooks.disable` and `hooks.order` address. A `perAttempt` wrapper carries no `phase`. The field is served under the `introspection` tier, which is off by default: a hook's id is operator data, and the refused caller's door never carries it, so open the tier to a credential, never to the public `default` server. A point hook is listed on every route its `routes` or `tags` filter matches, whether or not that route's steps invoke the point.
 
 ### Paging
 
@@ -337,7 +335,7 @@ Three outcomes, told apart because they need different answers:
 | `deferred` | 202 | The route deferred; `deferral` carries the acknowledgment |
 | `dropped` | 200 | A filter rejected the exchange, so there is no result body |
 
-Two refusals come before any route runs, and both are about the id in the path. An id no route answers to is 404 `{ "error": "not found" }`, the same answer a disabled tier gives. A route that exists but cannot take a dispatch (no `direct()` source, declared internal, stopped or disabled) is 409 carrying [`RC5060`](/docs/reference/errors#rc-5060) and a message naming the remedy. For an [imported route](/docs/reference/plugins/remotesplugin), a remote that answers 404 is the same unknown id.
+Two refusals come before any route runs, and both are about the id in the path. An id no route answers to is 404 `{ "error": "not found" }`, the same answer a disabled tier gives. A route that exists but cannot take a dispatch (no `direct()` source, declared internal, stopped or disabled) is 409 carrying [`RC5060`](/docs/reference/errors#rc-5060) and a message naming the remedy.
 
 A route that fails answers 500 carrying the framework's error `code` and never its message. That includes `RC5004` and `RC5060` raised inside the route, such as a nested `direct()` call to an endpoint nothing answers: the id the caller named was found, and the missing endpoint is the route's dependency. Three failures are the caller's rather than the instance's and answer with a client status instead, the same way the [`http()` source](/docs/reference/adapters/http) answers them:
 
@@ -509,11 +507,9 @@ A disabled indicator reports `inactive` with `details.reason`, is excluded from 
 ```ts skip="fragment: c is the contributing plugin's context, inside its bind"
 import { contributeOpsIndicator } from '@routecraft/routecraft'
 
-const report = contributeOpsIndicator(c, { name: 'remote.lab', domain: 'deployment' })
-report({ status: 'down', details: { routes: 0 } })
+const report = contributeOpsIndicator(c, { name: 'queue.orders', domain: 'deployment' })
+report({ status: 'down', details: { depth: 0 } })
 ```
-
-[`remotes`](/docs/reference/plugins/remotesplugin) is the one contributor shipped: each remote reports as `remote.<name>`, down while its inventory cannot be read and up once it has been, with the number of imported routes in `details`.
 
 ### Pushed by hand
 
@@ -596,4 +592,3 @@ Point probes at the ops paths. The http built-ins cannot go red, including durin
 - [httpPlugin](/docs/reference/plugins/httpplugin) for the application's own HTTP surface
 - [`RC5053`](/docs/reference/errors#rc-5053), [`RC5059`](/docs/reference/errors#rc-5059), [`RC5060`](/docs/reference/errors#rc-5060)
 - [CLI reference](/docs/reference/cli#exec) for `craft exec` and the `craft ops` family
-- [remotesPlugin](/docs/reference/plugins/remotesplugin) for importing another instance's routes through this API

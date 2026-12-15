@@ -413,7 +413,7 @@ function PlatformArchitectureFigure({ palette }: FigureProps) {
         </LayerSub>
         <div style={rows}>
           <Line>
-            {paneTile('team capabilities, over a remote')}
+            {paneTile('team capabilities, over MCP')}
             {paneTile('your own capabilities')}
           </Line>
           <Line>
@@ -452,7 +452,7 @@ function PlatformArchitectureFigure({ palette }: FigureProps) {
         palette={palette}
         style={{ left: 808, top: 382, transform: 'translateX(-50%)' }}
       >
-        remote
+        mcp
       </Tag>
       <div
         style={{

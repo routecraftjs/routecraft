@@ -124,7 +124,7 @@ export interface ToolHost {
    * Whether an exchange on this route can park, so a tool over it is
    * background by shape: the dispatch answers with an acknowledgment and
    * the result arrives from execution two. False for a route this
-   * application does not hold, a remote's included.
+   * application does not hold.
    */
   canDefer(routeId: string): boolean;
   /** Send a body to a direct endpoint and resolve with its reply. */
@@ -135,26 +135,6 @@ export interface ToolHost {
   ): Promise<unknown>;
   /** The session runtime a background tool reports to. */
   sessions(): AgentSessionRuntime;
-}
-
-/**
- * Whether a `directTool` over this route is left out of the agent's tools
- * because the route is disabled: registered, held back by `.enabled()`, and
- * no capability answering under its id (a remote's, for one).
- *
- * @returns The route's disabled reason, or `undefined` when the tool is not
- *   withheld for that reason.
- * @internal
- */
-export function withheldRouteReason(
-  host: ToolHost,
-  routeId: string,
-): string | undefined {
-  const reason = host.disabledReason(routeId);
-  if (reason === undefined) return undefined;
-  return host.capabilities().some((c) => c.endpoint === routeId)
-    ? undefined
-    : reason;
 }
 
 /**

@@ -3,7 +3,6 @@ import { rcError } from "../../error";
 import { port } from "../../kernel/port.ts";
 import type { PortLookup } from "../../kernel/port.ts";
 import type { Duration } from "../../shared/duration.ts";
-import type { RemoteRoute } from "../remotes/store";
 import { assertIndicatorName } from "./indicator";
 import type { FailureDomain, Health, OpsResource } from "./types";
 
@@ -12,7 +11,7 @@ import type { FailureDomain, Health, OpsResource } from "./types";
  *
  * `defineIndicator` is the app's API: a handle declared in source and named
  * in `ops.indicators`. A plugin that watches a dependency the app never
- * wrote a line for (the remotes plugin and the instances it imports from)
+ * wrote a line for (an MCP client, a queue)
  * has no such handle to hand the app, so it contributes the declaration
  * through {@link OPS} and reports through the function the contribution
  * returns. The ops plugin binds it to its ledger at start, and before that
@@ -31,8 +30,8 @@ export interface ContributedIndicator {
   /**
    * The most recent report, replayed to a ledger that binds after it was
    * made. A contributor whose start() ran before the ops plugin's would
-   * otherwise have its first verdict lost, and a remote unreachable at boot
-   * would read as up until its next refresh.
+   * otherwise have its first verdict lost, and a dependency unreachable at
+   * boot would read as up until its next report.
    */
   last?: { health: Health; at: number };
 }
@@ -45,8 +44,8 @@ export type IndicatorContribution = Omit<
 
 /**
  * The operational surface, as other plugins reach it: the health ledger to
- * read, and the seams to contribute management resources, indicators and
- * routes imported from elsewhere. Provided by the ops plugin.
+ * read, and the seams to contribute management resources and indicators.
+ * Provided by the ops plugin.
  *
  * A contributor declares `optional: [OPS]`, which orders the ops plugin
  * ahead of it, and contributes from its own `bind`.
@@ -77,16 +76,10 @@ export interface OpsService {
   contributeIndicator(
     definition: IndicatorContribution,
   ): (health: Health) => void;
-  /**
-   * Contribute routes imported from other instances, read per request so
-   * the listing follows every refresh. Listed, described and dispatched
-   * through the local door beside the local routes.
-   */
-  contributeRemoteRoutes(routes: () => ReadonlyMap<string, RemoteRoute>): void;
 }
 
 /** The operational surface of an application. */
-export const OPS = port<OpsService>("routecraft.ops@1");
+export const OPS = port<OpsService>("routecraft.ops@2");
 
 /** Names the mount serves itself; a contributed resource cannot take them. */
 const RESERVED_RESOURCE_NAMES = new Set(["routes", "events"]);
@@ -115,9 +108,6 @@ function assertResourceName(name: unknown): void {
 export class OpsContributions implements OpsService {
   readonly resources = new Map<string, OpsResource>();
   readonly indicators = new Map<string, ContributedIndicator>();
-  private readonly remoteSources: Array<
-    () => ReadonlyMap<string, RemoteRoute>
-  > = [];
 
   constructor(readonly health: HealthLedger) {}
 
@@ -151,20 +141,6 @@ export class OpsContributions implements OpsService {
       entry.last = { health, at };
       for (const sink of entry.sinks) sink(health, at);
     };
-  }
-
-  contributeRemoteRoutes(routes: () => ReadonlyMap<string, RemoteRoute>): void {
-    this.remoteSources.push(routes);
-  }
-
-  /** Every contributed imported route, by local endpoint. */
-  remoteRoutes(): ReadonlyMap<string, RemoteRoute> {
-    if (this.remoteSources.length === 1) return this.remoteSources[0]!();
-    const merged = new Map<string, RemoteRoute>();
-    for (const source of this.remoteSources) {
-      for (const [endpoint, route] of source()) merged.set(endpoint, route);
-    }
-    return merged;
   }
 }
 

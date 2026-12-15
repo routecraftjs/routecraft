@@ -13,12 +13,10 @@
  * and nothing else; authenticated, it says `degraded` because a breaker is
  * open. The bare status does not answer the question an operator is asking.
  *
- * Two callers share it. The `craft` CLI drives one instance from a
- * terminal, and the remotes plugin imports another instance's dispatchable
- * routes into a running context. Neither knows anything the other does
- * not about the wire, so the client lives in core beside the server it
- * speaks to, and each caller supplies only the words its own reader needs
- * (where the address came from, and what to do when refused).
+ * The `craft` CLI drives one instance from a terminal with it. The client
+ * lives in core beside the server it speaks to, so the wire is spoken in one
+ * place, and a caller supplies only the words its own reader needs (where the
+ * address came from, and what to do when refused).
  */
 
 import type { TraceContextCarrier } from "../../trace-context.ts";
@@ -96,7 +94,7 @@ const BUN_WITHOUT_DISPATCH_REPLAY: RuntimeVersion = {
  * @internal Exported for its own unit test. The connection policy it drives
  *   is not observable on the wire, so this predicate is where the decision
  *   can be checked; that the policy works end to end is proven by the
- *   dropped-socket case in the remotes suite.
+ *   dropped-socket case in `ops-client-dispatch.bun.test.ts`.
  *
  * @param bunVersion - `null` means "not running on Bun". Deliberately not
  *   `undefined`, which JS default-parameter semantics would replace with
@@ -194,8 +192,7 @@ export interface OpsHttpClientOptions {
   /**
    * How the address is named in an error a reader must act on. A wrong
    * pinned address is otherwise indistinguishable from a stopped instance,
-   * so the CLI says where it read the address from and the remotes plugin
-   * says which remote it is.
+   * so the CLI says where it read the address from.
    */
   describeAddress?: () => string;
   /** Sentences appended to a refusal or a transport failure, naming the caller's own remedy. */

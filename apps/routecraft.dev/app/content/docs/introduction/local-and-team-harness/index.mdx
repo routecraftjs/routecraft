@@ -20,13 +20,13 @@ The split is the whole security model in one sentence: on a laptop a capability 
 
 A capability starts local. You write it, run it against the real systems on your own access, and test it the way the [testing guide](/docs/introduction/testing) describes. When it works, promoting it means deploying the same folder to the team harness, with the service credentials its adapters read from the environment, and a `.authorize()` rule that says which roles, scopes or agents may call it.
 
-Promotion is not a cut-over. With a [remote](#remotes-one-surface) configured, a capability can exist on your laptop and on the team harness at once while you compare them, and deleting the local copy hands the name to the team's. [Connecting harnesses](/docs/advanced/connecting-harnesses#4-promote-a-capability) has the mechanics.
+Promotion is not a cut-over. With the team harness connected, a capability can exist on your laptop and on the team harness at once while you compare them. [Connecting harnesses](/docs/advanced/connecting-harnesses#promote-a-capability) has the mechanics.
 
-## Remotes: one surface
+## One surface
 
-A local harness can name the team harness as a remote. From then on every dispatchable capability the team harness exposes (one with a `direct()` source) is callable on your laptop as if it were local: from your routes, from your agents' tool lists, and with `craft exec`. Validation runs where the schema lives, at the team harness's door.
+A local harness connects to the team harness over MCP. The team harness serves the capabilities it chose to share as tools, and one proxy route on your laptop makes them part of your local MCP server: the editor or chat app you already use lists your own tools and the team's side by side, and your routes and agents call them as `mcp('team:<tool>')`. Validation runs where the schema lives, at the team harness's door.
 
-Your identity does not travel with the call. The remote capability runs under the identity of the token your harness presents, so the team harness keeps its own `.authorize()` rules without trusting every laptop. [Connecting harnesses](/docs/advanced/connecting-harnesses) is the setup on both sides, and the [remotes reference](/docs/reference/plugins/remotesplugin) covers names, shadowing and outcomes.
+With a static token, the team harness sees the identity that token carries, so it keeps its own `.authorize()` rules without trusting every laptop; with `connect()`, each person signs in with their own account. [Connecting harnesses](/docs/advanced/connecting-harnesses) is the setup on both sides.
 
 ## What travels between harnesses
 
@@ -58,8 +58,6 @@ A harness is a project, so what it runs is what the project installs.
 
 <QuickLink title="Deployment" icon="installation" href="/docs/introduction/deployment" description="Run the team harness on a server, in the container the scaffold ships." />
 
-<QuickLink title="Connecting harnesses" icon="plugins" href="/docs/advanced/connecting-harnesses" description="Name the team harness as a remote, and promote a capability from your laptop." />
-
-<QuickLink title="remotesPlugin" icon="plugins" href="/docs/reference/plugins/remotesplugin" description="Every option, name rule and outcome of a remote." />
+<QuickLink title="Connecting harnesses" icon="plugins" href="/docs/advanced/connecting-harnesses" description="Reach the team harness over MCP, and promote a capability from your laptop." />
 
 </QuickLinks>

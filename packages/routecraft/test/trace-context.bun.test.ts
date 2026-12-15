@@ -7,11 +7,11 @@ import { signHs256, testContext, type TestContext } from "@routecraft/testing";
 import {
   adoptTraceContext,
   craft,
+  createOpsHttpClient,
   CraftContext,
   DefaultExchange,
   definePlugin,
   httpPlugin,
-  remotesPlugin,
   sendsTraceContext,
   TRACE_SPANS,
   direct,
@@ -266,8 +266,8 @@ describe("Trace context: bounds and providers", () => {
   });
 
   /**
-   * @case Every door refuses a trace-context mode it does not know, and a remote a non-boolean
-   * @preconditions httpPlugin, opsPlugin and remotesPlugin each given an invalid traceContext
+   * @case Every door refuses a trace-context mode it does not know
+   * @preconditions httpPlugin and opsPlugin each given an invalid traceContext
    * @expectedResult Building a context with each fails with RC5003
    */
   test("option validation refuses unknown modes", async () => {
@@ -285,19 +285,6 @@ describe("Trace context: bounds and providers", () => {
           .with({
             plugins: [
               opsPlugin({ traceContext: "sometimes" as TraceContextMode }),
-            ],
-          })
-          .build(),
-      () =>
-        testContext()
-          .with({
-            plugins: [
-              remotesPlugin({
-                lab: {
-                  url: "http://127.0.0.1:1",
-                  traceContext: "yes" as unknown as boolean,
-                },
-              }),
             ],
           })
           .build(),
@@ -715,20 +702,20 @@ describe("Trace context: doors and clients", () => {
   });
 
   /**
-   * @case One journey across two contexts through the remotes channel
-   * @preconditions A server context with an ops dispatch tier behind a JWT wall; a local context imports its route, and a local route called through CraftClient calls it through direct()
+   * @case One journey across two contexts through the ops client
+   * @preconditions A server context with an ops dispatch tier behind a JWT wall and the default "authenticated" traceContext; a local route dispatches to it with createOpsHttpClient, passing its own trace context
    * @expectedResult The server's exchange carries the local exchange's correlation id and the local exchange as its cause
    */
-  test("remotes: correlation and causation cross the hop", async () => {
-    const remote: ReturnType<typeof ids>[] = [];
-    let local: ReturnType<typeof ids> | undefined;
+  test("ops client: correlation and causation cross the hop", async () => {
+    const far: ReturnType<typeof ids>[] = [];
+    let near: ReturnType<typeof ids> | undefined;
     other = await testContext()
       .with({
         servers: { default: { port: 0, host: "127.0.0.1" } },
         plugins: [
           opsPlugin({
             auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
-            tiers: { introspection: "ops:dispatch", dispatch: "ops:dispatch" },
+            tiers: { dispatch: "ops:dispatch" },
           }),
         ],
       })
@@ -739,42 +726,37 @@ describe("Trace context: doors and clients", () => {
           .input({ body: z.object({}) })
           .from(direct())
           .process((ex) => {
-            remote.push(ids(ex));
+            far.push(ids(ex));
             return ex;
           })
-          .transform(() => ({ ok: true }))
           .to(noop()),
       )
       .build();
     const port = await listen(other);
+    const client = createOpsHttpClient({
+      url: `http://127.0.0.1:${port}`,
+      token: bearer(),
+    });
 
     t = await testContext()
-      .with({
-        remotes: {
-          default: {
-            url: `http://127.0.0.1:${port}`,
-            auth: { token: () => bearer() },
-          },
-        },
-      } as CraftConfig)
       .routes(
         craft()
           .id("near")
           .from(direct())
-          .process((ex) => {
-            local = ids(ex);
+          .process(async (ex) => {
+            near = ids(ex);
+            await client.dispatch("far", {}, traceContextOf(ex));
             return ex;
           })
-          .to(direct("far")),
+          .to(noop()),
       )
       .build();
-    // Ready once the remote's inventory is read, so "far" is an endpoint.
     await t.startAndWaitReady();
     await t.client.sendDirect("near", {});
 
-    expect(remote).toHaveLength(1);
-    expect(remote[0]!.correlationId).toBe(local!.correlationId);
-    expect(remote[0]!.causationId).toBe(local!.id);
+    expect(far).toHaveLength(1);
+    expect(far[0]!.correlationId).toBe(near!.correlationId);
+    expect(far[0]!.causationId).toBe(near!.id);
   });
 
   /**
@@ -845,91 +827,6 @@ describe("Trace context: doors and clients", () => {
       causationId: "exchange-9",
     });
     expect(early).toEqual([seen[0]!]);
-  });
-
-  /**
-   * @case A remote's own traceContext decides, and an unset one follows the config's outbound default
-   * @preconditions The two-context remotes setup, run three times: the remote set to false; the remote unset under traceContext { outbound: false }; the remote set to true under the same default
-   * @expectedResult The first two start their own journey on the remote (a different correlation id, no cause); the third continues the caller's, because the remote's own true wins over the default
-   */
-  test("remotes: the remote's setting wins, else the outbound default", async () => {
-    const cases: Array<{
-      remote: boolean | undefined;
-      outbound: boolean | undefined;
-      sends: boolean;
-    }> = [
-      { remote: false, outbound: undefined, sends: false },
-      { remote: undefined, outbound: false, sends: false },
-      { remote: true, outbound: false, sends: true },
-    ];
-    for (const { remote: setting, outbound, sends } of cases) {
-      const remote: ReturnType<typeof ids>[] = [];
-      let local: ReturnType<typeof ids> | undefined;
-      other = await testContext()
-        .with({
-          servers: { default: { port: 0, host: "127.0.0.1" } },
-          plugins: [
-            opsPlugin({
-              auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
-              tiers: {
-                introspection: "ops:dispatch",
-                dispatch: "ops:dispatch",
-              },
-            }),
-          ],
-        })
-        .routes(
-          craft()
-            .id("far-quiet")
-            .description("A route on the other instance")
-            .input({ body: z.object({}) })
-            .from(direct())
-            .process((ex) => {
-              remote.push(ids(ex));
-              return ex;
-            })
-            .to(noop()),
-        )
-        .build();
-      const port = await listen(other);
-      t = await testContext()
-        .with({
-          ...(outbound !== undefined ? { traceContext: { outbound } } : {}),
-          remotes: {
-            default: {
-              url: `http://127.0.0.1:${port}`,
-              auth: { token: () => bearer() },
-              ...(setting !== undefined ? { traceContext: setting } : {}),
-            },
-          },
-        } as CraftConfig)
-        .routes(
-          craft()
-            .id("near-quiet")
-            .from(direct())
-            .process((ex) => {
-              local = ids(ex);
-              return ex;
-            })
-            .to(direct("far-quiet")),
-        )
-        .build();
-      await t.startAndWaitReady();
-      await t.client.sendDirect("near-quiet", {});
-
-      expect(remote).toHaveLength(1);
-      if (sends) {
-        expect(remote[0]!.correlationId).toBe(local!.correlationId);
-        expect(remote[0]!.causationId).toBe(local!.id);
-      } else {
-        expect(remote[0]!.correlationId).not.toBe(local!.correlationId);
-        expect(remote[0]!.causationId).toBeUndefined();
-      }
-      await t.stop();
-      await other.stop();
-      t = undefined;
-      other = undefined;
-    }
   });
 
   /**

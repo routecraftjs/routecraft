@@ -59,10 +59,10 @@ The ports Routecraft ships:
 | `AUTHORITY` | `routecraft.principals` (default) | Minting, branding and checking principals |
 | `CONTINUATIONS` | `routecraft.deferral` | The store and signer parked exchanges use |
 | `WEB_INGRESS`, `HTTP` | the servers and HTTP plugins | Named listeners and the HTTP mounts on them |
-| `OPS`, `REMOTES` | the ops and remotes plugins | Health and management resources; routes on other instances |
+| `OPS` | the ops plugin | Health and management resources |
 | `AGENTS`, `SESSION_STORE`, `MCP`, `LLM`, `EMBEDDING`, `SURFACES` | `@routecraft/ai` plugins | Agents, their sessions, MCP, model providers and agent surfaces |
 
-A port's name carries a version (`routecraft.direct@1`). The token's key is the registered symbol for the name, so two copies of a package loaded side by side (the ESM and CJS builds of one install) resolve as one port, and the version segment is what makes that safe. Two tokens with one name but different keys in one application are `RC1103`.
+A port's name carries a version (`routecraft.direct@2`). The token's key is the registered symbol for the name, so two copies of a package loaded side by side (the ESM and CJS builds of one install) resolve as one port, and the version segment is what makes that safe. Two tokens with one name but different keys in one application are `RC1103`.
 
 ## The chain around a route
 

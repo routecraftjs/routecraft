@@ -143,7 +143,6 @@ describe("the ops event tail", () => {
       execution: plugin!.execution,
       observe: plugin!.observe,
       isInternalEndpoint: () => false,
-      remoteRoutes: () => new Map(),
       resource: () => undefined,
     });
     const controller = new AbortController();

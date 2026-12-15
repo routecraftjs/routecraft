@@ -151,3 +151,35 @@ export function renderDirectedJsonSchema(
     renderJsonSchemaArm(fallback, target)
   );
 }
+
+/**
+ * Wrap a JSON Schema rendered elsewhere, such as a proxied MCP tool's, as a
+ * Standard Schema.
+ *
+ * The result is the discovery bundle a local route would have declared, so
+ * nothing downstream learns where the schema came from: it renders through the
+ * same `~standard.jsonSchema` arms a Zod schema does, and the agent tool
+ * bridge hands it to the model provider.
+ *
+ * Validation is a pass-through on purpose. The server that rendered the
+ * schema validates at its own door against the live schema, and a second
+ * validation here against a rendering would add latency and, the day the two
+ * disagree, refuse what that server accepts.
+ */
+export function standardSchemaFromJsonSchema(
+  schema: unknown,
+): StandardSchemaV1<unknown, unknown> {
+  return {
+    "~standard": {
+      version: 1,
+      vendor: "routecraft",
+      validate(value) {
+        return { value };
+      },
+      jsonSchema: {
+        input: () => schema,
+        output: () => schema,
+      },
+    } as StandardSchemaV1<unknown, unknown>["~standard"],
+  };
+}

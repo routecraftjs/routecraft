@@ -13,13 +13,6 @@ import { DIRECT } from "./kernel/direct.ts";
 export interface Capability extends RouteDiscovery {
   /** Raw endpoint / route id, exactly as passed to `.id(...)` / `direct(...)`. */
   endpoint: string;
-  /**
-   * The remote this capability was imported from (`defineProject({ remotes })`),
-   * absent for a capability a local route registered. Read by the ops
-   * listing to name the origin and by the agent tool policy so a rule can
-   * keep an agent local-only.
-   */
-  remote?: string;
 }
 
 /**
@@ -35,11 +28,9 @@ export interface Capability extends RouteDiscovery {
  *
  * @returns A disposer that removes THIS registration when the endpoint is
  *   still held by it, and does nothing once something else has taken the
- *   name. An unconditional delete would be wrong on the one path that
- *   matters: a local route stopping hands its endpoint to the remote route
- *   it shadowed, `route:stopped` reaches the remotes plugin before the
- *   direct source's own abort listener, and a blind delete would then
- *   erase the replacement that already owns the name.
+ *   name. An unconditional delete would erase
+ *   a later registration of the same endpoint, such as a restarted route
+ *   whose subscription ran before the old one finished tearing down.
  * @throws RC5003 when the endpoint declared itself internal
  * @throws RC1104 when the context has not installed its plugins
  */

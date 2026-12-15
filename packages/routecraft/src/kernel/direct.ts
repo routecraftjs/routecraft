@@ -32,11 +32,8 @@ export interface DirectChannel<T = unknown> {
  * declared themselves internal instead.
  *
  * Provided by the default-installed `routecraft.direct` plugin and reached
- * through {@link DIRECT}: the direct adapter, `CraftClient`,
- * `context.capabilities()` and the remotes plugin all read and write the
- * one registry, so a remote route installed here is dispatched through the
- * same path as a local one; its capability still names its origin in
- * `remote`, for a caller that wants to tell them apart.
+ * through {@link DIRECT}: the direct adapter, `CraftClient` and
+ * `context.capabilities()` all read and write the one registry.
  */
 export interface DirectRegistry {
   /** The application-wide channel type from `CraftConfig.direct`, when set. */
@@ -46,22 +43,6 @@ export interface DirectRegistry {
    * creating one.
    */
   existing(key: string): DirectChannel<Exchange> | undefined;
-  /**
-   * Put a channel on a sanitised endpoint in place of whatever holds it:
-   * how the remotes plugin answers an endpoint from another instance.
-   */
-  install(key: string, channel: DirectChannel<Exchange>): void;
-  /**
-   * Take back a channel {@link DirectRegistry.install} put on a sanitised
-   * endpoint, while it still holds it: `restore` goes back in its place, or
-   * the endpoint is left empty. A channel another install has displaced is
-   * left alone.
-   */
-  uninstall(
-    key: string,
-    channel: DirectChannel<Exchange>,
-    restore?: DirectChannel<Exchange>,
-  ): void;
   /**
    * The channel on a sanitised endpoint, created on first use: of
    * `channelType` when given, else the application-wide type, else
@@ -107,7 +88,7 @@ export interface DirectRegistry {
 }
 
 /** The direct endpoint registry of an application. */
-export const DIRECT = port<DirectRegistry>("routecraft.direct@1");
+export const DIRECT = port<DirectRegistry>("routecraft.direct@2");
 
 /**
  * The key an endpoint is held under: URL-encoded, so distinct endpoints

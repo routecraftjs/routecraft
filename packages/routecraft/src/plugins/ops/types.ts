@@ -253,7 +253,7 @@ export interface OpsPluginOptions {
   /**
    * Whether a dispatch request's W3C trace context (`traceparent`,
    * `tracestate`) joins the dispatched exchange to the caller's journey, as
-   * a remote instance's channel sends it. `"authenticated"` (the default)
+   * a caller that propagates W3C trace context sends it. `"authenticated"` (the default)
    * adopts it only from a caller the dispatch tier's validator verified;
    * `"always"` from any caller; `"never"` starts a new chain for every
    * dispatch.
@@ -550,13 +550,6 @@ export interface OpsRouteSummary {
   title?: string;
   description?: string;
   tags?: string[];
-  /**
-   * The remote this route was imported from, for a route another instance
-   * exposes and `defineProject({ remotes })` made dispatchable here. Absent
-   * for a route this instance defines. Additive: an existing consumer that
-   * never reads it sees the listing it always saw.
-   */
-  remote?: string;
 }
 
 /** One plugin hook as it applies to a route, in the ops route detail. */
@@ -572,10 +565,9 @@ export interface OpsRouteDetail extends OpsRouteSummary {
   /**
    * The plugin hooks that run on this route, in the order they run. Nothing
    * in a route's own code shows them, so this is where an operator finds
-   * which hook refused a call. Absent for an imported route, whose hooks run
-   * on the remote.
+   * which hook refused a call. Empty when no plugin hook applies.
    */
-  hooks?: OpsRouteHook[];
+  hooks: OpsRouteHook[];
 }
 
 /** Documented filters on `GET /ops/routes`. */

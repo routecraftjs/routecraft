@@ -18,6 +18,8 @@ const MOVED: Record<string, string> = {
   'reference/adapters/debug': 'reference/operations/log',
   // Removed with agentBrowser() in 0.8; the migration guide explains why.
   'reference/adapters/agentbrowser': 'migrating/0.7-to-0.8',
+  // Removed with the remotes plugin in 0.8; the gateway replaces it.
+  'reference/plugins/remotesplugin': 'migrating/0.7-to-0.8',
 }
 
 /** Where a moved page's request goes, and the status that sends it there. */

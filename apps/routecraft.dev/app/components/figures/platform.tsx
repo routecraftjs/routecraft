@@ -110,7 +110,7 @@ function Pane({
 /**
  * The platform at its highest level: every way in across the top, a local
  * harness per person and one team harness in the middle, the organisation's
- * systems along the bottom. Promotion and remotes join the two harnesses;
+ * systems along the bottom. Promotion and MCP join the two harnesses;
  * personal credentials leave the laptop, service credentials leave the team
  * harness. Blocks stay unlabelled, because this picture is about where things
  * run, not what they are.
@@ -183,7 +183,7 @@ function PlatformFigure({ palette }: FigureProps) {
         promote when proven
       </Tag>
       <Tag palette={palette} left={736} top={280} align="center">
-        remote
+        mcp
       </Tag>
       <div
         style={{

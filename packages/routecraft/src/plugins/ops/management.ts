@@ -11,7 +11,6 @@
  */
 
 import type { AdoptedTraceHeaders } from "../../trace-context.ts";
-import { isRemoteAbsence } from "../remotes/channel";
 import { HeadersKeys } from "../../exchange";
 import type { ExchangeHeaders } from "../../exchange";
 import { rcCodeOf } from "../../brand";
@@ -34,7 +33,6 @@ import type {
   PluginRoutes,
   RouteView,
 } from "../../kernel/plugin.ts";
-import type { RemoteRoute } from "../remotes/store";
 import type {
   OpsDispatchOutcome,
   OpsEventTailItem,
@@ -137,8 +135,6 @@ export interface ManagementHost {
   observe: PluginContext["observe"];
   /** Whether an endpoint declared itself internal (`direct({ internal: true })`). */
   isInternalEndpoint(endpoint: string): boolean;
-  /** Routes imported from other instances, by local endpoint. */
-  remoteRoutes(): ReadonlyMap<string, RemoteRoute>;
   /** A contributed resource by name. */
   resource(name: string): OpsResource | undefined;
 }
@@ -165,45 +161,12 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
       host.execution.capabilities().map((entry) => [entry.endpoint, entry]),
     );
 
-  /**
-   * Routes imported from other instances, keyed by local endpoint.
-   *
-   * Listed beside the local routes as dispatchable, with `remote` naming
-   * the origin. A local route with the same id wins while it shadows the
-   * remote route, and the capability registry is what says so: `direct()`
-   * writes a local capability when the route subscribes, and the remotes
-   * plugin writes the remote's back when that route stops. A stopped
-   * route stays in the route list, so the id alone cannot decide.
-   */
-  const remoteIndex = (): ReadonlyMap<string, RemoteRoute> =>
-    host.remoteRoutes();
-
-  const remoteAnswers = (
-    id: string,
-    capabilities: Map<string, Capability>,
-  ): boolean =>
-    remoteIndex().has(id) && capabilities.get(id)?.remote !== undefined;
-
-  /** The local route answering an id, unless an imported one does. */
-  const localRoute = (
-    id: string,
-    capabilities: Map<string, Capability>,
-  ): RouteView | undefined =>
-    remoteAnswers(id, capabilities) ? undefined : host.routes.get(id);
-
   const summaries = (): OpsRouteSummary[] => {
     const capabilities = capabilityIndex();
-    const local = host.routes
+    return host.routes
       .list()
-      .filter((route) => !remoteAnswers(route.id, capabilities))
-      .map((route) => summarise(route, capabilities));
-    const localIds = new Set(local.map((route) => route.id));
-    const imported = [...remoteIndex().values()]
-      .filter((route) => !localIds.has(route.endpoint))
-      .map(summariseRemote);
-    return [...local, ...imported].sort((left, right) =>
-      compareCodeUnits(left.id, right.id),
-    );
+      .map((route) => summarise(route, capabilities))
+      .sort((left, right) => compareCodeUnits(left.id, right.id));
   };
 
   return {
@@ -326,11 +289,10 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
     },
 
     describeRoute(id: string): OpsRouteDetail | undefined {
-      const capabilities = capabilityIndex();
-      const route = localRoute(id, capabilities);
-      if (route) return detail(route, capabilities, host.routes.hooksOf);
-      const imported = remoteIndex().get(id);
-      return imported === undefined ? undefined : detailRemote(imported);
+      const route = host.routes.get(id);
+      return route
+        ? detail(route, capabilityIndex(), host.routes.hooksOf)
+        : undefined;
     },
 
     async dispatch(
@@ -340,16 +302,11 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
       trace: AdoptedTraceHeaders = {},
     ): Promise<OpsDispatchOutcome | OpsDispatchRefusal> {
       const capabilities = capabilityIndex();
-      const route = localRoute(id, capabilities);
-      // An imported route has no definition here and needs none: its
-      // capability is its door, and the channel behind it carries the
-      // exchange to the instance that defines it. Re-exposing it through
-      // this door is intentional, exactly as a tool fronting an
-      // authenticated REST call re-exposes that call.
-      if (!route && !remoteIndex().has(id)) {
+      const route = host.routes.get(id);
+      if (!route) {
         return { outcome: "refused", reason: "unknown" };
       }
-      if (route && !capabilities.has(id)) {
+      if (!capabilities.has(id)) {
         return {
           outcome: "refused",
           reason: "not-dispatchable",
@@ -387,11 +344,6 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
             message: (error as Error).message,
           };
         }
-        // The remote's door said the id is gone, which is this door's
-        // answer too: the channel is the only door an imported route has.
-        if (isRemoteAbsence(error, id)) {
-          return { outcome: "refused", reason: "unknown" };
-        }
         throw error;
       }
     },
@@ -422,40 +374,6 @@ function notDispatchable(host: ManagementHost, route: RouteView): string {
   return `Route "${id}" has no dispatch door: its sources are ${
     kinds.join(", ") || "(none)"
   }, and only a direct() ingress makes a route id dispatchable. Add .from(direct()) to the route, or dispatch to one that has it.`;
-}
-
-/**
- * An imported route as the listing presents it: what the remote said about
- * its route, under the local endpoint, with the origin named. Always
- * dispatchable and enabled, because the remote only lists routes that are,
- * and the JSON Schema renderings pass through as the remote rendered them.
- */
-function summariseRemote(route: RemoteRoute): OpsRouteSummary {
-  const { detail } = route;
-  return {
-    id: route.endpoint,
-    dispatchable: true,
-    enabled: true,
-    sources: ["remote"],
-    requiresPrincipal: detail.requiresPrincipal,
-    ...(detail.title !== undefined ? { title: detail.title } : {}),
-    ...(detail.description !== undefined
-      ? { description: detail.description }
-      : {}),
-    ...(detail.tags !== undefined && detail.tags.length > 0
-      ? { tags: [...detail.tags] }
-      : {}),
-    remote: route.remote,
-  };
-}
-
-function detailRemote(route: RemoteRoute): OpsRouteDetail {
-  const { detail } = route;
-  return {
-    ...summariseRemote(route),
-    ...(detail.input !== undefined ? { input: detail.input } : {}),
-    ...(detail.output !== undefined ? { output: detail.output } : {}),
-  };
 }
 
 /** Source kinds a route declares, in declaration order. */

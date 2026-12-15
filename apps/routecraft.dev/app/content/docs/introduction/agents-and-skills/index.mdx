@@ -56,7 +56,7 @@ do not have.
 
 A tool call is an ordinary call to the capability. Its `.input()` schema checks the arguments the model chose, a call it refuses goes back to the model as an error naming the field, and the model can correct itself. The capability's `.authorize()` rule, where it has one, judges the caller the agent is acting for. Nothing about a call changes because a model made it.
 
-Tools are not only your own capabilities: an agent can be granted another MCP server's tools, a dispatchable capability (one with a `direct()` source) on the team harness through a remote, or an inline function. The [agent tools reference](/docs/reference/plugins/agentplugin#agent-tools) has every form, and the [tool policy](/docs/reference/plugins/agentplugin#tool-policy) sets rules no single agent file can loosen.
+Tools are not only your own capabilities: an agent can be granted another MCP server's tools, the team harness's capabilities through that same MCP connection, or an inline function. The [agent tools reference](/docs/reference/plugins/agentplugin#agent-tools) has every form, and the [tool policy](/docs/reference/plugins/agentplugin#tool-policy) sets rules no single agent file can loosen.
 
 ## 4. Add a skill
 
