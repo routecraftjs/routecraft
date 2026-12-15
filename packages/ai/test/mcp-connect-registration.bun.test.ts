@@ -139,6 +139,17 @@ describe("connect() without a clientId: per-caller clients", () => {
     });
   }
 
+  /** Every line the context and the plugins logged, as one text. */
+  function logged(context: TestContext): string {
+    return JSON.stringify(
+      [context.logger, context.contextLogger].flatMap((logger) => [
+        ...logger.warn.mock.calls,
+        ...logger.error.mock.calls,
+        ...logger.info.mock.calls,
+      ]),
+    );
+  }
+
   /** Confirm the ticket a call hands `person`, the way the confirm screen does. */
   async function begin(service: McpService, person: McpBrowserPerson) {
     const error = await call(service, person).then(
@@ -331,6 +342,67 @@ describe("connect() without a clientId: per-caller clients", () => {
     expect(server.requested.some((url) => url.endsWith("/authorize"))).toBe(
       false,
     );
+    expect(logged(t!)).toContain("connect({ clientId })");
+  });
+
+  /**
+   * @case The vendor names a registration endpoint on plain http
+   * @preconditions No clientId; the authorization server's metadata names an http registration endpoint on a host that is not loopback
+   * @expectedResult The sign-in is refused, nothing is posted to that endpoint and nothing is stored
+   */
+  test("refuses a registration endpoint that is not https", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic", {
+      registrationEndpoint: "http://internal.test/register",
+    });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    expect(await begin(service, ALICE)).toEqual({ status: "failed" });
+    expect(await store.list()).toEqual([]);
+    expect(server.requested.some((url) => url.includes("internal.test"))).toBe(
+      false,
+    );
+    expect(logged(t!)).toContain("registration endpoint");
+  });
+
+  /**
+   * @case The gateway's public address changes
+   * @preconditions A first gateway registered dynamically; a second starts on the same store behind another address
+   * @expectedResult The second gateway's sign-in registers again, with its own callback
+   */
+  test("a gateway on another address registers again", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic");
+    const store = new MemoryCredentialStore();
+    await signIn(await start(store), ALICE);
+    await t!.stop();
+    const moved = await signIn(
+      await start(store, {}, "https://moved.test/mcp"),
+      BOB,
+    );
+    expect(moved.status).toBe("connected");
+    expect(moved.authorize.searchParams.get("client_id")).toBe("registered-2");
+    expect(server.registered.get("registered-2")!["redirect_uris"]).toEqual([
+      moved.authorize.searchParams.get("redirect_uri"),
+    ]);
+  });
+
+  /**
+   * @case A vendor that issues no refresh token
+   * @preconditions Alice signed in through a dynamically registered client at a vendor that issues access tokens only; her access token expires
+   * @expectedResult Her call hands her a new sign-in link, and signing in again reuses the registration and her call works
+   */
+  test("a vendor without refresh tokens asks for a new sign-in on the same registration", async () => {
+    server = oauthRemote(URL_, undefined, "dynamic", { refreshTokens: false });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    expect((await signIn(service, ALICE)).status).toBe("connected");
+    await call(service, ALICE);
+    server.expireAccess();
+
+    const again = await signIn(service, ALICE);
+    expect(again.status).toBe("connected");
+    expect(again.authorize.searchParams.get("client_id")).toBe("registered-1");
+    expect(server.registered.size).toBe(1);
+    await call(service, ALICE);
   });
 
   /**

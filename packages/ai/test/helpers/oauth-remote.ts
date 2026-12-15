@@ -32,6 +32,12 @@ export function oauthRemote(
   mcpUrl: string,
   issuer = "https://as.test",
   registration?: "dynamic" | "document" | "both",
+  vendor: {
+    /** `false` issues access tokens only. */
+    readonly refreshTokens?: boolean;
+    /** Advertised in place of the issuer's own registration endpoint. */
+    readonly registrationEndpoint?: string;
+  } = {},
 ) {
   const remote = statefulRemote(mcpUrl);
   const inner = globalThis.fetch;
@@ -89,7 +95,7 @@ export function oauthRemote(
     }
     return {
       access_token: access,
-      refresh_token: refresh,
+      ...(vendor.refreshTokens === false ? {} : { refresh_token: refresh }),
       token_type: "Bearer",
       expires_in: 3600,
       ...(account?.email !== undefined && clientId !== undefined
@@ -134,7 +140,12 @@ export function oauthRemote(
           grant_types_supported: ["authorization_code", "refresh_token"],
           code_challenge_methods_supported: ["S256"],
           token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
-          ...(dynamic ? { registration_endpoint: `${issuer}/register` } : {}),
+          ...(dynamic
+            ? {
+                registration_endpoint:
+                  vendor.registrationEndpoint ?? `${issuer}/register`,
+              }
+            : {}),
           ...(documents ? { client_id_metadata_document_supported: true } : {}),
         });
       }

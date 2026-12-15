@@ -198,7 +198,7 @@ describe("the verb table", () => {
 const CONFIG = (dbPath: string) => `
 import { defineProject, definePlugin } from "@routecraft/routecraft";
 
-const login = (id) => ({ id, owner: "test:" + id, description: id, async login() {} });
+const login = (id) => ({ id, owner: "test:" + id, keeps: ["test-kept:" + id], description: id, async login() {} });
 
 const vault = definePlugin({
   id: "test.vault",
@@ -228,6 +228,13 @@ const vault = definePlugin({
         async run(_args, context) {
           await context.signIn(login("theirs"), await context.credentials());
           return { code: 0 };
+        },
+      },
+      kept: {
+        summary: "Read what this plugin's own login keeps beside its credential",
+        async run(_args, context) {
+          const store = await context.credentials();
+          return { code: 0, output: String(await store.get("test-kept:mine")) };
         },
       },
       steal: {
@@ -356,6 +363,16 @@ describe("a command a plugin adds to craft", () => {
     const stolen = await runToolingCommand("mcp", "steal", []);
     expect(stolen.code).toBe(1);
     expect(stolen.error).toMatch(/"test\.vault".*"test:theirs"/);
+  });
+
+  /**
+   * @case A command reads the record its own login keeps beside its credential
+   * @preconditions The plugin's login names a second owner in keeps; nothing is stored under it
+   * @expectedResult The read is allowed and finds nothing, instead of failing as another plugin's credential
+   */
+  test("lets a command reach what its own login keeps", async () => {
+    const kept = await runToolingCommand("mcp", "kept", []);
+    expect(kept).toEqual({ code: 0, output: "undefined" });
   });
 
   /**

@@ -706,7 +706,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    * or `undefined`, which makes the SDK register.
    *
    * @throws RC5003 when an application's credential names no client, or the
-   *   authorization server offers a login no way to register
+   *   authorization server offers a login no way to register, or names a
+   *   registration endpoint that is neither https nor loopback
    */
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
     const { clientId, clientSecret } = this.#config.options;
@@ -745,17 +746,22 @@ export class StoreOAuthProvider implements OAuthClientProvider {
     }
     const metadata = this.#discovery?.authorizationServerMetadata;
     if (
-      metadata !== undefined &&
-      metadata.registration_endpoint === undefined &&
-      !(
-        metadata.client_id_metadata_document_supported === true &&
-        login.clientMetadataUrl !== undefined
-      )
+      metadata === undefined ||
+      (metadata.client_id_metadata_document_supported === true &&
+        login.clientMetadataUrl !== undefined)
     ) {
+      return undefined;
+    }
+    if (metadata.registration_endpoint === undefined) {
       throw rcError("RC5003", undefined, {
         message: `MCP client "${this.#config.serverId}": its authorization server offers no way for the gateway to register itself here. Register an OAuth app with the vendor by hand and set connect({ clientId }).`,
       });
     }
+    // The SDK holds the token endpoint to https and not this one.
+    assertUrl(
+      metadata.registration_endpoint,
+      `MCP client "${this.#config.serverId}": the registration endpoint its authorization server names`,
+    );
     return undefined;
   }
 
@@ -1122,7 +1128,7 @@ export function connectLogin(
 
 /**
  * An absolute https URL. Plain http is accepted for a loopback host only,
- * because the client secret and the tokens travel to this server.
+ * because a client secret, tokens or the gateway's registration travel to it.
  */
 function assertUrl(value: string, field: string): void {
   let url: URL;
@@ -1138,7 +1144,7 @@ function assertUrl(value: string, field: string): void {
     !(url.protocol === "http:" && isLoopbackHostname(url.hostname))
   ) {
     throw rcError("RC5003", undefined, {
-      message: `${field} must be an https URL, got "${value}": the client secret and the tokens are sent to it.`,
+      message: `${field} must be an https URL, got "${value}": credentials are sent to it.`,
     });
   }
 }

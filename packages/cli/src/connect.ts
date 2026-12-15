@@ -389,6 +389,15 @@ async function list(session: Session): Promise<CommandResult> {
         : `connected, logged in ${new Date(held.issuedAt).toISOString()}, last refreshed ${new Date(held.updatedAt).toISOString()}`;
     lines.push(`${login.id}  ${login.description}  ${state}`);
   }
+  for (const login of session.logins) {
+    for (const kept of login.keeps ?? []) {
+      const held = stored.find((each) => each.owner === kept);
+      if (held === undefined) continue;
+      lines.push(
+        `  ${kept}  kept for "${login.id}" since ${new Date(held.issuedAt).toISOString()}; remove with \`craft disconnect ${kept}\``,
+      );
+    }
+  }
   // Credentials no declared client claims any more, so they can be removed.
   const claimed = new Set(
     session.logins.flatMap((login) => [login.owner, ...(login.keeps ?? [])]),

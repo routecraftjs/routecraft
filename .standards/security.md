@@ -252,8 +252,11 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   `resource.url`, built from configuration and never from the request, and
   holding only public client metadata: the gateway's name, its callback
   and its grant settings. The registration request
-  goes to the endpoint the authorization server's metadata names, the same
-  trust the token endpoint already has, and carries no secret. The gateway
+  goes to the endpoint the authorization server's metadata names and
+  carries no secret. The gateway refuses that endpoint unless it is https
+  or loopback: the SDK holds only the token endpoint to that, and a
+  vendor's metadata could otherwise aim a person's sign-in at an internal
+  http host. The gateway
   registers as a public client: PKCE protects the code, and a secret it
   was issued unasked is kept with the credential, under the credential
   store's own protection, and never logged.

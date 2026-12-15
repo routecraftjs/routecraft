@@ -176,9 +176,9 @@ describe("craft connect", () => {
   /**
    * @case A record a declared login keeps beside its credential
    * @preconditions The store holds test-registration:demo, which the login "demo" names in keeps
-   * @expectedResult --list does not report it as left behind
+   * @expectedResult --list shows it under its login with the command that removes it, not as left behind
    */
-  test("does not list a record a login keeps as left behind", async () => {
+  test("lists a record a login keeps with its remove command", async () => {
     const store = await core.SqliteCredentialStore.open({
       path: join(root, "creds.db"),
     });
@@ -192,7 +192,16 @@ describe("craft connect", () => {
       await store.close();
     }
     const listed = await connectCommand(undefined, { list: true });
-    expect(listed.output).not.toContain("test-registration:demo");
+    expect(listed.output).toContain(
+      'test-registration:demo  kept for "demo" since',
+    );
+    expect(listed.output).toContain("craft disconnect test-registration:demo");
+    expect(listed.output).not.toContain("no longer declared");
+
+    const removed = await disconnectCommand("test-registration:demo");
+    expect(removed.code).toBe(0);
+    const after = await connectCommand(undefined, { list: true });
+    expect(after.output).not.toContain("test-registration:demo");
   });
 
   /**
