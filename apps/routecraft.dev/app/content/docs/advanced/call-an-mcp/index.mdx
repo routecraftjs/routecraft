@@ -256,7 +256,7 @@ connect({
 
 ### Without registering an app by hand
 
-Leave `clientId` out and the gateway registers itself at the vendor on the first sign-in, so no one creates an OAuth app by hand:
+Leave `clientId` out and the gateway registers itself at the vendor on the first sign-in, where the vendor offers a way to (see the table below), so no one creates an OAuth app by hand:
 
 ```ts skip="fragment: two alternative connect() calls, with clientId left to the reader"
 import { connect } from '@routecraft/ai'
@@ -275,15 +275,15 @@ Which way it registers depends on what the vendor's authorization server adverti
 | Client ID metadata documents | Names its own document, `{path}/connect/client.json` on the origin of `resource.url`, as the client id. Nothing is registered at the vendor. Needs an https `resource.url`; without one the sign-in is refused, as under Neither. |
 | Dynamic client registration | Registers once as a public client with its callback, and keeps the result in the credential store for every later sign-in and every restart. |
 | Both | The metadata document behind an https `resource.url`, dynamic registration otherwise. |
-| Neither | The sign-in is refused with an error that names `clientId`. Register an app by hand. |
+| Neither | The sign-in is refused. `craft connect` fails with an error that names `clientId`; a per-caller sign-in shows the person the sign-in plugin's failed result, and the log names `clientId`. Register an app by hand. |
 
 The vendor shows the person the plugin's `title`, its `name` when no title is set, and `Routecraft` when neither is. The check runs at the first sign-in, not at start, so a gateway starts while a vendor is down.
 
-Each stored credential names the client its tokens were issued to, and refreshes with that one. So a credential carried to a server by [`--export`](#getting-the-credential-to-a-server) needs nothing else, and two sign-ins that registered at the same moment both keep working.
+Each credential of a self-registered client names the client its tokens were issued to, and refreshes with that one. So a credential carried to a server by [`--export`](#getting-the-credential-to-a-server) needs nothing else, and two sign-ins that registered at the same moment both keep working.
 
 When a vendor drops a registration, the next call that refreshes a token is refused and the gateway removes the stale registration. A per-caller client hands the caller a sign-in link, and that sign-in registers again; other callers sign in again the same way when their own tokens expire. A shared `owner: 'client'` client is disabled with the reason `run craft connect <client>`, and that login registers again.
 
-`craft connect` and `craft mcp pin` have no public address to serve a document from, so they register dynamically only. A client at a vendor that accepts only metadata documents therefore still needs a `clientId` for a shared login or to be [pinned](#pinning-a-servers-tools). `craft connect` registers once, with the loopback address `http://127.0.0.1/callback` and no port. `craft mcp pin` keeps nothing, so each run leaves one more registration at the vendor.
+With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a per-caller client have no public address to serve a document from, so they register dynamically only. A client at a vendor that accepts only metadata documents therefore still needs a `clientId` for a shared login or to be [pinned](#pinning-a-servers-tools). `craft connect` registers once, with the loopback address `http://127.0.0.1/callback` and no port. That pin sign-in keeps nothing, so each run leaves one more registration at the vendor; pinning a shared `owner: 'client'` client reads the credential `craft connect` stored and registers nothing.
 
 ### Options
 

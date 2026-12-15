@@ -250,7 +250,8 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   not; a server offering neither refuses the sign-in. The document is the
   second unauthenticated path: `GET` only, served only behind an https
   `resource.url`, built from configuration and never from the request, and
-  holding only the gateway's name and callback. The registration request
+  holding only public client metadata: the gateway's name, its callback
+  and its grant settings. The registration request
   goes to the endpoint the authorization server's metadata names, the same
   trust the token endpoint already has, and carries no secret. The gateway
   registers as a public client: PKCE protects the code, and a secret it

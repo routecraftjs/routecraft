@@ -222,8 +222,9 @@ interface Flow {
  * credential. The gateway serves no page. The plugin proves who is in the
  * browser, shows what is about to be connected and for whom, and asks this
  * class to begin; the vendor then redirects back to
- * `{path}/connect/callback`, the one address answered here, where the grant
- * is checked and stored.
+ * `{path}/connect/callback`, the one address a browser is answered at
+ * here, where the grant is checked and stored. A vendor that takes a client
+ * by its metadata document fetches `{path}/connect/client.json`.
  *
  * A ticket is not a capability: only the holder's own person, or one the
  * client's `mayConnect` admits, can describe or begin it, so a forwarded
@@ -554,9 +555,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   }
 
   /**
-   * Answer the vendor's redirect back, or `undefined` when the path is not
-   * that one. Every answer is a redirect to the sign-in plugin's result
-   * screen.
+   * Answer the vendor's redirect back, always with a redirect to the
+   * sign-in plugin's result screen, or serve the client metadata document.
+   * `undefined` when the path is neither.
    */
   async handle(request: Request): Promise<Response | undefined> {
     const url = new URL(request.url);

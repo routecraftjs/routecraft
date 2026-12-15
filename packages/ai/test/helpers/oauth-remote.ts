@@ -55,6 +55,7 @@ export function oauthRemote(
   const requested: string[] = [];
   /** The metadata each dynamically registered client submitted, by client id. */
   const registered = new Map<string, Record<string, unknown>>();
+  let registrations = 0;
   const dynamic = registration === "dynamic" || registration === "both";
   const documents = registration === "document" || registration === "both";
 
@@ -143,7 +144,7 @@ export function oauthRemote(
         request.method === "POST"
       ) {
         const submitted = (await request.json()) as Record<string, unknown>;
-        const clientId = `registered-${registered.size + 1}`;
+        const clientId = `registered-${++registrations}`;
         registered.set(clientId, submitted);
         return json({ ...submitted, client_id: clientId }, 201);
       }
