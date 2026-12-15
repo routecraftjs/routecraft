@@ -72,12 +72,13 @@ export interface DirectRegistry {
    *
    * @returns A disposer that removes THIS registration while it still holds
    *   the endpoint, and nothing once another registration replaced it
+   * @throws RC5003 when the capability is declared internal
    */
   registerCapability(capability: Capability): () => void;
 }
 
 /** The direct endpoint registry of an application. */
-export const DIRECT = port<DirectRegistry>("routecraft.direct@2");
+export const DIRECT = port<DirectRegistry>("routecraft.direct@3");
 
 /**
  * The key an endpoint is held under: URL-encoded, so distinct endpoints

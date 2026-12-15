@@ -1154,13 +1154,17 @@ export class McpServer {
     // A view belongs to a tool a route defines, so a client mount, which
     // lists only proxied tools, has none to serve. A view of a tool the
     // caller is not listed is not listed either: its name, title and URI
-    // would tell the caller what the tool listing withheld.
-    const viewEntries = (): McpLocalToolEntry[] =>
-      mount.kind === "client"
-        ? []
-        : this.getExposedLocalEntries().filter((entry) =>
-            this.admits(entry.authorize, principal),
-          );
+    // would tell the caller what the tool listing withheld, and neither is
+    // the view of a plugin route a proxied tool took the name of.
+    const viewEntries = (): McpLocalToolEntry[] => {
+      if (mount.kind === "client") return [];
+      const served = this.servedOn(mount);
+      return this.getExposedLocalEntries().filter(
+        (entry) =>
+          served.get(entry.endpoint)?.proxied === undefined &&
+          this.admits(entry.authorize, principal),
+      );
+    };
     server.setRequestHandler("resources/list", () => ({
       resources: viewEntries()
         .filter((entry) => entry.ui !== undefined)

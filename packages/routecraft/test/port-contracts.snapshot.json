@@ -146,7 +146,7 @@
       "close": "() => Promise<void>"
     }
   },
-  "routecraft.direct@2": {
+  "routecraft.direct@3": {
     "export": "DIRECT",
     "value": "DirectRegistry",
     "members": {

@@ -226,6 +226,16 @@ describe("telemetry reader never writes", () => {
       "route:exchange:started",
       '{"exchangeId":"e1"}',
     );
+    const insert = db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
+    );
+    insert.run(
+      "2026-01-01T00:00:01.000Z",
+      "c",
+      "route:exchange:started",
+      '{"exchangeId":"e10"}',
+    );
+    insert.run("2026-01-01T00:00:02.000Z", "c", "context:error", "not json");
     db.close();
     const before = schemaOf(dbPath);
 
@@ -242,6 +252,38 @@ describe("telemetry reader never writes", () => {
     reader = undefined;
 
     expect(schemaOf(dbPath)).toEqual(before);
+  });
+
+  /**
+   * @case A store that has a routes table and no exchanges table
+   * @preconditions Only events and routes tables, one registered route
+   * @expectedResult routes() lists the route with zero counts, and metrics() counts it
+   */
+  test("answers routes and metrics without an exchanges table", async () => {
+    const db = new Database(dbPath);
+    db.exec(
+      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL)",
+    );
+    db.exec(
+      "CREATE TABLE routes (id TEXT NOT NULL, context_id TEXT NOT NULL, registered_at TEXT NOT NULL, status TEXT NOT NULL)",
+    );
+    db.prepare(
+      "INSERT INTO routes (id, context_id, registered_at, status) VALUES (?, ?, ?, ?)",
+    ).run("only", "c", "2026-01-01T00:00:00.000Z", "started");
+    db.close();
+
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.routes()).toEqual([
+      expect.objectContaining({
+        id: "only",
+        status: "started",
+        totalExchanges: 0,
+      }),
+    ]);
+    expect(reader.metrics()).toMatchObject({
+      totalRoutes: 1,
+      totalExchanges: 0,
+    });
   });
 
   /**
@@ -381,7 +423,7 @@ describe("telemetry sink exclusion", () => {
     const failedId = kept.find((e) => e.routeId === "kept-fails")!.id;
     expect(errors.some((e) => e.exchangeId === failedId)).toBe(true);
     expect(
-      errors.every((e) => e.exchangeId == null || keptIds.has(e.exchangeId)),
+      errors.every((e) => e.exchangeId != null && keptIds.has(e.exchangeId)),
     ).toBe(true);
     expect(reader.routes().map((r) => r.id)).toEqual(
       expect.arrayContaining(["kept", "polled", "quiet"]),

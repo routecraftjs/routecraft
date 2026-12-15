@@ -582,7 +582,7 @@ A path below a regular file, which the system reports as `ENOTDIR`, counts as mi
 
 ## 26. `remotes` is removed \{#26-remotes}
 
-`defineProject({ remotes })`, `remotesPlugin`, the `REMOTES` port, the `Remote(<name>)` agent tool reference and the error codes `RC5062`, `RC5063` and `RC5064` are gone, with the exported types `RemotesConfig`, `RemotesPluginOptions`, `RemoteDefinition`, `RemoteRoute` and `Remotes`. The `OPS` port is `routecraft.ops@2`: `contributeRemoteRoutes` is removed, the ops route summary no longer carries `remote`, the listing's `remote` source filter is gone, and the `remote.<name>` health indicators with it. The `DIRECT` port is `routecraft.direct@2`: the registry's `install` and `uninstall` are removed, and a capability no longer carries `remote`. An agent's `tools()` catalogue entries no longer carry `remote` either.
+`defineProject({ remotes })`, `remotesPlugin`, the `REMOTES` port, the `Remote(<name>)` agent tool reference and the error codes `RC5062`, `RC5063` and `RC5064` are gone, with the exported types `RemotesConfig`, `RemotesPluginOptions`, `RemoteDefinition`, `RemoteRoute` and `Remotes`. The `OPS` port is `routecraft.ops@2`: `contributeRemoteRoutes` is removed, the ops route summary no longer carries `remote`, the listing's `remote` source filter is gone, and the `remote.<name>` health indicators with it. The `DIRECT` port's registry loses `install` and `uninstall` (the port is `routecraft.direct@3` in 0.8, see [section 27](#27-visibility)), and a capability no longer carries `remote`. An agent's `tools()` catalogue entries no longer carry `remote` either.
 
 One instance reaches another over MCP instead. The other instance serves the capabilities it shares as tools (a route with an `mcp()` source), and this one registers it as an MCP client and proxies its tools with one route:
 
@@ -619,7 +619,7 @@ Three things change shape on the way:
 
 ## 27. Route visibility \{#27-visibility}
 
-`direct({ internal: true })` is removed, and passing it throws `RC5003` when the route is built rather than quietly opening the route. A route says who may find it with one method, on any source:
+`direct({ internal: true })` is removed, and passing it to `direct()` throws `RC5003` at once rather than quietly opening the route. A route says who may find it with one method, on any source:
 
 ```ts skip="fragment: resolveOrder is illustrative"
 // 0.7
@@ -640,7 +640,7 @@ Two defaults change with it:
 - **A route a plugin registers through `c.routes.register()` is `'hidden'`.** A plugin that wants its route listed declares `.visibility('public')`; one whose route only another route should call declares `'internal'`.
 - **An internal route is left out of `GET /ops/routes`.** In 0.7 it was listed with `dispatchable: false`. `GET /ops/routes/{id}` still describes it.
 
-A plugin route whose id an application route also declares now yields to the application route with a warning, where 0.7 failed the boot with `RC1002`. The yield happens only while the context starts: an application route registered after start whose id a plugin route holds still fails with `RC1002`. `route:exchange:started` carries the route's `visibility` and `registeredBy`. See [visibility](/docs/reference/operations/visibility).
+A plugin route whose id an application route also declares now yields to the application route with a warning, where 0.7 failed the boot with `RC1002`. The yield happens only while the plugins bind, before routes compile: an application route registered after that whose id a plugin route holds still fails with `RC1002`. `route:exchange:started` carries the route's `visibility` and `registeredBy`. The `DIRECT` port is `routecraft.direct@3`: `registerInternal` and `isInternal` are removed, a capability carries `visibility`, and `registerCapability` refuses an internal capability with `RC5003`. See [visibility](/docs/reference/operations/visibility).
 
 ## 28. What is new in 0.8.0 \{#28-what-is-new-in-080}
 

@@ -369,14 +369,16 @@ export class TelemetryDb {
   ): TelemetryExchangeRecord[] {
     // Doubled to absorb duplicate started events for one exchange, which
     // are deduped below, while still returning `limit` distinct runs.
-    const rows = this.reader.events({
-      names: ["route:agent:started"],
-      details:
-        source === "registered"
-          ? { agentName: agentKey }
-          : { agentName: null, routeId: agentKey },
-      limit: limit * 2,
-    }).items;
+    const rows = this.eventList(
+      {
+        names: ["route:agent:started"],
+        details:
+          source === "registered"
+            ? { agentName: agentKey }
+            : { agentName: null, routeId: agentKey },
+      },
+      limit * 2,
+    );
 
     const seen = new Set<string>();
     const meta: Array<{
@@ -544,11 +546,10 @@ export class TelemetryDb {
    * the limit in events.
    */
   getToolCalls(toolName: string, limit = 100): ToolCallRow[] {
-    const rows = this.reader.events({
-      namePrefix: "route:agent:tool:",
-      details: { toolName },
-      limit: limit * 3,
-    }).items;
+    const rows = this.eventList(
+      { namePrefix: "route:agent:tool:", details: { toolName } },
+      limit * 3,
+    );
     // Correlation expects chronological order; the newest-first page is
     // what keeps the most recent events under the limit.
     rows.reverse();

@@ -20,7 +20,7 @@ Set who may find the next route and which implicit doors reach it. The levels ar
 
 **Public means listed, not unauthenticated.** Credential walls are [`.authorize()`](/docs/reference/operations/authorize) and a mount's `auth`; visibility never replaces them. A source the route declares itself, such as `http()` or `mcp()`, serves at every level, and the health aggregate counts every route.
 
-Without `.visibility()`, a route the application registers is `'public'` and a route a plugin registers is `'hidden'`. The kernel also records who registered each route as `registeredBy`, which a plugin cannot set itself. A plugin route yields to an application route of the same id with a warning, and on an MCP server a proxied tool of the same name takes a plugin route's place.
+Without `.visibility()`, a route the application registers is `'public'` and a route a plugin registers is `'hidden'`. The kernel also records who registered each route as `registeredBy`, which a plugin cannot set itself. A plugin route yields to an application route of the same id with a warning while the plugins bind; once routes compile, the same clash fails with `RC1002`. On an MCP server a proxied tool of the same name takes a plugin route's place.
 
 ```ts skip="fragment: transcribe is illustrative"
 craft()

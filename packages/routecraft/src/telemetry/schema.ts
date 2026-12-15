@@ -103,7 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_causation_id ON exchanges(causation_id)
  * Columns added after a table first shipped, by table. A database created by
  * an earlier version has the table without them, and `CREATE TABLE IF NOT
  * EXISTS` leaves it as it is, so each is added in place when missing.
- * Additive and nullable only: an older row reads the column as NULL.
+ * Additive and nullable only: an older row reads the column as NULL, unless
+ * the entry carries a `backfill` that fills it from what the row already holds.
  */
 export const ADDED_COLUMNS: ReadonlyArray<{
   readonly table: string;

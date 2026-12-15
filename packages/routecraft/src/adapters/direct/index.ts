@@ -109,7 +109,7 @@ export function direct<TIn = unknown, TOut = TIn>(
     );
   }
   // A 0.7 project that still passes it would otherwise get a public route.
-  if (arg !== undefined && "internal" in arg) {
+  if (typeof arg === "object" && arg !== null && "internal" in arg) {
     throw rcError("RC5003", undefined, {
       message:
         'direct({ internal }) was removed in 0.8. Declare the route .visibility("internal") instead.',

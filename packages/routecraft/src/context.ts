@@ -504,6 +504,8 @@ export class CraftContext {
 
   /** The in-flight start, so concurrent `start()` calls join one boot. */
   private startInFlight: Promise<void> | undefined;
+  /** Set once the plugins are bound and routes compile; from then on a route id clash is `RC1002`. */
+  private routesSealed = false;
 
   /**
    * The plugin lifecycle hook currently awaiting, so a `stop()` that lands
@@ -1443,10 +1445,10 @@ export class CraftContext {
 
   /**
    * Register definitions under one origin. A plugin route and an
-   * application route of the same id resolve before the context starts: the
+   * application route of the same id resolve while the plugins bind: the
    * application route stays, the plugin route yields with a warning. Once
-   * the context is starting every clash is `RC1002`, since a running route
-   * cannot be swapped out from under its subscriptions. The batch is
+   * routes compile every clash is `RC1002`, since a running route cannot
+   * be swapped out from under its subscriptions. The batch is
    * checked whole before anything changes.
    *
    * Each accepted definition is copied with the kernel's stamp, so neither
@@ -1469,7 +1471,7 @@ export class CraftContext {
     // context as it was.
     for (const definition of definitions) assertHasSources(definition);
 
-    const canYield = this.startInFlight === undefined;
+    const canYield = !this.routesSealed;
     const accepted: RouteDefinition[] = [];
     const displaced: Route[] = [];
     for (const definition of definitions) {
@@ -1718,6 +1720,7 @@ export class CraftContext {
       // was a clean shutdown.
       if (!this.hasStopped) {
         this.assertDeferralConfigured();
+        this.routesSealed = true;
         for (const route of this.routes) route.compile();
       }
     } catch (err) {

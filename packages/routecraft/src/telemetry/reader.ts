@@ -273,6 +273,17 @@ export class SqliteTelemetryReader implements TelemetryReader {
 
   routes(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryRouteSummary[] {
     if (!this.shape.routes) return [];
+    if (!this.shape.exchanges) {
+      return this.statement(
+        "routesOnly",
+        `SELECT id,
+           (SELECT r2.status FROM routes r2 WHERE r2.id = r.id
+            ORDER BY r2.registered_at DESC LIMIT 1) AS status,
+           0 AS totalExchanges, 0 AS completedExchanges, 0 AS failedExchanges,
+           0 AS droppedExchanges, NULL AS avgDurationMs
+         FROM routes r GROUP BY id ORDER BY MAX(registered_at) DESC`,
+      ).all() as TelemetryRouteSummary[];
+    }
     return this.statement(
       "routes",
       `WITH unique_routes AS (
@@ -381,22 +392,21 @@ export class SqliteTelemetryReader implements TelemetryReader {
           ? [query.exchangeId]
           : [...query.exchangeId];
       if (ids.length === 0) return { items: [] };
-      where.push(`(${ids.map(() => this.exchangeMatch()).join(" OR ")})`);
-      for (const id of ids) params.push(...this.exchangeMatchParams(id));
+      where.push(
+        `${this.idColumn("exchange")} IN (SELECT value FROM json_each(?))`,
+      );
+      params.push(JSON.stringify(ids));
     }
     if (query.correlationId !== undefined) {
-      if (this.shape.eventIds) {
-        where.push("(exchange_id = ? OR correlation_id = ?)");
-        params.push(query.correlationId, query.correlationId);
-      } else {
-        where.push("details LIKE ? ESCAPE '\\'");
-        params.push(`%${escapeLike(query.correlationId)}%`);
-      }
+      where.push(
+        `(${this.idColumn("exchange")} = ? OR ${this.idColumn("correlation")} = ?)`,
+      );
+      params.push(query.correlationId, query.correlationId);
     }
     if (query.names !== undefined) {
       if (query.names.length === 0) return { items: [] };
-      where.push(`event_name IN (${query.names.map(() => "?").join(",")})`);
-      params.push(...query.names);
+      where.push("event_name IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(query.names));
     }
     if (query.namePrefix !== undefined) {
       where.push("event_name LIKE ? ESCAPE '\\'");
@@ -467,29 +477,38 @@ export class SqliteTelemetryReader implements TelemetryReader {
 
   metrics(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryMetrics {
     const since = isoSecondsAgo(windowSeconds);
-    const counts =
-      this.shape.routes && this.shape.exchanges
-        ? (this.statement(
-            "metrics",
-            `SELECT
-              (SELECT COUNT(DISTINCT id) FROM routes) AS totalRoutes,
+    const totalRoutes = this.shape.routes
+      ? (
+          this.statement(
+            "routeCount",
+            "SELECT COUNT(DISTINCT id) AS n FROM routes",
+          ).get() as { n: number }
+        ).n
+      : 0;
+    const exchangeCounts = this.shape.exchanges
+      ? (this.statement(
+          "metrics",
+          `SELECT
               (SELECT COUNT(*) FROM exchanges) AS totalExchanges,
               (SELECT COUNT(*) FROM exchanges WHERE status = 'completed') AS completedExchanges,
               (SELECT COUNT(*) FROM exchanges WHERE status = 'failed') AS failedExchanges,
               (SELECT COUNT(*) FROM exchanges WHERE status = 'dropped') AS droppedExchanges,
               (SELECT AVG(duration_ms) FROM exchanges WHERE started_at >= ?) AS avgDurationMs`,
-          ).get(since) as Omit<
-            TelemetryMetrics,
-            "errorRate" | "p90DurationMs" | "p95DurationMs" | "p99DurationMs"
-          >)
-        : {
-            totalRoutes: 0,
-            totalExchanges: 0,
-            completedExchanges: 0,
-            failedExchanges: 0,
-            droppedExchanges: 0,
-            avgDurationMs: null,
-          };
+        ).get(since) as Omit<
+          TelemetryMetrics,
+          | "totalRoutes"
+          | "errorRate"
+          | "p90DurationMs"
+          | "p95DurationMs"
+          | "p99DurationMs"
+        >)
+      : {
+          totalExchanges: 0,
+          completedExchanges: 0,
+          failedExchanges: 0,
+          droppedExchanges: 0,
+          avgDurationMs: null,
+        };
     const durations = this.shape.exchanges
       ? (
           this.statement(
@@ -500,6 +519,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
           ).all(since) as Array<{ d: number }>
         ).map((r) => r.d)
       : [];
+    const counts = { totalRoutes, ...exchangeCounts };
     return {
       ...counts,
       errorRate:
@@ -513,8 +533,14 @@ export class SqliteTelemetryReader implements TelemetryReader {
   }
 
   traffic(query: TelemetryTrafficQuery = {}): TelemetryTraffic {
-    const buckets = positiveInt(query.buckets, 60);
-    const width = positiveInt(query.bucketSeconds, 5);
+    const buckets = Math.min(
+      positiveInt(query.buckets, 60),
+      MAX_TRAFFIC_BUCKETS,
+    );
+    const width = Math.min(
+      positiveInt(query.bucketSeconds, 5),
+      MAX_TRAFFIC_BUCKET_SECONDS,
+    );
     const counts = new Array<number>(buckets).fill(0);
     if (!this.shape.exchanges) return { counts, failed: 0 };
     const nowSec = Math.floor(Date.now() / 1000);
@@ -576,14 +602,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
          details, NULL AS exchangeId, NULL AS correlationId`;
   }
 
-  private exchangeMatch(): string {
-    return this.shape.eventIds
-      ? "exchange_id = ?"
-      : "details LIKE ? ESCAPE '\\'";
-  }
-
-  private exchangeMatchParams(id: string): unknown[] {
-    return this.shape.eventIds ? [id] : [`%${escapeLike(id)}%`];
+  /** The event's exchange or correlation id: its column, or read from `details` on a store that predates the columns. */
+  private idColumn(kind: "exchange" | "correlation"): string {
+    if (this.shape.eventIds) return `${kind}_id`;
+    return `(CASE WHEN json_valid(details) THEN json_extract(details, '$.${kind}Id') END)`;
   }
 }
 
@@ -631,6 +653,10 @@ function readShape(db: SqliteDatabase): StoreShape {
 function pageLimit(limit: number | undefined): number {
   return Math.min(positiveInt(limit, DEFAULT_LIMIT), MAX_LIMIT);
 }
+
+/** Upper bounds that keep a traffic window allocatable and inside the dates `toISOString` accepts. */
+const MAX_TRAFFIC_BUCKETS = 10_000;
+const MAX_TRAFFIC_BUCKET_SECONDS = 31 * 24 * 60 * 60;
 
 function positiveInt(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;

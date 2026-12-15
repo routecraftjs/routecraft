@@ -69,6 +69,11 @@ export function createDirectRegistry(
       for (const held of capabilities.values()) yield snapshotCapability(held);
     },
     registerCapability(capability) {
+      if (capability.visibility === "internal") {
+        throw rcError("RC5003", undefined, {
+          message: `Capability "${capability.endpoint}" is declared internal; an internal route registers no capability.`,
+        });
+      }
       const entry = snapshotCapability(capability);
       capabilities.set(capability.endpoint, entry);
       return () => {

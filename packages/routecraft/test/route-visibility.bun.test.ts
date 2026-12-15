@@ -6,6 +6,7 @@ import {
   direct,
   noop,
   rcCodeOf,
+  registerCapability,
   type RouteDefinition,
 } from "../src/index.ts";
 import { CraftContext } from "../src/context.ts";
@@ -153,6 +154,48 @@ describe("route provenance and the yield rule", () => {
       ctx.getRoutes().filter((r) => r.definition.id === "orders"),
     ).toHaveLength(1);
     expect(held(ctx, "orders").registeredBy).toEqual({ kind: "app" });
+  });
+
+  /**
+   * @case A directly built context whose plugins bind inside start()
+   * @preconditions The application's "orders" registered on a new context, then start() binding a plugin that registers "orders"
+   * @expectedResult The start succeeds and the application's route is held: binding inside start() still yields
+   */
+  test("a plugin binding inside start() still yields", async () => {
+    const ctx = new CraftContext({ plugins: [registersRoute("orders")] });
+    ctx.registerRoutes(
+      craft().id("orders").from(direct()).to(noop()).build()[0]!,
+    );
+    const running = ctx.start();
+    try {
+      await ctx.whenStarted();
+      expect(held(ctx, "orders").registeredBy).toEqual({ kind: "app" });
+    } finally {
+      await ctx.stop();
+      await running.catch(() => undefined);
+    }
+  });
+
+  /**
+   * @case An adapter hands registerCapability a capability declared internal
+   * @preconditions A started context; registerCapability with visibility "internal"
+   * @expectedResult RC5003, and the endpoint is not advertised
+   */
+  test("registerCapability refuses an internal capability", async () => {
+    t = await testContext()
+      .routes(craft().id("open").from(direct()).to(noop()))
+      .build();
+    await t.startAndWaitReady();
+    let error: unknown;
+    try {
+      registerCapability(t.ctx, { endpoint: "secret", visibility: "internal" });
+    } catch (caught: unknown) {
+      error = caught;
+    }
+    expect(rcCodeOf(error)).toBe("RC5003");
+    expect(t.ctx.capabilities().some((c) => c.endpoint === "secret")).toBe(
+      false,
+    );
   });
 
   /**
