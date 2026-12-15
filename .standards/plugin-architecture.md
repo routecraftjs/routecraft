@@ -496,10 +496,10 @@ the values the route held.
 
 Only the kernel parks or revives. A step asks by declaring it and is handed
 the handle: `DEFERS` (`step(fn, { defers })`) gives it `ctx.defer`, `RESUMES`
-(`step(fn, { resumes: true })`) gives it `ctx.resume`. `step(fn, { refuses:
-true })` is the third declaration: it turns a `refuse()` the callback throws
-or returns into `RC5068`, inside the step, so wrappers around it see the code. `"next-step"` is the
-shape of `.defer()`: the step always parks and a revival continues after it,
+(`step(fn, { resumes: true })`) gives it `ctx.resume`.
+`step(fn, { refuses: true })` is the third declaration: it turns a
+`refuse()` the callback throws or returns into `RC5068`, inside the step, so
+wrappers around it see the code. `"next-step"` is the shape of `.defer()`: the step always parks and a revival continues after it,
 with the payload validated against the declared `input` before the claim.
 `"this-step"` is the shape of the agent step: it may park, a revival runs it
 again with `ctx.defer.revived`, and it validates its own payload. A step

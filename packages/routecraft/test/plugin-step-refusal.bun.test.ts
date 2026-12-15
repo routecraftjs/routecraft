@@ -12,11 +12,11 @@ import {
   step,
   type Body,
   type CraftConfig,
-  type EventName,
   type RefusalKind,
 } from "../src/index.ts";
 import { DefaultExchange, OperationType } from "../src/exchange.ts";
 import { anonymousOrigin as origin } from "./helpers/authority.ts";
+import { listen } from "./helpers/listen.ts";
 
 /** What a failed send rejected with, for reading its code and cause. */
 
@@ -320,7 +320,7 @@ describe("a plugin step that refuses the caller", () => {
 
   /**
    * @case The types of a refusing step
-   * @preconditions step() with refuses: true returning Out or a refusal, combined with defers; a raw step with refuses; a plain step returning a refusal under an explicit Out
+   * @preconditions step() with refuses: true returning Out or a refusal, combined with defers; a raw step with refuses, literal or held in a variable; a plain step returning a refusal under an explicit Out
    * @expectedResult The refusing forms compile and keep Out; the raw form and an explicit Out without refuses are compile errors
    */
   test("types a refusing step", () => {
@@ -349,6 +349,16 @@ describe("a plugin step that refuses the caller", () => {
         // @ts-expect-error a raw step refuses through a validate hook, not this option
         { refuses: true },
       );
+      const options = { refuses: true } as const;
+      step<unknown, unknown>(
+        {
+          operation: OperationType.PROCESS,
+          adapter: { adapterId: "test.raw" },
+          execute: async (exchange) => ({ kind: "continue", exchange }),
+        },
+        // @ts-expect-error nor through options held in a variable
+        options,
+      );
     };
     void typeOnly;
   });
@@ -371,14 +381,7 @@ describe("a refusing plugin step behind the http() source", () => {
   async function boot(kind: RefusalKind): Promise<number> {
     const { plugin } = guardPlugin(() => kind);
     const project = defineProject({ plugins: [plugin] });
-    let port = 0;
     t = await testContext()
-      .on(
-        "server:listening" as EventName,
-        ((payload: { details: unknown }) => {
-          port = (payload.details as { port: number }).port;
-        }) as Parameters<ReturnType<typeof testContext>["on"]>[1],
-      )
       .with({
         ...project.config,
         servers: { default: { port: 0 } },
@@ -393,8 +396,7 @@ describe("a refusing plugin step behind the http() source", () => {
           .to(noop()),
       )
       .build();
-    await t.startAndWaitReady();
-    return port;
+    return listen(t);
   }
 
   /**

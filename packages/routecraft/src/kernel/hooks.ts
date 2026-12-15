@@ -206,7 +206,7 @@ export function isHookRefusal(value: unknown): value is HookRefusal {
 
 /**
  * The trusted detail of an `RC5068` raised through {@link refusalError}
- * for a validate hook or a `.validate()` step, or `undefined` for the same
+ * for a validate hook or a refusing step, or `undefined` for the same
  * shape built by hand or carried by any other error. What a door maps to
  * the caller; {@link isHookRefusal} reads the public detail off any error.
  *
@@ -257,18 +257,35 @@ export function refusalError(
 }
 
 /**
- * The `RC5068` for a refusal a step raised: a `.validate()` step, or a
- * function-form `step()` declared `refuses: true`. Bound to the route the
- * exchange runs on, so a door maps it only when that route is the one it
- * dispatched.
+ * Run a step's callback and turn a {@link Refusal} it throws or returns into
+ * the `RC5068` a door maps: a `.validate()` step, or a function-form `step()`
+ * declared `refuses: true`. Anything else it throws passes through unchanged.
+ * The error is bound to the route the exchange runs on, so a door maps it
+ * only when that route is the one it dispatched.
  *
  * @param label - The step's label, which names it in the detail and the message
- * @param exchange - The exchange the step refused
- * @param refusal - What the step threw or returned
- * @returns The error to throw
+ * @param exchange - The exchange the step runs on
+ * @param call - The step's callback
+ * @returns What the callback returned, when it was not a refusal
  * @internal
  */
-export function stepRefusalError(
+export async function unlessRefused<T>(
+  label: string,
+  exchange: Exchange,
+  call: () => T | Refusal | Promise<T | Refusal>,
+): Promise<T> {
+  let result: T | Refusal;
+  try {
+    result = await call();
+  } catch (error) {
+    if (isRefusal(error)) throw stepRefusal(label, exchange, error);
+    throw error;
+  }
+  if (isRefusal(result)) throw stepRefusal(label, exchange, result);
+  return result;
+}
+
+function stepRefusal(
   label: string,
   exchange: Exchange,
   refusal: Refusal,

@@ -86,7 +86,8 @@ export function wireIssues(
  *   missing ones, or with `anyOf` the whole accepted set, of which one
  *   suffices.
  * - `refused`: a plugin's validate hook, the route's own `.validate()`
- *   step, or a plugin step declared `refuses: true`, refused the exchange on the dispatched route with `refuse()`.
+ *   step, or a plugin step declared `refuses: true`, refused the exchange
+ *   on the dispatched route with `refuse()`.
  *   `as` is the refuser's own say over the answer and `reason` its words
  *   for the caller, clipped like a schema issue. The hook or step and the
  *   slot stay in the log: naming them would tell a prober which check it

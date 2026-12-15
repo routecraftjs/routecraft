@@ -6,7 +6,7 @@ import { rcError } from "../error.ts";
 import { shippedPlugins } from "./defaults.ts";
 import { PROTOCOL_NAMES } from "./facets.ts";
 import { DefaultExchange, OperationType, type Exchange } from "../exchange.ts";
-import { isRefusal, stepRefusalError, type Refusal } from "./hooks.ts";
+import { unlessRefused, type Refusal } from "./hooks.ts";
 import {
   toSignalContext,
   type Adapter,
@@ -142,7 +142,7 @@ export function step<In, Out>(
 ): TypedStep<In, Out>;
 export function step<In, Out>(
   raw: Step<Adapter>,
-  options?: StepOptions,
+  options?: StepOptions & { readonly refuses?: never },
 ): TypedStep<In, Out>;
 export function step<In, Out>(
   impl:
@@ -159,14 +159,16 @@ export function step<In, Out>(
     adapterId: "routecraft.step",
     execute: run,
   };
-  const refuses =
-    (options as { readonly refuses?: true } | undefined)?.refuses === true;
+  const refuses = options?.refuses === true;
   const built: Step<Adapter> = {
     operation: OperationType.PROCESS,
     adapter,
     async execute(exchange, ctx) {
+      // The label is read at run time: the builder stamps it after the factory returns.
       const body = refuses
-        ? await runRefusing(built, run, exchange, ctx)
+        ? await unlessRefused(built.label ?? "step", exchange, () =>
+            run(exchange as Exchange<In>, toSignalContext(ctx)),
+          )
         : await run(exchange as Exchange<In>, toSignalContext(ctx));
       return {
         kind: "continue",
@@ -175,32 +177,6 @@ export function step<In, Out>(
     },
   };
   return declared(built, options);
-}
-
-/**
- * Run a `refuses: true` step's callback, turning a {@link Refusal} it
- * throws or returns into the `RC5068` a door maps. The label is read here,
- * at run time, because the builder stamps it after the factory returns.
- */
-async function runRefusing<In, Out>(
-  built: Step<Adapter>,
-  run: (exchange: Exchange<In>, ctx: StepSignalContext) => Out | Promise<Out>,
-  exchange: Exchange,
-  ctx: Parameters<Step<Adapter>["execute"]>[1],
-): Promise<Out> {
-  let result: Out | Refusal;
-  try {
-    result = await run(exchange as Exchange<In>, toSignalContext(ctx));
-  } catch (error) {
-    if (isRefusal(error)) {
-      throw stepRefusalError(built.label ?? "step", exchange, error);
-    }
-    throw error;
-  }
-  if (isRefusal(result)) {
-    throw stepRefusalError(built.label ?? "step", exchange, result);
-  }
-  return result;
 }
 
 /** Options of {@link step}. */
@@ -216,6 +192,8 @@ export interface StepOptions {
   readonly defers?: DeferDeclaration;
   /** The step resumes deferred exchanges: the kernel hands it `ctx.resume`. */
   readonly resumes?: true;
+  /** Function form only: a `refuse()` the callback throws or returns fails the run with `RC5068`, which a door maps for its caller. */
+  readonly refuses?: true;
 }
 
 /** Stamp what the options declare onto the step, beside its identity. */

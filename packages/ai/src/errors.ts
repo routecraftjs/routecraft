@@ -82,7 +82,8 @@ export type McpRemoteCall = {
 /**
  * The class of a refusal a proxy route gave its caller: what the route's
  * chain refused (`input`, `expired`, `insufficient_scope`, ...) or the
- * kind a validate hook or a `.validate()` step refused with.
+ * kind a validate hook or a refusing step (`.validate()`, `refuses: true`)
+ * refused with.
  */
 export type McpRemoteCallRefusal =
   Exclude<CallerRefusal["kind"], "refused"> | RefusalKind;

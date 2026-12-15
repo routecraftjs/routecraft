@@ -527,7 +527,7 @@ One pair per call toward a remote MCP server's tool, whoever made it: an MCP cli
 | --- | --- |
 | `completed` | The call was answered, by the remote or by the proxy route's own `.error()` handler recovering from a failure |
 | `remote-error` | The remote answered with `isError` and nothing recovered from it; `code` is `AI2003` |
-| `refused` | The proxy route's `.input()`, `.authorize()` or a validate hook refused the caller; `refusal` names the class: what the chain refused (`input`, `unauthenticated`, `expired`, `insufficient_permissions`, `insufficient_scope`) or the kind a validate hook or a `.validate()` step refused with (`invalid`, `forbidden`, `not_found`, `conflict`, `gone`, `rate_limited`, `unavailable`). The remote was not reached |
+| `refused` | The proxy route's `.input()`, `.authorize()` or a validate hook refused the caller; `refusal` names the class: what the chain refused (`input`, `unauthenticated`, `expired`, `insufficient_permissions`, `insufficient_scope`) or the kind a validate hook or a refusing step (`.validate()`, or a plugin step declared `refuses: true`) refused with (`invalid`, `forbidden`, `not_found`, `conflict`, `gone`, `rate_limited`, `unavailable`). The remote was not reached |
 | `declined` | The proxy route dropped the exchange |
 | `deferred` | The proxy route parked; the answer belongs to a later run |
 | `failed` | Anything else, with the error `code` when it has one |
