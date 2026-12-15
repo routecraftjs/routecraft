@@ -13,6 +13,7 @@ import type { McpStepUp } from "../src/mcp/step-up.ts";
 import { mcp } from "../src/index.ts";
 import { mcpPort, mcpServerFor } from "./helpers/mcp-port.ts";
 import { rpcBody } from "./fixtures/rpc-body.ts";
+import type { McpPluginOptions } from "../src/mcp/types.ts";
 
 const ISSUER = "https://idp.test.example";
 const AUDIENCE = "https://mcp.test.example";
@@ -93,8 +94,15 @@ describe("MCP step-up authorization", () => {
     }),
   ];
 
-  /** Boot the server over HTTP with jwt() auth and an optional provider. */
-  async function start(stepUp?: McpStepUp): Promise<string> {
+  /** Boot the server over HTTP with jwt() auth (or `auth`) and an optional provider. */
+  async function start(
+    stepUp?: McpStepUp,
+    auth: McpPluginOptions["auth"] = jwt({
+      secret: SECRET,
+      issuer: ISSUER,
+      audience: AUDIENCE,
+    }),
+  ): Promise<string> {
     t = await testContext()
       .routes(routes())
       .with({ plugins: [mcpPort()] })
@@ -104,7 +112,7 @@ describe("MCP step-up authorization", () => {
       t.ctx,
       {
         transport: "http",
-        auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
+        auth,
         resource: { url: "https://mcp.test.example/mcp" },
       },
       stepUp,
@@ -336,5 +344,25 @@ describe("MCP step-up authorization", () => {
     expect(seen).toEqual([
       { reason: "insufficient_scope", scheme: "bearer", source: "mcp" },
     ]);
+  });
+
+  /**
+   * @case A principal that is not a bearer token is never challenged
+   * @preconditions A custom validator returns an api-key principal holding notes:read; the provider grants notes:write
+   * @expectedResult notes-write is not listed, and calling it answers 200 with an isError result and no challenge
+   */
+  test("never challenges an api-key principal", async () => {
+    const url = await start(grants(["notes:write"]), {
+      validator: () => ({
+        kind: "custom",
+        scheme: "api-key",
+        subject: "user-42",
+        scopes: ["notes:read"],
+      }),
+    });
+    expect(await listed(url, "ignored")).toEqual(["notes-read"]);
+    const res = await call(url, "ignored", "notes-write");
+    expect(res.status).toBe(200);
+    expect(res.challenge).toBeNull();
   });
 });

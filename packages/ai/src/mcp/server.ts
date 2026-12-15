@@ -1618,11 +1618,16 @@ export class McpServer {
     }
     const needed = new Set<string>();
     for (const options of authorizers) {
+      // `effective` reads the outermost actor's ring too, as the gate does.
+      const ring =
+        options.effective === true && principal.actor?.scopes !== undefined
+          ? new Set([...held, ...principal.actor.scopes])
+          : held;
       for (const scope of options.scopes ?? []) {
-        if (offered.has(scope)) needed.add(scope);
+        if (offered.has(scope) && !ring.has(scope)) needed.add(scope);
       }
       const any = options.anyScope;
-      if (any !== undefined && !any.some((scope) => held.has(scope))) {
+      if (any !== undefined && !any.some((scope) => ring.has(scope))) {
         for (const scope of any) if (offered.has(scope)) needed.add(scope);
       }
     }

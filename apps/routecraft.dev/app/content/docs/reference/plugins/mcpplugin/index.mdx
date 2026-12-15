@@ -412,10 +412,12 @@ export const signInPlugin: Plugin = {
 
 | Route refusal | With `MCP_STEP_UP` |
 |---|---|
-| A `scopes` entry the caller lacks and may be granted | Listed; the call answers 403 asking for it |
-| An `anyScope` set none of which the caller holds | Listed when an entry is grantable; the call asks for every grantable entry |
+| Missing `scopes` entries that are all grantable, and the route admits once they are added | Listed; the call answers 403 asking for them |
+| An `anyScope` set with no held entry, and the route admits once its grantable entries are added | Listed; the call asks for every grantable entry |
 | A scope the caller may not be granted | Hidden; the call is refused as before |
-| A role, actor, subject or predicate the caller fails | Hidden; the call is refused as before, since consent cannot change it |
+| A role, actor, subject or predicate the added scopes would not fix | Hidden; the call is refused as before, since consent cannot change it |
+
+These rows hold under the shipped enforcement. A replacement `ENFORCEMENT` without `admits` lists every tool, as above, and so never challenges. On an `.authorize({ effective: true })` route, a scope the outermost actor already holds is not asked for.
 
 Only a bearer principal is challenged, since the 403 tells the client to run OAuth consent again; an API key is refused as before. The challenge is decided before the route runs, from the route's own `.authorize()` options, so the route's `.error()` does not recover it. Values that are not RFC 6749 scope tokens are left out of the header. Return only scopes consent would really grant: a scope offered here and then withheld sends the client round the same challenge again. A provider that throws is logged and read as granting nothing. Without a provider the server lists and refuses exactly as described above. The 403 emits `auth:rejected` with `reason: "insufficient_scope"`, as the mount-wide `requiredScopes` check does.
 
