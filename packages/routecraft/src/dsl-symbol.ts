@@ -113,6 +113,37 @@ export const AUTHENTICATES: unique symbol = Symbol.for(
 );
 
 /**
+ * What a source declares about the route it starts, read by the builder at
+ * `.from()` without importing the source. A source carries it under
+ * {@link SOURCE_TRAITS}; a wrapper function that returns such a source
+ * passes it on unchanged, because the builder reads the source it is given.
+ *
+ * - `tags`: added to the route's tags, as `.tag()` would.
+ * - `sole`: the source must be the only one in its `.from()` (`RC2001`).
+ * - `routeCache: false`: a route-scope `.cache()` cannot sit on the route
+ *   (`RC2001`), with `routeCacheRefusal` as the reason.
+ *
+ * @internal
+ */
+export interface SourceTraits {
+  readonly tags?: readonly string[];
+  readonly sole?: boolean;
+  readonly routeCache?: false;
+  readonly routeCacheRefusal?: string;
+}
+
+/**
+ * The symbol a source carries its {@link SourceTraits} under. A registered
+ * symbol, so a source from the package's other build (ESM beside CJS) is
+ * still read.
+ *
+ * @internal
+ */
+export const SOURCE_TRAITS: unique symbol = Symbol.for(
+  "routecraft.source.traits",
+);
+
+/**
  * Symbol a step implements to declare that it defers the exchange: always,
  * continuing with the step after it (`{ revival: "next-step" }`), or
  * sometimes, running again when revived (`{ revival: "this-step" }`). The

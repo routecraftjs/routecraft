@@ -101,7 +101,8 @@ export function buildOpenApiDocument(
   };
 
   for (const entry of registry.values()) {
-    if (entry.visibility !== "public") continue;
+    // A document route serves pages and assets, not an API operation.
+    if (entry.visibility !== "public" || entry.document === true) continue;
     const path = patternToOpenApi(entry.matcher.pattern);
     const method = entry.method.toLowerCase() as OpenApiMethod;
     const item = (doc.paths[path] ??= {});

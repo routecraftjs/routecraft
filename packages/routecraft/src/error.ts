@@ -135,6 +135,8 @@ export interface ErrorCodeRegistry {
   RC5070: RCMeta;
   RC5071: RCMeta;
   RC5072: RCMeta;
+  /** Site directory unusable: missing, without a file the options name, or over `maxBytes` */
+  RC5073: RCMeta;
   RC9901: RCMeta;
 }
 
@@ -870,6 +872,14 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     suggestion:
       "A plugin's tooling command asked the credential store for an owner none of that plugin's own tooling.logins declares. A command reaches only its own plugin's credentials. Declare the login on the plugin whose command needs it, or move the command to the plugin that owns the credential.",
     docs: `${DOCS_BASE}#rc-5072`,
+    retryable: false,
+  },
+  RC5073: {
+    category: "Adapter",
+    message: "Site directory unusable",
+    suggestion:
+      'A site() route could not serve its directory: dir is missing or unreadable, a file the options name (index, spa or notFound) is not in it, or the files exceed maxBytes. The message names which. Run the client build before starting the app, set load: "request" in development so a missing build is read on each request, set index: false for an asset-only site, or raise maxBytes or move large media to a CDN.',
+    docs: `${DOCS_BASE}#rc-5073`,
     retryable: false,
   },
   RC9901: {

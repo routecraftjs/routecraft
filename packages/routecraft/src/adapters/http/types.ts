@@ -570,9 +570,18 @@ export type HttpResponder = (
 /** Server-side options accepted by `http({...})` when used with `.from(...)`. */
 export interface HttpServerOptions {
   /**
-   * Path pattern with `:param` segments. Examples: `"/orders"`,
-   * `"/orders/:id"`, `"/tenants/:tenant/users/:user"`. Trailing slashes
-   * are normalised away.
+   * Path pattern with `:param` segments and, as the LAST segment only, one
+   * `*name` rest segment that matches zero or more remaining segments:
+   * `"/files/*rest"` matches `/files`, `/files/a`, `/files/a/b`. The rest
+   * value reaches the route decoded, segments joined by `/`, on
+   * `routecraft.http.params.rest`. A `*` anywhere else, or two of them:
+   * `RC5003`. Trailing slashes are normalised away.
+   *
+   * When several routes on a mount match a request, the most specific one
+   * answers, whatever the registration order: segment by segment a literal
+   * beats a `:param`, which beats a rest segment. Two routes with the same
+   * method and the same shape (`/orders/:id` beside `/orders/:orderId`) are
+   * refused with `RC5003`.
    */
   path: string;
   /** HTTP method to accept. Defaults to `"GET"`. */

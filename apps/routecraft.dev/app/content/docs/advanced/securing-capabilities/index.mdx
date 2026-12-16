@@ -397,6 +397,10 @@ Outside a named development environment (`NODE_ENV` set to exactly `development`
 
 This is how MCP clients auto-discover your IdP. Protocol revision 2026-07-28 deprecated Dynamic Client Registration in favour of Client ID Metadata Documents, so the discovery document plus a direct flow against the IdP is the supported shape for every provider. Providers such as WorkOS AuthKit offer both, with DCR as the fallback for clients that have not adopted CIMD. An IdP that offers neither (Microsoft Entra ID, Google Workspace) needs an authorization server in front of it: a plugin that federates sign-in to the IdP and issues its own tokens, while Routecraft stays the resource server. Such a plugin serves its own public routes on a mount with `auth: false` through the web ingress, and hands the server a custom validator that declares its `issuer`.
 
+## Web apps
+
+A web app served with [`site()`](/docs/reference/adapters/site) is one route, so `.authorize()` and `.throttle()` hold for every page and asset, and a refused page request gets a plain-text 401, 403 or 429. Its HTML carries a strict Content-Security-Policy by default (`script-src 'self'`, no inline script, `frame-ancestors 'none'`), `referrer-policy: same-origin`, `x-frame-options: DENY` and `cross-origin-opener-policy: same-origin`; files a browser could open as a page of their own, such as SVG, carry a sandbox policy; and every response carries `x-content-type-options: nosniff`. On a route that authorizes, or on a walled mount, HTML is answered `private, no-store`. The [site reference](/docs/reference/adapters/site#security-headers) lists every header and how to widen the policy.
+
 ## CORS
 
 Browser-based MCP clients (MCP Inspector UI, Claude.ai custom connectors, web-hosted Claude Desktop) need CORS headers on the MCP HTTP transport. The framework handles this on three surfaces: the MCP path, the path-suffixed metadata document (`/.well-known/oauth-protected-resource/mcp` for the default path), and the 401 `WWW-Authenticate` response; each [mount](/docs/reference/plugins/mcpplugin#mounts) below the path has the same three, under the same `cors`, Host and Origin checks.
@@ -478,6 +482,7 @@ Four rules keep the model sound:
 - **Principle of least privilege**: only expose capabilities the AI actually needs
 - **Govern agent tool access**: hand an agent a wrapped `Direct(...)` route instead of a raw `MCP(...)` tool when it needs authorization, caching, or timeouts; see [Calling an MCP](/docs/advanced/call-an-mcp#guardrails-raw-guarded-or-wrapped)
 - **Audit trail**: add a [`.log()`](/docs/reference/operations/log) step to record every invocation; subscribe to `plugin:mcp:tool:**` events for MCP-specific tracing
+- **Keep the default CSP on web apps**: build pages with external scripts and styles so `site()`'s policy holds; widen one directive with `csp` rather than turning it off
 - **Never hardcode credentials**: use `process.env` and `.env` files
 
 ---

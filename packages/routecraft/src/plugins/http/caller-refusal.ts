@@ -8,6 +8,7 @@ import {
   bearerChallengeHeaders,
   insufficientScopeResponse,
   jsonResponse,
+  textRefusal,
 } from "./response.ts";
 
 /**
@@ -41,6 +42,12 @@ export interface CallerRefusalContext {
    * and the failure stays the route's.
    */
   unauthenticated?: (() => Response) | undefined;
+  /**
+   * The request is a browser loading a page from a document route (a
+   * `site()` route). The refusal is answered as plain text with the same
+   * status and headers, rather than a JSON body.
+   */
+  document?: boolean;
 }
 
 /**
@@ -66,6 +73,16 @@ export interface CallerRefusalContext {
  * @internal
  */
 export function callerRefusalResponse(
+  error: unknown,
+  context: CallerRefusalContext,
+): Response | undefined {
+  const response = refusalResponse(error, context);
+  return response !== undefined && context.document === true
+    ? textRefusal(response)
+    : response;
+}
+
+function refusalResponse(
   error: unknown,
   context: CallerRefusalContext,
 ): Response | undefined {

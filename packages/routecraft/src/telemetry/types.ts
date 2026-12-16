@@ -98,10 +98,13 @@ export interface TelemetrySqliteOptions {
 
   /**
    * Routes whose exchanges are not recorded, such as the routes an
-   * operations dashboard polls. Routes tagged `"ops"` are left out unless
-   * `tags` is set: the ops routes that read this store would otherwise fill
-   * it with their own polling. A `tags` list replaces that default, so
-   * include `"ops"` in it to keep them out; `tags: []` records them again.
+   * operations dashboard polls. Routes tagged `"ops"` or `"site"` are left
+   * out unless `tags` is set: the ops routes that read this store would
+   * otherwise fill it with their own polling, and a `site()` route records
+   * one exchange per page and asset. A `tags` list replaces that default, so
+   * include `"ops"` and `"site"` in it to keep them out; `tags: []` records
+   * them again. Only this store: spans exported through a `tracerProvider`
+   * and `plugin:http:request:completed` still see every request.
    */
   exclude?: TelemetryExclude;
 }

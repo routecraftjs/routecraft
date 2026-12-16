@@ -108,3 +108,43 @@ export function insufficientScopeResponse(
 export function methodNotAllowed(allow: string): Response {
   return new Response(null, { status: 405, headers: { Allow: allow } });
 }
+
+/** Reason phrases for the statuses a door refuses with. */
+const STATUS_TEXT: Readonly<Record<number, string>> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  409: "Conflict",
+  410: "Gone",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+  503: "Service Unavailable",
+};
+
+/**
+ * A refusal re-rendered for a browser loading a page: the same status as
+ * plain text with its reason phrase, `cache-control: no-store`, and the
+ * `retry-after`, `www-authenticate`, `location` and `set-cookie` headers
+ * kept. A person sees a readable page instead of a JSON body; a client that
+ * fetches keeps the JSON shape.
+ */
+export function textRefusal(response: Response): Response {
+  const headers = new Headers({
+    "content-type": "text/plain; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  for (const name of ["retry-after", "www-authenticate", "location"]) {
+    const value = response.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  for (const cookie of response.headers.getSetCookie()) {
+    headers.append("set-cookie", cookie);
+  }
+  void response.body?.cancel();
+  return new Response(STATUS_TEXT[response.status] ?? String(response.status), {
+    status: response.status,
+    headers,
+  });
+}
