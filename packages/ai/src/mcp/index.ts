@@ -37,6 +37,7 @@ export { McpServer } from "./server.ts";
 export { McpToolRegistry } from "./tool-registry.ts";
 export {
   MCP,
+  type McpCallerGrant,
   type McpCallerGrants,
   type McpClientConfig,
   type McpService,

@@ -159,6 +159,7 @@ export {
   type McpClientConfig,
   type McpLocalToolEntry,
   type McpService,
+  type McpCallerGrant,
   type McpCallerGrants,
   type McpCaller,
   type McpConnection,

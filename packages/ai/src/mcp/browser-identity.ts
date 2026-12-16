@@ -10,6 +10,11 @@ export interface McpBrowserPerson {
   readonly issuer: string;
   readonly subject: string;
   readonly email?: string;
+  /**
+   * Whether the identity provider verified `email`. A strict
+   * {@link sameEmail} rule refuses a sign-in begun from a screen without it.
+   */
+  readonly emailVerified?: boolean;
   readonly name?: string;
   /** Read by a client's `mayConnect` rule. */
   readonly roles?: readonly string[];
