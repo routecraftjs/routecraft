@@ -367,7 +367,12 @@ export async function dispatchMcpCallRaw(
     );
   } catch (cause) {
     if (grant !== undefined) {
-      const signIn = await service!.grants!.lostDuring(serverId, caller, grant);
+      const signIn = await service!.grants!.afterFailure(
+        serverId,
+        caller,
+        grant,
+        cause,
+      );
       if (signIn !== undefined) throw signIn;
     }
     throw transportFailure(

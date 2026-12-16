@@ -569,7 +569,7 @@ A client that calls with [each caller's own account](/docs/advanced/call-an-mcp#
 
 | Event | When it fires | Details |
 | --- | --- | --- |
-| `plugin:mcp:grant:required` | A call found no usable credential for its caller, and the caller was handed a sign-in link | `{ serverId, holder, correlationId? }` |
+| `plugin:mcp:grant:required` | A call found no usable credential for its caller, or one that lacks a scope the call needed (`reason: "scope"`), and the caller was handed a sign-in link | `{ serverId, holder, correlationId?, reason? }` |
 | `plugin:mcp:grant:stored` | A caller signed in and the credential was stored | `{ serverId, holder }` |
 | `plugin:mcp:grant:refused` | A sign-in ended without a credential | `{ serverId, holder, reason }`: `denied` (the vendor or the person declined), `exchange` (the vendor did not complete it), `account` (the client's account rule refused the vendor account), `key` (a pasted key was unusable, or the vendor refused it to the account rule's lookup), `other-person` (someone other than the holder, and not admitted by `mayConnect`, tried to use the sign-in, or another person was in the browser when the vendor sent it back) |
 | `plugin:mcp:grant:lost` | A caller's credential is gone: the vendor refused its refresh, the stored value could not be read or had no refresh token to renew it with, the account was disconnected on the connections screen (`reason: 'signed-out'`), or the vendor answered a pasted key with 401 (`reason: 'key-refused'`) | `{ serverId, holder, reason }` |

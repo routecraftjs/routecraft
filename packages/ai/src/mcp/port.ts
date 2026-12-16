@@ -160,11 +160,16 @@ export interface McpCallerGrants {
     serverId: string,
     caller: McpCaller | undefined,
   ): Promise<string | undefined>;
-  /** After a failed call: the AI2005 to throw when the failure removed the credential. */
-  lostDuring(
+  /**
+   * After a failed call: the AI2006 to throw when the vendor refused it for
+   * a scope the account lacks, or the AI2005 when the failure removed the
+   * credential.
+   */
+  afterFailure(
     serverId: string,
     caller: McpCaller | undefined,
     grant: McpCallerGrant,
+    cause: unknown,
   ): Promise<Error | undefined>;
   /** A caller's per-caller clients and the address of their connections screen. */
   connections(

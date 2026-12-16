@@ -149,7 +149,7 @@ type McpToolCallResult = {
    * The sign-in the call needs, when it failed for want of the caller's own
    * credential: raised as a URL elicitation to a client that declared it.
    */
-  signIn?: { readonly url: string };
+  signIn?: { readonly url: string; readonly kind: "sign-in" | "more-access" };
 };
 
 /**
@@ -1192,7 +1192,9 @@ export class McpServer {
             signIn: this.inputRequired.elicitUrl({
               url: signIn.url,
               message:
-                "This tool calls a service with your own account there. Sign in once, then run the call again.",
+                signIn.kind === "more-access"
+                  ? "This tool needs more access to your account at the service than you granted. Allow it, then run the call again."
+                  : "This tool calls a service with your own account there. Sign in once, then run the call again.",
             }),
           },
         });
@@ -2256,7 +2258,10 @@ export class McpServer {
       // Only a link made for this caller: a route that called on someone
       // else's behalf must not hand that person's sign-in to this one.
       const consent = consentFor(error, admitted);
-      const signIn = consent !== undefined ? { url: consent.url } : undefined;
+      const signIn =
+        consent !== undefined
+          ? { url: consent.url, kind: consent.kind }
+          : undefined;
       const level =
         refusal !== undefined
           ? "debug"
@@ -2273,7 +2278,9 @@ export class McpServer {
       if (signIn !== undefined) {
         return {
           ...toolErrorResult(
-            `Tool "${toolName}" needs you to sign in once with your own account (AI2005). Open ${signIn.url} and sign in, then run the call again.`,
+            signIn.kind === "more-access"
+              ? `Tool "${toolName}" needs more access than your connected account grants (AI2006). Open ${signIn.url} and allow it, then run the call again.`
+              : `Tool "${toolName}" needs you to sign in once with your own account (AI2005). Open ${signIn.url} and sign in, then run the call again.`,
           ),
           signIn,
         };

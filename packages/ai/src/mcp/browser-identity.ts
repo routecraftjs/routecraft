@@ -61,6 +61,25 @@ export interface McpConnectionRow {
   readonly via: readonly McpConnectionParty[];
   /** The vendor account that is connected, as the vendor names it. */
   readonly account?: string;
+  /**
+   * The scopes the connected account holds, as the vendor granted them, or
+   * as the sign-in asked for them when the vendor did not say.
+   */
+  readonly scopes?: readonly string[];
+}
+
+/** One scope a confirm screen offers before a person leaves for the vendor. */
+export interface McpScopeChoice {
+  /** The scope as the vendor names it, and as {@link McpConnectionSource.begin} takes it. */
+  readonly scope: string;
+  /** What the screen shows for it. */
+  readonly label: string;
+  /** Whether the person cannot leave it out. */
+  readonly required: boolean;
+  /** Whether the connection this ticket replaces holds it. */
+  readonly held: boolean;
+  /** Whether a call was refused for want of it, so the screen offers it switched on. */
+  readonly needed: boolean;
 }
 
 /** What a confirm screen says before a person leaves for the vendor. */
@@ -72,6 +91,12 @@ export interface McpConnectView {
   readonly via: readonly McpConnectionParty[];
   /** Whether any vendor account is kept, because the client has no account rule. */
   readonly anyAccount: boolean;
+  /**
+   * The scopes an `"oauth"` client declares, for the person to choose among
+   * the ones not `required`. Absent when the client declares none a person
+   * may leave out.
+   */
+  readonly scopes?: readonly McpScopeChoice[];
 }
 
 /**
@@ -96,10 +121,18 @@ export interface McpConnectionSource {
   /**
    * Start the vendor sign-in a ticket of an `"oauth"` row stands for. The provider answers its
    * own confirmed form with a redirect to `location` that sets `setCookie`.
+   *
+   * `choice.scopes` is the set the person switched on, from the ticket's
+   * {@link McpConnectView.scopes}; the vendor is asked for exactly these. A
+   * set that leaves out a required scope or names one the client does not
+   * declare is refused with `failed`. Left out, every declared scope is
+   * asked for. Until the new sign-in is stored, the row keeps the
+   * connection it had.
    */
   begin(
     person: McpBrowserPerson,
     ticket: string,
+    choice?: { readonly scopes?: readonly string[] },
   ): Promise<
     | { readonly location: URL; readonly setCookie: string }
     | { readonly status: McpConnectStatus }
