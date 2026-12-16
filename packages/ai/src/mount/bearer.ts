@@ -73,7 +73,7 @@ export function refuseBearer(
     if (auth.reason === "infrastructure") {
       context.logger.warn(detail, "Auth unavailable: validator failed");
       return Response.json(
-        { error: "Authentication unavailable" },
+        { error: "authentication_unavailable" },
         { status: 500, headers: corsHeaders },
       );
     }
@@ -109,7 +109,7 @@ function unauthorized(
   params: Record<string, string> = {},
 ): Response {
   return Response.json(
-    { error: "Unauthorized" },
+    { error: "unauthorized" },
     {
       status: 401,
       headers: {

@@ -408,6 +408,16 @@ describe("MCP mounts over HTTP", () => {
       "search",
     ]);
     expect((await listToolsOver(port, "/mcp/other")).status).toBe(404);
+    const unknown = await postRpc(port, "/mcp/other", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: MCP_INIT_PARAMS,
+    });
+    expect(JSON.parse(unknown.body)).toEqual({
+      error: "not found",
+      path: "/mcp/other",
+    });
     const called = await postRpc(port, "/mcp/docs", {
       jsonrpc: "2.0",
       id: 3,
@@ -475,6 +485,7 @@ describe("MCP mounts over HTTP", () => {
       params: MCP_INIT_PARAMS,
     });
     expect(anonymous.status).toBe(401);
+    expect(JSON.parse(anonymous.body)).toEqual({ error: "unauthorized" });
     expect(anonymous.headers.get("WWW-Authenticate")).toMatch(
       /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp\/docs"/,
     );

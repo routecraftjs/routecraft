@@ -7,6 +7,7 @@ import {
 import {
   bearerChallengeHeaders,
   errorLabel,
+  type RefusalStatus,
   insufficientScopeResponse,
   jsonResponse,
   textRefusal,
@@ -106,7 +107,7 @@ function refusalResponse(
     case "input":
       return jsonResponse(
         {
-          error: "bad request",
+          error: errorLabel(400),
           code: "RC5065",
           in: refusal.in,
           issues: refusal.issues,
@@ -118,7 +119,7 @@ function refusalResponse(
       return context.unauthenticated?.();
     case "expired":
       return jsonResponse(
-        { error: "unauthorized", reason: "expired" },
+        { error: errorLabel(401), reason: "expired" },
         {
           status: 401,
           headers: bearerChallengeHeaders(scheme, context.requestUrl, {
@@ -128,7 +129,7 @@ function refusalResponse(
       );
     case "insufficient_permissions":
       return jsonResponse(
-        { error: "forbidden", reason: "insufficient_permissions" },
+        { error: errorLabel(403), reason: "insufficient_permissions" },
         { status: 403 },
       );
     case "insufficient_scope":
@@ -141,7 +142,7 @@ function refusalResponse(
       return hookRefusalResponse(refusal, context);
     case "rate_limited":
       return jsonResponse(
-        { error: "too many requests", code: "RC5013" },
+        { error: errorLabel(429), code: "RC5013" },
         {
           status: 429,
           headers: {
@@ -154,18 +155,16 @@ function refusalResponse(
   }
 }
 
-const answer = (status: number) => ({ status, error: errorLabel(status) });
-
-/** The status and the `error` word each refusal kind answers with. */
-const REFUSAL_STATUS: Record<RefusalKind, { status: number; error: string }> = {
-  invalid: answer(400),
-  unauthenticated: answer(401),
-  forbidden: answer(403),
-  not_found: answer(404),
-  conflict: answer(409),
-  gone: answer(410),
-  rate_limited: answer(429),
-  unavailable: answer(503),
+/** The status each refusal kind answers with. */
+const REFUSAL_STATUS: Record<RefusalKind, RefusalStatus> = {
+  invalid: 400,
+  unauthenticated: 401,
+  forbidden: 403,
+  not_found: 404,
+  conflict: 409,
+  gone: 410,
+  rate_limited: 429,
+  unavailable: 503,
 };
 
 /**
@@ -181,7 +180,8 @@ function hookRefusalResponse(
   if (refusal.as === "unauthenticated" && context.unauthenticated) {
     return context.unauthenticated();
   }
-  const { status, error } = REFUSAL_STATUS[refusal.as];
+  const status = REFUSAL_STATUS[refusal.as];
+  const error = errorLabel(status);
   return jsonResponse(
     { error, code: "RC5068", reason: refusal.reason },
     { status },

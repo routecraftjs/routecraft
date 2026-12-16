@@ -304,7 +304,7 @@ export function createDispatcher(
           pathMatchMethods.push("HEAD");
         }
         const response = jsonResponse(
-          { error: "method not allowed", allowed: pathMatchMethods },
+          { error: errorLabel(405), allowed: pathMatchMethods },
           { status: 405, headers: { Allow: pathMatchMethods.join(", ") } },
         );
         emitCompleted(opts, {
@@ -326,7 +326,7 @@ export function createDispatcher(
         return response;
       }
       const response = jsonResponse(
-        { error: "not found", path: pathname },
+        { error: errorLabel(404), path: pathname },
         { status: 404 },
       );
       emitCompleted(opts, {
@@ -546,7 +546,7 @@ export function createDispatcher(
         // it is cannot be known before calling it. See HttpResponder.
         if (opts.shutdownSignal?.aborted === true) {
           const response = jsonResponse(
-            { error: "service unavailable", reason: "shutting_down" },
+            { error: errorLabel(503), reason: "shutting_down" },
             { status: 503, headers: { "retry-after": "5" } },
           );
           emitCompleted(opts, {
@@ -653,7 +653,7 @@ export function createDispatcher(
         const release = claimStreamingSlot?.();
         if (claimStreamingSlot !== undefined && release === undefined) {
           const response = jsonResponse(
-            { error: "service unavailable", reason: "streaming_capacity" },
+            { error: errorLabel(503), reason: "streaming_capacity" },
             { status: 503, headers: { "retry-after": "5" } },
           );
           emitCompleted(opts, {
@@ -801,7 +801,7 @@ export function createDispatcher(
           principal: principal ? { subject: principal.subject } : undefined,
         });
         return jsonResponse(
-          { error: "bad request", message: (err as Error).message },
+          { error: errorLabel(400), message: (err as Error).message },
           { status: 400 },
         );
       }
@@ -813,8 +813,8 @@ export function createDispatcher(
       );
       const response = jsonResponse(
         framework && code !== undefined
-          ? { error: "internal server error", code }
-          : { error: "internal server error" },
+          ? { error: errorLabel(500), code }
+          : { error: errorLabel(500) },
         { status: 500 },
       );
       emitCompleted(opts, {
