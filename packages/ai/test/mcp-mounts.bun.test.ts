@@ -215,6 +215,7 @@ describe("MCP mounts", () => {
         .from(mcp())
         .transform(() => "app"),
     ]);
+    expect(names()).toContain("connections");
     expect(names("docs")).toEqual(["get_document", "search"]);
     const missing = await call(DOCS_MOUNT, "connections");
     expect(missing.isError).toBe(true);
