@@ -423,7 +423,7 @@ Only a bearer principal is challenged, since the 403 tells the client to run OAu
 
 ## Per-caller credentials \{#per-caller-credentials}
 
-A client declared with `connect()` and no `owner: 'client'` calls its remote with the credential `owner` selects: the caller's by default. The server serves these for it:
+A client declared with `connect()` and no `owner: 'client'` calls its remote with the credential `owner` selects: the caller's by default, an OAuth grant or, with [`key`](/docs/advanced/call-an-mcp#a-key-each-person-pastes), a key the caller pasted. The server serves these for it:
 
 | What | Where | For |
 |------|-------|-----|

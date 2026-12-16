@@ -16,6 +16,7 @@ import {
   connectLogin,
   gatewayClientName,
   isConnectAuth,
+  isKeyAuth,
   storedAuthProvider,
 } from "./connect.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
@@ -234,6 +235,11 @@ async function listClient(
   );
   const authProviders = new Map<string, AuthProvider>();
   let loginRequired: string | undefined;
+  if (isKeyAuth(client.auth)) {
+    throw new Error(
+      "the client calls with a key each caller pastes, and craft mcp pin has none to list its tools with; leave pins unset to list them on a caller's key",
+    );
+  }
   if (callsAsCaller(client.auth)) {
     // Each caller holds their own credential, so the person pinning signs in
     // for this one listing, into a store nothing keeps.

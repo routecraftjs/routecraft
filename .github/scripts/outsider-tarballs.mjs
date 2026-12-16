@@ -21,6 +21,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -61,6 +62,16 @@ try {
       );
     }
     dependencies[`@routecraft/${name}`] = `file:${join(packDir, packed[0])}`;
+  }
+  // The optional peers a suite's plugins load, at the ranges a user installs.
+  const aiPeers = JSON.parse(
+    readFileSync(join(rootDir, "packages/ai/package.json"), "utf8"),
+  ).peerDependencies;
+  for (const peer of [
+    "@modelcontextprotocol/client",
+    "@modelcontextprotocol/server",
+  ]) {
+    dependencies[peer] = aiPeers[peer];
   }
 
   writeFileSync(

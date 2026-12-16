@@ -144,6 +144,34 @@ export interface McpConnectOptions {
   accountName?: (
     upstream: McpUpstreamAccount,
   ) => string | undefined | Promise<string | undefined>;
+  /**
+   * Each person pastes a key or token of their own, such as a vendor API
+   * key or a fine-grained personal access token, instead of signing in with
+   * OAuth. `true` sends it as `Authorization: Bearer <key>`; `{ header }`
+   * sends it as the value of that header. The sign-in plugin's confirm
+   * screen takes the key, the gateway keeps it sealed under the same owner
+   * key an OAuth grant would use, and no API, event or log line returns it.
+   *
+   * `owner`, `mayConnect`, `account` and `accountName` apply as for OAuth.
+   * `account` and `accountName` read the vendor through `upstream.json()`
+   * with the pasted key, so `account` is also the check that a key works: a
+   * lookup the vendor answers 401 or 403 refuses the key, and nothing is
+   * stored. With no `account` rule any key is kept until the vendor refuses
+   * it on a call, which removes that person's key alone. The OAuth options
+   * (`clientId`, `clientSecret`, `scopes`, `authorizationServer`,
+   * `resourceIndicator`, `authorizationParams`) do not apply, and neither
+   * does `owner: "client"`: one shared key is `auth: { token }`.
+   *
+   * @example
+   * ```ts
+   * auth: connect({
+   *   key: { header: "x-api-key" },
+   *   accountName: async (upstream) =>
+   *     ((await upstream.json("https://api.vendor.example/me")) as { name?: string }).name,
+   * })
+   * ```
+   */
+  key?: true | { readonly header: string };
 }
 
 /**
@@ -166,13 +194,15 @@ export type McpConnectOwner =
 export interface McpUpstreamAccount {
   /**
    * The claims of the ID token the token endpoint returned with the grant,
-   * or `undefined` when it returned none (ask for the `openid` scope). Read
-   * from the token endpoint's own TLS answer, with `aud` and `exp` checked.
+   * or `undefined` when it returned none (ask for the `openid` scope), and
+   * always for a pasted `key`. Read from the token endpoint's own TLS
+   * answer, with `aud` and `exp` checked.
    */
   readonly claims: Readonly<Record<string, unknown>> | undefined;
   /**
-   * `GET` an https URL with the new access token and return its JSON, for a
-   * vendor that names the account only through its API.
+   * `GET` an https URL with the new access token, or the pasted `key` sent
+   * as the client sends it, and return its JSON, for a vendor that names the
+   * account only through its API.
    *
    * @throws when the URL is not https or the answer is not a 2xx JSON body
    */
@@ -233,7 +263,8 @@ export interface McpConnectAuth {
 
 /**
  * Declare that a named MCP client logs in with OAuth (authorization code
- * with PKCE) and keeps its credential in the credential store.
+ * with PKCE), or takes a key each caller pastes (`key`), and keeps its
+ * credential in the credential store.
  *
  * By default each caller holds their own credential (`owner: "caller"`):
  * a call runs on the credential of whoever made it, a caller with none is
@@ -336,6 +367,7 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
       });
     }
   }
+  if (options.key !== undefined) assertKeyOptions(options, owner);
   const { account: given, ...rest } = options;
   const account = given === false ? undefined : given;
   const scopes =
@@ -351,6 +383,69 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
       ...(scopes ? { scopes: Object.freeze([...scopes]) } : {}),
     }),
   });
+}
+
+/** The OAuth options a pasted `key` leaves no use for. */
+const OAUTH_ONLY = [
+  "clientId",
+  "clientSecret",
+  "scopes",
+  "authorizationServer",
+  "resourceIndicator",
+  "authorizationParams",
+] as const;
+
+/** An RFC 9110 field name. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * Refuse a `key` declaration that mixes in OAuth, shares one key, or names
+ * a header no request can carry.
+ */
+function assertKeyOptions(
+  options: McpConnectOptions,
+  owner: McpConnectOwner,
+): void {
+  const key = options.key;
+  const header =
+    key === true
+      ? undefined
+      : typeof key === "object" && key !== null
+        ? key.header
+        : null;
+  if (
+    header === null ||
+    (header !== undefined &&
+      (typeof header !== "string" ||
+        !HEADER_NAME.test(header) ||
+        header.toLowerCase() === "authorization"))
+  ) {
+    throw rcError("RC5003", undefined, {
+      message:
+        'connect({ key }) must be true, which sends "Authorization: Bearer <key>", or { header } naming another header to send the key in.',
+    });
+  }
+  const oauth = OAUTH_ONLY.filter((name) => options[name] !== undefined);
+  if (oauth.length > 0) {
+    throw rcError("RC5003", undefined, {
+      message: `connect({ key }) takes a key each person pastes, so ${oauth.join(", ")} (OAuth sign-in) does not apply; leave ${oauth.length === 1 ? "it" : "them"} out.`,
+    });
+  }
+  if (owner === "client") {
+    throw rcError("RC5003", undefined, {
+      message:
+        'connect({ key }) keeps one key per caller, and owner: "client" has one shared key; declare that as auth: { token }.',
+    });
+  }
+  if (
+    typeof options.account === "function" &&
+    SAME_EMAIL.has(options.account)
+  ) {
+    throw rcError("RC5003", undefined, {
+      message:
+        "connect({ key }) has no ID token for sameEmail() to read; check the account through upstream.json() instead.",
+    });
+  }
 }
 
 /** `scopes` with each of `needed` it lacks appended. */
@@ -428,6 +523,58 @@ export function isConnectAuth(auth: unknown): auth is McpConnectAuth {
     auth !== null &&
     (auth as Record<symbol, unknown>)[CONNECT] === true
   );
+}
+
+/** Whether `auth` is a {@link connect} declaration whose callers paste a key. */
+export function isKeyAuth(auth: unknown): boolean {
+  return isConnectAuth(auth) && auth.options.key !== undefined;
+}
+
+/**
+ * The headers a pasted key travels in, as the client declares it.
+ *
+ * @internal
+ */
+export function keyHeaders(
+  auth: McpConnectAuth,
+  key: string,
+): Record<string, string> {
+  const declared = auth.options.key;
+  return declared === undefined || declared === true
+    ? { authorization: `Bearer ${key}` }
+    : { [declared.header]: key };
+}
+
+/** What a caller's pasted key record holds. */
+export interface KeyCredential {
+  readonly key: string;
+  /** The vendor account the key belongs to, as the vendor names it. */
+  readonly account?: string;
+}
+
+/**
+ * The stored value as a {@link KeyCredential}, or `undefined` when it is
+ * not one.
+ *
+ * @internal
+ */
+export function asKeyCredential(value: unknown): KeyCredential | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const key = (value as { key?: unknown }).key;
+  return typeof key === "string" && key !== ""
+    ? (value as KeyCredential)
+    : undefined;
+}
+
+/**
+ * The vendor account a stored grant or key names, for a screen.
+ *
+ * @internal
+ */
+export function storedAccount(value: unknown): string | undefined {
+  const account = (asConnectCredential(value) ?? asKeyCredential(value))
+    ?.account;
+  return typeof account === "string" ? account : undefined;
 }
 
 /** The store owner a named client's credential is kept under. */

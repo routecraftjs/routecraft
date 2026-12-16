@@ -478,11 +478,13 @@ declare module "@routecraft/routecraft" {
     /**
      * A sign-in ended without storing a credential: the vendor or the
      * person declined (`denied`), the code exchange failed (`exchange`), or
-     * the account rule refused the vendor account (`account`), or someone
-     * other than the holder's own person tried to connect it (`other-person`).
+     * the account rule refused the vendor account (`account`), a pasted key
+     * was unusable or the vendor refused it to the account rule (`key`), or
+     * someone other than the holder's own person tried to connect it
+     * (`other-person`).
      */
     "plugin:mcp:grant:refused": McpGrantEvent & {
-      reason: "denied" | "exchange" | "account" | "other-person";
+      reason: "denied" | "exchange" | "account" | "key" | "other-person";
     };
     /**
      * A caller's stored credential stopped working (refused or revoked), so

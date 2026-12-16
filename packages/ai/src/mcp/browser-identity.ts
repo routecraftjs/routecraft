@@ -20,9 +20,19 @@ export interface McpBrowserPerson {
   readonly roles?: readonly string[];
 }
 
-/** How a vendor sign-in ended, as the provider's result screen words it. */
+/**
+ * How a vendor sign-in, or a pasted key, ended, as the provider's result
+ * screen words it. `invalid` is a key the vendor refused or no header can
+ * carry.
+ */
 export type McpConnectStatus =
-  "connected" | "declined" | "wrong-account" | "not-you" | "expired" | "failed";
+  | "connected"
+  | "declined"
+  | "wrong-account"
+  | "not-you"
+  | "expired"
+  | "failed"
+  | "invalid";
 
 /** One hop of a holder: an issuer and the subject it names. */
 export interface McpConnectionParty {
@@ -36,9 +46,14 @@ export interface McpConnectionRow {
   /** Names the row on later calls. Opaque, and stable while the row exists. */
   readonly id: string;
   readonly serverId: string;
-  /** How the account is obtained. `"oauth"` today; treat any other value as unknown. */
+  /**
+   * How the account is obtained: `"oauth"`, a sign-in at the vendor that
+   * {@link McpConnectionSource.begin} starts, or `"secret"`, a key or token
+   * the person pastes, taken by {@link McpConnectionSource.enter}. Treat any
+   * other value as unknown.
+   */
   readonly method: string;
-  /** `undefined` when the gateway cannot tell right now. */
+  /** Whether an account, or a pasted key, is stored. `undefined` when the gateway cannot tell right now. */
   readonly connected: boolean | undefined;
   /** Who the vendor account is for. */
   readonly holder: McpConnectionParty;
@@ -51,6 +66,8 @@ export interface McpConnectionRow {
 /** What a confirm screen says before a person leaves for the vendor. */
 export interface McpConnectView {
   readonly serverId: string;
+  /** As on {@link McpConnectionRow.method}: `"secret"` asks for a pasted key instead of a sign-in. */
+  readonly method: string;
   readonly holder: McpConnectionParty;
   readonly via: readonly McpConnectionParty[];
   /** Whether any vendor account is kept, because the client has no account rule. */
@@ -77,7 +94,7 @@ export interface McpConnectionSource {
     ticket: string,
   ): Promise<McpConnectView | { readonly status: McpConnectStatus }>;
   /**
-   * Start the vendor sign-in a ticket stands for. The provider answers its
+   * Start the vendor sign-in a ticket of an `"oauth"` row stands for. The provider answers its
    * own confirmed form with a redirect to `location` that sets `setCookie`.
    */
   begin(
@@ -87,7 +104,18 @@ export interface McpConnectionSource {
     | { readonly location: URL; readonly setCookie: string }
     | { readonly status: McpConnectStatus }
   >;
-  /** Remove a row's vendor account. Whether one was removed. */
+  /**
+   * Store the key or token a person pasted for a ticket of a `"secret"`
+   * row, replacing any key the row held. The client's `account` rule runs
+   * on it first, and a refused key is not stored. The key is never
+   * returned by any method here, nor by an event or a log line.
+   */
+  enter(
+    person: McpBrowserPerson,
+    ticket: string,
+    key: string,
+  ): Promise<{ readonly status: McpConnectStatus }>;
+  /** Remove a row's vendor account, or its pasted key. Whether one was removed. */
   disconnect(person: McpBrowserPerson, rowId: string): Promise<boolean>;
 }
 

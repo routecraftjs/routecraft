@@ -294,6 +294,7 @@ describe("connect(): per-caller credentials", () => {
     const link = await signInLink(service, alice);
     expect(await source().describe(ALICE, ticketOf(link))).toEqual({
       serverId: "drive",
+      method: "oauth",
       holder: { issuer: IDP, subject: "alice", email: "alice@acme.test" },
       via: [],
       anyAccount: true,
