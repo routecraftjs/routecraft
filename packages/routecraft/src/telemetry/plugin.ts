@@ -1,3 +1,5 @@
+import { OPS } from "../plugins/ops/store.ts";
+import { registerTelemetryRoutes } from "./ops-routes.ts";
 import { parseDuration } from "../shared/duration.ts";
 import { rejectStaleOptions } from "../shared/stale-options.ts";
 import {
@@ -260,9 +262,9 @@ class TelemetryRun {
       this.tracer = trace.getTracer("routecraft", TRACER_VERSION);
     }
 
-    ctx.provide(TELEMETRY, {
-      reader: this.reader ? queriesOf(this.reader) : undefined,
-    });
+    const queries = this.reader ? queriesOf(this.reader) : undefined;
+    ctx.provide(TELEMETRY, { reader: queries });
+    registerTelemetryRoutes(ctx, () => (this.reader ? queries : undefined));
 
     // Outbound calls name the live exchange span in their traceparent.
     ctx.provide(TRACE_SPANS, {
@@ -965,6 +967,7 @@ export function telemetryPlugin(options: TelemetryOptions = {}): Plugin {
   return definePlugin({
     id: "routecraft.telemetry",
     provides: [TRACE_SPANS, TELEMETRY],
+    optional: [OPS],
     async bind(c) {
       const run = new TelemetryRun(options, settings);
       runs.set(c.application, run);
