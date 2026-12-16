@@ -797,7 +797,7 @@ Bound admission instead: give `.concurrency()` a `maxQueue`, or `mode: "reject"`
 
 ### Path patterns and specificity
 
-A pattern is literal segments, `:name` segments that match one segment each, and at most one `*name` rest segment, last. `/files/*rest` matches `/files`, `/files/a` and `/files/a/b`; the route reads the remainder, decoded per segment and joined by `/`, on `routecraft.http.params.rest`. A `*` anywhere else, or two of them, is refused with `RC5003`.
+A pattern is literal segments, `:name` segments that match one segment each, and at most one `*name` rest segment, last. `/files/*rest` matches `/files`, `/files/a` and `/files/a/b`; the route reads the remainder, decoded per segment and joined by `/`, on `routecraft.http.params.<name>`, so `params.rest` here. A `*` anywhere else, inside a name (`/files/*a*b`, `/files/**`), or two of them, is refused with `RC5003`.
 
 When several routes on a mount match a path with the request's method, the most specific wins, whatever order they registered in. Patterns compare segment by segment: a literal beats a `:param`, which beats a rest segment, and a pattern that matched the path exactly beats one whose rest segment matched nothing. So `/orders/new` beats `/orders/:id`, and `/api/todos` beats a catch-all at `/*rest`.
 

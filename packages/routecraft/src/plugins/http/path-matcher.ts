@@ -80,11 +80,23 @@ function compileSegment(
   if (segment.startsWith(":")) {
     const name = segment.slice(1);
     if (name === "") throw invalidPattern(pattern, "empty parameter name");
+    if (name.includes("*")) {
+      throw invalidPattern(
+        pattern,
+        `parameter name "${name}" must not hold "*"`,
+      );
+    }
     return { kind: "param", value: name };
   }
   if (segment.startsWith("*")) {
     const name = segment.slice(1);
     if (name === "") throw invalidPattern(pattern, "empty rest segment name");
+    if (name.includes("*")) {
+      throw invalidPattern(
+        pattern,
+        `rest segment name "${name}" must not hold "*"`,
+      );
+    }
     if (!last) {
       throw invalidPattern(
         pattern,

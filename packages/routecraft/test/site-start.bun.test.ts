@@ -1,14 +1,21 @@
-import { describe, test, expect, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, test, expect, afterAll, afterEach } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { TestContext } from "@routecraft/testing";
 import { craft, site, type SiteOptions } from "@routecraft/routecraft";
-import { bootSite, NAVIGATE, writeSite } from "./site/fixture";
+import {
+  bootSite,
+  NAVIGATE,
+  removeTempDirs,
+  tempDir,
+  writeSite,
+} from "./site/fixture";
+
+afterAll(removeTempDirs);
 
 function assetsOnly(): string {
-  const folder = mkdtempSync(join(tmpdir(), "rc-site-assets-"));
+  const folder = tempDir("rc-site-assets-");
   writeFileSync(join(folder, "brand.css"), "a{}");
   return folder;
 }
@@ -35,7 +42,10 @@ describe("site() at start", () => {
    */
   test("refuses an unusable directory with RC5073", async () => {
     const cases: Array<[SiteOptions, RegExp]> = [
-      [{ dir: join(tmpdir(), "rc-site-missing-dir") }, /missing or unreadable/],
+      [
+        { dir: join(tempDir("rc-site-missing-"), "absent") },
+        /missing or unreadable/,
+      ],
       [{ dir: assetsOnly() }, /index file "index.html"/],
       [{ dir: writeSite(), spa: "app.html" }, /spa file "app.html"/],
       [{ dir: writeSite(), notFound: "missing.html" }, /notFound file/],

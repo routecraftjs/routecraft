@@ -1,8 +1,13 @@
-import { describe, test, expect, afterEach, beforeAll } from "bun:test";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  describe,
+  test,
+  expect,
+  afterAll,
+  afterEach,
+  beforeAll,
+} from "bun:test";
+import { rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { randomUUID } from "node:crypto";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
@@ -21,7 +26,15 @@ import {
   type Source,
   type SiteAsset,
 } from "@routecraft/routecraft";
-import { bootSite, FETCH, writeSite } from "./site/fixture";
+import {
+  bootSite,
+  FETCH,
+  removeTempDirs,
+  tempDir,
+  writeSite,
+} from "./site/fixture";
+
+afterAll(removeTempDirs);
 
 let dir: string;
 beforeAll(() => {
@@ -132,9 +145,7 @@ describe("site() and telemetry", () => {
     sqlite: Record<string, unknown>,
     provider?: BasicTracerProvider,
   ): Promise<void> {
-    const folder = resolve(tmpdir(), `rc-site-tel-${randomUUID()}`);
-    if (!existsSync(folder)) mkdirSync(folder, { recursive: true });
-    dbPath = resolve(folder, "telemetry.db");
+    dbPath = resolve(tempDir("rc-site-tel-"), "telemetry.db");
     const bound = await bootSite({
       routes: [
         craft().id("web").from(wrappedSite()),

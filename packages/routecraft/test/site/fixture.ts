@@ -1,9 +1,31 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gzipSync, brotliCompressSync } from "node:zlib";
 import { bootServer, testContext, type TestContext } from "@routecraft/testing";
 import type { CraftConfig, EventName } from "@routecraft/routecraft";
+
+const created: string[] = [];
+
+/** A new temporary directory, removed by {@link removeTempDirs}. */
+export function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  created.push(dir);
+  return dir;
+}
+
+/** Remove every directory {@link tempDir} and {@link writeSite} made; call from `afterAll`. */
+export function removeTempDirs(): void {
+  for (const dir of created.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /** The page every fixture site serves as its index and SPA file. */
 export const INDEX_HTML =
@@ -17,8 +39,8 @@ export const INDEX_HTML =
 export function writeSite(
   files: Record<string, string | Uint8Array> = {},
 ): string {
-  const root = mkdtempSync(join(tmpdir(), "rc-site-"));
-  const outside = mkdtempSync(join(tmpdir(), "rc-site-outside-"));
+  const root = tempDir("rc-site-");
+  const outside = tempDir("rc-site-outside-");
   writeFileSync(join(outside, "secret.txt"), "outside");
   const assetJs = "console.log('asset');".repeat(20);
   const defaults: Record<string, string | Uint8Array> = {

@@ -584,8 +584,9 @@ export interface HttpServerOptions {
    * `*name` rest segment that matches zero or more remaining segments:
    * `"/files/*rest"` matches `/files`, `/files/a`, `/files/a/b`. The rest
    * value reaches the route decoded, segments joined by `/`, on
-   * `routecraft.http.params.rest`. A `*` anywhere else, or two of them:
-   * `RC5003`. Trailing slashes are normalised away.
+   * `routecraft.http.params.<name>` (`params.rest` here). A `*` anywhere
+   * else, inside a name, or two of them: `RC5003`. Trailing slashes are
+   * normalised away.
    *
    * When several routes on a mount match a request, the most specific one
    * answers, whatever the registration order: segment by segment a literal

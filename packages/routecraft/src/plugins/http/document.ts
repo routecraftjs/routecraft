@@ -50,5 +50,5 @@ export function isDocumentRequestParts(
     return false;
   }
   const last = pathname.slice(pathname.lastIndexOf("/") + 1);
-  return !last.includes(".");
+  return !/\.|%2e/i.test(last);
 }

@@ -87,7 +87,7 @@ export default craft()
   .from(site({ dir: './dist/web', cache: { immutable: ['chunk-*'] } }))
 ```
 
-`cache.immutable` names the files whose content never changes at their URL; browsers keep them for a year. Every other file is revalidated with its ETag and answered 304 when unchanged, and `index.html` is never cached, so a deploy reaches every user on their next page load.
+`cache.immutable` names the files whose content never changes at their URL; browsers keep them for a year. Every other file is revalidated with its ETag and answered 304 when unchanged, and `index.html` is revalidated on every load (`no-cache`), so a deploy reaches every user on their next page load.
 
 The API beside it:
 

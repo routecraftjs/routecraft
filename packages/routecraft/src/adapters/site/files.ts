@@ -184,6 +184,13 @@ export async function resolveRoot(dir: string): Promise<string> {
   }
 }
 
+/** A file or folder below the root that could not be read while loading the site. */
+function unreadable(root: string, cause: unknown): Error {
+  return rcError("RC5073", cause, {
+    message: `site(): could not read the files below ${root}. Check their permissions, or that the build did not change them while loading.`,
+  });
+}
+
 /** A file found below the root: its real path and its size. */
 interface Found {
   readonly abs: string;
@@ -194,6 +201,8 @@ interface Found {
  * Every file below `root`, keyed by the path a request names, following
  * symlinks that stay inside `root` and skipping those that leave it. A file
  * reached through a linked directory is keyed under the link's name.
+ *
+ * @throws RC5073 when a folder or file below `root` cannot be read
  */
 async function walk(root: string): Promise<Map<string, Found>> {
   const files = new Map<string, Found>();
@@ -223,7 +232,11 @@ async function walk(root: string): Promise<Map<string, Found>> {
       }
     }
   };
-  await visit(root, "", new Set());
+  try {
+    await visit(root, "", new Set());
+  } catch (cause) {
+    throw unreadable(root, cause);
+  }
   return files;
 }
 
@@ -246,7 +259,8 @@ export async function htmlFiles(
  * Read every servable file into memory once, with its ETags and its
  * precompressed siblings.
  *
- * @throws RC5073 when the total exceeds `maxBytes`, naming the five largest
+ * @throws RC5073 when the total exceeds `maxBytes`, naming the five largest,
+ *   or when a file cannot be read
  */
 export async function loadIntoMemory(
   root: string,
@@ -270,8 +284,12 @@ export async function loadIntoMemory(
     });
   }
   const bytesOf = new Map<string, Uint8Array>();
-  for (const rel of servable) {
-    bytesOf.set(rel, new Uint8Array(await readFile(found.get(rel)!.abs)));
+  try {
+    for (const rel of servable) {
+      bytesOf.set(rel, new Uint8Array(await readFile(found.get(rel)!.abs)));
+    }
+  } catch (cause) {
+    throw unreadable(root, cause);
   }
 
   const files = new Map<string, SiteFile>();

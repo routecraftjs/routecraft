@@ -7,7 +7,7 @@
  *
  * Usage, from the repo root: bun packages/routecraft/bench/site.ts
  */
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -89,10 +89,14 @@ const rows: string[] = [
   "| Route | Spans exported | Requests/s |",
   "| --- | --- | --- |",
 ];
-for (const spans of [false, true]) {
-  for (const kind of ["http", "site"] as const) {
-    const rps = await measure(kind, spans);
-    rows.push(`| ${kind}() | ${spans ? "yes" : "no"} | ${Math.round(rps)} |`);
+try {
+  for (const spans of [false, true]) {
+    for (const kind of ["http", "site"] as const) {
+      const rps = await measure(kind, spans);
+      rows.push(`| ${kind}() | ${spans ? "yes" : "no"} | ${Math.round(rps)} |`);
+    }
   }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
 }
 process.stdout.write(`${rows.join("\n")}\n`);

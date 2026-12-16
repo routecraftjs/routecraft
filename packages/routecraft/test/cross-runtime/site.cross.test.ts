@@ -1,5 +1,5 @@
-import { describe, test, expect, afterEach, beforeAll } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { describe, test, expect, afterAll, afterEach, beforeAll } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
@@ -23,6 +23,10 @@ beforeAll(() => {
   writeFileSync(join(dir, "index.html"), INDEX);
   writeFileSync(join(dir, "assets", "a.js"), SCRIPT);
   writeFileSync(join(dir, "assets", "a.js.br"), brotliCompressSync(SCRIPT));
+});
+
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
 });
 
 async function boot(): Promise<{
