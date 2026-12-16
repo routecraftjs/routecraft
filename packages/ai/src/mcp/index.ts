@@ -16,6 +16,7 @@ export {
   type McpConnectSharedOptions,
   type McpKeyConnectOptions,
   type McpOAuthConnectOptions,
+  type McpScopeOption,
   type McpUpstreamAccount,
 } from "./connect.ts";
 export { consentUrlOf } from "./consent.ts";
@@ -29,6 +30,8 @@ export {
   type McpConnectionSource,
   type McpConnectStatus,
   type McpConnectView,
+  type McpScopeChoice,
+  type McpSignInChoice,
 } from "./browser-identity.ts";
 export { MCP_STEP_UP, type McpStepUp } from "./step-up.ts";
 export type { OAuthFactoryOptions, OAuthVerifier } from "./oauth.ts";

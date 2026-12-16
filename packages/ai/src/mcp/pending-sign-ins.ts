@@ -22,6 +22,8 @@ export interface Flow {
   starting?: true;
   /** Set by a disconnect of this owner, so a return already under way stores nothing. */
   cancelled?: true;
+  /** Scopes a call was refused for want of, for the confirm screen to offer switched on. */
+  needed?: readonly string[];
   started?: {
     /** The person the sign-in plugin proved when the sign-in began. */
     readonly by: readonly [string, string];
@@ -53,12 +55,21 @@ export class PendingSignIns {
 
   /**
    * The holder's pending ticket, or a new one. A ticket already at the
-   * vendor stays, and the new one goes beside it.
+   * vendor stays, and the new one goes beside it. `needed` adds to the
+   * scopes the ticket offers switched on.
    */
-  open(serverId: string, owner: string, holder: Principal): Flow {
+  open(
+    serverId: string,
+    owner: string,
+    holder: Principal,
+    needed?: readonly string[],
+  ): Flow {
     this.#sweep();
     const existing = this.live(this.#byOwner.get(owner) ?? null);
     if (existing !== undefined && existing.starting !== true) {
+      if (needed !== undefined && needed.length > 0) {
+        existing.needed = [...new Set([...(existing.needed ?? []), ...needed])];
+      }
       return existing;
     }
     // One holder's repeats push out only that holder's own sign-ins.
@@ -80,6 +91,7 @@ export class PendingSignIns {
       owner,
       holder,
       expires: Date.now() + FLOW_TTL_MS,
+      ...(needed !== undefined && needed.length > 0 ? { needed } : {}),
     };
     this.#flows.set(flow.id, flow);
     this.#byOwner.set(owner, flow.id);

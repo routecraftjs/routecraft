@@ -27,6 +27,10 @@ export interface RemoteAccount {
  * metadata document URL as the client id, and `"both"` offers the two. The
  * token endpoint then answers `invalid_client` to a client it never
  * registered.
+ *
+ * A token is granted the `scope` its authorization request asked for, and
+ * the token response names it. With {@link requireScope}, the MCP server
+ * answers 403 `insufficient_scope` to a token granted without that scope.
  */
 export function oauthRemote(
   mcpUrl: string,
@@ -47,8 +51,16 @@ export function oauthRemote(
   const validRefresh = new Set<string>();
   const codes = new Map<
     string,
-    { challenge: string; redirectUri: string; account?: RemoteAccount }
+    {
+      challenge: string;
+      redirectUri: string;
+      account?: RemoteAccount;
+      scope?: string;
+    }
   >();
+  /** The scope each issued access and refresh token was granted. */
+  const grantedScope = new Map<string, string>();
+  let neededScope: string | undefined;
   /** Whose account each issued access and refresh token is. */
   const owners = new Map<string, RemoteAccount>();
   /** The bearer of every MCP request that carried a valid one. */
@@ -83,10 +95,15 @@ export function oauthRemote(
   function issue(
     account?: RemoteAccount,
     clientId?: string,
+    scope?: string,
   ): Record<string, unknown> {
     issued += 1;
     const access = `access-${issued}`;
     const refresh = `refresh-${issued}`;
+    if (scope !== undefined) {
+      grantedScope.set(access, scope);
+      grantedScope.set(refresh, scope);
+    }
     validAccess.add(access);
     validRefresh.add(refresh);
     if (account !== undefined) {
@@ -98,6 +115,7 @@ export function oauthRemote(
       ...(vendor.refreshTokens === false ? {} : { refresh_token: refresh }),
       token_type: "Bearer",
       expires_in: 3600,
+      ...(scope !== undefined ? { scope } : {}),
       ...(account?.email !== undefined && clientId !== undefined
         ? { id_token: idToken(account, clientId) }
         : {}),
@@ -184,7 +202,9 @@ export function oauthRemote(
           }
           codes.delete(form.get("code") ?? "");
           counts.authorized++;
-          return json(issue(code.account, form.get("client_id") ?? undefined));
+          return json(
+            issue(code.account, form.get("client_id") ?? undefined, code.scope),
+          );
         }
         if (form.get("grant_type") === "refresh_token") {
           const token = form.get("refresh_token") ?? "";
@@ -193,7 +213,13 @@ export function oauthRemote(
             return json({ error: "invalid_grant" }, 400);
           }
           counts.refreshed++;
-          return json(issue(owners.get(token)));
+          return json(
+            issue(
+              owners.get(token),
+              undefined,
+              form.get("scope") ?? grantedScope.get(token),
+            ),
+          );
         }
         return json({ error: "unsupported_grant_type" }, 400);
       }
@@ -218,6 +244,17 @@ export function oauthRemote(
           status: 401,
           headers: {
             "www-authenticate": `Bearer resource_metadata="${advertisedMetadataUrl}"`,
+          },
+        });
+      }
+      if (
+        neededScope !== undefined &&
+        !(grantedScope.get(bearer)?.split(" ") ?? []).includes(neededScope)
+      ) {
+        return new Response("Forbidden", {
+          status: 403,
+          headers: {
+            "www-authenticate": `Bearer error="insufficient_scope", scope="${neededScope}"`,
           },
         });
       }
@@ -261,15 +298,21 @@ export function oauthRemote(
     consent(authorizationUrl: URL, account?: RemoteAccount): URLSearchParams {
       const redirectUri = authorizationUrl.searchParams.get("redirect_uri")!;
       const code = `code-${codes.size + 1}-${issued}`;
+      const scope = authorizationUrl.searchParams.get("scope");
       codes.set(code, {
         challenge: authorizationUrl.searchParams.get("code_challenge")!,
         redirectUri,
         ...(account !== undefined ? { account } : {}),
+        ...(scope !== null ? { scope } : {}),
       });
       const back = new URLSearchParams({ code, iss: issuer });
       const state = authorizationUrl.searchParams.get("state");
       if (state !== null) back.set("state", state);
       return back;
+    },
+    /** Answer 403 insufficient_scope to an MCP request whose token lacks `scope`. */
+    requireScope(scope: string): void {
+      neededScope = scope;
     },
     /** Expire every access token, as time passing does. */
     expireAccess(): void {

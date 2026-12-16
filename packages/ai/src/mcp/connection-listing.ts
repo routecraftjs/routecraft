@@ -15,6 +15,7 @@ import {
   connectOwner,
   isKeyAuth,
   storedAccount,
+  storedScopes,
 } from "./connect.ts";
 import {
   mayConnect,
@@ -32,6 +33,7 @@ export interface Held {
   readonly holder: Principal;
   readonly connected: boolean | undefined;
   readonly account?: string;
+  readonly scopes?: readonly string[];
 }
 
 /** How a client's callers connect, as a row names it. */
@@ -61,8 +63,10 @@ export class ConnectionListing {
     for (const held of await this.heldBy(person)) {
       rows.push(
         rowOf(
-          held.connected === true && held.account === undefined
-            ? await this.#withAccount(held)
+          held.connected === true &&
+            held.account === undefined &&
+            held.scopes === undefined
+            ? await this.#withDetails(held)
             : held,
           methodOf(this.#host.client(held.serverId)?.auth),
         ),
@@ -170,15 +174,14 @@ export class ConnectionListing {
     return stored;
   }
 
-  /** A stored row with the vendor account kept beside its credential. */
-  async #withAccount(held: Held): Promise<Held> {
+  /** A stored row with the vendor account and scopes kept beside its credential. */
+  async #withDetails(held: Held): Promise<Held> {
     try {
       const stored = await requireStore(this.#host, held.serverId).get(
         held.owner,
       );
       if (stored === undefined) return held;
-      const account = storedAccount(stored.value);
-      return account === undefined ? held : { ...held, account };
+      return { ...held, ...detailsOf(stored.value) };
     } catch (error) {
       this.#host.logger.warn(
         { err: error, serverId: held.serverId, phase: "read" },
@@ -210,13 +213,12 @@ export class ConnectionListing {
     }
     try {
       const stored = await requireStore(this.#host, serverId).get(owner);
-      const account = storedAccount(stored?.value);
       return {
         serverId,
         owner,
         holder,
         connected: stored !== undefined,
-        ...(account !== undefined ? { account } : {}),
+        ...detailsOf(stored?.value),
       };
     } catch (error) {
       this.#host.logger.warn(
@@ -243,6 +245,17 @@ function rowOf(held: Held, method: string): McpConnectionRow {
     holder: holder!,
     via,
     ...(held.account !== undefined ? { account: held.account } : {}),
+    ...(held.scopes !== undefined ? { scopes: held.scopes } : {}),
+  };
+}
+
+/** The vendor account and the scopes kept beside a stored credential. */
+function detailsOf(value: unknown): Pick<Held, "account" | "scopes"> {
+  const account = storedAccount(value);
+  const scopes = storedScopes(value);
+  return {
+    ...(account !== undefined ? { account } : {}),
+    ...(scopes !== undefined ? { scopes } : {}),
   };
 }
 

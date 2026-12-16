@@ -196,7 +196,7 @@ What this needs:
 
 With no shared credential, the application cannot list the vendor's tools at startup. Choose how the tool list is found:
 
-- **Live**, the default when the client sets no `pins`: when a caller who holds a credential lists the tools, the gateway lists the vendor's tools on that caller's own connection, and lists them again once `toolRefreshInterval` has passed. Until the first person connects, only `connections` is listed, so that person connects from the connections tool or screen. One list serves every caller, so a vendor that shows each account different tools is better pinned.
+- **Live**, the default when the client sets no `pins`: when a caller who holds a credential lists the tools, the gateway lists the vendor's tools on that caller's own connection, and lists them again once `toolRefreshInterval` has passed. Until the first person connects, only `connections` is listed, so that person connects from the connections tool or screen. One list serves every caller, so a vendor that shows each account different tools, or lists tools by the scopes a person granted, is better pinned.
 - **Pinned**: set [`pins`](#pinning-a-servers-tools) and the gateway serves the definitions in the lockfile and never lists the vendor's tools. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`. A client that takes a [pasted key](#a-key-each-person-pastes) cannot be pinned, so its tools are listed live.
 
 #### The sign-in plugin \{#the-sign-in-plugin}
@@ -252,6 +252,25 @@ connect({
 ```
 
 `sameEmail()` reads the vendor's ID token, so the vendor must issue one: `connect()` then adds `openid` and `email` to the `scopes` you set. When you set no `scopes`, the vendor's own defaults are asked for, and a vendor that returns no ID token has every sign-in refused. The caller's own email is taken as your identity provider gave it. `sameEmail({ strict: true })` also requires the caller's token to say `email_verified: true`, which is safer and fails with a provider that never sends that claim. For a sign-in begun from a connections screen the claim comes from the [sign-in plugin](#the-sign-in-plugin), which must set `emailVerified` on the person it proves.
+
+#### Which rights a person grants \{#which-rights-a-person-grants}
+
+A plain scope is asked for on every sign-in. Mark a scope `optional` and each person switches it on or off on the confirm screen before they leave for the vendor, so allowing a vendor is not the same as allowing every action on it. The `label` is what the screen shows in place of the vendor's own name for the scope:
+
+```ts
+import { connect } from '@routecraft/ai'
+
+connect({
+  scopes: [
+    'openid',
+    { scope: 'insight:read', label: 'Read insights' },
+    { scope: 'insight:write', label: 'Change insights', optional: true },
+    { scope: 'feature_flag:write', label: 'Change feature flags', optional: true },
+  ],
+})
+```
+
+The vendor is asked for exactly the scopes the person chose, and a choice of none is refused, since a sign-in that names no scope gets the vendor's defaults. A refresh asks for the chosen scopes again and never for more, and the person's connections screen lists the scopes the vendor granted. When a tool call is refused by the vendor with `403 insufficient_scope`, the call fails with [`AI2006`](/docs/reference/errors#ai-2006) and the caller is handed a link to the confirm screen with the missing scopes switched on. That link is offered only for scopes the client declares and the connection lacks; otherwise the call fails as a remote failure, so no one is sent round a sign-in that cannot help. Their current connection keeps working until the new sign-in is stored. The vendor can only be asked for scopes the client declares: a refusal that names an undeclared scope is logged as a warning, so add it to `scopes`. Optional scopes need a per-caller `owner`, because `craft connect` has no screen to choose on. A client with only plain scopes asks for all of them, as before.
 
 #### A key each person pastes \{#a-key-each-person-pastes}
 
@@ -325,7 +344,7 @@ With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a p
 | `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
 | `clientId` | The OAuth client id registered by hand with the authorization server. Always used when set. Left out, [the gateway registers itself](#without-registering-an-app-by-hand). |
 | `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
-| `scopes` | Scopes to request. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. |
+| `scopes` | Scopes to request, each a string or `{ scope, label?, optional? }`. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. An `optional` scope is [the person's choice](#which-rights-a-person-grants). |
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |
 | `resourceIndicator` | `false` drops the RFC 8707 `resource` parameter, for an authorization server that rejects it. Default `true`. |
 | `authorizationParams` | Extra query parameters on the authorization request, for a server that issues a refresh token only when asked in its own terms, such as `{ access_type: 'offline', prompt: 'consent' }`. |

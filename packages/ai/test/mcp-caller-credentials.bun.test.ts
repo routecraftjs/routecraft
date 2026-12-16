@@ -407,6 +407,7 @@ describe("connect(): per-caller credentials", () => {
         holder: expect.objectContaining({ issuer: IDP, subject: "alice" }),
         via: [],
         account: "alice@home.test",
+        scopes: ["drive"],
       },
     ]);
     await call(service, alice);

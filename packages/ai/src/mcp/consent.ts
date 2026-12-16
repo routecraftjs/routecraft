@@ -15,12 +15,14 @@ import type {
   McpConnectionSource,
   McpConnectStatus,
   McpConnectView,
+  McpSignInChoice,
 } from "./browser-identity.ts";
 import {
   callerOwner,
   chooseCaller,
   isKeyAuth,
   StoreOAuthProvider,
+  storedScopes,
   type ConnectCredential,
   type KeyCredential,
   type McpConnectAuth,
@@ -41,6 +43,14 @@ import {
   type CallerGrantsHost,
 } from "./grant-support.ts";
 import { PendingSignIns, type Flow } from "./pending-sign-ins.ts";
+import {
+  chosenScopes,
+  parseScope,
+  SCOPE_TOKEN,
+  scopeChoices,
+  scopeNames,
+  scopeParam,
+} from "./scope-choice.ts";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
 import type { McpCallerGrant, McpCallerGrants } from "./port.ts";
 import {
@@ -50,6 +60,7 @@ import {
   type LookupFailure,
 } from "./upstream-account.ts";
 import { VendorReturn } from "./vendor-return.ts";
+import { firstInCauses } from "./cause-chain.ts";
 
 /** The longest vendor account name kept beside a grant. */
 const ACCOUNT_NAME_MAX = 200;
@@ -68,20 +79,30 @@ export interface McpCaller {
   readonly correlationId?: string | undefined;
 }
 
-/** What a sign-in link is bound to on the AI2005 it rides on. */
+/**
+ * What a sign-in link asks for: `"more-access"` asks to grant scopes a
+ * connected account lacks.
+ *
+ * @internal
+ */
+export type ConsentKind = "sign-in" | "more-access";
+
+/** What a sign-in link is bound to on the AI2005 or AI2006 it rides on. */
 interface ConsentBinding {
   readonly url: string;
+  readonly kind: ConsentKind;
   /** Who the call was made for, so only that caller is shown the link. */
   readonly caller: string;
 }
 
-/** The sign-in link of each AI2005, beside the error and never in its message. */
+/** The sign-in link of each AI2005 and AI2006, beside the error and never in its message. */
 const CONSENT = new WeakMap<Error, ConsentBinding>();
 
 /**
- * The sign-in link an `AI2005` carries: where the caller signs in at the
- * vendor so the call works when it runs again. The link stays off the
- * error's message, which reaches logs and events.
+ * The sign-in link an `AI2005` or `AI2006` carries: where the caller signs
+ * in at the vendor, or grants the access a call lacked, so the call works
+ * when it runs again. The link stays off the error's message, which
+ * reaches logs and events.
  *
  * @param error - What the call threw, or an error wrapping it
  * @returns The link, or `undefined` when the error carries none
@@ -109,13 +130,7 @@ export function consentUrlOf(error: unknown): string | undefined {
  * @internal
  */
 function consentOf(error: unknown): ConsentBinding | undefined {
-  let current = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    const found = CONSENT.get(current);
-    if (found !== undefined) return found;
-    current = current.cause;
-  }
-  return undefined;
+  return firstInCauses(error, (link) => CONSENT.get(link));
 }
 
 /**
@@ -291,24 +306,114 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     });
     CONSENT.set(error, {
       url: this.#identity.connectUrl(flow.id).href,
+      kind: "sign-in",
       caller: callerIdentity(caller),
     });
     return error;
   }
 
   /**
-   * After a failed call on a caller's credential: the AI2005 to throw when
-   * the failure removed the credential (the vendor refused its refresh),
-   * so the caller is handed a link instead of a bare failure. The holder
-   * is the one the call ran for: the client's `owner` is not asked again.
+   * The AI2006 for a caller whose vendor account lacks a scope a call
+   * needs, with a link to a ticket that offers those scopes switched on.
+   * The connection stays until a new sign-in replaces it.
    */
-  async lostDuring(
+  #moreAccessRequired(
+    serverId: string,
+    grant: McpCallerGrant,
+    caller: Principal,
+    grantable: readonly string[],
+    correlationId?: string,
+  ): Error {
+    const flow = this.#pending.open(
+      serverId,
+      grant.owner,
+      grant.holder,
+      grantable,
+    );
+    this.#host.emit("plugin:mcp:grant:required", {
+      ...grantOf(serverId, grant.owner),
+      reason: "scope",
+      ...(correlationId !== undefined ? { correlationId } : {}),
+    });
+    const error = rcError("AI2006", undefined, {
+      message: `MCP client "${serverId}" was refused for want of access this caller's vendor account does not grant; they are handed a link to grant it.`,
+    });
+    CONSENT.set(error, {
+      url: this.#identity.connectUrl(flow.id).href,
+      kind: "more-access",
+      caller: callerIdentity(caller),
+    });
+    return error;
+  }
+
+  /**
+   * The scopes a person could grant to clear a vendor's 403
+   * `insufficient_scope`: those it named that the client declares and the
+   * stored connection does not hold. `undefined` for any other failure, or
+   * when a new sign-in could not clear the refusal: it names a scope the
+   * client does not declare, or the connection holds every one it names.
+   */
+  async #grantable(
+    serverId: string,
+    owner: string,
+    cause: unknown,
+  ): Promise<readonly string[] | undefined> {
+    const sdk = await loadMcpClientSdk("mcpPlugin");
+    const needed = firstInCauses(cause, (link) =>
+      sdk.InsufficientScopeError.isInstance(link)
+        ? parseScope(link.requiredScope)
+        : undefined,
+    );
+    if (needed === undefined) return undefined;
+    const auth = this.#host.client(serverId)?.auth;
+    const declared =
+      auth === undefined || isKeyAuth(auth)
+        ? []
+        : scopeNames(auth.options.scopes);
+    const undeclared = needed.filter((scope) => !declared.includes(scope));
+    if (undeclared.length > 0 && auth !== undefined && !isKeyAuth(auth)) {
+      this.#host.logger.warn(
+        {
+          serverId,
+          scopes: undeclared
+            .filter((scope) => scope.length <= 128 && SCOPE_TOKEN.test(scope))
+            .slice(0, 8),
+        },
+        "The vendor refused a call for want of scopes the client does not declare in connect({ scopes }); a person can grant only declared ones",
+      );
+    }
+    if (undeclared.length > 0) return undefined;
+    const held = await this.#held(serverId, owner);
+    const grantable = needed.filter((scope) => !held?.includes(scope));
+    return grantable.length > 0 ? grantable : undefined;
+  }
+
+  /**
+   * After a failed call on a caller's credential: the AI2006 to throw when
+   * the vendor refused it for a scope the account lacks, or the AI2005
+   * when the failure removed the credential (the vendor refused its
+   * refresh), so the caller is handed a link instead of a bare failure.
+   * The holder is the one the call ran for: the client's `owner` is not
+   * asked again.
+   */
+  async afterFailure(
     serverId: string,
     caller: McpCaller | undefined,
     grant: McpCallerGrant,
+    cause: unknown,
   ): Promise<Error | undefined> {
     const principal = caller?.principal;
     if (principal === undefined) return undefined;
+    const grantable = await this.#grantable(serverId, grant.owner, cause);
+    if (grantable !== undefined) {
+      return this.#moreAccessRequired(
+        serverId,
+        grant,
+        principal,
+        grantable,
+        caller!.correlationId,
+      );
+    }
     const store = this.#host.store();
     try {
       if (store === undefined || (await store.get(grant.owner)) !== undefined) {
@@ -426,18 +531,44 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       return { status: "not-you" };
     }
     const [holder, ...via] = partiesOf(flow.holder);
+    const scopes = isKeyAuth(client.auth)
+      ? undefined
+      : scopeChoices(
+          client.auth.options.scopes,
+          await this.#held(flow.serverId, flow.owner),
+          flow.needed,
+        );
     return {
       serverId: flow.serverId,
       method: methodOf(client.auth),
       holder: holder!,
       via,
       anyAccount: client.auth.options.account === undefined,
+      ...(scopes !== undefined ? { scopes } : {}),
     };
+  }
+
+  /** The scopes the stored connection of `owner` holds, when one is stored and readable. */
+  async #held(
+    serverId: string,
+    owner: string,
+  ): Promise<readonly string[] | undefined> {
+    try {
+      const stored = await requireStore(this.#host, serverId).get(owner);
+      return storedScopes(stored?.value);
+    } catch (error) {
+      this.#host.logger.warn(
+        { err: error, serverId, phase: "read" },
+        "MCP caller credential could not be read to tell which scopes it holds",
+      );
+      return undefined;
+    }
   }
 
   async begin(
     person: McpBrowserPerson,
     ticket: string,
+    choice?: McpSignInChoice,
   ): Promise<
     | { readonly location: URL; readonly setCookie: string }
     | { readonly status: McpConnectStatus }
@@ -445,6 +576,16 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const confirmed = await this.#confirmed(person, ticket, "oauth");
     if ("status" in confirmed) return confirmed;
     const { flow, client } = confirmed;
+    const declared = client.auth.options.scopes;
+    const asked = chosenScopes(declared, choice?.scopes);
+    if (asked === undefined) {
+      delete flow.starting;
+      this.#host.logger.warn(
+        { serverId: flow.serverId, phase: "start" },
+        "The scopes chosen on the confirm screen leave out a required scope, name one the client does not declare, or are none at all",
+      );
+      return { status: "failed" };
+    }
     let redirect: URL | undefined;
     const memory = new MemoryCredentialStore();
     const provider = new StoreOAuthProvider({
@@ -461,6 +602,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         ...(this.clientMetadataUrl !== undefined
           ? { clientMetadataUrl: this.clientMetadataUrl }
           : {}),
+        ...(asked.length > 0 ? { scopes: asked } : {}),
       },
     });
     try {
@@ -470,10 +612,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         client.allowHttp === true,
         `mcpPlugin: clients.${flow.serverId}.url`,
       );
-      const asked = client.auth.options.scopes;
       await sdk.auth(provider, {
         serverUrl,
-        ...(asked && asked.length > 0 ? { scope: asked.join(" ") } : {}),
+        ...scopeParam(asked),
       });
       if (!this.#pending.holds(flow)) return { status: "expired" };
       const state = provider.expectedState;

@@ -470,11 +470,15 @@ declare module "@routecraft/routecraft" {
       approved: string;
     };
     /**
-     * A caller of a per-caller client has no credential, and was handed a
-     * sign-in link. `holder` is whose grant it would be: `[issuer, subject]`
-     * for the caller and each actor hop, outermost first.
+     * A caller of a per-caller client has no credential, or holds one that
+     * lacks a scope a call needed, and was handed a sign-in link. `holder`
+     * is whose grant it would be: `[issuer, subject]` for the caller and
+     * each actor hop, outermost first.
      */
-    "plugin:mcp:grant:required": McpGrantEvent;
+    "plugin:mcp:grant:required": McpGrantEvent & {
+      /** `scope` when the caller holds an account that lacks a scope a call needed. */
+      reason?: "scope";
+    };
     /** A caller signed in at the vendor and their credential was stored. */
     "plugin:mcp:grant:stored": McpGrantEvent;
     /**
@@ -604,6 +608,8 @@ declare module "@routecraft/routecraft" {
     AI2004: RCMeta;
     /** MCP client has no credential for this caller: they sign in first */
     AI2005: RCMeta;
+    /** MCP client needs more access for this caller: the vendor refused a scope */
+    AI2006: RCMeta;
   }
 }
 
@@ -810,6 +816,14 @@ registerErrorCodes(
       suggestion:
         'The client is declared with connect() and calls with each caller\'s own credential (owner: "caller" or a function), and this caller has not signed in at the vendor yet, or their grant was refused or removed. For a client declared with connect({ key }), the caller has pasted no key yet, or the vendor answered theirs with 401 and it was removed; the link asks for a key. Over MCP, the caller is handed a sign-in link, as a URL elicitation where their client supports one; consentUrlOf(error) returns it in a route\'s .error(). The call is not retried: it runs again once they signed in or pasted a key. A call with no admitted caller cannot sign in at all: run it with a caller, or declare the client owner: "client" for a shared account.',
       docs: `${DOCS_BASE}#ai-2005`,
+      retryable: false,
+    },
+    AI2006: {
+      category: "Adapter",
+      message: "MCP client needs more access for this caller",
+      suggestion:
+        "The vendor refused the call with 403 insufficient_scope: the caller's connected account does not grant a scope the tool needs, often one they switched off when they connected. Over MCP, the caller is handed a link to the confirm screen with the needed scopes switched on; consentUrlOf(error) returns it in a route's .error(). Their connection keeps working until the new sign-in is stored. A scope the vendor names that connect({ scopes }) does not declare cannot be granted: the gateway logs a warning naming it, and the client must declare it.",
+      docs: `${DOCS_BASE}#ai-2006`,
       retryable: false,
     },
   },

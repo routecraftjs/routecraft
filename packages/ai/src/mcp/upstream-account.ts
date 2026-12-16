@@ -7,6 +7,7 @@ import {
   type McpUpstreamAccount,
 } from "./connect.ts";
 import { assertRemoteUrl } from "./sdk.ts";
+import { firstInCauses } from "./cause-chain.ts";
 
 /** How long the account rule's `json()` waits for the vendor. */
 export const ACCOUNT_LOOKUP_TIMEOUT_MS = 10_000;
@@ -128,13 +129,7 @@ function failed(kind: LookupFailure, error: Error): Error {
  * account rule that threw its own error has none.
  */
 export function lookupFailureOf(error: unknown): LookupFailure | undefined {
-  let current = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    const found = FAILURES.get(current);
-    if (found !== undefined) return found;
-    current = current.cause;
-  }
-  return undefined;
+  return firstInCauses(error, (link) => FAILURES.get(link));
 }
 
 /**
