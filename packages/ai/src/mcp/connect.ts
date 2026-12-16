@@ -91,7 +91,9 @@ export interface McpConnectOptions {
    * sign-in plugin's screens name it so the person can disconnect a wrong
    * one: a vendor's accounts are often unrelated to the gateway's logins.
    * {@link sameEmail} requires the ID token's verified email to be the
-   * caller's. Only with a per-caller `owner`.
+   * caller's. Only with a per-caller `owner`. A rule that runs longer than
+   * 15 seconds counts as a refusal; it is not stopped, so it must settle on
+   * its own.
    *
    * @example GitHub issues no ID token, so the rule reads the account
    * ```ts
@@ -111,7 +113,10 @@ export interface McpConnectOptions {
    * holder that is not the person themselves, other people included, so name
    * the holders it admits: a rule that reads only `person` lets that person
    * connect an account for anyone. A holder read back from the store carries
-   * its issuer and subject only. Only with a per-caller `owner`.
+   * its issuer and subject only, and the person signed in at the gateway
+   * when it is theirs. A rule that runs longer than 15 seconds counts as a
+   * refusal; it is not stopped, so it must settle on its own. Only with a
+   * per-caller `owner`.
    *
    * @example
    * ```ts
@@ -192,6 +197,8 @@ export type McpAccountRule = (
  * Without `strict`, a caller whose claims do not say `email_verified` is
  * accepted, because an access token often carries the email alone; with
  * `strict`, the caller's claims must say `email_verified: true` as well.
+ * From a connections screen the caller is the person the sign-in plugin
+ * proved, verified when the plugin says `emailVerified`.
  * A caller with no email is always refused.
  */
 export function sameEmail(
