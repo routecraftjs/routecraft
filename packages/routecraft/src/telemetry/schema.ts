@@ -171,11 +171,15 @@ function fillFrom(
 }
 
 /**
- * Moves a parked row to the outcome its deferral's event recorded, with a
- * denial's reason as the row's error.
+ * Moves a parked row to the outcome its deferral's event recorded, ended at
+ * that event's time as a live settle would, with a denial's reason as the
+ * row's error.
  */
 function settledBy(outcome: DeferralOutcome["kind"]): string {
   const events = `FROM events WHERE event_name = 'route:exchange:${outcome}' AND json_valid(details)`;
+  const settledAt = `COALESCE((SELECT timestamp ${events}
+           AND json_extract(details, '$.deferralId') = exchanges.deferral_id
+           ORDER BY id DESC LIMIT 1), completed_at)`;
   const error =
     outcome === "denied"
       ? `, error = COALESCE((SELECT json_extract(details, '$.reason') ${events}
@@ -183,7 +187,7 @@ function settledBy(outcome: DeferralOutcome["kind"]): string {
            AND json_type(details, '$.reason') = 'text'
            ORDER BY id DESC LIMIT 1), error)`
       : "";
-  return `UPDATE exchanges SET status = '${outcome}'${error}
+  return `UPDATE exchanges SET status = '${outcome}', completed_at = ${settledAt}${error}
     WHERE status = 'deferred' AND deferral_id IN (
       SELECT json_extract(details, '$.deferralId') ${events});`;
 }

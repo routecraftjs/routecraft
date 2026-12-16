@@ -9,6 +9,7 @@ import { z } from "zod";
 import { asDeferred } from "@routecraft/testing";
 import {
   DEFERS,
+  authorize,
   craft,
   direct,
   noop,
@@ -24,8 +25,6 @@ import {
   type TelemetryReader,
   type TelemetrySqliteOptions,
 } from "@routecraft/routecraft";
-import { refusal, refusedExchangeOf } from "../src/authorization-refusal.ts";
-import { HeadersKeys } from "../src/exchange.ts";
 import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
 import { SqliteSpanProcessor } from "../src/telemetry/sqlite-processor.ts";
 
@@ -196,8 +195,11 @@ describe("exchange row", () => {
           .to(noop()),
       )
       .build();
+    const backingOff = new Promise<void>((settle) =>
+      t!.ctx.on("route:retry:attempt", () => settle()),
+    );
     await t.startAndWaitReady();
-    await new Promise((settle) => setTimeout(settle, 50));
+    await backingOff;
     await t.stop();
     t = undefined;
     reader = await openTelemetryReader({ dbPath });
@@ -323,17 +325,31 @@ describe("exchange row through the running plugin", () => {
 
   /**
    * @case A route that calls itself, where only the inner call is refused
-   * @preconditions A refusal raised on the inner exchange of route "self"
-   * @expectedResult The refusal names the inner exchange, so the outer exchange of the same route is not read as refused
+   * @preconditions Route "self" sends to itself once; only the inner call runs authorize({ roles: ["admin"] }), with no principal
+   * @expectedResult Two rows for "self": the inner exchange reads refused, the outer one, which reached no gate, reads failed with the same code
    */
-  test("binds a refusal to the exchange, not only the route", () => {
-    const inner = {
-      id: "inner",
-      headers: { [HeadersKeys.ROUTE_ID]: "self" },
-    } as unknown as Exchange<unknown>;
-    const error = refusal(inner, rcError("RC5012"));
-    expect(refusedExchangeOf(error)).toBe("inner");
-    expect(refusedExchangeOf(rcError("RC5012"))).toBeUndefined();
+  test("binds a refusal to the exchange, not only the route", async () => {
+    const gate = authorize({ roles: ["admin"] });
+    const depthOf = (body: unknown) => (body as { depth: number }).depth;
+    await record(
+      {},
+      craft()
+        .id("entry")
+        .from(simple([{ depth: 0 }]))
+        .to(direct("self")),
+      craft()
+        .id("self")
+        .from(direct())
+        .validate((exchange: Exchange<unknown>) =>
+          depthOf(exchange.body) === 0 ? exchange.body : gate(exchange),
+        )
+        .transform((body) => ({ depth: depthOf(body) + 1 }))
+        .to(direct("self")),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    const rows = reader.exchanges({ routeId: "self" }).items;
+    expect(rows.map((row) => row.status).sort()).toEqual(["failed", "refused"]);
+    expect(rows.every((row) => row.errorCode === "RC5012")).toBe(true);
   });
 
   /**
@@ -676,6 +692,37 @@ describe("retention by age", () => {
   });
 
   /**
+   * @case Two connections in one process share a database file
+   * @preconditions Connection A marks context "live" and holds an unfinished 40 day old row there; context "gone" holds an unfinished 40 day old row no one runs; connection B opens the same file and prunes with a 30d exchange age, then A closes and B prunes again
+   * @expectedResult B's first prune keeps A's running row and removes the crashed one; once A closes, B's next prune removes A's row too
+   */
+  test("keeps a row another connection in this process still writes", async () => {
+    const now = Date.parse("2026-03-01T00:00:00.000Z");
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    const w = await writer();
+    conn!.markLive("live");
+    w.writeExchange("running", "r", "live", "running", ago(40 * DAY));
+    w.writeExchange("crashed", "r", "gone", "crashed", ago(40 * DAY));
+    const other = (await SqliteConnection.open({ dbPath }))!;
+    try {
+      const ids = () =>
+        (
+          other.db.prepare("SELECT id FROM exchanges ORDER BY id").all() as {
+            id: string;
+          }[]
+        ).map((row) => row.id);
+      other.prune({ exchanges: 30 * DAY }, now);
+      expect(ids()).toEqual(["running"]);
+      conn!.close();
+      conn = undefined;
+      other.prune({ exchanges: 30 * DAY }, now);
+      expect(ids()).toEqual([]);
+    } finally {
+      other.close();
+    }
+  });
+
+  /**
    * @case A trace with more events than one prune batch holds
    * @preconditions Exchange "big" with 6,000 events all past the age, exchange "spans" with 6,000 old events and one recent one; event age 30d
    * @expectedResult Every event of "big" goes and every event of "spans" stays: a trace is removed whole or not at all
@@ -818,7 +865,7 @@ describe("migration of an existing store", () => {
   /**
    * @case A 0.7 writer settles a deferral after a 0.8 writer already migrated the store
    * @preconditions A migrated store with a parked row; an expired event for its deferral written straight to the events table, as a 0.7 writer does
-   * @expectedResult The next open moves the parked row to expired
+   * @expectedResult The next open moves the parked row to expired, ended at the outcome event's time
    */
   test("settles parked rows from outcomes an older writer logged", async () => {
     const w = await writer();
@@ -832,7 +879,10 @@ describe("migration of an existing store", () => {
     conn!.close();
     conn = (await SqliteConnection.open({ dbPath }))!;
     reader = await openTelemetryReader({ dbPath });
-    expect(reader.exchange("parked")).toMatchObject({ status: "expired" });
+    expect(reader.exchange("parked")).toMatchObject({
+      status: "expired",
+      completedAt: "2026-01-01T00:00:02.000Z",
+    });
   });
 
   /**

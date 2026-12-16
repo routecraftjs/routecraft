@@ -24,15 +24,16 @@ export interface TelemetryExclude {
  */
 export interface TelemetryRetention {
   /**
-   * Exchange rows, by when the exchange ended; a row that never ended (left
-   * by a crash) by when it started, and a parked run not until it settles.
+   * Exchange rows, by when the exchange ended; a row that never ended by when
+   * it started, unless its context is running in this process, and a parked
+   * run not until it settles.
    * Defaults to `"30d"`.
    */
   readonly exchanges?: Duration | false;
   /**
    * Event rows, by their timestamp. An exchange's events go together once
    * the newest is past the age, and stay while it is parked or still
-   * running. Defaults to `"30d"`.
+   * running in this process. Defaults to `"30d"`.
    */
   readonly events?: Duration | false;
   /** Exchange snapshots, by when they were captured. Defaults to `"7d"`. */

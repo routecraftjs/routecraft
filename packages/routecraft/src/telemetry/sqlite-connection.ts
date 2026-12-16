@@ -60,6 +60,13 @@ const PRUNE_BATCH = 5_000;
 const PRUNE_INTERVAL_MS = 60_000;
 
 /**
+ * Contexts running in this process, per database file. Shared across
+ * connections so one connection's prune never takes a row another
+ * connection to the same file is still writing.
+ */
+const LIVE_CONTEXTS = new Map<string, Set<string>>();
+
+/**
  * Shared SQLite connection for telemetry.
  *
  * Encapsulates database opening, WAL mode, DDL execution, and data
@@ -79,12 +86,24 @@ export class SqliteConnection {
   readonly db: TelemetryDatabase;
   readonly logger: Pick<Logger, "warn"> | undefined;
   private pruneTimer: ReturnType<typeof setInterval> | undefined;
-  /** Contexts this process runs, whose unfinished rows are still writing. */
-  private readonly live = new Set<string>();
+  /** Contexts in this process writing to the same file, whose unfinished rows stay. */
+  private readonly live: Set<string>;
+  /** The contexts this connection marked, released from {@link live} on close. */
+  private readonly marked = new Set<string>();
 
-  private constructor(db: TelemetryDatabase, logger?: Pick<Logger, "warn">) {
+  private constructor(
+    db: TelemetryDatabase,
+    dbPath: string,
+    logger?: Pick<Logger, "warn">,
+  ) {
     this.db = db;
     this.logger = logger;
+    let live = LIVE_CONTEXTS.get(dbPath);
+    if (live === undefined) {
+      live = new Set();
+      LIVE_CONTEXTS.set(dbPath, live);
+    }
+    this.live = live;
   }
 
   /**
@@ -147,7 +166,7 @@ export class SqliteConnection {
         db.exec(ddl);
       }
 
-      const conn = new SqliteConnection(db, logger);
+      const conn = new SqliteConnection(db, dbPath, logger);
       conn.startPruning(options?.retention ?? {});
       return conn;
     } catch (err) {
@@ -164,12 +183,15 @@ export class SqliteConnection {
 
   /**
    * Note a context this process runs. Its unfinished exchanges are still
-   * being written, so pruning leaves them however long ago they started.
+   * being written, so pruning by any connection in this process to the same
+   * file leaves them however long ago they started. Another process's
+   * contexts are not known here.
    *
    * @internal
    */
   markLive(contextId: string): void {
     this.live.add(contextId);
+    this.marked.add(contextId);
   }
 
   /**
@@ -194,7 +216,7 @@ export class SqliteConnection {
    * An exchange's age runs from when it ended, so a long run is not dropped
    * while it still writes, and a parked (`deferred`) exchange stays until it
    * settles. One that never ended is counted from its start unless its
-   * context is running in this process: a crash leaves such rows behind,
+   * context is running in this process (on any connection to the file): a crash leaves such rows behind,
    * and nothing else would ever remove them.
    *
    * An exchange's events go together, once its newest is past the age, and
@@ -325,6 +347,8 @@ export class SqliteConnection {
   }
 
   close(): void {
+    for (const contextId of this.marked) this.live.delete(contextId);
+    this.marked.clear();
     if (this.pruneTimer) {
       clearInterval(this.pruneTimer);
       this.pruneTimer = undefined;
