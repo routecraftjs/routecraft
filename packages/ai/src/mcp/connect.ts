@@ -1000,16 +1000,18 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    * when the grant holds it, so the refresh still returns a refresh token.
    * A person who left optional scopes out is never asked for them here,
    * A sign-in that recorded nothing asks for what the vendor granted, else
-   * for the required scopes, never for scopes made optional since.
+   * for the required scopes. A scope the client no longer declares is
+   * dropped.
    */
   scopeForRefresh(tokens: StoredOAuthTokens): string | undefined {
     const granted = parseScope(tokens.scope);
-    const asked = [
-      ...(this.#asked ??
-        (granted.length > 0
-          ? granted
-          : requiredScopes(this.#config.options.scopes))),
-    ];
+    const declared = scopeNames(this.#config.options.scopes);
+    const held =
+      this.#asked ??
+      (granted.length > 0
+        ? granted
+        : requiredScopes(this.#config.options.scopes));
+    const asked = held.filter((scope) => declared.includes(scope));
     if (asked.length === 0) return undefined;
     if (
       granted.includes("offline_access") &&

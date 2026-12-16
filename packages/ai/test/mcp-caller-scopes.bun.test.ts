@@ -377,4 +377,29 @@ describe("connect({ scopes }): a person picks the vendor rights", () => {
     );
     expect(refresh?.get("scope")).toBe("read");
   });
+
+  /**
+   * @case A scope the person granted is later dropped from the declaration
+   * @preconditions Alice connected with "read" and "write"; the gateway restarts declaring "read" only
+   * @expectedResult The refresh asks for "read" alone
+   */
+  test("a refresh never asks for a scope the client no longer declares", async () => {
+    server = oauthRemote(URL_);
+    const first = await start();
+    expect(
+      await connectWith(first.service, ticketOf(await refusal(first.service)), [
+        "read",
+        "write",
+      ]),
+    ).toBe("connected");
+    await t!.stop();
+    t = undefined;
+    const { service } = await start(first.store, ["read"]);
+    server.expireAccess();
+    await call(service);
+    const refresh = server.tokenRequests.find(
+      (form) => form.get("grant_type") === "refresh_token",
+    );
+    expect(refresh?.get("scope")).toBe("read");
+  });
 });
