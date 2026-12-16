@@ -205,19 +205,20 @@ export function createDispatcher(
       params: Readonly<Record<string, string>>;
     } | null = null;
     const pathMatchMethods: HttpMethod[] = [];
-    let frameworkGet = false;
+    // HEAD is answered from GET only when the GET a redispatch would pick
+    // is a framework route: an application GET handler never runs for HEAD.
+    let firstGet: HttpRouteEntry | undefined;
     for (const entry of opts.registry.values()) {
       const params = entry.matcher.match(pathname);
       if (!params) continue;
       pathMatchMethods.push(entry.method);
-      if (entry.method === "GET" && entry.registeredBy.kind === "plugin") {
-        frameworkGet = true;
-      }
+      if (entry.method === "GET") firstGet ??= entry;
       if (entry.method === method) {
         methodMatch = { entry, params };
         break;
       }
     }
+    const frameworkGet = firstGet?.registeredBy.kind === "plugin";
 
     if (!methodMatch && method === "HEAD" && frameworkGet) {
       const answer = await dispatch(
