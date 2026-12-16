@@ -177,7 +177,7 @@ Routecraft is a framework, and code that runs in the process is inside the trust
 ## Boundaries
 
 - **Source boundary** (`mcp()`, future `http()`): runs `verify` / `validator`; emits `auth:success` or `auth:rejected`; attaches `Principal` to the exchange.
-- **Route boundary** (`.authorize()` / `.validate(authorize(...))`): checks principal against role / scope / predicate / expiry; emits `exchange:failed` on rejection.
+- **Route boundary** (`.authorize()` / `.validate(authorize(...))`): checks principal against role / scope / predicate / expiry; emits `exchange:failed` on rejection. An `http()` route refused for scope also emits `auth:rejected` with reason `insufficient_scope`, once per refusal, so the counter covers every http route, not only the `/ops` mount.
 - **Userinfo boundary** (`buildEnrichedVerifier`): runs after `verify` succeeds; merges enrichment with protected fields preserved; raises `RC5021` / `RC5022` on failure.
 - **HTTP transport boundary** (named ingress plus the MCP mount): serves public RFC 9728 metadata and emits 401 with `resource_metadata` on the protected MCP path. A failed token validation MUST result in `401 invalid_token` (so the client refreshes), not a generic 500. The shared auth middleware verifies once, while the MCP mount classifies the cause for protocol status, event vocabulary, and log level. Server-side failures map to 500 instead, so a backend blip is never reported as an invalid token: framework errors (`RC5021` / `RC5022`) and JWKS or network infrastructure failures map uniformly on HTTP and MCP. The default for an unclassified throw is 401, which keeps custom and built-in `jwt()` validators that reject with a plain `Error` mapping to 401.
 
