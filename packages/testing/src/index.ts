@@ -122,12 +122,12 @@ export function fixtureEach<T extends FixtureWithName>(
 
 // Durable-deferral test helpers shared by core and ecosystem suites
 export { asDeferred, deferring } from "./deferral";
-export {
-  deferralStoreConformance,
-  type ConformanceExpect,
-  type ConformanceMatchers,
-  type ConformanceRunner,
-} from "./deferral-store-conformance";
+export { deferralStoreConformance } from "./deferral-store-conformance";
+export type {
+  ConformanceExpect,
+  ConformanceMatchers,
+  ConformanceRunner,
+} from "./conformance-runner";
 export { cacheProviderConformance } from "./cache-provider-conformance";
 export { credentialStoreConformance } from "./credential-store-conformance";
 

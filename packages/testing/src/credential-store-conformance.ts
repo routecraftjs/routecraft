@@ -2,16 +2,21 @@ import {
   callerCredentialOwner,
   callerCredentialPrefix,
   type CredentialStore,
+  type CredentialWrite,
   type Principal,
 } from "@routecraft/routecraft";
-import type { ConformanceRunner } from "./deferral-store-conformance";
+import type { ConformanceRunner } from "./conformance-runner";
 
 /** A caller as a credential owner key reads it: an issuer and a subject. */
-function caller(subject: string, actor?: Principal): Principal {
+function caller(
+  subject: string,
+  actor?: Principal,
+  issuer = "https://idp.example",
+): Principal {
   return {
     kind: "jwt",
     scheme: "bearer",
-    issuer: "https://idp.example",
+    issuer,
     subject,
     ...(actor !== undefined ? { actor } : {}),
   };
@@ -63,6 +68,12 @@ export function credentialStoreConformance(
       return store;
     };
 
+    /** The version a write landed at, failing the case if it was refused. */
+    const versionOf = (write: CredentialWrite): number => {
+      expect(write.written).toBe(true);
+      return write.written ? write.version : -1;
+    };
+
     /**
      * @case A first write creates the record and reads back as written
      * @preconditions An empty store
@@ -71,12 +82,9 @@ export function credentialStoreConformance(
     test("creates a record and reads it back", async () => {
       const s = await fresh();
       const value = { tokens: { access_token: "a" }, scopes: ["read"] };
-      const write = await s.put("mcp:mail", value, {
-        ifVersion: null,
-        issuedAt: 1_000,
-      });
-      expect(write.written).toBe(true);
-      const version = write.written ? write.version : -1;
+      const version = versionOf(
+        await s.put("mcp:mail", value, { ifVersion: null, issuedAt: 1_000 }),
+      );
       expect(await s.get("mcp:mail")).toMatchObject({
         value,
         version,
@@ -102,15 +110,17 @@ export function credentialStoreConformance(
      */
     test("refuses a write against a stale version", async () => {
       const s = await fresh();
-      const first = await s.put("mcp:mail", { n: 1 }, { ifVersion: null });
-      const read = first.written ? first.version : -1;
-      const second = await s.put("mcp:mail", { n: 2 }, { ifVersion: read });
-      expect(second.written).toBe(true);
+      const read = versionOf(
+        await s.put("mcp:mail", { n: 1 }, { ifVersion: null }),
+      );
+      const won = versionOf(
+        await s.put("mcp:mail", { n: 2 }, { ifVersion: read }),
+      );
       const stale = await s.put("mcp:mail", { n: 3 }, { ifVersion: read });
       expect(stale.written).toBe(false);
       expect(stale.written ? undefined : stale.current).toMatchObject({
         value: { n: 2 },
-        version: second.written ? second.version : -1,
+        version: won,
       });
       expect((await s.get("mcp:mail"))?.value).toEqual({ n: 2 });
     });
@@ -139,14 +149,10 @@ export function credentialStoreConformance(
      */
     test("a refresh keeps the issue time", async () => {
       const s = await fresh();
-      const first = await s.put(
-        "mcp:mail",
-        { n: 1 },
-        { ifVersion: null, issuedAt: 1_000 },
+      const from = versionOf(
+        await s.put("mcp:mail", { n: 1 }, { ifVersion: null, issuedAt: 1_000 }),
       );
-      const from = first.written ? first.version : -1;
-      const second = await s.put("mcp:mail", { n: 2 }, { ifVersion: from });
-      expect(second.written).toBe(true);
+      versionOf(await s.put("mcp:mail", { n: 2 }, { ifVersion: from }));
       const stored = await s.get("mcp:mail");
       expect(stored?.issuedAt).toBe(1_000);
       expect(stored?.version === from).toBe(false);
@@ -159,10 +165,12 @@ export function credentialStoreConformance(
      */
     test("deletes only the version it names", async () => {
       const s = await fresh();
-      const first = await s.put("mcp:mail", { n: 1 }, { ifVersion: null });
-      const v1 = first.written ? first.version : -1;
-      const second = await s.put("mcp:mail", { n: 2 }, { ifVersion: v1 });
-      const v2 = second.written ? second.version : -1;
+      const v1 = versionOf(
+        await s.put("mcp:mail", { n: 1 }, { ifVersion: null }),
+      );
+      const v2 = versionOf(
+        await s.put("mcp:mail", { n: 2 }, { ifVersion: v1 }),
+      );
       expect(await s.delete("mcp:mail", { ifVersion: v1 })).toBe(false);
       expect(await s.get("mcp:mail")).toBeDefined();
       expect(await s.delete("mcp:mail", { ifVersion: v2 })).toBe(true);
@@ -179,17 +187,15 @@ export function credentialStoreConformance(
       const seen: number[] = [];
       let at: number | null = null;
       for (const n of [1, 2, 3]) {
-        const write = await s.put("mcp:mail", { n }, { ifVersion: at });
-        expect(write.written).toBe(true);
-        at = write.written ? write.version : -1;
+        at = versionOf(await s.put("mcp:mail", { n }, { ifVersion: at }));
         seen.push(at);
       }
       // Another owner's writes in between must not hand the same numbers back.
       await s.put("mcp:other", { n: 0 }, { ifVersion: null });
       expect(await s.delete("mcp:mail")).toBe(true);
-      const again = await s.put("mcp:mail", { n: 4 }, { ifVersion: null });
-      expect(again.written).toBe(true);
-      const latest = again.written ? again.version : -1;
+      const latest = versionOf(
+        await s.put("mcp:mail", { n: 4 }, { ifVersion: null }),
+      );
       expect(seen.includes(latest)).toBe(false);
       expect(new Set(seen).size).toBe(seen.length);
       for (const stale of seen) {
@@ -249,8 +255,8 @@ export function credentialStoreConformance(
 
     /**
      * @case A prefix lists one client's callers, or one holder's, and nothing else
-     * @preconditions Grants of two callers at one client, one of them through an agent, a grant at another client, and a shared credential
-     * @expectedResult The client prefix lists the three grants of that client; the holder prefix lists only that holder's two
+     * @preconditions Grants of two callers at one client, one of them through an agent, the same subject at another issuer, a grant at another client, and a shared credential
+     * @expectedResult The client prefix lists the four grants of that client; the holder prefix lists only that holder's two
      */
     test("lists by prefix", async () => {
       const s = await fresh();
@@ -261,6 +267,10 @@ export function credentialStoreConformance(
         callerCredentialOwner("mcp:drive", alice),
         callerCredentialOwner("mcp:drive", bob),
         callerCredentialOwner("mcp:drive", viaAgent),
+        callerCredentialOwner(
+          "mcp:drive",
+          caller("alice", undefined, "https://other.example"),
+        ),
         callerCredentialOwner("mcp:drive-two", alice),
         "mcp:drive",
         // An owner holding LIKE wildcards must not widen a prefix.
@@ -274,7 +284,7 @@ export function credentialStoreConformance(
       )
         .map((each) => each.owner)
         .sort();
-      expect(client).toEqual(owners.slice(0, 3).sort());
+      expect(client).toEqual(owners.slice(0, 4).sort());
       const mine = (
         await s.list({
           prefix: callerCredentialPrefix("mcp:drive", {

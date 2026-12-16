@@ -55,7 +55,7 @@ export type CredentialWrite =
  * not stop two processes sending the same refresh token; a server that
  * rotates refresh tokens refuses the later one, and that process then reads
  * the winner's. A version is never issued twice for one owner, also after a
- * delete, and a store keeps nothing about an owner once it is removed.
+ * delete.
  */
 export interface CredentialStore {
   /** The credential an owner holds, or undefined. */

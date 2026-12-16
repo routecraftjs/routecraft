@@ -14,6 +14,7 @@ import {
   migrateSqlite,
   resolveDatabasePath,
   sqliteChanges,
+  sqliteWriteTransaction,
   SQLITE_APPLICATION_IDS,
 } from "../../shared/sqlite/database.ts";
 import { CREDENTIALS_KEY_ENV, type CredentialSealer } from "./seal.ts";
@@ -44,8 +45,6 @@ const MIGRATIONS: ReadonlyArray<string> = [
      owner TEXT PRIMARY KEY,
      version INTEGER NOT NULL
    )`,
-  // One counter replaces the per-owner record of removed owners, which kept
-  // their issuer and subject for as long as the file existed.
   `CREATE TABLE issued_version (
      id INTEGER PRIMARY KEY CHECK (id = 1),
      last INTEGER NOT NULL
@@ -70,7 +69,8 @@ interface Row {
 
 /**
  * Credentials in a SQLite file readable only by its owner (mode 0600), and
- * sealed with AES-256-GCM when a key is configured.
+ * sealed with AES-256-GCM when a key is configured. Every version comes
+ * from one counter for the file, so nothing is kept about a removed owner.
  *
  * The rollback journal is used rather than WAL: credentials are written a
  * few times an hour, and WAL leaves two more files beside the database that
@@ -172,7 +172,7 @@ export class SqliteCredentialStore implements CredentialStore {
     const encoded = this.#encode(owner, value);
     const now = Date.now();
     const version = this.#guard(`write the credential of "${owner}"`, () =>
-      this.#transaction(() => {
+      sqliteWriteTransaction(this.#db, () => {
         const held = this.#db
           .prepare(`SELECT version FROM credentials WHERE owner = ?`)
           .get(owner) as { version: number } | undefined | null;
@@ -226,16 +226,16 @@ export class SqliteCredentialStore implements CredentialStore {
     options: { readonly prefix?: string } = {},
   ): Promise<readonly CredentialRecord[]> {
     const prefix = options.prefix ?? "";
-    // instr() rather than LIKE, which would read % and _ in an owner as
-    // wildcards; the range bound lets the primary key skip to the prefix.
+    const below = upperBound(prefix);
+    // instr(), not LIKE: % and _ in an owner would read as wildcards.
     const rows = this.#guard("list credentials", () =>
       this.#db
         .prepare(
           `SELECT owner, version, issued_at, updated_at FROM credentials
-            WHERE owner >= ? AND instr(owner, ?) = 1
+            WHERE owner >= ? AND (? IS NULL OR owner < ?) AND instr(owner, ?) = 1
             ORDER BY owner`,
         )
-        .all(prefix, prefix),
+        .all(prefix, below, below, prefix),
     ) as Array<Omit<Row, "value">>;
     return rows.map((row) => ({
       owner: row.owner,
@@ -285,27 +285,6 @@ export class SqliteCredentialStore implements CredentialStore {
     };
   }
 
-  /** Run `work` as one write transaction, so no other writer lands inside it. */
-  #transaction<T>(work: () => T): T {
-    let open = false;
-    try {
-      this.#db.exec("BEGIN IMMEDIATE");
-      open = true;
-      const result = work();
-      this.#db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      if (open) {
-        try {
-          this.#db.exec("ROLLBACK");
-        } catch {
-          // The failed statement already ended the transaction.
-        }
-      }
-      throw error;
-    }
-  }
-
   #guard<T>(what: string, work: () => T): T {
     try {
       return work();
@@ -317,6 +296,20 @@ export class SqliteCredentialStore implements CredentialStore {
       });
     }
   }
+}
+
+/**
+ * The first key past every key that starts with `prefix`, so the primary
+ * key stops the scan there; `null` when there is no such bound to write.
+ */
+function upperBound(prefix: string): string | null {
+  const last = prefix.charCodeAt(prefix.length - 1);
+  // No bound for an empty prefix, or where the next unit would be a surrogate
+  // or past the last code unit.
+  if (prefix === "" || (last >= 0xd7ff && last <= 0xdfff) || last === 0xffff) {
+    return null;
+  }
+  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
 }
 
 /**

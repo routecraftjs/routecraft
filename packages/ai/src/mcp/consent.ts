@@ -434,7 +434,17 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   }
 
   async list(person: McpBrowserPerson): Promise<readonly McpConnectionRow[]> {
-    return (await this.#heldBy(person)).map(rowOf);
+    const rows: McpConnectionRow[] = [];
+    for (const held of await this.#heldBy(person)) {
+      rows.push(
+        rowOf(
+          held.connected === true && held.account === undefined
+            ? await this.#withAccount(held)
+            : held,
+        ),
+      );
+    }
+    return rows;
   }
 
   async ticket(
@@ -846,9 +856,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    * client, the accounts agents hold for them, and the accounts and pending
    * sign-ins of holders the client's `mayConnect` admits them for.
    *
-   * Only the person's own records are read, and a client's other holders
-   * only when it has a `mayConnect` rule, the one way they could be
-   * admitted. A value is read for an admitted row alone.
+   * Only the person's own records are listed, and a client's other holders
+   * only when it has a `mayConnect` rule. No value is read here: the
+   * account a row names is read by {@link list}, for the rows it shows.
    */
   async #heldBy(person: McpBrowserPerson): Promise<Held[]> {
     const found = new Map<string, Held>();
@@ -866,30 +876,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         found.set(own.owner, own);
       }
     }
-    const candidates: Held[] = [];
-    const store = this.#host.store();
-    try {
-      for (const serverId of store ? this.#host.callerClients() : []) {
-        const others =
-          this.#host.client(serverId)?.auth.options.mayConnect !== undefined;
-        const prefix = callerCredentialPrefix(
-          connectOwner(serverId),
-          others ? undefined : person,
-        );
-        for (const { owner } of await store!.list({ prefix })) {
-          const parsed = parseCallerCredentialOwner(owner);
-          if (parsed === undefined) continue;
-          candidates.push({
-            serverId,
-            owner,
-            holder: principalOfChain(parsed.chain),
-            connected: true,
-          });
-        }
-      }
-    } catch (error) {
-      this.#host.logger.warn({ err: error, phase: "read" }, reasonOf(error));
-    }
+    const candidates = await this.#storedFor(person);
     for (const flow of this.#flows.values()) {
       if (flow.expires > Date.now()) {
         candidates.push({
@@ -910,14 +897,43 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       ) {
         continue;
       }
-      found.set(
-        candidate.owner,
-        candidate.connected === true
-          ? await this.#withAccount(candidate)
-          : candidate,
-      );
+      found.set(candidate.owner, candidate);
     }
     return [...found.values()];
+  }
+
+  /**
+   * The stored grants `person` could be shown, by owner key alone: their
+   * own at each client, and every holder's at a client with a `mayConnect`
+   * rule, the one way another holder could be admitted.
+   */
+  async #storedFor(person: McpBrowserPerson): Promise<Held[]> {
+    const store = this.#host.store();
+    if (store === undefined) return [];
+    const stored: Held[] = [];
+    try {
+      for (const serverId of this.#host.callerClients()) {
+        const others =
+          this.#host.client(serverId)?.auth.options.mayConnect !== undefined;
+        const prefix = callerCredentialPrefix(
+          connectOwner(serverId),
+          others ? undefined : person,
+        );
+        for (const { owner } of await store.list({ prefix })) {
+          const parsed = parseCallerCredentialOwner(owner);
+          if (parsed === undefined) continue;
+          stored.push({
+            serverId,
+            owner,
+            holder: principalOfChain(parsed.chain),
+            connected: true,
+          });
+        }
+      }
+    } catch (error) {
+      this.#host.logger.warn({ err: error, phase: "read" }, reasonOf(error));
+    }
+    return stored;
   }
 
   /** A stored row with the vendor account kept beside its credential. */

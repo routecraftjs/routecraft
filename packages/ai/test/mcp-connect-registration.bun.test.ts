@@ -698,7 +698,7 @@ describe("a self-registered client's credential under a concurrent sign-in", () 
       },
       put: (owner, value, options) => store.put(owner, value, options),
       delete: (owner, options) => store.delete(owner, options),
-      list: () => store.list(),
+      list: (options) => store.list(options),
       close: () => store.close(),
     };
   }
@@ -740,7 +740,7 @@ describe("a self-registered client's credential under a concurrent sign-in", () 
         get: async (owner) => (++reads === 2 ? stale : store.get(owner)),
         put: (owner, value, options) => store.put(owner, value, options),
         delete: (owner, options) => store.delete(owner, options),
-        list: () => store.list(),
+        list: (options) => store.list(options),
         close: () => store.close(),
       },
     });
