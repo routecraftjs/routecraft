@@ -1,4 +1,9 @@
-import { port, rcError, type PathClaim } from "@routecraft/routecraft";
+import {
+  port,
+  rcError,
+  type PathClaim,
+  type Principal,
+} from "@routecraft/routecraft";
 import { McpToolRegistry } from "./tool-registry.ts";
 import type {
   McpClientHttpConfig,
@@ -24,6 +29,10 @@ export type McpClientConfig =
  * clients it calls. The `mcp()` source registers its routes here, and the
  * agent tool selection, the `mcp()` client and the proxy read the clients'
  * tools from here.
+ *
+ * `grants` and `discover` joined `routecraft.ai.mcp@1` before 0.8.0 as
+ * optional members no provider has to set: a consumer reads each as
+ * possibly absent.
  */
 export interface McpService {
   /**
@@ -109,23 +118,38 @@ export interface McpService {
 }
 
 /**
+ * The grant one call to a per-caller client runs on.
+ *
+ * @internal
+ */
+export interface McpCallerGrant {
+  /** The store owner of the credential. */
+  readonly owner: string;
+  /** Whose credential it is: the caller, or the hop the client's `owner` picked. */
+  readonly holder: Principal;
+}
+
+/**
  * The per-caller credentials as the rest of the MCP plugin uses them: the
  * store owner a call runs on, and the vendor's redirect back.
+ *
+ * @internal
  */
 export interface McpCallerGrants {
   /** The path and method {@link McpCallerGrants.handle} answers. */
   readonly claims: readonly PathClaim[];
   /**
-   * The store owner a call to a per-caller client uses.
+   * The grant a call to a per-caller client uses: the store owner, and the
+   * holder the client's `owner` picked for it.
    *
    * @throws AI2005 when the call has no admitted caller, or the caller
    *   holds no credential (with a sign-in link bound to the error)
    */
-  ownerFor(
+  grantFor(
     serverId: string,
     auth: McpConnectAuth,
     caller: McpCaller | undefined,
-  ): Promise<string>;
+  ): Promise<McpCallerGrant>;
   /**
    * The store owner of the caller's own credential, or `undefined` when
    * they hold none.
@@ -139,9 +163,8 @@ export interface McpCallerGrants {
   /** After a failed call: the AI2005 to throw when the failure removed the credential. */
   lostDuring(
     serverId: string,
-    auth: McpConnectAuth,
     caller: McpCaller | undefined,
-    owner: string,
+    grant: McpCallerGrant,
   ): Promise<Error | undefined>;
   /** A caller's per-caller clients and the address of their connections screen. */
   connections(

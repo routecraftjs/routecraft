@@ -11,7 +11,7 @@ import { connectMcpHttpClient } from "./sdk.ts";
 import { extractContent } from "./extract-content.ts";
 import { transportFailure } from "./transport-failure.ts";
 import type { McpPinRefusal } from "./pins.ts";
-import type { McpService } from "./port.ts";
+import type { McpCallerGrant, McpService } from "./port.ts";
 import type { McpHttpConnections } from "./http-connections.ts";
 import { callsAsCaller } from "./connect.ts";
 import type { McpCaller } from "./consent.ts";
@@ -346,7 +346,7 @@ export async function dispatchMcpCallRaw(
 
   const { http, connections } = resolveHttpConfig(service, serverId);
   const auth = callsAsCaller(http.auth) ? http.auth : undefined;
-  let owner: string | undefined;
+  let grant: McpCallerGrant | undefined;
   if (auth !== undefined) {
     const grants = service!.grants;
     if (grants === undefined) {
@@ -354,7 +354,7 @@ export async function dispatchMcpCallRaw(
         message: `mcp dispatch: client "${serverId}" calls with each caller's own credential, and the MCP plugin serves no sign-in for it.`,
       });
     }
-    owner = await grants.ownerFor(serverId, auth, caller);
+    grant = await grants.grantFor(serverId, auth, caller);
   }
   try {
     return await connections.callTool(
@@ -363,16 +363,11 @@ export async function dispatchMcpCallRaw(
       toolName,
       args,
       meta,
-      owner,
+      grant?.owner,
     );
   } catch (cause) {
-    if (auth !== undefined && owner !== undefined) {
-      const signIn = await service!.grants!.lostDuring(
-        serverId,
-        auth,
-        caller,
-        owner,
-      );
+    if (grant !== undefined) {
+      const signIn = await service!.grants!.lostDuring(serverId, caller, grant);
       if (signIn !== undefined) throw signIn;
     }
     throw transportFailure(
