@@ -176,7 +176,7 @@ Each exchange row says who ran it, how it ended and, for a failure, where:
 
 `exchanges()` filters by `routeId`, `status`, `from` and `to` (start time, ISO 8601 with `Z` or an offset, `to` exclusive), `correlationId`, `errorCode`, `principal` and `ids`, combined with AND; an unknown status or a time without a zone is `RC5003`. The first page carries `total`, the number of rows the whole filter matches; pages after it leave it out. `events()` takes `from` and `to` too. `exchange(id, contextId?)` and `steps(exchangeId, contextId?)` take the context to tell apart an id recorded by two runs of the application; without it they read the latest. `steps()` reads an exchange's steps in the order they started: index, operation, adapter, offset from the exchange's start, duration, attempt and outcome. A store an earlier version wrote gains the new columns when the application next opens it, filled from the stored events where they hold the answer; refusals it recorded keep the status `failed`.
 
-The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it.
+The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it. With the [ops plugin](/docs/reference/plugins/opsplugin#reading-the-telemetry-store) beside it, the same reads are ops routes and MCP tools: `GET /ops/exchanges`, `/ops/events/history`, `/ops/metrics` and the rest.
 
 ### Exporting traces to an external provider
 

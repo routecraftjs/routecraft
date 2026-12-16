@@ -5,7 +5,9 @@ import {
   direct,
   noop,
   MemoryDeferralStore,
+  telemetryPlugin,
   type CraftConfig,
+  type Plugin,
   type Principal,
   type ValidatorAuthOptions,
 } from "@routecraft/routecraft";
@@ -48,6 +50,7 @@ describe("ops reads as MCP tools", () => {
   async function boot(
     mcp: boolean | string[],
     tiers: Record<string, boolean | string> = { introspection: "ops:read" },
+    extra: Plugin[] = [],
   ): Promise<McpServer> {
     t = await testContext()
       .with({
@@ -56,7 +59,7 @@ describe("ops reads as MCP tools", () => {
         },
         deferral: { store: new MemoryDeferralStore() },
         ops: { tiers, mcp },
-        plugins: [mcpPort()],
+        plugins: [mcpPort(), ...extra],
       } as CraftConfig)
       .routes([craft().id("orders").from(direct()).to(noop())])
       .build();
@@ -104,6 +107,35 @@ describe("ops reads as MCP tools", () => {
       "ops-health",
       "ops-routes-describe",
       "ops-routes-list",
+    ]);
+  });
+
+  /**
+   * @case The telemetry reads are tools, and the snapshot tool needs its own scope
+   * @preconditions ops.mcp true, the introspection and events tiers on "ops:read", the telemetry plugin beside it
+   * @expectedResult The tier holder is listed the six telemetry read tools but not ops-exchanges-snapshot; a holder of ops:snapshots:read alone is listed only the snapshot tool
+   */
+  test("lists the telemetry reads, the snapshot only to its scope", async () => {
+    const srv = await boot(
+      true,
+      { introspection: "ops:read", events: "ops:read" },
+      [telemetryPlugin({ disableSqlite: true })],
+    );
+
+    const tier = names(srv, who(["ops:read"]));
+    expect(tier).toEqual(
+      expect.arrayContaining([
+        "ops-events-history",
+        "ops-exchanges-get",
+        "ops-exchanges-list",
+        "ops-metrics",
+        "ops-metrics-routes",
+        "ops-metrics-traffic",
+      ]),
+    );
+    expect(tier).not.toContain("ops-exchanges-snapshot");
+    expect(names(srv, who(["ops:snapshots:read"]))).toEqual([
+      "ops-exchanges-snapshot",
     ]);
   });
 
