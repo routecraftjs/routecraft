@@ -11,6 +11,7 @@ const INTERNAL_NAMES = [
   "RC_ADAPTER_OVERRIDES",
   "RENAMED_TO_INPUT",
   "SOURCE_FIXTURE",
+  "carryAdmission",
   "clipText",
   "compareRuntimeVersion",
   "describeSteps",

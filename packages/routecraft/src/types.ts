@@ -1349,6 +1349,13 @@ export type EventDetailsMapping<K extends EventName = EventName> =
 export type EventPayload<K extends EventName> = {
   ts: string;
   contextId: string;
+  /**
+   * The event's place in its context, counting from 1: every emit takes the
+   * next number, whether or not anything subscribed to it. Together with
+   * `contextId` it names one event, which is what lets a reader that lost
+   * its connection ask for what came after the last one it saw.
+   */
+  seq: number;
   details: EventDetailsMap[K];
   /** The exact event name that was emitted. Set by context.emit(). */
   _event: string;

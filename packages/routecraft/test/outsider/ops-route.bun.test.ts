@@ -237,50 +237,166 @@ describe("outsider: an ops capability as a route", () => {
   });
 
   /**
-   * @case An ops route path under a segment the ops plugin serves itself
-   * @preconditions A plugin registering an ops route at /routes/mine, /events/mine or /health/mine
-   * @expectedResult Each boot fails with RC5053 naming the segment, rather than the route shadowing one the ops plugin serves under its own tier
+   * @case A contributed ops route under a segment the ops plugin also serves
+   * @preconditions A plugin registering an ops route at /routes/:id/notes beside the plugin's own route describe, introspection tier open
+   * @expectedResult Both answer: the plugin's route at /ops/routes/worker/notes and the core describe at /ops/routes/worker
    */
-  test.each(["/routes/mine", "/events/mine", "/health/mine"])(
-    "refuses a path under a segment the plugin serves: %s",
-    async (path) => {
-      const squatter = definePlugin({
-        id: "acme.squatter",
-        optional: [OPS],
-        bind(c) {
-          opsRoute(
-            c,
-            {
-              id: "acme.squatter",
-              tier: "events",
-              scope: "ops:squat:read",
-              path,
-            },
-            (route) => route.transform(() => ({})),
-          );
-        },
-      });
-      await expect(
-        bootServer((builder) =>
-          builder
-            .with({
-              servers: { default: { port: 0, host: "127.0.0.1" } },
-              ops: { tiers: { events: true } },
-              plugins: [squatter],
-            } as CraftConfig)
-            .routes([]),
-        ),
-      ).rejects.toMatchObject({
-        rc: "RC5053",
-        message: expect.stringMatching(/ops plugin itself serves/),
-      });
-    },
-  );
+  test("serves a contributed route under a core segment", async () => {
+    const notes = definePlugin({
+      id: "acme.notes",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.notes",
+            tier: "introspection",
+            scope: "ops:notes:read",
+            path: "/routes/:id/notes",
+          },
+          (route) => route.transform(() => ({ notes: [] })),
+        );
+      },
+    });
+    const booted = await bootServer((builder) =>
+      builder
+        .with({
+          servers: { default: { port: 0, host: "127.0.0.1" } },
+          ops: { tiers: { introspection: true } },
+          plugins: [notes],
+        } as CraftConfig)
+        .routes([]),
+    );
+    t = booted.ctx;
+    const base = `http://127.0.0.1:${booted.port}/ops/routes`;
+    const contributed = await fetch(`${base}/acme.notes/notes`);
+    expect(contributed.status).toBe(200);
+    expect(await contributed.json()).toEqual({ notes: [] });
+    const core = await fetch(`${base}/acme.notes`);
+    expect(core.status).toBe(200);
+    expect(await core.json()).toMatchObject({ id: "acme.notes" });
+  });
+
+  /**
+   * @case A contributed ops route on a path the ops plugin serves itself
+   * @preconditions A plugin registering GET /events while the events tier is open
+   * @expectedResult The boot fails naming the duplicate route, rather than one of the two answering for the other
+   */
+  test("refuses a contributed route on a core path", async () => {
+    const squatter = definePlugin({
+      id: "acme.squatter",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.squatter",
+            tier: "events",
+            scope: "ops:squat:read",
+            path: "/events",
+          },
+          (route) => route.transform(() => ({})),
+        );
+      },
+    });
+    await expect(
+      bootServer((builder) =>
+        builder
+          .with({
+            servers: { default: { port: 0, host: "127.0.0.1" } },
+            ops: { tiers: { events: true } },
+            plugins: [squatter],
+          } as CraftConfig)
+          .routes([]),
+      ),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /duplicate route GET \/ops\/events .*routecraft\.ops\.events\.tail/,
+      ),
+    });
+  });
+
+  /**
+   * @case A contributed ops route whose literal would shadow a core route's parameter
+   * @preconditions A plugin registering GET /routes/stats while the introspection tier serves GET /routes/:id
+   * @expectedResult The boot fails with RC5053 naming the overlap, rather than the literal quietly answering the describe of a route whose id is stats
+   */
+  test("refuses a contributed route that overlaps a core route", async () => {
+    const shadow = definePlugin({
+      id: "acme.shadow",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.shadow",
+            tier: "introspection",
+            scope: "ops:stats:read",
+            path: "/routes/stats",
+          },
+          (route) => route.transform(() => ({})),
+        );
+      },
+    });
+    await expect(
+      bootServer((builder) =>
+        builder
+          .with({
+            servers: { default: { port: 0, host: "127.0.0.1" } },
+            ops: { tiers: { introspection: true } },
+            plugins: [shadow],
+          } as CraftConfig)
+          .routes([]),
+      ),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /"acme\.shadow": GET \/ops\/routes\/stats overlaps ops route/,
+      ),
+    });
+  });
+
+  /**
+   * @case An ops route path with a rest segment
+   * @preconditions A plugin registering an ops route at /routes/:id/*rest beside the core describe at /routes/:id
+   * @expectedResult The boot fails with RC5053, because a rest segment also matches zero segments and would answer the describe's requests
+   */
+  test("refuses a path with a rest segment", async () => {
+    const shadow = definePlugin({
+      id: "acme.shadow",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.shadow",
+            tier: "introspection",
+            scope: "ops:shadow:read",
+            path: "/routes/:id/*rest",
+          },
+          (route) => route.transform(() => ({})),
+        );
+      },
+    });
+    await expect(
+      bootServer((builder) =>
+        builder
+          .with({
+            servers: { default: { port: 0, host: "127.0.0.1" } },
+            ops: { tiers: { introspection: true } },
+            plugins: [shadow],
+          } as CraftConfig)
+          .routes([]),
+      ),
+    ).rejects.toMatchObject({
+      rc: "RC5053",
+      message: expect.stringMatching(/rest segment/),
+    });
+  });
 
   /**
    * @case An ops route path whose first segment is a parameter
    * @preconditions A plugin registering an ops route at /:name
-   * @expectedResult The boot fails with RC5053, because /:name would match /ops/routes and /ops/events and answer them under its own tier
+   * @expectedResult The boot fails with RC5053, because /:name would answer for every other ops path under its own tier
    */
   test("refuses a path that starts with a parameter", async () => {
     const shadow = definePlugin({

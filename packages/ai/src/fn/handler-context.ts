@@ -7,6 +7,7 @@ import {
   type Logger,
   type Principal,
 } from "@routecraft/routecraft";
+import { carryAdmission } from "@routecraft/routecraft/internal";
 import {
   createDeferSentinel,
   type AgentDeferOptions,
@@ -214,7 +215,9 @@ export function freezePrincipal(
   // promises a trusted copy, not a frozen one: the default authority freezes
   // its copy, but a replacement may hand back a mutable one, and the
   // handler's write-protection must not depend on which authority is bound.
-  return wasAuthentic ? deepFreeze(authority.brand(snapshot)) : snapshot;
+  return wasAuthentic
+    ? carryAdmission(principal, deepFreeze(authority.brand(snapshot)))
+    : snapshot;
 }
 
 const handlerAuthorities = new WeakMap<FnHandlerContext, Authority>();

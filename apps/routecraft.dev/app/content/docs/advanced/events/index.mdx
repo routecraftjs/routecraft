@@ -40,7 +40,7 @@ Each key is an event name (or the catch-all `'*'`). The value can be a single ha
 
 ## Subscribing via a plugin
 
-When subscriptions need code of their own (state, cleanup, emitting further events), put them in a [plugin](/docs/advanced/plugins). A plugin subscribes in `bind` with `c.observe(event, handler)`; the handler receives `{ ts, contextId, details }`.
+When subscriptions need code of their own (state, cleanup, emitting further events), put them in a [plugin](/docs/advanced/plugins). A plugin subscribes in `bind` with `c.observe(event, handler)`; the handler receives `{ ts, contextId, seq, details }`.
 
 ```ts
 // plugins/logger.ts

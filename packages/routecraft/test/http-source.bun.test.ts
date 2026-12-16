@@ -857,15 +857,15 @@ describe("HTTP Source Adapter", () => {
   });
 
   /**
-   * @case A credential the door admitted within its tolerance has expired by the route's check
-   * @preconditions jwt({ clockToleranceSec: 300 }) on the mount admits a token that expired 60s ago; the route's .authorize() applies its default zero tolerance
+   * @case A route that asks for a stricter expiry than the door admitted on
+   * @preconditions jwt({ clockToleranceSec: 300 }) on the mount admits a token that expired 60s ago; the route's .authorize({ clockToleranceSec: 0 }) allows no skew
    * @expectedResult 401 with reason expired and an RFC 6750 invalid_token challenge, so the client refreshes rather than treating the refusal as a server fault
    */
   test(".authorize() answers 401 invalid_token for an expired principal", async () => {
     const bound = await bootHttp({
       routes: craft()
         .id("fresh")
-        .authorize()
+        .authorize({ clockToleranceSec: 0 })
         .from(http({ path: "/fresh", method: "GET" }))
         .to(noop()),
       http: {
@@ -895,6 +895,40 @@ describe("HTTP Source Adapter", () => {
     expect(res.headers.get("www-authenticate")).toContain(
       'error="invalid_token"',
     );
+  });
+
+  /**
+   * @case A route's expiry check applies the tolerance the door admitted the credential under
+   * @preconditions jwt({ clockToleranceSec: 300 }) on the mount admits a token that expired 60s ago; the route declares .authorize() with no tolerance of its own
+   * @expectedResult 204 from the route: it does not refuse a credential its own door accepted within skew
+   */
+  test(".authorize() honours the door's clock tolerance by default", async () => {
+    const bound = await bootHttp({
+      routes: craft()
+        .id("fresh")
+        .authorize()
+        .from(http({ path: "/fresh", method: "GET" }))
+        .to(noop()),
+      http: {
+        port: 0,
+        auth: jwt({
+          secret: JWT_SECRET,
+          issuer: JWT_ISSUER,
+          audience: JWT_AUDIENCE,
+          clockToleranceSec: 300,
+        }),
+      },
+    });
+    t = bound.ctx;
+
+    const token = makeJwt({
+      sub: "user-42",
+      exp: Math.floor(Date.now() / 1000) - 60,
+    });
+    const res = await fetch(`http://127.0.0.1:${bound.port}/fresh`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(204);
   });
 
   /**

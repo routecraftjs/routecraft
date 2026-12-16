@@ -1301,7 +1301,7 @@ export class CraftContext {
    * `forRoute(routeId, handler)`. The `event()` source still accepts patterns.
    *
    * @param event - Exact event name (e.g. `route:started`) or `"*"`
-   * @param handler - Callback receiving `{ ts, contextId, details }`
+   * @param handler - Callback receiving `{ ts, contextId, seq, details }`
    * @param options - `snapshots: true` to receive each event's `_snapshot`
    *   envelope: a frozen copy of the exchange, credential headers removed
    * @returns Unsubscribe function (call to remove the handler)
@@ -1351,7 +1351,7 @@ export class CraftContext {
    * Accepts the same names as `on()`: an exact event name, or `"*"`.
    *
    * @param event - Exact event name or `"*"`
-   * @param handler - Callback receiving `{ ts, contextId, details }`
+   * @param handler - Callback receiving `{ ts, contextId, seq, details }`
    * @param options - `snapshots: true` to receive the event's `_snapshot`
    * @returns Unsubscribe function (call to remove the handler before it fires)
    *

@@ -168,7 +168,8 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "not found"
+      "error": "not found",
+      "path": "/ops/nope"
     }
   },
   "client list": {
@@ -257,7 +258,8 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "not found"
+      "error": "not found",
+      "path": "/ops/routes/payout/exchanges"
     }
   },
   "discovery": {

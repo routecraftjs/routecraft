@@ -164,7 +164,8 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "not found"
+      "error": "not found",
+      "path": "/ops/agent-sessions/max/s1"
     }
   },
   "post": {

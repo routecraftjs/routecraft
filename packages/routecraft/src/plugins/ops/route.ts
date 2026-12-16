@@ -48,13 +48,6 @@ interface OpsRouteDoor {
 export type OpsRoutePrepare = PreFromBuilder<RootState>;
 
 /**
- * First path segments under `/ops` that the ops plugin itself serves. A
- * contributed route there would shadow or collide with the plugin's own
- * routes and management paths under another tier.
- */
-const RESERVED_SEGMENTS = new Set(["routes", "events", "health"]);
-
-/**
  * The start of an ops route: `craft()` with the id, `hidden` visibility, the
  * ops and read-only tags and the tier's authorization applied, and the ops
  * mount as its source.
@@ -120,15 +113,14 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
  * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, or `path` does not
- *   start with a literal segment, or starts with `routes`, `events` or
- *   `health`, which the ops plugin serves itself
+ *   start with a literal segment
  */
 export function opsRoute(
   c: Pick<PluginContext, "lookup" | "routes">,
   options: OpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
 ): boolean {
-  validateOpsRoute(options, true);
+  validateOpsRoute(options);
   const ops = c.lookup(OPS);
   if (ops === undefined) return false;
   return register(ops, c.routes, options, finish);
@@ -136,8 +128,7 @@ export function opsRoute(
 
 /**
  * {@link opsRoute} over an ops service already in hand, for the ops plugin
- * itself: it provides {@link OPS} and so cannot look it up, and it owns the
- * first segments other contributors may not take.
+ * itself: it provides {@link OPS} and so cannot look it up.
  *
  * @internal
  */
@@ -148,34 +139,67 @@ export function registerOpsRoute(
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
   door?: OpsRouteDoor,
 ): boolean {
-  validateOpsRoute(options, false);
+  validateOpsRoute(options);
   return register(ops, routes, options, finish, door);
 }
 
-/**
- * Reject a scope or path an ops route may not take. `reserveCore` refuses
- * the ops plugin's own first segments, for every caller but the plugin.
- */
-function validateOpsRoute(
-  options: OpsRouteOptions,
-  reserveCore: boolean,
-): void {
+/** Reject a scope or path an ops route may not take. */
+function validateOpsRoute(options: OpsRouteOptions): void {
   if (!OPS_SCOPE.test(options.scope)) {
     throw rcError("RC5053", undefined, {
       message: `Ops route "${options.id}": scope "${options.scope}" must read ops:<area>:<verb>, lowercase, such as "ops:deferrals:read".`,
     });
   }
+  if (options.path.split("/").some((part) => part.startsWith("*"))) {
+    throw rcError("RC5053", undefined, {
+      message: `Ops route "${options.id}": path "${options.path}" may not hold a rest segment, because it would also answer the shorter ops paths beside it.`,
+    });
+  }
   const segment = options.path.replace(/^\/+/, "").split("/")[0] ?? "";
   if (segment === "" || segment.startsWith(":")) {
     throw rcError("RC5053", undefined, {
-      message: `Ops route "${options.id}": path "${options.path}" must start with a literal segment, because /ops itself and every other first segment belong to the management API.`,
+      message: `Ops route "${options.id}": path "${options.path}" must start with a literal segment, because /ops itself is no capability and a parameter there would answer for every other ops path.`,
     });
   }
-  if (reserveCore && RESERVED_SEGMENTS.has(segment)) {
-    throw rcError("RC5053", undefined, {
-      message: `Ops route "${options.id}": path "${options.path}" is under /ops/${segment}, which the ops plugin itself serves. Choose another first segment.`,
-    });
+}
+
+/** The ops routes each ops service has registered, by method. */
+const claimed = new WeakMap<
+  OpsService,
+  Array<{ id: string; method: string; segments: string[] }>
+>();
+
+/**
+ * Refuse an ops route whose path could answer a request another ops route
+ * of the same method serves. The http router ranks a literal segment over
+ * a parameter, so `GET /routes/stats` would quietly take the describe of a
+ * route whose id is `stats`, under its own tier. An identical shape is
+ * left to the http source, which refuses duplicates at boot.
+ */
+function claimPath(ops: OpsService, options: OpsRouteOptions): void {
+  const method = (options.method ?? "GET").toUpperCase();
+  const segments = options.path.split("/").filter((part) => part !== "");
+  const shape = (parts: string[]) =>
+    parts.map((part) => (part.startsWith(":") ? ":" : part)).join("/");
+  const held = claimed.get(ops) ?? [];
+  for (const other of held) {
+    if (other.method !== method) continue;
+    if (other.segments.length !== segments.length) continue;
+    if (shape(other.segments) === shape(segments)) continue;
+    const overlaps = segments.every(
+      (part, i) =>
+        part === other.segments[i] ||
+        part.startsWith(":") ||
+        other.segments[i]!.startsWith(":"),
+    );
+    if (overlaps) {
+      throw rcError("RC5053", undefined, {
+        message: `Ops route "${options.id}": ${method} /ops/${segments.join("/")} overlaps ops route "${other.id}" at /ops/${other.segments.join("/")}, so one would answer requests meant for the other.`,
+      });
+    }
   }
+  held.push({ id: options.id, method, segments });
+  claimed.set(ops, held);
 }
 
 function register(
@@ -187,6 +211,7 @@ function register(
 ): boolean {
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
+  claimPath(ops, options);
   const start = startOpsRoute(
     ops.mount,
     tier === true ? undefined : tier,
