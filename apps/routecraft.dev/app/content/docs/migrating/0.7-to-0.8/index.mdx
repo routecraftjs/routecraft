@@ -662,7 +662,7 @@ A plugin that provides or reads these, written against a 0.8 canary, follows the
 | Port or type | Change |
 | --- | --- |
 | `OPS` | `routecraft.ops@4`, adding `mount`, `tier()` and `advertiseScope()`, dropping `registerResource()` and `hasResource()` |
-| `HTTP` | `routecraft.http@2`, adding `contribute()` |
+| `HTTP` | `routecraft.http@2`, adding `contribute()`; a contribution takes no `fallback`, so serve unmatched paths with a `*rest` route |
 | `HttpMountContext` | requires `peerAddress` |
 | `HealthLedger` | requires `routeComponents()` |
 
