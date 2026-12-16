@@ -293,7 +293,7 @@ export class SqliteSpanProcessor {
   }
 
   /**
-   * Record a failure. An authorization refusal is recorded as `denied`, not
+   * Record a failure. An authorization refusal is recorded as `refused`, not
    * `failed`: the caller was turned away, nothing broke.
    */
   failExchange(

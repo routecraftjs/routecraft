@@ -23,7 +23,11 @@ export interface TelemetryExclude {
  * that kind for good.
  */
 export interface TelemetryRetention {
-  /** Exchange rows, by when the exchange started. Defaults to `"30d"`. */
+  /**
+   * Exchange rows, by when the exchange ended; a row that never ended (left
+   * by a crash) by when it started, and a parked run not until it settles.
+   * Defaults to `"30d"`.
+   */
   readonly exchanges?: Duration | false;
   /** Event rows, by their timestamp. Defaults to `"30d"`. */
   readonly events?: Duration | false;

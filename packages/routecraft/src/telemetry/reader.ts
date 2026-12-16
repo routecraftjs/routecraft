@@ -645,7 +645,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const row = this.statement(
       "snapshot",
       `SELECT headers, body, truncated FROM exchange_snapshots
-       WHERE exchange_id = ? ORDER BY captured_at DESC LIMIT 1`,
+       WHERE exchange_id = ? ORDER BY julianday(captured_at) DESC LIMIT 1`,
     ).get(exchangeId) as
       { headers: string; body: string | null; truncated: number } | undefined;
     if (!row) return null;

@@ -198,9 +198,9 @@ describe("exchange row", () => {
   /**
    * @case An authorize gate refuses an anonymous caller
    * @preconditions A route with .authorize() and no principal
-   * @expectedResult Status denied, not failed, with code RC5012
+   * @expectedResult Status refused, not failed, with code RC5012
    */
-  test("records an authorize refusal as denied", async () => {
+  test("records an authorize refusal as refused", async () => {
     await record(
       {},
       craft()
@@ -542,7 +542,7 @@ describe("retention by age", () => {
   /**
    * @case Pruning with a fixed clock
    * @preconditions Exchanges 40 and 10 days old with events and snapshots, an unrelated event 40 days old, a snapshot 8 days old; a 40 day run that ended 5 days ago, a run parked 40 days ago, and the old id recorded again in a second context; ages 30d exchanges, 30d events, 7d snapshots
-   * @expectedResult The old exchange goes with its events and snapshot, the 40 day event goes, the 8 day snapshot goes; the long run, the parked run, the second context's row and its event stay, as does every younger row
+   * @expectedResult The old exchange, which never ended, goes by its start time with its events and snapshot, the 40 day event goes, the 8 day snapshot goes; the long run, the parked run, the second context's row and its event stay, as does every younger row
    */
   test("removes rows older than their age, with what belongs to them", async () => {
     const now = Date.parse("2026-03-01T00:00:00.000Z");

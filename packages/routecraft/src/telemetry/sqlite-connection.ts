@@ -176,7 +176,9 @@ export class SqliteConnection {
    *
    * An exchange's age runs from when it ended, so a long run is not dropped
    * while it still writes, and a parked (`deferred`) exchange stays until it
-   * settles. It takes its events and snapshot with it, matched on the
+   * settles. One that never ended and started before the cutoff is counted
+   * from its start: a crash leaves such rows behind, and nothing else would
+   * ever remove them. It takes its events and snapshot with it, matched on the
    * context too because exchange ids repeat across contexts. Capture times
    * are compared with `julianday` since the column holds either the ISO form
    * or SQLite's own `datetime()` form.
