@@ -2,6 +2,8 @@ import {
   authorityOf,
   HeadersKeys,
   isDeferSignal,
+  principalOf,
+  principalRef,
   rcError,
   type DeferHandle,
   type DeferRequest,
@@ -789,6 +791,7 @@ export class AgentRun<T = unknown> {
         totalTokens: usage.totalTokens,
       }),
     });
+    const principal = principalOf(this.input.exchange);
     ctx.emit("route:agent:usage", {
       ...identity,
       ...(usage?.inputTokens !== undefined && {
@@ -806,6 +809,7 @@ export class AgentRun<T = unknown> {
       ...(usage?.cacheWriteTokens !== undefined && {
         cacheWriteTokens: usage.cacheWriteTokens,
       }),
+      ...(principal !== undefined && { principal: principalRef(principal) }),
     });
   }
 

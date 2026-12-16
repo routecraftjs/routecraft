@@ -1,6 +1,7 @@
 import {
   AUTHORITY,
   CONTINUATIONS,
+  METER,
   OPS,
   opsRoute,
   parsePageQuery,
@@ -32,6 +33,7 @@ import {
 import type { AgentToolPolicy } from "./tools/policy.ts";
 import type { AgentDefaultOptions, AgentRegisteredOptions } from "./types.ts";
 import { agentHosts } from "./host.ts";
+import { meterAgentTokens } from "./usage-meter.ts";
 import {
   isLazyFn,
   resolveFnOptions,
@@ -232,9 +234,11 @@ function createAgentRuntimePlugin(): Plugin {
     id: "routecraft.ai.agent",
     provides: [AGENTS],
     requires: [SESSION_STORE],
-    optional: [AUTHORITY, CONTINUATIONS, OPS],
+    optional: [AUTHORITY, CONTINUATIONS, OPS, METER],
     installs: [defaultSessionsPlugin()],
     bind(c: PluginContext) {
+      const meter = c.lookup(METER);
+      if (meter !== undefined) meterAgentTokens(c, meter);
       // Opened here rather than on first use, so it is retained on the store
       // and stopped with it on every path, including a first use after stop.
       const runtime: AgentSessionRuntime | undefined =

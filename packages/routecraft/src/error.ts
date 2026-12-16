@@ -137,6 +137,8 @@ export interface ErrorCodeRegistry {
   RC5072: RCMeta;
   /** Site directory unusable: missing, without a file the options name, or over `maxBytes` */
   RC5073: RCMeta;
+  /** Instrument refused: a bad name, bad histogram bounds, or a name declared twice differently */
+  RC5074: RCMeta;
   RC9901: RCMeta;
 }
 
@@ -790,7 +792,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Management API request refused",
     suggestion:
-      "The management API refused a paging argument rather than interpreting it. A `limit` must be a positive integer within the server-side maximum: it is refused rather than clamped because a caller that asked for 10000 and silently received a bounded page cannot tell a truncated answer from a complete one. A cursor must be the `nextCursor` from the previous page, passed back unchanged, and it is valid only for the filter that produced it: a cursor pages one result set, so changing a filter starts a new listing rather than resuming an old one under new terms.",
+      "The management API refused a paging argument rather than interpreting it. A `limit` must be a positive integer within the server-side maximum: it is refused rather than clamped because a caller that asked for 10000 and silently received a bounded page cannot tell a truncated answer from a complete one. A cursor must be the `nextCursor` from the previous page, passed back unchanged, and it is valid only for the filter that produced it: a cursor pages one result set, so changing a filter starts a new listing rather than resuming an old one under new terms. A telemetry rollup read is refused the same way when its window or resolution cannot be answered whole: send zoned times, narrow the window or widen the resolution.",
     docs: `${DOCS_BASE}#rc-5059`,
     retryable: false,
   },
@@ -880,6 +882,14 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     suggestion:
       'A site() route could not serve its directory: dir is missing or unreadable, a file below it cannot be read, a file the options name (index, spa or notFound) is not in it, or the files exceed maxBytes. The message names which. Run the client build before starting the app, set load: "request" in development so a missing build is read on each request, set index: false for an asset-only site, or raise maxBytes or move large media to a CDN.',
     docs: `${DOCS_BASE}#rc-5073`,
+    retryable: false,
+  },
+  RC5074: {
+    category: "Runtime",
+    message: "Instrument refused",
+    suggestion:
+      "A plugin declared a meter instrument the meter cannot keep: a name that is not lowercase dotted words, histogram bounds that are not finite and strictly ascending, or a name another declaration already holds with a different kind or bounds. The message names which. Rename the instrument, fix its bounds, or declare it the same way everywhere.",
+    docs: `${DOCS_BASE}#rc-5074`,
     retryable: false,
   },
   RC9901: {

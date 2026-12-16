@@ -288,6 +288,12 @@
     "retryable": false
   },
   {
+    "code": "RC5074",
+    "category": "Runtime",
+    "message": "Instrument refused",
+    "retryable": false
+  },
+  {
     "code": "RC9901",
     "category": "Runtime",
     "message": "Unknown error",

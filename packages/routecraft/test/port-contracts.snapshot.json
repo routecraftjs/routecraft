@@ -185,6 +185,14 @@
       "contribute": "(mount: HttpMountContribution) => void"
     }
   },
+  "routecraft.meter@1": {
+    "export": "METER",
+    "value": "Meter",
+    "members": {
+      "counter": "(name: string) => Counter",
+      "histogram": "(name: string, options?: HistogramOptions) => Histogram"
+    }
+  },
   "routecraft.ops@5": {
     "export": "OPS",
     "value": "OpsService",

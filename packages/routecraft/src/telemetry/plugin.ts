@@ -32,6 +32,7 @@ import {
   openTelemetryReader,
   queriesOf,
   TELEMETRY,
+  type TelemetryExchangeStatus,
   type TelemetryReader,
 } from "./reader.ts";
 import {
@@ -51,6 +52,8 @@ import { rcCodeOf } from "../brand.ts";
 import { refusedExchangeOf } from "../authorization-refusal.ts";
 import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
+import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
+import { METER, MeterRecorder, type Counter, type Histogram } from "./meter.ts";
 import { QUIET_TAGS } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
 
@@ -69,6 +72,7 @@ const DEFAULT_RETENTION = {
   exchanges: "30d",
   events: "30d",
   snapshots: "7d",
+  rollups: "400d",
 } as const satisfies Required<TelemetryRetention>;
 
 /**
@@ -156,6 +160,7 @@ function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
     exchanges,
     events: within("events"),
     snapshots: within("snapshots"),
+    rollups: age("rollups"),
   };
 }
 
@@ -181,6 +186,11 @@ class TelemetryRun {
   private connection: SqliteConnection | undefined;
   private spanProcessor: SqliteSpanProcessor | undefined;
   private eventWriter: SqliteEventWriter | undefined;
+  private rollupWriter: SqliteRollupWriter | undefined;
+  private meter: MeterRecorder | undefined;
+  /** The exchange instruments, while the store is open. */
+  private exchangeMeter:
+    { readonly count: Counter; readonly duration: Histogram } | undefined;
   private tracer: Tracer | undefined;
   private unsubscribers: Array<() => void> = [];
   private reader: TelemetryReader | undefined;
@@ -240,6 +250,17 @@ class TelemetryRun {
           this.flushIntervalMs,
         );
         this.reader = await openReadOnly(sqlite.dbPath, ctx.logger);
+        const recorder = new MeterRecorder(ctx.logger);
+        this.meter = recorder;
+        this.rollupWriter = new SqliteRollupWriter(
+          conn,
+          recorder,
+          this.flushIntervalMs,
+        );
+        this.exchangeMeter = {
+          count: recorder.counter("routecraft.exchanges"),
+          duration: recorder.histogram("routecraft.exchange.duration"),
+        };
       } else {
         ctx.logger.warn(
           {},
@@ -264,6 +285,10 @@ class TelemetryRun {
 
     const queries = this.reader ? queriesOf(this.reader) : undefined;
     ctx.provide(TELEMETRY, { reader: queries });
+    ctx.provide(
+      METER,
+      this.meter ?? new MeterRecorder(ctx.logger, { keep: false }),
+    );
     registerTelemetryRoutes(ctx, () => (this.reader ? queries : undefined));
 
     // Outbound calls name the live exchange span in their traceparent.
@@ -302,6 +327,10 @@ class TelemetryRun {
       this.eventWriter.close();
       this.eventWriter = undefined;
     }
+    this.rollupWriter?.close();
+    this.rollupWriter = undefined;
+    this.exchangeMeter = undefined;
+    this.meter = undefined;
 
     this.reader?.close();
     this.reader = undefined;
@@ -321,6 +350,32 @@ class TelemetryRun {
   }): SqliteSpanProcessor | undefined {
     const routeId = (payload.details as { routeId?: unknown }).routeId;
     return this.isExcluded(routeId) ? undefined : this.spanProcessor;
+  }
+
+  /**
+   * Counts an exchange that ended, and its duration when it ran to an end,
+   * unless its route is excluded. A resumed run counts when it ends, not
+   * when it resumes.
+   */
+  private measureEnd(
+    payload: { details: { routeId: string } },
+    status: Extract<
+      TelemetryExchangeStatus,
+      "completed" | "failed" | "refused" | "dropped" | "expired" | "denied"
+    >,
+    duration?: number,
+    errorCode?: string,
+  ): void {
+    if (this.exchangeMeter === undefined || !this.sinkFor(payload)) return;
+    const route = payload.details.routeId;
+    this.exchangeMeter.count.add(1, {
+      route,
+      status,
+      ...(errorCode !== undefined ? { error_code: errorCode } : {}),
+    });
+    if (duration !== undefined) {
+      this.exchangeMeter.duration.record(duration, { route, status });
+    }
   }
 
   /**
@@ -574,6 +629,7 @@ class TelemetryRun {
           ts: string;
           details: { routeId: string; deferralId: string; reason?: string };
         }) => {
+          if (outcome !== "resumed") this.measureEnd(payload, outcome);
           this.sinkFor(payload)?.settleDeferral(
             payload.details.deferralId,
             outcome,
@@ -768,6 +824,7 @@ class TelemetryRun {
           contextId: string;
           details: {
             exchangeId: string;
+            routeId: string;
             duration: number;
             principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
@@ -777,6 +834,7 @@ class TelemetryRun {
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           this.progress.delete(key);
+          this.measureEnd(payload, "completed", duration);
 
           // SQLite
           this.sinkFor(payload)?.completeExchange(
@@ -833,6 +891,12 @@ class TelemetryRun {
           const progress = this.progress.get(key);
           this.progress.delete(key);
           const code = rcCodeOf(error);
+          this.measureEnd(
+            payload,
+            refusedExchangeOf(error) === exchangeId ? "refused" : "failed",
+            duration,
+            code,
+          );
 
           // SQLite
           this.sinkFor(payload)?.failExchange(
@@ -888,6 +952,7 @@ class TelemetryRun {
           contextId: string;
           details: {
             exchangeId: string;
+            routeId: string;
             reason?: string;
             principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
@@ -898,6 +963,7 @@ class TelemetryRun {
           const key = `${exchangeId}:${payload.contextId}`;
           this.progress.delete(key);
           const dropReason = reason ?? "dropped";
+          this.measureEnd(payload, "dropped");
 
           // SQLite
           this.sinkFor(payload)?.dropExchange(
@@ -966,7 +1032,7 @@ export function telemetryPlugin(options: TelemetryOptions = {}): Plugin {
   const runs = new WeakMap<ApplicationKey, TelemetryRun>();
   return definePlugin({
     id: "routecraft.telemetry",
-    provides: [TRACE_SPANS, TELEMETRY],
+    provides: [TRACE_SPANS, TELEMETRY, METER],
     optional: [OPS],
     async bind(c) {
       const run = new TelemetryRun(options, settings);
