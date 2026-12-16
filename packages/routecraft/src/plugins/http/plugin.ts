@@ -278,7 +278,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             }
           : undefined;
 
-        const apiKeyAt = apiKeyLocationOf(mount.auth);
+        const apiKeyAt = apiKeyLocationOf(ingress.effectiveAuth(mount.auth));
         const dispatcher = createDispatcher({
           registry: runtime.registry,
           walled,

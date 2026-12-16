@@ -415,10 +415,13 @@ export class HttpMountRegistry implements WebIngress {
    * advertised policy) read, so the two cannot drift.
    */
   private effectiveAuthOf(mount: HttpMount | undefined): HttpAuth | undefined {
-    if (mount === undefined) return this.serverAuth;
-    return mount.auth === false || mount.auth === undefined
+    return mount === undefined
       ? this.serverAuth
-      : mount.auth;
+      : this.effectiveAuth(mount.auth);
+  }
+
+  effectiveAuth(auth: HttpMount["auth"]): HttpAuth | undefined {
+    return auth === false || auth === undefined ? this.serverAuth : auth;
   }
 
   /**

@@ -1378,8 +1378,8 @@ describe("HTTP Source Adapter", () => {
 
   /**
    * @case An API key the mount verified is not on the exchange
-   * @preconditions One mount reading the key from a custom header and one reading it from a query parameter, each with a route that records the headers it was handed
-   * @expectedResult Both requests are admitted; the key is absent from rawHeaders, from the query map and from the url, while the other header and the other query parameter are kept
+   * @preconditions One mount reading the key from a custom header, one reading it from a query parameter, and one inheriting a query-parameter key from its server, each with a route that records the headers it was handed
+   * @expectedResult All three requests are admitted; the key is absent from rawHeaders, from the query map and from the url, while the other header and the other query parameter are kept
    */
   test("a verified api key is left off the exchange", async () => {
     const seen: Array<Record<string, unknown>> = [];
@@ -1416,13 +1416,31 @@ describe("HTTP Source Adapter", () => {
       `http://127.0.0.1:${byQuery.port}/kq?api_key=s3cret&page=2`,
     );
     expect(second.status).toBe(200);
+    await t.stop();
 
-    expect(seen).toHaveLength(2);
+    const inherited = await bootHttp({
+      routes: record("ki"),
+      http: { port: 0 },
+      // servers.*.auth is typed for bearer validators; a JS config can still pass a key.
+      serverAuth: apiKey({
+        in: "query",
+        keys: ["s3cret"],
+      }) as unknown as ValidatorAuthOptions,
+    });
+    t = inherited.ctx;
+    const third = await fetch(
+      `http://127.0.0.1:${inherited.port}/ki?api_key=s3cret&page=3`,
+    );
+    expect(third.status).toBe(200);
+
+    expect(seen).toHaveLength(3);
     expect(JSON.stringify(seen)).not.toContain("s3cret");
-    const [header, query] = seen as [
+    const [header, query, inheritedQuery] = seen as [
+      Record<string, unknown>,
       Record<string, unknown>,
       Record<string, unknown>,
     ];
+    expect(inheritedQuery["routecraft.http.query"]).toEqual({ page: "3" });
     expect(header["routecraft.http.rawHeaders"]).toMatchObject({
       "x-trace": "abc",
     });
