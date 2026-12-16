@@ -134,6 +134,8 @@ export interface EventTailHost {
 export function createEventTail(host: EventTailHost): EventTail {
   let contextId: string | undefined;
   let latestSeq = 0;
+  /** The highest seq the ring has let go of, so a resume can tell a gap from delivery order. */
+  let evictedSeq = 0;
   let armed = false;
   let closed = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -180,6 +182,7 @@ export function createEventTail(host: EventTailHost): EventTail {
   const evictOldest = (): void => {
     const frame = frames.shift()!;
     bytes -= frame.data.length;
+    evictedSeq = Math.max(evictedSeq, frame.seq);
     for (const reader of readers) {
       if (reader.position !== base) continue;
       if (reader.keeps(frame)) reader.missed++;
@@ -233,6 +236,7 @@ export function createEventTail(host: EventTailHost): EventTail {
 
   const disarm = (): void => {
     armed = false;
+    evictedSeq = Math.max(evictedSeq, latestSeq);
     base += frames.length;
     frames.length = 0;
     bytes = 0;
@@ -278,7 +282,13 @@ export function createEventTail(host: EventTailHost): EventTail {
       return;
     }
     if (last.seq >= latestSeq) return;
-    if ((frames[0]?.seq ?? latestSeq + 1) > last.seq + 1) {
+    // A later seq the ring let go of means something after `last` is gone,
+    // even when the oldest frame still held is `last + 1`: delivery order
+    // and seq order can differ.
+    if (
+      evictedSeq > last.seq ||
+      (frames[0]?.seq ?? latestSeq + 1) > last.seq + 1
+    ) {
       reader.prelude.push(
         droppedFrame({ reason: "evicted", ...oldestAvailable() }),
       );

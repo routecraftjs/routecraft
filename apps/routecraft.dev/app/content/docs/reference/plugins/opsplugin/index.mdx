@@ -252,7 +252,7 @@ curl -N -H "authorization: Bearer $TOKEN" \
   'http://127.0.0.1:8080/ops/events?route=orders&route=payments&lastEventId=3f9c2b1e-...:1842'
 ```
 
-The replay comes from an in-memory ring of the latest 2,048 events (at most 4 MiB of rendered frames) that the first tail arms and that is dropped 15 minutes after the last one closes, so an app nobody tails holds nothing. Two frames are the tail's own and not bus events:
+The replay comes from an in-memory ring of the latest 2,048 events (a budget of about 4 MiB of rendered JSON, counted in UTF-16 code units; a single event larger than that is kept alone until the next one arrives, and event details are not truncated) that the first tail arms and that is dropped 15 minutes after the last one closes, so an app nobody tails holds nothing. Two frames are the tail's own and not bus events:
 
 - `: keep-alive` is an SSE comment sent when the app has been quiet, so an intermediary does not reap a healthy connection.
 - `ops:events:dropped` says the tail could not deliver everything, rather than leaving a silent gap. It carries no `id`, so it never moves a client's resume point. `{"reason":"evicted","count":n,"oldestAvailable":"<ts>"}` means `n` events this tail would have shown fell out of the ring before it read them: the bus emits on the route's own hot path and never waits for a network, so a reader that falls behind loses the oldest. A resume whose id is older than the ring sends `evicted` without a `count`, because the ring keeps no record of the events it no longer holds. `{"reason":"restarted","oldestAvailable":"<ts>"}` means the id names a context that no longer runs. `oldestAvailable` is absent when the ring holds no events. Either way the tail then replays what the ring holds and goes live. An id that does not parse is ignored and the tail starts live.
@@ -461,7 +461,7 @@ opsRoute(
 )
 ```
 
-An ops route's path starts with a literal segment: a path with no first segment (such as `/`), or whose first segment is a `:param`, which would answer for every other ops path, fails the boot with [`RC5053`](/docs/reference/errors#rc-5053). Ops routes may share a first segment, the ops plugin's own included, so a plugin can add `/routes/:id/notes` beside the route describe. A route on a method and path another route already serves fails the boot naming both, and so does one that could answer another's requests: `GET /routes/stats` would win over `GET /routes/:id` for a route whose id is `stats`, so it is refused with `RC5053`.
+An ops route's path starts with a literal segment: a path with no first segment (such as `/`), or whose first segment is a `:param`, which would answer for every other ops path, fails the boot with [`RC5053`](/docs/reference/errors#rc-5053), and so does a `*rest` segment, which also matches the shorter paths beside it. Ops routes may share a first segment, the ops plugin's own included, so a plugin can add `/routes/:id/notes` beside the route describe. A route on a method and path another route already serves fails the boot naming both, and so does one that could answer another's requests: `GET /routes/stats` would win over `GET /routes/:id` for a route whose id is `stats`, so it is refused with `RC5053`.
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 

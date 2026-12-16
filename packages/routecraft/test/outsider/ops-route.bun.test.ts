@@ -356,6 +356,44 @@ describe("outsider: an ops capability as a route", () => {
   });
 
   /**
+   * @case An ops route path with a rest segment
+   * @preconditions A plugin registering an ops route at /routes/:id/*rest beside the core describe at /routes/:id
+   * @expectedResult The boot fails with RC5053, because a rest segment also matches zero segments and would answer the describe's requests
+   */
+  test("refuses a path with a rest segment", async () => {
+    const shadow = definePlugin({
+      id: "acme.shadow",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.shadow",
+            tier: "introspection",
+            scope: "ops:shadow:read",
+            path: "/routes/:id/*rest",
+          },
+          (route) => route.transform(() => ({})),
+        );
+      },
+    });
+    await expect(
+      bootServer((builder) =>
+        builder
+          .with({
+            servers: { default: { port: 0, host: "127.0.0.1" } },
+            ops: { tiers: { introspection: true } },
+            plugins: [shadow],
+          } as CraftConfig)
+          .routes([]),
+      ),
+    ).rejects.toMatchObject({
+      rc: "RC5053",
+      message: expect.stringMatching(/rest segment/),
+    });
+  });
+
+  /**
    * @case An ops route path whose first segment is a parameter
    * @preconditions A plugin registering an ops route at /:name
    * @expectedResult The boot fails with RC5053, because /:name would answer for every other ops path under its own tier

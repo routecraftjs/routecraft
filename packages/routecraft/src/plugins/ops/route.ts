@@ -150,6 +150,11 @@ function validateOpsRoute(options: OpsRouteOptions): void {
       message: `Ops route "${options.id}": scope "${options.scope}" must read ops:<area>:<verb>, lowercase, such as "ops:deferrals:read".`,
     });
   }
+  if (options.path.split("/").some((part) => part.startsWith("*"))) {
+    throw rcError("RC5053", undefined, {
+      message: `Ops route "${options.id}": path "${options.path}" may not hold a rest segment, because it would also answer the shorter ops paths beside it.`,
+    });
+  }
   const segment = options.path.replace(/^\/+/, "").split("/")[0] ?? "";
   if (segment === "" || segment.startsWith(":")) {
     throw rcError("RC5053", undefined, {

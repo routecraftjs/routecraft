@@ -66,9 +66,17 @@ async function readFrames(
   let buffer = "";
   const deadline = Date.now() + timeoutMs;
   try {
-    while (frames.length < count && Date.now() < deadline) {
-      const step = await reader.read();
-      if (step.done) break;
+    while (frames.length < count) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let expire: ReturnType<typeof setTimeout> | undefined;
+      const step = await Promise.race([
+        reader.read(),
+        new Promise<undefined>((resolve) => {
+          expire = setTimeout(() => resolve(undefined), remaining);
+        }),
+      ]).finally(() => clearTimeout(expire));
+      if (step === undefined || step.done) break;
       buffer += decoder.decode(step.value, { stream: true });
       let boundary = buffer.indexOf("\n\n");
       while (boundary !== -1 && frames.length < count) {
@@ -508,7 +516,18 @@ describe("the event tail's replay ring", () => {
       handler!({ ts: `t${seq}`, contextId, seq, details, _event: event });
       return seq;
     };
-    return { tail, emit };
+    /** Deliver a given seq, as the bus does when a handler emits mid-delivery. */
+    const deliver = (at: number): void => {
+      seq = Math.max(seq, at);
+      handler!({
+        ts: `t${at}`,
+        contextId: "ctx",
+        seq: at,
+        details: {},
+        _event: "context:error",
+      });
+    };
+    return { tail, emit, deliver };
   }
 
   type Item = { event?: string; id?: string; data?: unknown } | string;
@@ -602,6 +621,30 @@ describe("the event tail's replay ring", () => {
       data: { reason: "evicted", oldestAvailable: "t6" },
     });
     expect(replayed).toMatchObject({ id: `ctx:${sixth}` });
+    await reader.return!();
+    await armer.return!();
+    tail.close();
+  });
+
+  /**
+   * @case A resume notices a gap the seq numbers alone would hide
+   * @preconditions The ring receives seq 4, 6, 5 in that order (6 emitted while 5 was being delivered), then enough events to evict 4 and 6; a new reader resumes from 4
+   * @expectedResult An evicted dropped frame, since 6 is gone although the oldest frame held is 5, then 5
+   */
+  test("tells a resume about a gap in delivery order", async () => {
+    const { tail, emit, deliver } = ring();
+    const armer = await join(tail);
+    deliver(4);
+    deliver(6);
+    deliver(5);
+    for (let i = 0; i < 2047; i++) emit("context:error");
+    const reader = open(tail, { lastEventId: "ctx:4" });
+    const [, notice, replayed] = await take(reader, 3);
+    expect(notice).toMatchObject({
+      event: "ops:events:dropped",
+      data: { reason: "evicted" },
+    });
+    expect(replayed).toMatchObject({ id: "ctx:5" });
     await reader.return!();
     await armer.return!();
     tail.close();
