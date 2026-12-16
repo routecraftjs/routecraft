@@ -345,25 +345,36 @@ describe("the ops management API", () => {
 
   /**
    * @case A tier refusal is counted as an auth rejection
-   * @preconditions A scope-gated tier, called once with no credential and once with a credential that authenticates but lacks the scope
-   * @expectedResult Both emit auth:rejected with a bounded reason and source "ops". The ingress emits around the validator, which cannot see either of these decisions, so without this an operator counting rejections to spot probing of the management surface sees nothing
+   * @preconditions Scope-gated introspection and events tiers; listing called with no credential and with a credential that lacks the scope, and the event tail (still served by the management handler) called with that credential
+   * @expectedResult Both emit auth:rejected with a bounded reason and source "http:ops", the ops mount's id like every other rejection on that surface. The ingress emits around the validator, which cannot see either of these decisions, so without this an operator counting rejections to spot probing of the management surface sees nothing
    */
   test("emits auth:rejected for both tier refusals", async () => {
-    const rejections: Array<{ reason: string; scheme: string }> = [];
+    const rejections: Array<{ reason: string; source: string }> = [];
     const port = await start({
       auth: keyAuth(),
-      tiers: { introspection: "ops:introspection" },
+      tiers: { introspection: "ops:introspection", events: "ops:events" },
     });
     t?.ctx.on("auth:rejected", ({ details }) => {
-      rejections.push(details as { reason: string; scheme: string });
+      rejections.push(details as { reason: string; source: string });
     });
 
     await call(port, "/ops/routes");
     await call(port, "/ops/routes", { key: "nobody" });
+    await call(port, "/ops/events", { key: "nobody" });
 
-    expect(rejections.map((r) => r.reason)).toEqual([
-      "missing api key",
-      "insufficient_scope",
+    expect(rejections).toEqual([
+      expect.objectContaining({
+        reason: "missing api key",
+        source: "http:ops",
+      }),
+      expect.objectContaining({
+        reason: "insufficient_scope",
+        source: "http:ops",
+      }),
+      expect.objectContaining({
+        reason: "insufficient_scope",
+        source: "http:ops",
+      }),
     ]);
   });
 

@@ -41,6 +41,8 @@ export interface CallerRefusalContext {
    * and the failure stays the route's.
    */
   unauthenticated?: (() => Response) | undefined;
+  /** Told when the answer is an `insufficient_scope` 403, so the door can count it. */
+  onScopeRefused?: (() => void) | undefined;
 }
 
 /**
@@ -106,6 +108,7 @@ export function callerRefusalResponse(
         { status: 403 },
       );
     case "insufficient_scope":
+      context.onScopeRefused?.();
       return insufficientScopeResponse(scheme, context.requestUrl, {
         scope: refusal.scopes.join(" "),
         anyOf: refusal.anyOf,

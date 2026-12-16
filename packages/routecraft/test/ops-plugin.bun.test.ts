@@ -577,14 +577,15 @@ describe("the ops plugin", () => {
 
   /**
    * @case details: never withholds diagnostics but still serves statuses
-   * @preconditions A down indicator carrying details, exposure set to never
-   * @expectedResult Statuses and component names are served, details are absent. The gate withholds per-component diagnostics; it does not hide topology, because names are the keys of the always-served maps
+   * @preconditions A down indicator carrying details, exposure set to never, and an open introspection tier
+   * @expectedResult Statuses and component names are served, details are absent, on the probe and on the GET /ops/health read alike. The gate withholds per-component diagnostics; it does not hide topology, because names are the keys of the always-served maps
    */
   test("withholds details without withholding statuses", async () => {
     const dependency = defineIndicator({ name: "mail" });
     const port = await start({
       health: { details: "never" },
       indicators: [dependency],
+      tiers: { introspection: true },
     });
     dependency.down({ subsystem: "imap" });
 
@@ -596,18 +597,22 @@ describe("the ops plugin", () => {
     const routes = (await get(port, "/health/routes")).body.routes;
     expect(routes["worker"]?.details).toBeUndefined();
     expect(routes["worker"]?.status).toBe("up");
+    const read = await get(port, "/ops/health");
+    expect(read.status).toBe(200);
+    expect(read.body.indicators["mail"]?.status).toBe("down");
+    expect(read.body.indicators["mail"]?.details).toBeUndefined();
   });
 
   /**
    * @case The defaulted details gate collapses to never when no validator exists
-   * @preconditions The unwritten default exposure on a server with no auth configured and no ops.auth
-   * @expectedResult Statuses are served, details are withheld from every caller, and a startup warning names the ways out. A default must not leak app-supplied diagnostics to an anonymous caller; a missing diagnostic is visible, a leak is silent
+   * @preconditions The unwritten default exposure on a server with no auth configured and no ops.auth, and an open introspection tier
+   * @expectedResult Statuses are served, details are withheld from every caller on the probe and on GET /ops/health, and a startup warning names the ways out. A default must not leak app-supplied diagnostics to an anonymous caller; a missing diagnostic is visible, a leak is silent
    */
   test("collapses the defaulted details gate to never when no validator exists", async () => {
     const builder = testContext()
       .with({
         servers: { default: { port: 0, host: "127.0.0.1" } },
-        plugins: [opsPlugin()],
+        plugins: [opsPlugin({ tiers: { introspection: true } })],
       })
       .routes([craft().id("worker").from(direct()).to(noop())]);
     t = await builder.build();
@@ -624,6 +629,9 @@ describe("the ops plugin", () => {
     expect(health.body.routes["worker"]?.status).toBe("up");
     expect(health.body.routes["worker"]?.details).toBeUndefined();
     expect(warnings.some((w) => w.includes("statuses only"))).toBe(true);
+    const read = await get(port, "/ops/health");
+    expect(read.status).toBe(200);
+    expect(read.body.context.details).toBeUndefined();
   });
 
   /**

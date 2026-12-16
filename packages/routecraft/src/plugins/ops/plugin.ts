@@ -357,12 +357,22 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         execution: c.execution,
         observe: c.observe,
       });
-      registerManagementReads(contributions, c.routes, api, state);
+      registerManagementReads(
+        contributions,
+        c.routes,
+        api,
+        state,
+        detailsExposure,
+      );
       const management = createManagementHandler({
         api,
         tiers,
         onRefused: ({ reason, scheme }) => {
-          c.emit("auth:rejected", { reason, scheme, source: "ops" });
+          c.emit("auth:rejected", {
+            reason,
+            scheme,
+            source: `http:${opsMountName(serverName)}`,
+          });
         },
         ...(options.traceContext !== undefined
           ? { traceContext: options.traceContext }

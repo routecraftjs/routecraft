@@ -1,6 +1,5 @@
 import { jsonResponse, missingCredentialResponse } from "./response.ts";
 import { callerRefusalResponse } from "./caller-refusal.ts";
-import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import {
@@ -686,19 +685,17 @@ export function createDispatcher(
         routeId: entry.routeId,
         requestUrl: req.url,
         principal,
+        onScopeRefused: () => {
+          if (principal !== undefined) {
+            safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+          }
+        },
       });
       if (refused !== undefined) {
         log.debug(
           { err, routeId: entry.routeId, method, path: pathname },
           "http source: route refused the caller",
         );
-        if (
-          principal !== undefined &&
-          callerRefusalOf(err, { routeId: entry.routeId, principal })?.kind ===
-            "insufficient_scope"
-        ) {
-          safeNotify(() => opts.onScopeRefused?.(principal.scheme));
-        }
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,
