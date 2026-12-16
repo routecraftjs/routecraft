@@ -6,7 +6,12 @@ import {
 } from "../shared/sqlite/driver.ts";
 import type { SqliteDatabase } from "../shared/sqlite/types.ts";
 import { resolveDatabasePath } from "../shared/sqlite/database.ts";
-import { ADDED_COLUMNS, ALL_DDL, POST_MIGRATION_DDL } from "./schema.ts";
+import {
+  ADDED_COLUMNS,
+  ALL_DDL,
+  POST_MIGRATION_DDL,
+  SETTLE_PARKED,
+} from "./schema.ts";
 import type { Logger } from "../logger.ts";
 
 /**
@@ -74,6 +79,8 @@ export class SqliteConnection {
   readonly db: TelemetryDatabase;
   readonly logger: Pick<Logger, "warn"> | undefined;
   private pruneTimer: ReturnType<typeof setInterval> | undefined;
+  /** Contexts this process runs, whose unfinished rows are still writing. */
+  private readonly live = new Set<string>();
 
   private constructor(db: TelemetryDatabase, logger?: Pick<Logger, "warn">) {
     this.db = db;
@@ -156,6 +163,16 @@ export class SqliteConnection {
   }
 
   /**
+   * Note a context this process runs. Its unfinished exchanges are still
+   * being written, so pruning leaves them however long ago they started.
+   *
+   * @internal
+   */
+  markLive(contextId: string): void {
+    this.live.add(contextId);
+  }
+
+  /**
    * Run an initial prune and schedule periodic pruning if any age is set.
    */
   private startPruning(retention: RetentionMs): void {
@@ -176,9 +193,13 @@ export class SqliteConnection {
    *
    * An exchange's age runs from when it ended, so a long run is not dropped
    * while it still writes, and a parked (`deferred`) exchange stays until it
-   * settles. One that never ended and started before the cutoff is counted
-   * from its start: a crash leaves such rows behind, and nothing else would
-   * ever remove them. It takes its events and snapshot with it, matched on the
+   * settles. One that never ended is counted from its start unless its
+   * context is running in this process: a crash leaves such rows behind,
+   * and nothing else would ever remove them.
+   *
+   * An exchange's events go together, once its newest is past the age, and
+   * stay while it is parked or still running here: a trace with its first
+   * steps cut would renumber the rest and break the row's step reference. It takes its events and snapshot with it, matched on the
    * context too because exchange ids repeat across contexts. Capture times
    * are compared with `julianday` since the column holds either the ISO form
    * or SQLite's own `datetime()` form.
@@ -199,8 +220,17 @@ export class SqliteConnection {
       if (events !== undefined) {
         this.pruneBatches(
           `DELETE FROM events WHERE id IN (
-             SELECT id FROM events WHERE timestamp < ? LIMIT ${PRUNE_BATCH})`,
-          events,
+             SELECT id FROM events e WHERE e.timestamp < ?
+               AND (e.exchange_id IS NULL OR (
+                 NOT EXISTS (SELECT 1 FROM events n
+                   WHERE n.exchange_id = e.exchange_id
+                     AND n.context_id = e.context_id AND n.timestamp >= ?)
+                 AND NOT EXISTS (SELECT 1 FROM exchanges x
+                   WHERE x.id = e.exchange_id AND x.context_id = e.context_id
+                     AND (x.status = 'deferred' OR (x.completed_at IS NULL
+                       AND x.context_id IN (SELECT value FROM json_each(?)))))))
+             LIMIT ${PRUNE_BATCH})`,
+          [events, events, JSON.stringify([...this.live])],
         );
       }
       if (snapshots !== undefined) {
@@ -208,7 +238,7 @@ export class SqliteConnection {
           `DELETE FROM exchange_snapshots WHERE rowid IN (
              SELECT rowid FROM exchange_snapshots
              WHERE julianday(captured_at) < julianday(?) LIMIT ${PRUNE_BATCH})`,
-          snapshots,
+          [snapshots],
         );
       }
     } catch (err) {
@@ -229,15 +259,17 @@ export class SqliteConnection {
       `INSERT INTO prune_exchanges (id, context_id)
        SELECT id, context_id FROM exchanges
        WHERE started_at < ? AND status != 'deferred'
-         AND (completed_at IS NULL OR completed_at < ?)
+         AND (completed_at < ? OR (completed_at IS NULL
+           AND context_id NOT IN (SELECT value FROM json_each(?))))
        LIMIT ${PRUNE_BATCH}`,
     );
     const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_exchanges");
     const batch = "SELECT id, context_id FROM prune_exchanges";
+    const live = JSON.stringify([...this.live]);
     for (;;) {
       this.db.exec("BEGIN IMMEDIATE");
       this.db.exec("DELETE FROM prune_exchanges");
-      pick.run(cutoff, cutoff);
+      pick.run(cutoff, cutoff, live);
       const { n } = picked.get() as { n: number };
       this.db.exec(
         `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
@@ -249,12 +281,12 @@ export class SqliteConnection {
     }
   }
 
-  private pruneBatches(sql: string, cutoff: string): void {
+  private pruneBatches(sql: string, params: readonly string[]): void {
     const remove = this.db.prepare(sql);
     const changed = this.db.prepare("SELECT changes() AS n");
     for (;;) {
       this.db.exec("BEGIN IMMEDIATE");
-      remove.run(cutoff);
+      remove.run(...params);
       const { n } = changed.get() as { n: number };
       this.db.exec("COMMIT");
       if (n < PRUNE_BATCH) return;
@@ -311,6 +343,7 @@ function addMissingColumns(db: TelemetryDatabase): void {
       if (backfill) backfills.push(backfill);
     }
     for (const backfill of backfills) db.exec(backfill);
+    db.exec(SETTLE_PARKED);
     db.exec("COMMIT");
   } catch (err) {
     try {

@@ -46,7 +46,7 @@ import {
 } from "./sqlite-processor.ts";
 import type { PrincipalRef } from "../kernel/continuation/types.ts";
 import { rcCodeOf } from "../brand.ts";
-import { refusedRouteOf } from "../authorization-refusal.ts";
+import { refusedExchangeOf } from "../authorization-refusal.ts";
 import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { OPS_TAG } from "../plugins/ops/tag.ts";
@@ -569,11 +569,13 @@ class TelemetryRun {
     for (const outcome of ["resumed", "expired", "denied"] as const) {
       this.unsubscribers.push(
         ctx.observe(`route:exchange:${outcome}`, ((payload: {
+          ts: string;
           details: { routeId: string; deferralId: string; reason?: string };
         }) => {
           this.sinkFor(payload)?.settleDeferral(
             payload.details.deferralId,
             outcome,
+            payload.ts,
             payload.details.reason,
           );
         }) as EventHandler<EventName>),
@@ -606,6 +608,13 @@ class TelemetryRun {
       ctx.observe("route:step:started", ((payload: Scoped) => {
         const entry = progressOf(payload.contextId, payload.details);
         if (!entry) return;
+        if (entry.nextRouteAttempt !== undefined) {
+          entry.routeAttempt = entry.nextRouteAttempt;
+          entry.steps = 0;
+          delete entry.nextRouteAttempt;
+          delete entry.failedStep;
+          delete entry.failedAttempt;
+        }
         entry.steps += 1;
         delete entry.stepAttempt;
       }) as EventHandler<EventName>),
@@ -633,13 +642,25 @@ class TelemetryRun {
         if (!entry) return;
         const next = payload.details.attemptNumber + 1;
         if (payload.details.scope === "route") {
-          entry.routeAttempt = next;
-          entry.steps = 0;
-          delete entry.failedStep;
-          delete entry.failedAttempt;
+          entry.nextRouteAttempt = next;
         } else {
           entry.stepAttempt = next;
         }
+      }) as EventHandler<EventName>),
+    );
+    this.unsubscribers.push(
+      ctx.observe("route:retry:stopped", ((payload: {
+        contextId: string;
+        details: {
+          exchangeId?: string;
+          attemptNumber: number;
+          success: boolean;
+        };
+      }) => {
+        if (payload.details.success) return;
+        const entry = progressOf(payload.contextId, payload.details);
+        if (!entry) return;
+        entry.failedAttempt = payload.details.attemptNumber;
       }) as EventHandler<EventName>),
     );
   }
@@ -672,6 +693,7 @@ class TelemetryRun {
         const key = `${exchangeId}:${payload.contextId}`;
 
         // SQLite
+        this.connection?.markLive(payload.contextId);
         this.sinkFor(payload)?.writeExchange(
           exchangeId,
           routeId,
@@ -801,8 +823,7 @@ class TelemetryRun {
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, routeId, duration, error, principal } =
-            payload.details;
+          const { exchangeId, duration, error, principal } = payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           const errorStr =
@@ -824,7 +845,7 @@ class TelemetryRun {
                 ? { step: progress.failedStep }
                 : {}),
               attempt: progress?.failedAttempt ?? progress?.routeAttempt ?? 1,
-              refused: refusedRouteOf(error) === routeId,
+              refused: refusedExchangeOf(error) === exchangeId,
             },
             callerOf(principal),
           );
@@ -1089,6 +1110,12 @@ interface ExchangeProgress {
   steps: number;
   /** The pass a route-scope retry is on, from 1. */
   routeAttempt: number;
+  /**
+   * The pass a route-scope retry scheduled, applied when its first step
+   * starts. A shutdown during the backoff fails the run with the pass that
+   * failed, not one that never ran.
+   */
+  nextRouteAttempt?: number;
   /** The attempt a step-scope retry is on for the current step, from 1. */
   stepAttempt?: number;
   failedStep?: number;

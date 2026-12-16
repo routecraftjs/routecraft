@@ -165,13 +165,30 @@ function fillFrom(
     WHERE exchanges.id = e.exchange_id AND exchanges.context_id = e.context_id;`;
 }
 
-/** Moves a parked row to the outcome its deferral's event recorded. */
+/**
+ * Moves a parked row to the outcome its deferral's event recorded, with a
+ * denial's reason as the row's error.
+ */
 function settledBy(outcome: DeferralOutcome["kind"]): string {
-  return `UPDATE exchanges SET status = '${outcome}'
+  const events = `FROM events WHERE event_name = 'route:exchange:${outcome}' AND json_valid(details)`;
+  const error =
+    outcome === "denied"
+      ? `, error = COALESCE((SELECT json_extract(details, '$.reason') ${events}
+           AND json_extract(details, '$.deferralId') = exchanges.deferral_id
+           AND json_type(details, '$.reason') = 'text'
+           ORDER BY id DESC LIMIT 1), error)`
+      : "";
+  return `UPDATE exchanges SET status = '${outcome}'${error}
     WHERE status = 'deferred' AND deferral_id IN (
-      SELECT json_extract(details, '$.deferralId') FROM events
-      WHERE event_name = 'route:exchange:${outcome}' AND json_valid(details));`;
+      SELECT json_extract(details, '$.deferralId') ${events});`;
 }
+
+/**
+ * Settles every parked row whose outcome is already in the event log. Run on
+ * each open, not only when the columns are added: a 0.7 writer sharing the
+ * file records an outcome as an event without touching the row.
+ */
+export const SETTLE_PARKED = `${settledBy("resumed")} ${settledBy("expired")} ${settledBy("denied")}`;
 
 /**
  * Columns added after a table first shipped, by table. A database created by
@@ -235,8 +252,7 @@ export const ADDED_COLUMNS: ReadonlyArray<{
       { deferral_id: "$.deferralId" },
       "json_type(details, '$.deferralId') = 'text'",
     )}
-      UPDATE exchanges SET status = 'deferred' WHERE deferral_id IS NOT NULL AND status = 'started';
-      ${settledBy("resumed")} ${settledBy("expired")} ${settledBy("denied")}`,
+      UPDATE exchanges SET status = 'deferred' WHERE deferral_id IS NOT NULL AND status = 'started';`,
   },
   {
     table: "exchanges",

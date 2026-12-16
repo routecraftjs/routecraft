@@ -29,7 +29,11 @@ export interface TelemetryRetention {
    * Defaults to `"30d"`.
    */
   readonly exchanges?: Duration | false;
-  /** Event rows, by their timestamp. Defaults to `"30d"`. */
+  /**
+   * Event rows, by their timestamp. An exchange's events go together once
+   * the newest is past the age, and stay while it is parked or still
+   * running. Defaults to `"30d"`.
+   */
   readonly events?: Duration | false;
   /** Exchange snapshots, by when they were captured. Defaults to `"7d"`. */
   readonly snapshots?: Duration | false;

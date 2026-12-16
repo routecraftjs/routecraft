@@ -24,6 +24,8 @@ import {
   type TelemetryReader,
   type TelemetrySqliteOptions,
 } from "@routecraft/routecraft";
+import { refusal, refusedExchangeOf } from "../src/authorization-refusal.ts";
+import { HeadersKeys } from "../src/exchange.ts";
 import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
 import { SqliteSpanProcessor } from "../src/telemetry/sqlite-processor.ts";
 
@@ -172,6 +174,39 @@ describe("exchange row", () => {
   });
 
   /**
+   * @case The application stops while a route-scope retry waits out its backoff
+   * @preconditions .retry({ maxAttempts: 3, backoff: 10000 }) over a step that always throws; the context stops during the first backoff
+   * @expectedResult The row records attempt 1 and the step that failed in it, not the pass that never ran
+   */
+  test("records the failed pass when a shutdown cuts the backoff short", async () => {
+    t = await testContext()
+      .with({
+        plugins: [
+          telemetryPlugin({ sqlite: { dbPath, eventFlushInterval: 20 } }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("cut-short")
+          .retry({ maxAttempts: 3, backoff: 10_000 })
+          .from(simple(["a"]))
+          .process(() => {
+            throw new Error("never");
+          })
+          .to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+    await new Promise((settle) => setTimeout(settle, 50));
+    await t.stop();
+    t = undefined;
+    reader = await openTelemetryReader({ dbPath });
+    const [row] = reader.exchanges({ routeId: "cut-short" }).items;
+    expect(row).toMatchObject({ status: "failed", errorAttempt: 1 });
+    expect(row!.errorStep).not.toBeNull();
+  });
+
+  /**
    * @case A route-scope retry that runs out of attempts
    * @preconditions .retry({ maxAttempts: 3 }) over a step that always throws
    * @expectedResult The row records attempt 3
@@ -219,7 +254,7 @@ describe("exchange row", () => {
   /**
    * @case A run parks at a deferral and the deferral settles, once per outcome
    * @preconditions Three started rows, each deferred under its own deferral id, then resumed, expired and denied
-   * @expectedResult Each row keeps its deferral id, reads deferred while parked and then its outcome; an outcome for an unknown deferral changes nothing
+   * @expectedResult Each row keeps its deferral id, reads deferred while parked and then its outcome ending at the settle time; an outcome for an unknown deferral changes nothing
    */
   test("records deferral and each continuation outcome", async () => {
     const w = await writer();
@@ -245,12 +280,16 @@ describe("exchange row", () => {
       deferralId: "d-resumed",
       durationMs: 2000,
     });
-    for (const outcome of outcomes) w.settleDeferral(`d-${outcome}`, outcome);
-    w.settleDeferral("d-unknown", "expired");
+    const settledAt = "2026-01-01T00:00:05.000Z";
+    for (const outcome of outcomes) {
+      w.settleDeferral(`d-${outcome}`, outcome, settledAt);
+    }
+    w.settleDeferral("d-unknown", "expired", settledAt);
     for (const outcome of outcomes) {
       expect(reader.exchange(`ex-${outcome}`)).toMatchObject({
         status: outcome,
         deferralId: `d-${outcome}`,
+        completedAt: settledAt,
       });
     }
   });
@@ -280,6 +319,21 @@ describe("exchange row through the running plugin", () => {
       status: "failed",
       errorCode: "RC5012",
     });
+  });
+
+  /**
+   * @case A route that calls itself, where only the inner call is refused
+   * @preconditions A refusal raised on the inner exchange of route "self"
+   * @expectedResult The refusal names the inner exchange, so the outer exchange of the same route is not read as refused
+   */
+  test("binds a refusal to the exchange, not only the route", () => {
+    const inner = {
+      id: "inner",
+      headers: { [HeadersKeys.ROUTE_ID]: "self" },
+    } as unknown as Exchange<unknown>;
+    const error = refusal(inner, rcError("RC5012"));
+    expect(refusedExchangeOf(error)).toBe("inner");
+    expect(refusedExchangeOf(rcError("RC5012"))).toBeUndefined();
   });
 
   /**
@@ -386,8 +440,10 @@ describe("step trace", () => {
     const steps = reader.steps(row!.id);
     expect(steps.length).toBeGreaterThanOrEqual(2);
     expect(steps.map((s) => s.index)).toEqual(steps.map((_, i) => i));
-    expect(steps.map((s) => s.operation)).toEqual(
-      expect.arrayContaining(["transform", "to"]),
+    const operations = steps.map((s) => s.operation);
+    expect(operations).toEqual(expect.arrayContaining(["transform", "to"]));
+    expect(operations.indexOf("transform")).toBeLessThan(
+      operations.indexOf("to"),
     );
     for (const step of steps) {
       expect(step.outcome).toBe("completed");
@@ -485,6 +541,21 @@ describe("exchange query", () => {
   });
 
   /**
+   * @case Time bounds finer than the millisecond the store keeps
+   * @preconditions An exchange started at exactly 10:00:00.000; bounds half a millisecond after it
+   * @expectedResult A from bound half a millisecond later excludes the row, a to bound half a millisecond later includes it
+   */
+  test("rounds a bound finer than a millisecond up", async () => {
+    await seed();
+    reader = await openTelemetryReader({ dbPath });
+    const ids = (q: { from?: string; to?: string }) =>
+      reader!.exchanges({ routeId: "a", ...q }).items.map((e) => e.id);
+    expect(ids({ from: "2026-01-01T10:00:00.0005Z" })).not.toContain("a1");
+    expect(ids({ to: "2026-01-01T10:00:00.0005Z" })).toEqual(["a1"]);
+    expect(ids({ to: "2026-01-01T10:00:00.000Z" })).toEqual([]);
+  });
+
+  /**
    * @case A time filter that is not a time, one without a zone, and an unknown status
    * @preconditions A store with rows
    * @expectedResult RC5003 for exchanges and for events
@@ -541,8 +612,8 @@ describe("event query", () => {
 describe("retention by age", () => {
   /**
    * @case Pruning with a fixed clock
-   * @preconditions Exchanges 40 and 10 days old with events and snapshots, an unrelated event 40 days old, a snapshot 8 days old; a 40 day run that ended 5 days ago, a run parked 40 days ago, and the old id recorded again in a second context; ages 30d exchanges, 30d events, 7d snapshots
-   * @expectedResult The old exchange, which never ended, goes by its start time with its events and snapshot, the 40 day event goes, the 8 day snapshot goes; the long run, the parked run, the second context's row and its event stay, as does every younger row
+   * @preconditions Exchanges 40 and 10 days old with events and snapshots, an unrelated event 40 days old, a snapshot 8 days old; a 40 day run that ended 5 days ago, a run parked 40 days ago, a run parked 40 days ago and resumed yesterday, a run started 40 days ago that its live context still writes, and the old id recorded again in a second context; ages 30d exchanges, 30d events, 7d snapshots
+   * @expectedResult The old exchange, which never ended, goes by its start time with its events and snapshot, the 40 day event goes, the 8 day snapshot goes; the long run with its whole trace, the parked run with its old event, the resumed run, the live run, the second context's row and its event stay, as does every younger row
    */
   test("removes rows older than their age, with what belongs to them", async () => {
     const now = Date.parse("2026-03-01T00:00:00.000Z");
@@ -561,6 +632,11 @@ describe("retention by age", () => {
     w.completeExchange("long", "c", ago(5 * DAY), 35 * DAY);
     w.writeExchange("parked", "r", "c", "parked", ago(40 * DAY));
     w.deferExchange("parked", "c", ago(40 * DAY), "d1");
+    w.writeExchange("waking", "r", "c", "waking", ago(40 * DAY));
+    w.deferExchange("waking", "c", ago(40 * DAY), "d2");
+    w.settleDeferral("d2", "resumed", ago(1 * DAY));
+    conn!.markLive("live");
+    w.writeExchange("running", "r", "live", "running", ago(40 * DAY));
     w.writeExchange("old", "r", "c2", "old2", ago(2 * DAY));
     insert.run(ago(29 * DAY), "route:step:started", "old");
     conn!.db
@@ -570,6 +646,9 @@ describe("retention by age", () => {
       .run(ago(2 * DAY));
     insert.run(ago(40 * DAY), "context:started", null);
     insert.run(ago(10 * DAY), "route:exchange:started", "young");
+    insert.run(ago(40 * DAY), "route:step:started", "long");
+    insert.run(ago(5 * DAY), "route:exchange:completed", "long");
+    insert.run(ago(40 * DAY), "route:exchange:deferred", "parked");
 
     conn!.prune(
       { exchanges: 30 * DAY, events: 30 * DAY, snapshots: 7 * DAY },
@@ -582,7 +661,7 @@ describe("retention by age", () => {
         .exchanges()
         .items.map((e) => e.id)
         .sort(),
-    ).toEqual(["fresh", "long", "old", "parked", "young"]);
+    ).toEqual(["fresh", "long", "old", "parked", "running", "waking", "young"]);
     expect(reader.exchange("old", "c")).toBeNull();
     expect(reader.exchange("old", "c2")).not.toBeNull();
     expect(reader.snapshot("old")).toBeNull();
@@ -593,7 +672,7 @@ describe("retention by age", () => {
         .events()
         .items.map((e) => `${e.exchangeId}@${e.contextId}`)
         .sort(),
-    ).toEqual(["old@c2", "young@c"]);
+    ).toEqual(["long@c", "long@c", "old@c2", "parked@c", "young@c"]);
   });
 
   /**
@@ -631,8 +710,8 @@ describe("retention by age", () => {
 describe("migration of an existing store", () => {
   /**
    * @case Opening a store written before the caller, deferral and failure columns existed
-   * @preconditions An exchanges table without the new columns; events recording a principal, a deferral that later expired, and a failure with an RC code
-   * @expectedResult The writer adds the columns and fills principal, deferral id with its outcome, and error code from the events
+   * @preconditions An exchanges table without the new columns; events recording a principal, a deferral that later expired, a deferral denied with a reason, and a failure with an RC code
+   * @expectedResult The writer adds the columns and fills principal, deferral id with its outcome, a denial's reason as the error, and error code from the events
    */
   test("adds the new columns and backfills them from events", async () => {
     const db = new Database(dbPath);
@@ -648,6 +727,7 @@ describe("migration of an existing store", () => {
     exchange.run("who", "who", "completed", null);
     exchange.run("parked", "parked", "started", null);
     exchange.run("broke", "broke", "failed", "bad");
+    exchange.run("refused", "refused", "started", null);
     const event = db.prepare(
       "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES ('2026-01-01T00:00:00.000Z', 'c', ?, ?, ?)",
     );
@@ -671,6 +751,16 @@ describe("migration of an existing store", () => {
       JSON.stringify({ error: { rc: "RC5003", message: "bad" } }),
       "broke",
     );
+    event.run(
+      "route:exchange:deferred",
+      JSON.stringify({ deferralId: "d2" }),
+      "refused",
+    );
+    event.run(
+      "route:exchange:denied",
+      JSON.stringify({ deferralId: "d2", reason: "not today" }),
+      "refused",
+    );
     db.close();
 
     conn = (await SqliteConnection.open({ dbPath }))!;
@@ -690,6 +780,30 @@ describe("migration of an existing store", () => {
       error: "bad",
       errorStep: null,
     });
+    expect(reader.exchange("refused")).toMatchObject({
+      status: "denied",
+      error: "not today",
+    });
+  });
+
+  /**
+   * @case A 0.7 writer settles a deferral after a 0.8 writer already migrated the store
+   * @preconditions A migrated store with a parked row; an expired event for its deferral written straight to the events table, as a 0.7 writer does
+   * @expectedResult The next open moves the parked row to expired
+   */
+  test("settles parked rows from outcomes an older writer logged", async () => {
+    const w = await writer();
+    w.writeExchange("parked", "r", "c", "parked", "2026-01-01T00:00:00.000Z");
+    w.deferExchange("parked", "c", "2026-01-01T00:00:01.000Z", "d1");
+    conn!.db
+      .prepare(
+        "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES ('2026-01-01T00:00:02.000Z', 'c', 'route:exchange:expired', ?, 'parked')",
+      )
+      .run(JSON.stringify({ deferralId: "d1" }));
+    conn!.close();
+    conn = (await SqliteConnection.open({ dbPath }))!;
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchange("parked")).toMatchObject({ status: "expired" });
   });
 
   /**

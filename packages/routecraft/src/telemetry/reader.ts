@@ -471,16 +471,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
       params.push(JSON.stringify(query.ids));
     }
     const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-    const counted =
-      query.cursor === undefined
-        ? {
-            total: (
-              this.db
-                .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
-                .get(...params) as { n: number }
-            ).n,
-          }
-        : {};
+    const countParams = [...params];
     const scope = exchangeScope(query);
     if (query.cursor !== undefined) {
       // (id, context_id) is the row key: one exchange id can recur in a
@@ -492,25 +483,48 @@ export class SqliteTelemetryReader implements TelemetryReader {
       where.push("(started_at, id, context_id) < (?, ?, ?)");
       params.push(startedAt, id, contextId);
     }
-    const rows = this.db
-      .prepare(
-        `SELECT ${this.exchangeColumns()} FROM exchanges
-         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-         ORDER BY started_at DESC, id DESC, context_id DESC LIMIT ?`,
-      )
-      .all(...params, limit + 1) as ExchangeRow[];
+    const page = this.db.prepare(
+      `SELECT ${this.exchangeColumns()} FROM exchanges
+       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY started_at DESC, id DESC, context_id DESC LIMIT ?`,
+    );
+    if (query.cursor !== undefined) {
+      return this.pageOf(
+        page.all(...params, limit + 1) as ExchangeRow[],
+        limit,
+        scope,
+      );
+    }
+    // One read transaction, so the total counts the snapshot the items came
+    // from while a writer keeps adding rows.
+    this.db.exec("BEGIN");
+    try {
+      const rows = page.all(...params, limit + 1) as ExchangeRow[];
+      const { n } = this.db
+        .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
+        .get(...countParams) as { n: number };
+      return { ...this.pageOf(rows, limit, scope), total: n };
+    } finally {
+      this.db.exec("COMMIT");
+    }
+  }
+
+  private pageOf(
+    rows: ExchangeRow[],
+    limit: number,
+    scope: CursorScope,
+  ): TelemetryPage<TelemetryExchangeRecord> {
     const items = rows.slice(0, limit).map(toExchangeRecord);
     const last = items[items.length - 1];
     return rows.length > limit && last
       ? {
           items,
-          ...counted,
           next: encodeCursor(
             JSON.stringify([last.startedAt, last.id, last.contextId]),
             scope,
           ),
         }
-      : { items, ...counted };
+      : { items };
   }
 
   exchange(id: string, contextId?: string): TelemetryExchangeRecord | null {
@@ -1000,7 +1014,11 @@ function isoTime(value: string, field: string): string {
       message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time with a zone (Z or an offset).`,
     });
   }
-  return new Date(ms).toISOString();
+  // The store keeps milliseconds and Date.parse truncates below them, so a
+  // finer bound rounds up: `>= from` and `< to` then hold for stored rows.
+  const fraction = /\.(\d+)/.exec(value)?.[1] ?? "";
+  const finer = /[1-9]/.test(fraction.slice(3)) ? 1 : 0;
+  return new Date(ms + finer).toISOString();
 }
 
 /** The events a step trace is read from. */

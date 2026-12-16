@@ -82,6 +82,11 @@ export interface InsufficientAuthority extends Error {
  */
 interface RefusalOrigin {
   routeId: string | undefined;
+  /**
+   * The exchange the gate ran on. A route that calls itself has two
+   * exchanges with one route id, and only the inner one was refused.
+   */
+  exchangeId: string | undefined;
   principal: Principal | undefined;
   /**
    * The scope detail as the gate raised it, for an `RC5038`. Read in place
@@ -115,8 +120,10 @@ export function refusal(
   // object, which may carry no headers at all.
   const headers = exchange.headers as Exchange["headers"] | undefined;
   const routeId = headers?.[HeadersKeys.ROUTE_ID];
+  const exchangeId = (exchange as { id?: unknown }).id;
   refusals.set(error, {
     routeId: typeof routeId === "string" ? routeId : undefined,
+    exchangeId: typeof exchangeId === "string" ? exchangeId : undefined,
     principal: headers?.[HeadersKeys.AUTH_PRINCIPAL] as Principal | undefined,
     missing:
       rcCodeOf(error) === "RC5038"
@@ -158,19 +165,19 @@ export function isAuthorizationRefusal(
 }
 
 /**
- * The route whose own gate raised `error`, or `undefined` when no
+ * The exchange whose route's own gate raised `error`, or `undefined` when no
  * `authorize()` gate raised it. A store recording a run uses it to tell a
- * caller refused at this route's door from a refusal that surfaced from a
- * route it called, which is the instance's fault.
+ * caller refused at this exchange's door from a refusal that surfaced from
+ * a route it called, itself included, which is the instance's fault.
  *
  * @param error - Any thrown value
- * @returns The refused route's id, when one was bound
+ * @returns The refused exchange's id, when one was bound
  *
  * @internal
  */
-export function refusedRouteOf(error: unknown): string | undefined {
+export function refusedExchangeOf(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
-  return refusals.get(error)?.routeId;
+  return refusals.get(error)?.exchangeId;
 }
 
 /**

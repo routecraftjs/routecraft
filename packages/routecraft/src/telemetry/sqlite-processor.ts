@@ -187,9 +187,11 @@ export class SqliteSpanProcessor {
     );
 
     // By deferral id, not row key: the outcome can land in another context
-    // than the one that parked, after a restart.
+    // than the one that parked, after a restart. The settle time becomes the
+    // row's end, so a run parked past the exchange age is not pruned while
+    // its continuation is still running.
     this.settleDeferralStmt = connection.db.prepare(
-      `UPDATE exchanges SET status = ?, error = COALESCE(?, error)
+      `UPDATE exchanges SET status = ?, error = COALESCE(?, error), completed_at = ?
        WHERE deferral_id = ? AND status = 'deferred'`,
     );
   }
@@ -377,10 +379,16 @@ export class SqliteSpanProcessor {
   settleDeferral(
     deferralId: string,
     outcome: DeferralOutcome["kind"],
+    settledAt: string,
     reason?: string,
   ): void {
     try {
-      this.settleDeferralStmt.run(outcome, reason ?? null, deferralId);
+      this.settleDeferralStmt.run(
+        outcome,
+        reason ?? null,
+        settledAt,
+        deferralId,
+      );
     } catch (err) {
       this.logger?.warn(
         { err, deferralId },
