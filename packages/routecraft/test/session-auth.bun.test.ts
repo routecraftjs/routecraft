@@ -81,6 +81,28 @@ describe("session() construction", () => {
   });
 
   /**
+   * @case An http origin is a development convenience only
+   * @preconditions NODE_ENV production; session() with an http origin on a public host, and one on localhost
+   * @expectedResult the public host throws RC5003; localhost constructs
+   */
+  test("refuses an http origin outside development", () => {
+    const before = process.env["NODE_ENV"];
+    process.env["NODE_ENV"] = "production";
+    try {
+      expect(() =>
+        session({ cookie: "sid", origin: "http://app.example", resolve }),
+      ).toThrow(/clear text/);
+      expect(
+        session({ cookie: "sid", origin: "http://localhost:3000", resolve })
+          .origin,
+      ).toBe("http://localhost:3000");
+    } finally {
+      if (before === undefined) delete process.env["NODE_ENV"];
+      else process.env["NODE_ENV"] = before;
+    }
+  });
+
+  /**
    * @case The __Host- prefix follows the origin's scheme
    * @preconditions session() with an https origin and a plain name, and an http origin with a __Host- name
    * @expectedResult both throw RC5003; the matching pairs construct

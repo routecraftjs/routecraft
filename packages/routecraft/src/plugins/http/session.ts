@@ -4,6 +4,7 @@ import type { Authority } from "../../kernel/authority.ts";
 import type { Logger } from "../../logger";
 import type { Principal } from "../../principal";
 import { isBrowserOrigin } from "../server/request-validation.ts";
+import { isDevelopmentRuntime } from "../../shared/runtime-env.ts";
 import type { AuthHint, AuthResult, CredentialMember } from "./auth.ts";
 import { parseCookies } from "./cookies.ts";
 import { reject } from "./credentials.ts";
@@ -91,7 +92,8 @@ const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  * Build a {@link SessionAuthOptions}.
  *
  * @throws RC5003 when `cookie` is not a cookie name, `origin` is not an
- *   origin, the `__Host-` prefix does not match the origin's scheme, or
+ *   origin or is http outside loopback and a development or test
+ *   `NODE_ENV`, the `__Host-` prefix does not match the origin's scheme, or
  *   `resolve` / `signIn` is not a function
  */
 export function session(
@@ -117,6 +119,11 @@ function validateSession(options: SessionAuthOptions): void {
     });
   }
   const secure = origin.startsWith("https:");
+  if (!secure && !isDevelopmentRuntime() && !isLoopbackOrigin(origin)) {
+    throw rcError("RC5003", undefined, {
+      message: `session() origin ${origin} is http: the cookie would cross the network in clear text. Use https, or a loopback origin; http is accepted elsewhere only when NODE_ENV is "development" or "test".`,
+    });
+  }
   if (secure !== cookie.startsWith("__Host-")) {
     throw rcError("RC5003", undefined, {
       message: secure
@@ -134,6 +141,12 @@ function validateSession(options: SessionAuthOptions): void {
       message: "session() `signIn` must be a function when given.",
     });
   }
+}
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function isLoopbackOrigin(origin: string): boolean {
+  return LOOPBACK.has(new URL(origin).hostname);
 }
 
 /** Which row of the cross-site rule admitted or refused a cookie. */

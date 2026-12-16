@@ -600,7 +600,7 @@ export default defineProject({
 | Option | Meaning |
 | --- | --- |
 | `cookie` | The cookie name, exactly as the provider sets it. Must start with `__Host-` exactly when `origin` is https (`RC5003` otherwise). |
-| `origin` | The origin browsers use, compared with the `Origin` header. Never derived from `Host` or forwarded headers. |
+| `origin` | The origin browsers use, compared with the `Origin` header. Never derived from `Host` or forwarded headers. An http origin is refused (`RC5003`) unless its host is loopback or `NODE_ENV` is `development` or `test`. |
 | `resolve(value, request, { document })` | Resolve the cookie. `document` is true for a page load of a [`site()`](/docs/reference/adapters/site) route, so a provider can slide an idle timeout only on real page loads. Throwing answers 500. |
 | `signIn(returnTo, request)` | Optional. Where a page load without a live session is redirected. Returns a same-origin path or a URL on `origin`. |
 
