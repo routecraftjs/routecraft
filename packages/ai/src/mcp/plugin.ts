@@ -3,6 +3,7 @@ import {
   CREDENTIALS,
   ENFORCEMENT,
   evaluateEnablementOnce,
+  METER,
   type Plugin,
   type PluginContext,
   type EventName,
@@ -14,6 +15,7 @@ import {
 import { rejectStaleOptions } from "@routecraft/routecraft/internal";
 import { isMcpAdapter } from "../brand.ts";
 import { McpServer } from "./server.ts";
+import { meterRemoteCalls } from "./usage-meter.ts";
 import { mcpToolSources } from "./adapters/mcp/source.ts";
 import {
   MCP,
@@ -97,8 +99,11 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       CREDENTIALS,
       MCP_BROWSER_IDENTITY,
       MCP_STEP_UP,
+      METER,
     ],
     async bind(c: PluginContext) {
+      const meter = c.lookup(METER);
+      if (meter !== undefined) meterRemoteCalls(c, meter);
       const stdio = new Map<string, StdioClientManager>();
       const clients = new Map<string, McpClientConfig>();
       const disabledClients = new Map<string, string>();

@@ -40,7 +40,19 @@ export interface RetentionMs {
   readonly exchanges?: number;
   readonly events?: number;
   readonly snapshots?: number;
+  /** Day rollups; minute and hour rollups are kept shorter still (see {@link ROLLUP_SPANS_MS}). */
+  readonly rollups?: number;
 }
+
+/**
+ * The longest each rollup resolution is kept, in milliseconds: minutes for
+ * the last-hour view, hours for the week and month views. Days are kept for
+ * `retention.rollups`, and the two finer ones never longer than that.
+ */
+export const ROLLUP_SPANS_MS = {
+  "1m": 2 * 86_400_000,
+  "1h": 35 * 86_400_000,
+} as const;
 
 /**
  * Names this subsystem in the absent-peer error, so a Node deployment
@@ -115,8 +127,8 @@ export class SqliteConnection {
   /**
    * Open (or create) the telemetry database.
    *
-   * When any retention age is set, the connection prunes on startup and
-   * schedules periodic pruning automatically.
+   * The connection prunes on startup and every minute after: the rows
+   * past their age, and rollups past their resolution's span.
    * The timer is stopped when {@link close} is called.
    *
    * @param options - Database path and retention ages.
@@ -201,12 +213,10 @@ export class SqliteConnection {
   }
 
   /**
-   * Run an initial prune and schedule periodic pruning if any age is set.
+   * Run an initial prune and schedule periodic pruning. Always on: minute
+   * and hour rollups have a span even when every age is off.
    */
   private startPruning(retention: RetentionMs): void {
-    if (!(retention.exchanges || retention.events || retention.snapshots)) {
-      return;
-    }
     this.prune(retention, Date.now());
     this.pruneTimer = setInterval(
       () => this.prune(retention, Date.now()),
@@ -243,7 +253,23 @@ export class SqliteConnection {
     const exchanges = cutoff(retention.exchanges);
     const events = cutoff(retention.events);
     const snapshots = cutoff(retention.snapshots);
+    const rollupSpan = (span: number): number =>
+      retention.rollups ? Math.min(span, retention.rollups) : span;
+    const rollups: ReadonlyArray<readonly [string, number | undefined]> = [
+      ["1m", rollupSpan(ROLLUP_SPANS_MS["1m"])],
+      ["1h", rollupSpan(ROLLUP_SPANS_MS["1h"])],
+      ["1d", retention.rollups],
+    ];
     try {
+      for (const [resolution, ms] of rollups) {
+        if (!ms) continue;
+        this.pruneBatches(
+          `DELETE FROM rollups WHERE rowid IN (
+             SELECT rowid FROM rollups WHERE resolution = ? AND bucket_start < ?
+             LIMIT ${PRUNE_BATCH})`,
+          [resolution, Math.floor((nowMs - ms) / 1000)],
+        );
+      }
       if (exchanges !== undefined) this.pruneExchanges(exchanges);
       if (events !== undefined) {
         this.pruneBatches(
@@ -340,7 +366,10 @@ export class SqliteConnection {
     }
   }
 
-  private pruneBatches(sql: string, params: readonly string[]): void {
+  private pruneBatches(
+    sql: string,
+    params: ReadonlyArray<string | number>,
+  ): void {
     const remove = this.db.prepare(sql);
     const changed = this.db.prepare("SELECT changes() AS n");
     for (;;) {

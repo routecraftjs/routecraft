@@ -842,6 +842,8 @@ export {
   openTelemetryReader,
   TELEMETRY,
   TELEMETRY_EXCHANGE_STATUSES,
+  METER,
+  DEFAULT_HISTOGRAM_BOUNDS,
 } from "./telemetry/index.ts";
 export {
   TOOL_SOURCE,
@@ -872,6 +874,18 @@ export type {
   TelemetryEventQuery,
   TelemetryTrafficQuery,
   TelemetryTraffic,
+  TelemetryRollupQuery,
+  TelemetryRollupPoint,
+  TelemetryRollupTotal,
+  TelemetryRollupSeries,
+  TelemetryRollups,
+  Meter,
+  Counter,
+  Histogram,
+  MeterLabels,
+  InstrumentOptions,
+  HistogramOptions,
+  RollupResolution,
 } from "./telemetry/index.ts";
 
 // The minimal sqlite surface every storage subsystem shares. Published

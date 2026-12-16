@@ -1088,6 +1088,15 @@ A [`site()`](/docs/reference/adapters/site) route could not start: its `dir` is 
 **Suggestion**  
 Run the client build before starting the app, and check that `dir` points at its output. For an asset-only directory set `index: false`. In development, set `load: "request"` so a rebuilt directory is read per request. For a large directory, raise `maxBytes` or move media to a CDN.
 
+## RC5074
+Instrument refused
+
+**Why it happens**  
+A plugin declared an instrument on the telemetry [meter](/docs/introduction/monitoring#meter) that the meter cannot keep: a name that is not lowercase dotted words (such as `routecraft.agent.tokens`), histogram bounds that are not finite and strictly ascending, or a name already declared with a different kind or different bounds. Thrown at declaration, so it surfaces when the plugin binds, never on a measurement.
+
+**Suggestion**  
+Rename the instrument, fix its bounds, or declare it with the same kind and bounds everywhere it is used.
+
 ## RC9901
 Unknown error
 

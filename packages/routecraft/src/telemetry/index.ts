@@ -1,5 +1,16 @@
 export { telemetryPlugin } from "./plugin.ts";
 export {
+  METER,
+  DEFAULT_HISTOGRAM_BOUNDS,
+  type Meter,
+  type Counter,
+  type Histogram,
+  type MeterLabels,
+  type InstrumentOptions,
+  type HistogramOptions,
+  type RollupResolution,
+} from "./meter.ts";
+export {
   openTelemetryReader,
   TELEMETRY,
   TELEMETRY_EXCHANGE_STATUSES,
@@ -21,6 +32,11 @@ export {
   type TelemetryEventQuery,
   type TelemetryTrafficQuery,
   type TelemetryTraffic,
+  type TelemetryRollupQuery,
+  type TelemetryRollupPoint,
+  type TelemetryRollupTotal,
+  type TelemetryRollupSeries,
+  type TelemetryRollups,
 } from "./reader.ts";
 export type {
   TelemetryExclude,

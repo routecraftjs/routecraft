@@ -263,6 +263,8 @@ declare module "@routecraft/routecraft" {
       totalTokens?: number;
       cacheReadTokens?: number;
       cacheWriteTokens?: number;
+      /** Who the run ran for, when its exchange carries a principal. */
+      principal?: PrincipalRef;
     };
     "route:agent:error": ExchangeScoped & {
       agentName?: string;
