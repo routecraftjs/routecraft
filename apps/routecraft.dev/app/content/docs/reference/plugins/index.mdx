@@ -218,7 +218,7 @@ The ports the framework ships:
 | `CONTINUATIONS` | `routecraft.continuations@2` | `routecraft.deferral` |
 | `WEB_INGRESS` | `routecraft.web-ingress@1` | `routecraft.servers` |
 | `HTTP` | `routecraft.http@2` | `routecraft.http` |
-| `OPS` | `routecraft.ops@4` | `routecraft.ops` |
+| `OPS` | `routecraft.ops@5` | `routecraft.ops` |
 | `TELEMETRY` | `routecraft.telemetry@2` | `routecraft.telemetry` (see [reading the store](/docs/introduction/monitoring#reading-the-store)) |
 | `TRACE_SPANS` | `routecraft.trace.spans@1` | `routecraft.telemetry` |
 | `CREDENTIALS` | `routecraft.credentials@2` | `routecraft.credentials` (default; see [`credentials`](/docs/reference/configuration#credentials)) |
@@ -228,6 +228,7 @@ The ports the framework ships:
 | `AGENTS` | `routecraft.ai.agents@1` | `routecraft.ai.agent` (`@routecraft/ai`) |
 | `SESSION_STORE` | `routecraft.ai.session-store@1` | `routecraft.ai.sessions` (`@routecraft/ai`) |
 | `MCP` | `routecraft.ai.mcp@1` | `routecraft.ai.mcp` (`@routecraft/ai`) |
+| `TOOL_SOURCE` | `routecraft.tool-source@1` | `routecraft.ai.mcp` (`@routecraft/ai`); serves a core route, such as an [ops read](/docs/reference/plugins/opsplugin#ops-reads-as-mcp-tools), as a tool |
 | `MCP_BROWSER_IDENTITY` | `routecraft.ai.mcp.browser-identity@1` | None shipped: a sign-in plugin provides it (see [each caller their own account](/docs/advanced/call-an-mcp#each-caller-their-own-account)) |
 | `MCP_STEP_UP` | `routecraft.ai.mcp.step-up@1` | None shipped: a sign-in plugin provides it (see [step-up authorization](/docs/reference/plugins/mcpplugin#step-up-authorization)) |
 | `LLM` | `routecraft.ai.llm@1` | `routecraft.ai.llm` (`@routecraft/ai`) |

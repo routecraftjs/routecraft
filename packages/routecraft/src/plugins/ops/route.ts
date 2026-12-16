@@ -1,9 +1,26 @@
-import { craft, type PreFromBuilder, type RootState } from "../../builder.ts";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
+import {
+  craft,
+  type PreFromBuilder,
+  type RootState,
+  type RouteBuilder,
+} from "../../builder.ts";
 import { dispatchingHttpSource, http } from "../../adapters/http/index.ts";
-import type { HttpMethod, HttpResponder } from "../../adapters/http/types.ts";
+import type {
+  HttpMethod,
+  HttpRequestBody,
+  HttpResponder,
+} from "../../adapters/http/types.ts";
+import { METHODS_WITHOUT_BODY } from "../http/body-parser.ts";
 import { rcError } from "../../error.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { RouteDefinition } from "../../route.ts";
+import type { Retyped, SetBody } from "../../step-builder-base.ts";
+import {
+  TOOL_NAME_CHARACTER_CLASS,
+  TOOL_NAME_MAX_LENGTH,
+  toolSource,
+} from "../../tool-source.ts";
 import { OPS, type OpsService } from "./store.ts";
 import { OPS_TAG } from "./tag.ts";
 import type { OpsTiers } from "./types.ts";
@@ -13,8 +30,24 @@ export type OpsScope = `ops:${string}:${string}`;
 
 const OPS_SCOPE = /^ops:[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/;
 
+const TOOL_NAME = new RegExp(
+  `^${TOOL_NAME_CHARACTER_CLASS}{1,${String(TOOL_NAME_MAX_LENGTH)}}$`,
+);
+
+/** What an ops route served as a tool declares about the tool. */
+export interface OpsRouteTool {
+  /**
+   * The tool's name, `[A-Za-z0-9_-]`, at most 64 characters, by convention
+   * `ops-<area>-<verb>` such as `ops-deferrals-list`. `ops.mcp` names it to
+   * expose it.
+   */
+  name: string;
+  /** What the tool does, as the model reads it; also the route's description. */
+  description: string;
+}
+
 /** What an ops route declares about itself. */
-export interface OpsRouteOptions {
+export interface OpsRouteOptions<I = HttpRequestBody> {
   /** The route id. */
   id: string;
   /** The tier whose setting decides who may call the route. */
@@ -30,6 +63,20 @@ export interface OpsRouteOptions {
    * `.throttle()`, `.cache()`, `.timeout()` and the rest of the chain.
    */
   prepare?: (route: OpsRoutePrepare) => OpsRoutePrepare;
+  /**
+   * The body schema. On a method without a body (`GET`) the query string
+   * and the path parameters are the body (`queryAsBody`), so this one
+   * schema validates the http call and, with {@link tool}, the tool's
+   * arguments alike. A query string carries every value as text and a tool
+   * call carries JSON, so the schema must accept both forms of each field.
+   */
+  input?: StandardSchemaV1<unknown, I>;
+  /**
+   * Serve the route as a tool too, when `ops.mcp` names it and a plugin
+   * serves tools (`mcpPlugin()`). Needs {@link input} and a method without
+   * a body. A route whose tier is open (`true`) is not served as a tool.
+   */
+  tool?: OpsRouteTool;
 }
 
 /**
@@ -52,38 +99,68 @@ export type OpsRoutePrepare = PreFromBuilder<RootState>;
  * ops and read-only tags and the tier's authorization applied, and the ops
  * mount as its source.
  */
-function startOpsRoute(
+function startOpsRoute<I>(
   mount: string,
   tierScope: string | undefined,
-  options: OpsRouteOptions,
+  options: OpsRouteOptions<I>,
+  exposed: OpsRouteTool | undefined,
   door?: OpsRouteDoor,
-) {
+): OpsRouteStart<I> {
   const method = options.method ?? "GET";
-  const verb = method.toUpperCase();
-  const tags =
-    verb === "GET" || verb === "HEAD" ? [OPS_TAG, "read-only"] : [OPS_TAG];
-  const base: OpsRoutePrepare = craft()
+  const tags = isReadOnly(method) ? [OPS_TAG, "read-only"] : [OPS_TAG];
+  let base: OpsRoutePrepare = craft()
     .id(options.id)
     .visibility("hidden")
     .tag(tags);
+  if (options.tool !== undefined) {
+    base = base.description(options.tool.description);
+  }
   const prepared = options.prepare ? options.prepare(base) : base;
   const gated =
     tierScope === undefined
       ? prepared
       : prepared.authorize({ anyScope: [options.scope, tierScope] });
-  const source = { mount, path: options.path, method };
-  return gated.from(
+  const source = {
+    mount,
+    path: options.path,
+    method,
+    ...(options.input !== undefined &&
+    METHODS_WITHOUT_BODY.has(method.toUpperCase())
+      ? { queryAsBody: true }
+      : {}),
+  };
+  const opened = (
+    options.input === undefined
+      ? gated
+      : gated.input({ body: options.input as StandardSchemaV1 })
+  ) as OpsRoutePrepare;
+  const http_ =
     door === undefined
       ? http(source)
       : dispatchingHttpSource(
           { ...source, rawBody: door.rawBody, respond: door.respond },
           door.answersFor,
-        ),
-  );
+        );
+  const start = exposed
+    ? opened.from(http_, toolSource({ name: exposed.name }))
+    : opened.from(http_);
+  return start as unknown as OpsRouteStart<I>;
 }
 
-/** What {@link opsRoute} hands the plugin to finish the route with. */
-export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
+function isReadOnly(method: HttpMethod): boolean {
+  const verb = method.toUpperCase();
+  return verb === "GET" || verb === "HEAD";
+}
+
+/**
+ * What {@link opsRoute} hands the plugin to finish the route with: the
+ * route after its source, its body the {@link OpsRouteOptions.input}
+ * schema's output, or the raw http body without one.
+ */
+export type OpsRouteStart<B = HttpRequestBody> = Retyped<
+  RouteBuilder<RootState>,
+  SetBody<RootState, B>
+>;
 
 /**
  * Register an ops capability as a route on the ops mount, from a plugin's
@@ -99,6 +176,11 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * default) and `read-only` for a `GET` or `HEAD`, and runs the whole route chain:
  * `.throttle()`, `.cache()` and the rest apply as on any route.
  *
+ * With `input`, the read declares its arguments; on a method without a body
+ * the query string and the path parameters are that body, so one schema
+ * serves the path and, with `tool`, the MCP tool of the same route, which
+ * `ops.mcp` decides whether to expose.
+ *
  * Does nothing in an application with no ops plugin; the plugin declares
  * `optional: [OPS]` either way.
  *
@@ -109,16 +191,16 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * ```
  *
  * @param c - The contributing plugin's context
- * @param options - Id, tier, scope, path and method
+ * @param options - Id, tier, scope, path, method, input and tool
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
- * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, or `path` does not
- *   start with a literal segment
+ * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, `path` does not
+ *   start with a literal segment, or `tool` has a bad name or no `input`
  */
-export function opsRoute(
+export function opsRoute<I = HttpRequestBody>(
   c: Pick<PluginContext, "lookup" | "routes">,
-  options: OpsRouteOptions,
-  finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  options: OpsRouteOptions<I>,
+  finish: (route: OpsRouteStart<I>) => { build(): RouteDefinition[] },
 ): boolean {
   validateOpsRoute(options);
   const ops = c.lookup(OPS);
@@ -132,11 +214,11 @@ export function opsRoute(
  *
  * @internal
  */
-export function registerOpsRoute(
+export function registerOpsRoute<I = HttpRequestBody>(
   ops: OpsService,
   routes: PluginContext["routes"],
-  options: OpsRouteOptions,
-  finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  options: OpsRouteOptions<I>,
+  finish: (route: OpsRouteStart<I>) => { build(): RouteDefinition[] },
   door?: OpsRouteDoor,
 ): boolean {
   validateOpsRoute(options);
@@ -144,7 +226,26 @@ export function registerOpsRoute(
 }
 
 /** Reject a scope or path an ops route may not take. */
-function validateOpsRoute(options: OpsRouteOptions): void {
+function validateOpsRoute<I>(options: OpsRouteOptions<I>): void {
+  const tool = options.tool;
+  if (tool !== undefined) {
+    if (!TOOL_NAME.test(tool.name)) {
+      throw rcError("RC5053", undefined, {
+        message: `Ops route "${options.id}": tool name "${tool.name}" must match [A-Za-z0-9_-]{1,64}, such as "ops-deferrals-list".`,
+      });
+    }
+    if (options.input === undefined) {
+      throw rcError("RC5053", undefined, {
+        message: `Ops route "${options.id}": the tool "${tool.name}" needs an input schema, which validates the query string and the tool's arguments alike.`,
+      });
+    }
+    const method = (options.method ?? "GET").toUpperCase();
+    if (!METHODS_WITHOUT_BODY.has(method)) {
+      throw rcError("RC5053", undefined, {
+        message: `Ops route "${options.id}": the tool "${tool.name}" is on ${method}, and only a read without a body is served as a tool.`,
+      });
+    }
+  }
   if (!OPS_SCOPE.test(options.scope)) {
     throw rcError("RC5053", undefined, {
       message: `Ops route "${options.id}": scope "${options.scope}" must read ops:<area>:<verb>, lowercase, such as "ops:deferrals:read".`,
@@ -176,7 +277,7 @@ const claimed = new WeakMap<
  * route whose id is `stats`, under its own tier. An identical shape is
  * left to the http source, which refuses duplicates at boot.
  */
-function claimPath(ops: OpsService, options: OpsRouteOptions): void {
+function claimPath<I>(ops: OpsService, options: OpsRouteOptions<I>): void {
   const method = (options.method ?? "GET").toUpperCase();
   const segments = options.path.split("/").filter((part) => part !== "");
   const shape = (parts: string[]) =>
@@ -202,23 +303,23 @@ function claimPath(ops: OpsService, options: OpsRouteOptions): void {
   claimed.set(ops, held);
 }
 
-function register(
+function register<I>(
   ops: OpsService,
   routes: PluginContext["routes"],
-  options: OpsRouteOptions,
-  finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  options: OpsRouteOptions<I>,
+  finish: (route: OpsRouteStart<I>) => { build(): RouteDefinition[] },
   door?: OpsRouteDoor,
 ): boolean {
   const tier = ops.tier(options.tier);
+  const exposed =
+    options.tool !== undefined && ops.offerTool(options.tool.name, tier)
+      ? options.tool
+      : undefined;
   if (tier === undefined || tier === false) return false;
   claimPath(ops, options);
-  const start = startOpsRoute(
-    ops.mount,
-    tier === true ? undefined : tier,
-    options,
-    door,
-  );
+  const tierScope = tier === true ? undefined : tier;
+  const start = startOpsRoute(ops.mount, tierScope, options, exposed, door);
   routes.register(...finish(start).build());
-  if (tier !== true) ops.advertiseScope(options.scope);
+  if (tierScope !== undefined) ops.advertiseScope(options.scope);
   return true;
 }

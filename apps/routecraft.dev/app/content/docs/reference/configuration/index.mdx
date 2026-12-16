@@ -241,6 +241,7 @@ export default defineProject({
 | `tiers.introspection` | `false \| true \| string` | `false` | Admission to `GET /ops/routes`, `GET /ops/routes/{id}` and `GET /ops/health`, beside the capability scopes `ops:routes:read` and `ops:health:read`. See the [management API](/docs/reference/plugins/opsplugin#management-api). |
 | `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`, beside the capability scope `ops:routes:dispatch`. Always its own scope. |
 | `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the [live event tail](/docs/reference/plugins/opsplugin#tailing-events), beside the capability scope `ops:events:read`. |
+| `mcp` | `boolean \| string[]` | `false` | Serve the ops reads as MCP tools as well. `true` serves every read whose tier is a scope, a list only the tools it names. See [Ops reads as MCP tools](/docs/reference/plugins/opsplugin#ops-reads-as-mcp-tools). |
 | `indicators` | `Indicator[]` | `[]` | Indicators to register, declared with [`defineIndicator`](/docs/reference/plugins/opsplugin#define-indicator). |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a request's W3C trace context joins an ops route's exchange, and a dispatched exchange with it, to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a remote sends it. |
 

@@ -4,12 +4,11 @@
  *
  * Each is an ordinary route on the ops mount, so it runs the whole route
  * chain and admits a caller holding its own capability scope or its tier's.
- * A bad filter throws `RC5059`, which the http door answers as a 400 naming
- * the rule.
+ * A bad argument is refused by the read's input schema as `RC5065`, a 400
+ * naming each one.
  */
 
 import { rcCodeOf } from "../../brand.ts";
-import { rcError } from "../../error.ts";
 import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
 import { HeadersKeys, principalOf, type Exchange } from "../../exchange.ts";
 import type {
@@ -23,49 +22,41 @@ import {
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { ManagementApi, OpsDispatchRefusal } from "./management";
 import type { EventTail } from "./event-tail.ts";
+import { opsInput } from "./input.ts";
 import { NOT_FOUND, opsItem } from "./not-found.ts";
+import { PAGE_FIELDS } from "./pagination.ts";
 import { projectReport } from "./report.ts";
 import { registerOpsRoute } from "./route.ts";
 import type { HealthLedger } from "./state.ts";
 import type { OpsService } from "./store.ts";
-import type {
-  HealthDetailsExposure,
-  OpsDispatchOutcome,
-  OpsRouteQuery,
-} from "./types";
+import type { HealthDetailsExposure, OpsDispatchOutcome } from "./types";
 
-/** `?dispatchable=`, refusing a value that is neither true nor false. */
-function dispatchableOf(raw: string | undefined): boolean | undefined {
-  if (raw === undefined) return undefined;
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  throw rcError("RC5059", undefined, {
-    message: 'The "dispatchable" filter must be "true" or "false".',
-  });
-}
+const ROUTE_LIST_INPUT = opsInput({
+  dispatchable: {
+    type: "boolean",
+    description:
+      "Only routes a dispatch can call (true), or only those it cannot (false).",
+  },
+  id: {
+    type: "string",
+    maxLength: 256,
+    description: "Only the route with exactly this id.",
+  },
+  source: {
+    type: "string",
+    maxLength: 256,
+    description:
+      "Only routes carrying a source of this kind, such as http or cron.",
+  },
+  ...PAGE_FIELDS,
+});
 
-/** `?limit=` as a number; the pagination module owns its range. */
-function limitOf(raw: string | undefined): number | undefined {
-  if (raw === undefined) return undefined;
-  const value = Number(raw);
-  if (Number.isFinite(value)) return value;
-  throw rcError("RC5059", undefined, {
-    message: "The page limit must be a positive integer.",
-  });
-}
+const ROUTE_ID_INPUT = opsInput(
+  { id: { type: "string", maxLength: 256, description: "The route id." } },
+  ["id"],
+);
 
-function routeQueryOf(query: Readonly<Record<string, string>>): OpsRouteQuery {
-  const dispatchable = dispatchableOf(query["dispatchable"]);
-  const limit = limitOf(query["limit"]);
-  const { id, source, after } = query;
-  return {
-    ...(dispatchable !== undefined ? { dispatchable } : {}),
-    ...(id !== undefined ? { id } : {}),
-    ...(source !== undefined ? { source } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(after !== undefined ? { after } : {}),
-  };
-}
+const NO_INPUT = opsInput({});
 
 /**
  * Register `GET /ops/routes`, `GET /ops/routes/{id}` and `GET /ops/health`
@@ -93,13 +84,14 @@ export function registerManagementReads(
       tier: "introspection",
       scope: "ops:routes:read",
       path: "/routes",
+      input: ROUTE_LIST_INPUT,
+      tool: {
+        name: "ops-routes-list",
+        description:
+          "List the application's routes with their source, status and whether a dispatch can call them, a page at a time.",
+      },
     },
-    (route) =>
-      route.transform((_body, exchange) =>
-        api.listRoutes(
-          routeQueryOf(exchange.headers["routecraft.http.query"] ?? {}),
-        ),
-      ),
+    (route) => route.transform((query) => api.listRoutes(query)),
   );
   registerOpsRoute(
     ops,
@@ -109,8 +101,14 @@ export function registerManagementReads(
       tier: "introspection",
       scope: "ops:routes:read",
       path: "/routes/:id",
+      input: ROUTE_ID_INPUT,
+      tool: {
+        name: "ops-routes-describe",
+        description:
+          "Describe one route by id: its description, input and output schemas, tags and status.",
+      },
     },
-    opsItem("id", (id) => api.describeRoute(id)),
+    opsItem("route", ({ id }) => api.describeRoute(id)),
   );
   // Always 200: a read of the report, not a probe. The status that pages is
   // the probe's, on `/health`. The body varies with the credential, so no
@@ -123,6 +121,12 @@ export function registerManagementReads(
       tier: "introspection",
       scope: "ops:health:read",
       path: "/health",
+      input: NO_INPUT,
+      tool: {
+        name: "ops-health",
+        description:
+          "The application's health report: overall status, each indicator and route, and what is degraded or down.",
+      },
     },
     (route) =>
       route

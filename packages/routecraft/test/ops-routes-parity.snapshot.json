@@ -70,7 +70,14 @@
     },
     "body": {
       "error": "bad request",
-      "message": "The \"dispatchable\" filter must be \"true\" or \"false\"."
+      "code": "RC5065",
+      "in": "query",
+      "issues": [
+        {
+          "path": "dispatchable",
+          "message": "must be true or false"
+        }
+      ]
     }
   },
   "by id": {
@@ -117,7 +124,14 @@
     },
     "body": {
       "error": "bad request",
-      "message": "The page limit must be a positive integer; received 0."
+      "code": "RC5065",
+      "in": "query",
+      "issues": [
+        {
+          "path": "limit",
+          "message": "must be at least 1"
+        }
+      ]
     }
   },
   "nan limit": {
@@ -127,7 +141,14 @@
     },
     "body": {
       "error": "bad request",
-      "message": "The page limit must be a positive integer."
+      "code": "RC5065",
+      "in": "query",
+      "issues": [
+        {
+          "path": "limit",
+          "message": "must be an integer"
+        }
+      ]
     }
   },
   "first page": {
@@ -227,7 +248,9 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "not found"
+      "error": "not found",
+      "code": "RC5068",
+      "reason": "No route with that id."
     }
   },
   "describe malformed escape": {

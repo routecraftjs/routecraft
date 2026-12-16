@@ -64,8 +64,14 @@ export type McpToolRequest = Pick<Exchange, "body" | "headers">;
  * handler used by `tools/call`.
  */
 export interface McpLocalToolEntry {
-  /** Tool name (matches the route id). Used as `tool.name` in MCP `tools/list`. */
+  /** Tool name, the route id unless the route was served under another name. Used as `tool.name` in MCP `tools/list`. */
   endpoint: string;
+  /**
+   * The route behind the tool when its name is not the route id (a core
+   * route served through `TOOL_SOURCE`). A refusal is classified against the
+   * route that raised it, so this is the id a call is matched to.
+   */
+  routeId?: string;
   /** Human-readable display title forwarded to `tools/list` when provided. */
   title?: string;
   /** Human-readable description of the tool (required for MCP discoverability). */
