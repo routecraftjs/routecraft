@@ -21,49 +21,8 @@ import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
 /** Brands a {@link connect} declaration, so it is told apart from `{ token }`. */
 const CONNECT = Symbol.for("routecraft.ai.mcp.connect");
 
-/** How a named MCP client obtains its credential with {@link connect}. */
-export interface McpConnectOptions {
-  /**
-   * The OAuth client id registered by hand with the authorization server.
-   * Always used when set. Left out, the gateway registers itself at the
-   * first sign-in: by its client metadata document where the authorization
-   * server accepts one (served at `{path}/connect/client.json`, so only
-   * behind an https `resource.url`), by dynamic client registration
-   * otherwise. A server that offers neither refuses the sign-in with an
-   * error naming this option. `craft connect` and `craft mcp pin` have no
-   * public address and register dynamically only. Each stored credential
-   * names the client its tokens were issued to and refreshes with it.
-   */
-  clientId?: string;
-  /**
-   * The client secret, for an authorization server that issues one even to
-   * an app that runs on the user's machine. Sent in the token request body.
-   */
-  clientSecret?: string;
-  /**
-   * Scopes to request at login. Ask for the narrowest the server allows:
-   * every caller a route admits acts with this credential's authority.
-   */
-  scopes?: readonly string[];
-  /**
-   * The authorization server's issuer URL, for an MCP server that does not
-   * advertise one (RFC 9728 protected resource metadata). Discovered from
-   * the MCP server when unset.
-   */
-  authorizationServer?: string;
-  /**
-   * Whether to send the RFC 8707 `resource` parameter naming the MCP
-   * server. Default `true`. Turn it off for an authorization server that
-   * rejects the parameter and scopes its tokens by `scopes` alone.
-   */
-  resourceIndicator?: boolean;
-  /**
-   * Extra query parameters on the authorization request, for a server that
-   * issues a refresh token only when asked in its own terms (for example
-   * `{ access_type: "offline", prompt: "consent" }`). Without a refresh
-   * token the credential lasts until the first access token expires.
-   */
-  authorizationParams?: Readonly<Record<string, string>>;
+/** The options of {@link connect} a vendor sign-in and a pasted key share. */
+export interface McpConnectSharedOptions {
   /**
    * Whose credential a call uses. Default `"caller"`.
    *
@@ -144,6 +103,68 @@ export interface McpConnectOptions {
   accountName?: (
     upstream: McpUpstreamAccount,
   ) => string | undefined | Promise<string | undefined>;
+}
+
+/** {@link connect} for a vendor that people sign in to with OAuth. */
+export interface McpOAuthConnectOptions extends McpConnectSharedOptions {
+  /**
+   * The OAuth client id registered by hand with the authorization server.
+   * Always used when set. Left out, the gateway registers itself at the
+   * first sign-in: by its client metadata document where the authorization
+   * server accepts one (served at `{path}/connect/client.json`, so only
+   * behind an https `resource.url`), by dynamic client registration
+   * otherwise. A server that offers neither refuses the sign-in with an
+   * error naming this option. `craft connect` and `craft mcp pin` have no
+   * public address and register dynamically only. Each stored credential
+   * names the client its tokens were issued to and refreshes with it.
+   */
+  clientId?: string;
+  /**
+   * The client secret, for an authorization server that issues one even to
+   * an app that runs on the user's machine. Sent in the token request body.
+   */
+  clientSecret?: string;
+  /**
+   * Scopes to request at login. Ask for the narrowest the server allows:
+   * every caller a route admits acts with this credential's authority.
+   */
+  scopes?: readonly string[];
+  /**
+   * The authorization server's issuer URL, for an MCP server that does not
+   * advertise one (RFC 9728 protected resource metadata). Discovered from
+   * the MCP server when unset.
+   */
+  authorizationServer?: string;
+  /**
+   * Whether to send the RFC 8707 `resource` parameter naming the MCP
+   * server. Default `true`. Turn it off for an authorization server that
+   * rejects the parameter and scopes its tokens by `scopes` alone.
+   */
+  resourceIndicator?: boolean;
+  /**
+   * Extra query parameters on the authorization request, for a server that
+   * issues a refresh token only when asked in its own terms (for example
+   * `{ access_type: "offline", prompt: "consent" }`). Without a refresh
+   * token the credential lasts until the first access token expires.
+   */
+  authorizationParams?: Readonly<Record<string, string>>;
+  /** Set it for a {@link McpKeyConnectOptions | pasted key} instead. */
+  key?: undefined;
+}
+
+/**
+ * {@link connect} for a vendor that takes a key or personal token each
+ * person pastes. The OAuth options do not apply, nor does `owner: "client"`.
+ */
+export interface McpKeyConnectOptions extends Omit<
+  McpConnectSharedOptions,
+  "owner"
+> {
+  /**
+   * Whose key a call uses, as for OAuth, except `"client"`: one shared key
+   * is `auth: { token }`.
+   */
+  owner?: Exclude<McpConnectOwner, "client">;
   /**
    * Each person pastes a key or token of their own, such as a vendor API
    * key or a fine-grained personal access token, instead of signing in with
@@ -171,8 +192,17 @@ export interface McpConnectOptions {
    * })
    * ```
    */
-  key?: true | { readonly header: string };
+  key: true | { readonly header: string };
+  clientId?: never;
+  clientSecret?: never;
+  scopes?: never;
+  authorizationServer?: never;
+  resourceIndicator?: never;
+  authorizationParams?: never;
 }
+
+/** How a named MCP client obtains its credential with {@link connect}. */
+export type McpConnectOptions = McpOAuthConnectOptions | McpKeyConnectOptions;
 
 /**
  * Whether `person`, signed in at the gateway in a browser, may connect a
@@ -374,6 +404,7 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
     typeof account === "function" && SAME_EMAIL.has(account) && options.scopes
       ? withScopes(options.scopes, ["openid", "email"])
       : options.scopes;
+  // The checks above hold each variant to its own options.
   return Object.freeze({
     [CONNECT]: true as const,
     options: Object.freeze({
@@ -382,7 +413,7 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
       ...(account !== undefined ? { account } : {}),
       ...(scopes ? { scopes: Object.freeze([...scopes]) } : {}),
     }),
-  });
+  }) as McpConnectAuth;
 }
 
 /** The OAuth options a pasted `key` leaves no use for. */
@@ -526,7 +557,9 @@ export function isConnectAuth(auth: unknown): auth is McpConnectAuth {
 }
 
 /** Whether `auth` is a {@link connect} declaration whose callers paste a key. */
-export function isKeyAuth(auth: unknown): boolean {
+export function isKeyAuth(
+  auth: unknown,
+): auth is McpConnectAuth & { readonly options: McpKeyConnectOptions } {
   return isConnectAuth(auth) && auth.options.key !== undefined;
 }
 
@@ -536,11 +569,11 @@ export function isKeyAuth(auth: unknown): boolean {
  * @internal
  */
 export function keyHeaders(
-  auth: McpConnectAuth,
+  auth: McpConnectAuth & { readonly options: McpKeyConnectOptions },
   key: string,
 ): Record<string, string> {
   const declared = auth.options.key;
-  return declared === undefined || declared === true
+  return declared === true
     ? { authorization: `Bearer ${key}` }
     : { [declared.header]: key };
 }

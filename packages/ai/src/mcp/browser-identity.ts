@@ -52,7 +52,7 @@ export interface McpConnectionRow {
    * the person pastes, taken by {@link McpConnectionSource.enter}. Treat any
    * other value as unknown.
    */
-  readonly method: string;
+  readonly method: "oauth" | "secret" | (string & {});
   /** Whether an account, or a pasted key, is stored. `undefined` when the gateway cannot tell right now. */
   readonly connected: boolean | undefined;
   /** Who the vendor account is for. */
@@ -67,7 +67,7 @@ export interface McpConnectionRow {
 export interface McpConnectView {
   readonly serverId: string;
   /** As on {@link McpConnectionRow.method}: `"secret"` asks for a pasted key instead of a sign-in. */
-  readonly method: string;
+  readonly method: "oauth" | "secret" | (string & {});
   readonly holder: McpConnectionParty;
   readonly via: readonly McpConnectionParty[];
   /** Whether any vendor account is kept, because the client has no account rule. */

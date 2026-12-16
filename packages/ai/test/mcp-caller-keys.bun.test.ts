@@ -23,9 +23,11 @@ import {
   type McpBrowserPerson,
   type McpConnectionSource,
   type McpConnectOptions,
+  type McpKeyConnectOptions,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { pinMcpClients } from "../src/mcp/pin-command.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { keyRemote } from "./helpers/key-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
@@ -82,15 +84,16 @@ describe("connect({ key }): declaration", () => {
    * @expectedResult Each throws RC5003 naming what does not apply
    */
   test("refuses what a pasted key cannot use", () => {
-    const refused: Array<[McpConnectOptions, string]> = [
+    // Combinations the type refuses too, as JavaScript could still pass them.
+    const refused = [
       [{ key: true, clientId: "app" }, "clientId"],
       [{ key: true, scopes: ["read"] }, "scopes"],
       [{ key: true, owner: "client" }, "auth: { token }"],
       [{ key: true, account: sameEmail() }, "upstream.json()"],
       [{ key: { header: "x key" } }, "{ header }"],
       [{ key: { header: "Authorization" } }, "Bearer"],
-      [{ key: false as unknown as true }, "{ header }"],
-    ];
+      [{ key: false }, "{ header }"],
+    ] as unknown as Array<[McpConnectOptions, string]>;
     for (const [options, named] of refused) {
       let thrown: unknown;
       try {
@@ -142,7 +145,7 @@ describe("connect({ key }): per-caller keys", () => {
 
   async function start(
     store: CredentialStore,
-    options: Partial<McpConnectOptions> = {},
+    options: Partial<McpKeyConnectOptions> = {},
   ): Promise<McpService> {
     const identity = fixedBrowserIdentity({ person: ALICE, origin: ORIGIN });
     sources = identity.sources;
@@ -310,6 +313,48 @@ describe("connect({ key }): per-caller keys", () => {
   });
 
   /**
+   * @case The vendor's account lookup is down while a key is pasted
+   * @preconditions A key client whose account rule reads an endpoint answering 503
+   * @expectedResult failed, not invalid or wrong-account; nothing stored and no refusal reported
+   */
+  test("a vendor outage at paste time keeps nothing and blames no key", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-key", "alice-at-vendor");
+    const store = new MemoryCredentialStore();
+    const service = await start(store, {
+      account: async (_caller, upstream) =>
+        (await upstream.json("https://remote.test/down")) !== undefined,
+    });
+    const alice = person("alice", "alice@acme.test");
+    expect(
+      await source().enter(ALICE, await ticket(service, alice), "alice-key"),
+    ).toEqual({ status: "failed" });
+    expect(await store.list({})).toEqual([]);
+    expect(
+      events.filter((each) => each.event === "plugin:mcp:grant:refused"),
+    ).toEqual([]);
+  });
+
+  /**
+   * @case A caller holds a record that is no key, as after a client moved from OAuth sign-ins to keys
+   * @preconditions An OAuth-shaped credential stored under Alice's owner key for a key client
+   * @expectedResult Her call fails with AI2005 and a link, and the record is removed
+   */
+  test("a stored record that is no key is replaced by a link", async () => {
+    server = keyRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    await store.put(
+      callerCredentialOwner("mcp:vendor", alice),
+      { tokens: { access_token: "old-oauth", token_type: "Bearer" } },
+      { ifVersion: null, issuedAt: Date.now() },
+    );
+    expect(await ticket(service, alice)).not.toBe("");
+    expect(await store.list({})).toEqual([]);
+  });
+
+  /**
    * @case A person pastes a key no header can carry
    * @preconditions A key client; Alice's ticket
    * @expectedResult invalid, nothing stored, and the ticket stays usable
@@ -428,5 +473,31 @@ describe("connect({ key }): per-caller keys", () => {
       method: "secret",
       connected: false,
     });
+  });
+});
+
+describe("connect({ key }): craft mcp pin", () => {
+  /**
+   * @case craft mcp pin is run for a key client
+   * @preconditions A client declared with connect({ key: true }) and pins set
+   * @expectedResult The client is reported unlistable with the reason, and no credential is read or kept
+   */
+  test("a key client cannot be pinned", async () => {
+    const kept = new MemoryCredentialStore();
+    const result = await pinMcpClients(
+      {
+        lockfile: join(scratch, "pin.lock"),
+        clients: {
+          vendor: { url: URL_, auth: connect({ key: true }), pins: {} },
+        },
+      },
+      { credentials: async () => kept },
+    );
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0]!.id).toBe("vendor");
+    expect(result.failed[0]!.reason).toContain(
+      "has none to list its tools with",
+    );
+    expect(await kept.list()).toEqual([]);
   });
 });

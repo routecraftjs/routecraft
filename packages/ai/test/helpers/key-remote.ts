@@ -4,7 +4,8 @@ import { statefulRemote } from "./stateful-remote.ts";
  * A remote MCP server that takes a pasted key, reached through a stubbed
  * `fetch`. A request to the MCP URL answers 401 unless `header` carries a
  * key it holds, and `GET {origin}/me` answers the name of the key's account
- * the same way, as a vendor's "who am I" endpoint does.
+ * the same way, as a vendor's "who am I" endpoint does; `GET {origin}/down`
+ * answers 503, as a vendor in an outage does.
  *
  * @param header - The header the key travels in; `authorization` reads a bearer
  */
@@ -25,6 +26,9 @@ export function keyRemote(mcpUrl: string, header = "authorization") {
 
   function handle(request: Request): Response | undefined {
     const url = new URL(request.url);
+    if (url.origin === origin && url.pathname === "/down") {
+      return new Response("Service Unavailable", { status: 503 });
+    }
     if (url.origin === origin && url.pathname === "/me") {
       const key = keyOf(request);
       const name = key === undefined ? undefined : keys.get(key);

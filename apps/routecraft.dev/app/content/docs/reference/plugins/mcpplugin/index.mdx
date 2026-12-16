@@ -427,7 +427,7 @@ A client declared with `connect()` and no `owner: 'client'` calls its remote wit
 
 | What | Where | For |
 |------|-------|-----|
-| Callback | `GET {path}/connect/callback` | Where the vendor redirects after the login. Register it, on the origin of `resource.url`, as a redirect URI of the OAuth client. It always answers with a redirect to the sign-in plugin's result screen |
+| Callback | `GET {path}/connect/callback` | Where the vendor redirects after an OAuth login; a key client never uses it. Register it, on the origin of `resource.url`, as a redirect URI of the OAuth client. It always answers with a redirect to the sign-in plugin's result screen |
 | Client metadata | `GET {path}/connect/client.json` | JSON a vendor fetches when a client with no `clientId` [registers by its metadata document](/docs/advanced/call-an-mcp#without-registering-an-app-by-hand). Served only behind an https `resource.url`; 404 otherwise |
 | `connections` tool | Every mount, for an authenticated caller, whatever `tools` selects | The caller's state per client and the address of the sign-in plugin's connections screen |
 
@@ -435,7 +435,7 @@ The callback is the only address the server answers a browser at, and it answers
 
 | Port | Provided by | What the server uses it for |
 |------|-------------|-----------------------------|
-| `routecraft.ai.mcp.browser-identity@1` | Your sign-in plugin (optional for the server) | `identify(request)`, `connectUrl(ticket)`, `resultUrl(outcome)`, `connectionsUrl`, and `addSource(source)`, through which the server hands over its `McpConnectionSource` |
+| `routecraft.ai.mcp.browser-identity@1` | Your sign-in plugin (optional for the server) | `identify(request)`, `connectUrl(ticket)`, `resultUrl(outcome)`, `connectionsUrl`, and `addSource(source)`, through which the server hands over its `McpConnectionSource` (`list`, `ticket`, `describe`, `begin` for a sign-in, `enter` for a [pasted key](/docs/advanced/call-an-mcp#a-key-each-person-pastes), `disconnect`) |
 
 At bind the plugin refuses, with `RC5003`, a per-caller client when `mcpPlugin` itself is not set to `transport: 'http'` with a `resource.url`, a client named `connect`, and a mount segment named `connect`. The built-in tool is a hidden route with id `connections` that the plugin registers, so `.authorize()`, telemetry and the rest of the route chain apply to it, and an application route or proxied tool named `connections` takes its place on every mount; on a client mount, that client's own tool named `connections` comes first, and an application replacement passes the `tools` filter as any route does. The id is the tool's name, so with per-caller clients configured an application route with id `connections` replaces the tool whatever its source, with a warning while the context starts; once routes compile, the same clash fails with `RC1002`. With no credential store installed, or with no plugin providing the browser identity, the application starts and the client is disabled with the reason.
 

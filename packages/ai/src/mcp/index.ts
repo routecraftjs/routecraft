@@ -13,6 +13,9 @@ export {
   type McpConnectAuth,
   type McpConnectOptions,
   type McpConnectOwner,
+  type McpConnectSharedOptions,
+  type McpKeyConnectOptions,
+  type McpOAuthConnectOptions,
   type McpUpstreamAccount,
 } from "./connect.ts";
 export { consentUrlOf } from "./consent.ts";

@@ -3,6 +3,7 @@ import {
   keyHeaders,
   type ConnectCredential,
   type McpConnectAuth,
+  type McpKeyConnectOptions,
   type McpUpstreamAccount,
 } from "./connect.ts";
 import { assertRemoteUrl } from "./sdk.ts";
@@ -52,21 +53,34 @@ function lookup(
       allowHttp,
       "connect({ account }): the URL given to upstream.json()",
     );
-    const response = await fetch(url, {
-      headers: {
-        accept: "application/json",
-        ...credentialHeaders,
-        "user-agent": "Routecraft",
-      },
-      redirect: "error",
-      signal: AbortSignal.timeout(ACCOUNT_LOOKUP_TIMEOUT_MS),
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        headers: {
+          accept: "application/json",
+          ...credentialHeaders,
+          "user-agent": "Routecraft",
+        },
+        redirect: "error",
+        signal: AbortSignal.timeout(ACCOUNT_LOOKUP_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw failed(
+        "unavailable",
+        rcError("RC5001", error, {
+          message: `The account rule's lookup at "${url.origin}" did not answer.`,
+        }),
+      );
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       const refused = response.status === 401 || response.status === 403;
-      throw rcError(refused ? "RC5012" : "RC5001", undefined, {
-        message: `The account rule's lookup at "${url.origin}" answered ${response.status}.`,
-      });
+      throw failed(
+        refused ? "refused" : "unavailable",
+        rcError(refused ? "RC5012" : "RC5001", undefined, {
+          message: `The account rule's lookup at "${url.origin}" answered ${response.status}.`,
+        }),
+      );
     }
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -87,13 +101,37 @@ function lookup(
   };
 }
 
+/** Why a lookup failed: the vendor refused the credential, or did not answer usefully. */
+export type LookupFailure = "refused" | "unavailable";
+
+const FAILURES = new WeakMap<Error, LookupFailure>();
+
+function failed(kind: LookupFailure, error: Error): Error {
+  FAILURES.set(error, kind);
+  return error;
+}
+
+/**
+ * How `upstream.json()` failed, when `error` is, or wraps, its failure; an
+ * account rule that threw its own error has none.
+ */
+export function lookupFailureOf(error: unknown): LookupFailure | undefined {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const found = FAILURES.get(current);
+    if (found !== undefined) return found;
+    current = current.cause;
+  }
+  return undefined;
+}
+
 /**
  * The vendor account behind a key a person pasted: no claims, and a lookup
  * on the vendor's API with the key sent as the client sends it.
  */
 export function keyAccount(
   key: string,
-  auth: McpConnectAuth,
+  auth: McpConnectAuth & { readonly options: McpKeyConnectOptions },
   allowHttp: boolean,
 ): McpUpstreamAccount {
   return { claims: undefined, json: lookup(keyHeaders(auth, key), allowHttp) };

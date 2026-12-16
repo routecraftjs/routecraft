@@ -13,9 +13,12 @@ import {
   type McpConnectAuth,
   type McpUpstreamAccount,
 } from "./connect.ts";
-import type { CallerGrantsHost } from "./consent.ts";
-import { grantOf, reasonOf } from "./grant-support.ts";
-import type { Flow, PendingSignIns } from "./pending-sign-ins.ts";
+import { grantOf, reasonOf, type CallerGrantsHost } from "./grant-support.ts";
+import {
+  FLOW_TTL_MS,
+  type Flow,
+  type PendingSignIns,
+} from "./pending-sign-ins.ts";
 import { loadMcpClientSdk } from "./sdk.ts";
 import { upstreamAccount } from "./upstream-account.ts";
 
@@ -82,7 +85,7 @@ export class VendorReturn {
    * would fetch it.
    */
   get clientMetadataUrl(): string | undefined {
-    return this.secure ? `${this.#base.href}${CLIENT_METADATA}` : undefined;
+    return this.#secure ? `${this.#base.href}${CLIENT_METADATA}` : undefined;
   }
 
   /** The paths {@link handle} answers, for the ingress to route. */
@@ -94,7 +97,12 @@ export class VendorReturn {
     }));
   }
 
-  get secure(): boolean {
+  /** The `Set-Cookie` that binds a begun sign-in to the browser that began it. */
+  setCookie(flow: Flow, value: string): string {
+    return `${this.#cookieName(flow)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#secure ? "; Secure" : ""}`;
+  }
+
+  get #secure(): boolean {
     return this.#base.protocol === "https:";
   }
 
@@ -103,12 +111,12 @@ export class VendorReturn {
    * overwrite each other. `__Host-` binds it to this origin, and needs
    * https to be set at all.
    */
-  cookieName(flow: Flow): string {
+  #cookieName(flow: Flow): string {
     const tag = createHash("sha256")
       .update(flow.id)
       .digest("base64url")
       .slice(0, 16);
-    return `${this.secure ? "__Host-" : ""}rc-connect-${tag}`;
+    return `${this.#secure ? "__Host-" : ""}rc-connect-${tag}`;
   }
 
   /**
@@ -163,7 +171,7 @@ export class VendorReturn {
       return this.#result(undefined, "expired");
     }
     const presented = parseCookies(request.headers.get("cookie"))[
-      this.cookieName(flow)
+      this.#cookieName(flow)
     ];
     if (
       presented === undefined ||

@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import {
   callerCredentialPrefix,
   parseCallerCredentialOwner,
-  rcError,
-  type CredentialStore,
   type Principal,
 } from "@routecraft/routecraft";
 import type {
@@ -17,10 +15,14 @@ import {
   connectOwner,
   isKeyAuth,
   storedAccount,
-  type McpConnectAuth,
 } from "./connect.ts";
-import type { CallerGrantsHost } from "./consent.ts";
-import { reasonOf } from "./grant-support.ts";
+import {
+  mayConnect,
+  principalOf,
+  reasonOf,
+  requireStore,
+  type CallerGrantsHost,
+} from "./grant-support.ts";
 import type { PendingSignIns } from "./pending-sign-ins.ts";
 
 /** A vendor account a person holds or may connect, with the store owner behind it. */
@@ -30,19 +32,6 @@ export interface Held {
   readonly holder: Principal;
   readonly connected: boolean | undefined;
   readonly account?: string;
-}
-
-/** What the listing asks of the grants it serves. */
-export interface ListingRules {
-  readonly pending: PendingSignIns;
-  /** Whether `person` connects for `holder`, by the client's `mayConnect`. */
-  mayConnect(
-    person: McpBrowserPerson,
-    holder: Principal,
-    auth: McpConnectAuth,
-  ): Promise<boolean>;
-  /** The person as the principal the application's own rules read. */
-  principalOf(person: McpBrowserPerson): Principal;
 }
 
 /** How a client's callers connect, as a row names it. */
@@ -59,11 +48,11 @@ export function methodOf(auth: unknown): "oauth" | "secret" {
  */
 export class ConnectionListing {
   readonly #host: CallerGrantsHost;
-  readonly #rules: ListingRules;
+  readonly #pending: PendingSignIns;
 
-  constructor(host: CallerGrantsHost, rules: ListingRules) {
+  constructor(host: CallerGrantsHost, pending: PendingSignIns) {
     this.#host = host;
-    this.#rules = rules;
+    this.#pending = pending;
   }
 
   /** The person's rows, each with the vendor account kept beside a stored one. */
@@ -103,12 +92,14 @@ export class ConnectionListing {
    */
   async heldBy(person: McpBrowserPerson): Promise<Held[]> {
     const found = new Map<string, Held>();
-    const principal = this.#rules.principalOf(person);
+    const principal = principalOf(this.#host, person);
     for (const serverId of this.#host.callerClients()) {
       const own = await this.own(serverId, principal);
       if (
         own !== undefined &&
-        (await this.#rules.mayConnect(
+        (await mayConnect(
+          this.#host,
+
           person,
           own.holder,
           this.#host.client(serverId)!.auth,
@@ -118,7 +109,7 @@ export class ConnectionListing {
       }
     }
     const candidates = await this.#storedFor(person);
-    for (const flow of this.#rules.pending.waiting()) {
+    for (const flow of this.#pending.waiting()) {
       candidates.push({
         serverId: flow.serverId,
         owner: flow.owner,
@@ -134,7 +125,7 @@ export class ConnectionListing {
         return (
           client !== undefined &&
           this.#host.callerClients().includes(candidate.serverId) &&
-          (await this.#rules.mayConnect(person, candidate.holder, client.auth))
+          (await mayConnect(this.#host, person, candidate.holder, client.auth))
         );
       }),
     );
@@ -152,7 +143,7 @@ export class ConnectionListing {
   async #storedFor(person: McpBrowserPerson): Promise<Held[]> {
     const store = this.#host.store();
     if (store === undefined) return [];
-    const principal = this.#rules.principalOf(person);
+    const principal = principalOf(this.#host, person);
     const stored: Held[] = [];
     try {
       for (const serverId of this.#host.callerClients()) {
@@ -182,7 +173,9 @@ export class ConnectionListing {
   /** A stored row with the vendor account kept beside its credential. */
   async #withAccount(held: Held): Promise<Held> {
     try {
-      const stored = await this.#store().get(held.owner);
+      const stored = await requireStore(this.#host, held.serverId).get(
+        held.owner,
+      );
       if (stored === undefined) return held;
       const account = storedAccount(stored.value);
       return account === undefined ? held : { ...held, account };
@@ -216,7 +209,7 @@ export class ConnectionListing {
       return undefined;
     }
     try {
-      const stored = await this.#store().get(owner);
+      const stored = await requireStore(this.#host, serverId).get(owner);
       const account = storedAccount(stored?.value);
       return {
         serverId,
@@ -232,17 +225,6 @@ export class ConnectionListing {
       );
       return { serverId, owner, holder, connected: undefined };
     }
-  }
-
-  #store(): CredentialStore {
-    const store = this.#host.store();
-    if (store === undefined) {
-      throw rcError("RC5003", undefined, {
-        message:
-          "MCP clients keep each caller's credential in the credential store, and none is installed.",
-      });
-    }
-    return store;
   }
 }
 

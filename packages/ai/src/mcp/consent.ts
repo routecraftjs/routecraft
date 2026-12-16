@@ -1,12 +1,8 @@
 import { randomBytes } from "node:crypto";
 import {
-  isRoutecraftError,
   MemoryCredentialStore,
   rcError,
   type Authority,
-  type CredentialStore,
-  type EventDetailsMap,
-  type Logger,
   type PathClaim,
   type Principal,
 } from "@routecraft/routecraft";
@@ -35,12 +31,24 @@ import {
   methodOf,
   partiesOf,
 } from "./connection-listing.ts";
-import { grantOf, reasonOf, withinRuleTime } from "./grant-support.ts";
-import { FLOW_TTL_MS, PendingSignIns, type Flow } from "./pending-sign-ins.ts";
+import {
+  grantOf,
+  mayConnect,
+  reasonOf,
+  requireStore,
+  withinRuleTime,
+  type CallerClient,
+  type CallerGrantsHost,
+} from "./grant-support.ts";
+import { PendingSignIns, type Flow } from "./pending-sign-ins.ts";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
 import type { McpCallerGrant, McpCallerGrants } from "./port.ts";
-import type { McpClientHttpConfig } from "./types.ts";
-import { claimedName, keyAccount } from "./upstream-account.ts";
+import {
+  claimedName,
+  keyAccount,
+  lookupFailureOf,
+  type LookupFailure,
+} from "./upstream-account.ts";
 import { VendorReturn } from "./vendor-return.ts";
 
 /** The longest vendor account name kept beside a grant. */
@@ -131,33 +139,6 @@ function callerIdentity(principal: Principal | undefined): string {
   return JSON.stringify(principalIdentity(principal));
 }
 
-/** The grant events the sign-in emits. */
-type GrantEvent =
-  | "plugin:mcp:grant:required"
-  | "plugin:mcp:grant:stored"
-  | "plugin:mcp:grant:refused"
-  | "plugin:mcp:grant:lost";
-
-/** What the grants need from the plugin that owns them. */
-export interface CallerGrantsHost {
-  readonly logger: Pick<Logger, "info" | "warn">;
-  /** Brands the person a sign-in plugin proved, for the application's own rules. */
-  readonly authority: Authority;
-  emit<K extends GrantEvent>(event: K, details: EventDetailsMap[K]): void;
-  /** The credential store, or `undefined` when none is installed. */
-  store(): CredentialStore | undefined;
-  /** A configured HTTP client declared with `connect()`, by id. */
-  client(
-    serverId: string,
-  ): (McpClientHttpConfig & { auth: McpConnectAuth }) | undefined;
-  /** The name a vendor shows a person signing in to a client the gateway registered for itself. */
-  readonly clientName: string;
-  /** The ids of the clients that call as their caller, in declaration order. */
-  callerClients(): readonly string[];
-  /** Drop the connection a caller's grant is open on, so the next call reads the store again. */
-  evict(owner: string): void;
-}
-
 /** One per-caller client as its caller sees it. */
 export interface McpConnection {
   readonly serverId: string;
@@ -204,12 +185,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   constructor(host: CallerGrantsHost, base: URL, identity: McpBrowserIdentity) {
     this.#host = host;
     this.#identity = identity;
-    this.#listing = new ConnectionListing(host, {
-      pending: this.#pending,
-      mayConnect: (person, holder, auth) =>
-        this.#mayConnect(person, holder, auth),
-      principalOf: (person) => this.#principalOf(person),
-    });
+    this.#listing = new ConnectionListing(host, this.#pending);
     this.#return = new VendorReturn(host, base, identity, {
       pending: this.#pending,
       keep: (flow, auth, upstream, credential) =>
@@ -262,7 +238,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     }
     const holder = chooseCaller(serverId, auth, principal);
     const owner = callerOwner(serverId, holder);
-    const store = this.#requireStore(serverId);
+    const store = requireStore(this.#host, serverId);
     if ((await store.get(owner)) !== undefined) return { owner, holder };
     throw this.#signInRequired(
       serverId,
@@ -375,7 +351,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   ): Promise<void> {
     this.#host.evict(owner);
     try {
-      const removed = await this.#requireStore(serverId).delete(owner, {
+      const removed = await requireStore(this.#host, serverId).delete(owner, {
         ifVersion: version,
       });
       if (!removed) return;
@@ -446,7 +422,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     }
     const client = this.#host.client(flow.serverId);
     if (client === undefined) return { status: "expired" };
-    if (!(await this.#mayConnect(person, flow.holder, client.auth))) {
+    if (!(await mayConnect(this.#host, person, flow.holder, client.auth))) {
       return { status: "not-you" };
     }
     const [holder, ...via] = partiesOf(flow.holder);
@@ -466,33 +442,16 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     | { readonly location: URL; readonly setCookie: string }
     | { readonly status: McpConnectStatus }
   > {
-    const flow = this.#pending.live(ticket);
-    if (flow === undefined || flow.starting === true) {
-      return { status: "expired" };
-    }
-    const client = this.#host.client(flow.serverId);
-    if (client === undefined) return { status: "expired" };
-    if (isKeyAuth(client.auth)) {
-      this.#host.logger.warn(
-        { serverId: flow.serverId, phase: "start" },
-        "A client whose callers paste a key has no vendor sign-in to begin; the screen takes the key with enter()",
-      );
-      return { status: "failed" };
-    }
-    if (!(await this.#mayConnect(person, flow.holder, client.auth))) {
-      this.#refusedPerson(flow);
-      return { status: "not-you" };
-    }
-    // The rule above may have waited: a second begin can have won meanwhile.
-    if (flow.starting === true) return { status: "expired" };
-    flow.starting = true;
+    const confirmed = await this.#confirmed(person, ticket, "oauth");
+    if ("status" in confirmed) return confirmed;
+    const { flow, client } = confirmed;
     let redirect: URL | undefined;
     const memory = new MemoryCredentialStore();
     const provider = new StoreOAuthProvider({
       serverId: flow.serverId,
       options: client.auth.options,
       store: memory,
-      registrations: this.#requireStore(flow.serverId),
+      registrations: requireStore(this.#host, flow.serverId),
       clientName: this.#host.clientName,
       login: {
         redirectUrl: this.redirectUrl,
@@ -532,7 +491,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       });
       return {
         location: redirect,
-        setCookie: `${this.#return.cookieName(flow)}=${cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${FLOW_TTL_MS / 1000}${this.#return.secure ? "; Secure" : ""}`,
+        setCookie: this.#return.setCookie(flow, cookie),
       };
     } catch (error) {
       this.#host.logger.warn(
@@ -549,19 +508,13 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     ticket: string,
     key: string,
   ): Promise<{ readonly status: McpConnectStatus }> {
-    const flow = this.#pending.live(ticket);
-    if (flow === undefined || flow.starting === true) {
-      return { status: "expired" };
-    }
-    const client = this.#host.client(flow.serverId);
-    if (client === undefined) return { status: "expired" };
-    if (!isKeyAuth(client.auth)) return { status: "failed" };
-    if (!(await this.#mayConnect(person, flow.holder, client.auth))) {
-      this.#refusedPerson(flow);
-      return { status: "not-you" };
-    }
-    if (flow.starting === true) return { status: "expired" };
+    const confirmed = await this.#confirmed(person, ticket, "secret");
+    if ("status" in confirmed) return confirmed;
+    const { flow, client } = confirmed;
+    const auth = client.auth;
+    if (!isKeyAuth(auth)) return { status: "failed" };
     if (!usableKey(key)) {
+      delete flow.starting;
       this.#host.emit("plugin:mcp:grant:refused", {
         ...grantOf(flow.serverId, flow.owner),
         reason: "key",
@@ -572,8 +525,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       status: await this.#pending.spend(flow, () =>
         this.#keep(
           flow,
-          client.auth,
-          keyAccount(key, client.auth, client.allowHttp === true),
+          auth,
+          keyAccount(key, auth, client.allowHttp === true),
           { key },
         ),
       ),
@@ -584,7 +537,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const held = await this.#listing.find(person, rowId);
     if (held === undefined) return false;
     this.#pending.cancel(held.owner);
-    const removed = await this.#requireStore(held.serverId).delete(held.owner);
+    const removed = await requireStore(this.#host, held.serverId).delete(
+      held.owner,
+    );
     this.#host.evict(held.owner);
     if (!removed) return false;
     this.#host.logger.info(
@@ -596,6 +551,47 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       reason: "signed-out",
     });
     return true;
+  }
+
+  /**
+   * The live ticket a person confirmed on the screen for `method`, and its
+   * client, once the person may connect for its holder; otherwise the
+   * status the screen shows. The ticket must still be pending after the
+   * rule, and is claimed before this returns, so of two uses at once only
+   * the first goes on.
+   */
+  async #confirmed(
+    person: McpBrowserPerson,
+    ticket: string,
+    method: "oauth" | "secret",
+  ): Promise<
+    | { readonly flow: Flow; readonly client: CallerClient }
+    | { readonly status: McpConnectStatus }
+  > {
+    const flow = this.#pending.live(ticket);
+    if (flow === undefined || flow.starting === true) {
+      return { status: "expired" };
+    }
+    const client = this.#host.client(flow.serverId);
+    if (client === undefined) return { status: "expired" };
+    if (methodOf(client.auth) !== method) {
+      this.#host.logger.warn(
+        { serverId: flow.serverId, phase: "start" },
+        method === "oauth"
+          ? "A client whose callers paste a key has no vendor sign-in to begin; the screen takes the key with enter()"
+          : "A client whose callers sign in at the vendor takes no pasted key; the screen begins the sign-in with begin()",
+      );
+      return { status: "failed" };
+    }
+    if (!(await mayConnect(this.#host, person, flow.holder, client.auth))) {
+      this.#refusedPerson(flow);
+      return { status: "not-you" };
+    }
+    if (flow.starting === true || !this.#pending.holds(flow)) {
+      return { status: "expired" };
+    }
+    flow.starting = true;
+    return { flow, client };
   }
 
   /**
@@ -646,9 +642,10 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     | { readonly status?: undefined; readonly account: string | undefined }
   > {
     const { account: rule, accountName } = auth.options;
+    const keyed = isKeyAuth(auth);
     if (typeof rule === "function") {
       let accepted = false;
-      let refusedKey = false;
+      let failure: LookupFailure | undefined;
       try {
         accepted =
           (await withinRuleTime(
@@ -656,15 +653,15 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
             "connect({ account })",
           )) === true;
       } catch (error) {
-        refusedKey =
-          isKeyAuth(auth) && isRoutecraftError(error) && error.rc === "RC5012";
+        if (keyed) failure = lookupFailureOf(error);
         this.#host.logger.warn(
           { err: error, serverId: flow.serverId, phase: "account-rule" },
           reasonOf(error),
         );
       }
       if (!accepted) {
-        if (upstream.claims === undefined && !isKeyAuth(auth)) {
+        if (failure === "unavailable") return { status: "failed" };
+        if (upstream.claims === undefined && !keyed) {
           this.#host.logger.warn(
             { serverId: flow.serverId, phase: "account-rule" },
             "The vendor returned no usable ID token, so an account rule that reads its claims refuses every sign-in; ask for the openid and email scopes, or read the account with upstream.json()",
@@ -672,9 +669,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         }
         this.#host.emit("plugin:mcp:grant:refused", {
           ...grantOf(flow.serverId, flow.owner),
-          reason: refusedKey ? "key" : "account",
+          reason: failure === "refused" ? "key" : "account",
         });
-        return { status: refusedKey ? "invalid" : "wrong-account" };
+        return { status: failure === "refused" ? "invalid" : "wrong-account" };
       }
     }
     let name: string | undefined;
@@ -709,7 +706,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     flow: Flow,
     credential: ConnectCredential | KeyCredential,
   ): Promise<void> {
-    const store = this.#requireStore(flow.serverId);
+    const store = requireStore(this.#host, flow.serverId);
     for (let attempt = 0; attempt < 3; attempt++) {
       const current = await store.get(flow.owner);
       const write = await store.put(flow.owner, credential, {
@@ -721,62 +718,6 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     throw rcError("RC5070", undefined, {
       message: `The credential of a caller of MCP client "${flow.serverId}" kept changing while it was stored.`,
     });
-  }
-
-  /**
-   * Whether `person` connects for `holder`: always for a holder whose own
-   * subject they are, and for another only by the client's `mayConnect`.
-   */
-  async #mayConnect(
-    person: McpBrowserPerson,
-    holder: Principal,
-    auth: McpConnectAuth,
-  ): Promise<boolean> {
-    if (holder.issuer === person.issuer && holder.subject === person.subject) {
-      return true;
-    }
-    const rule = auth.options.mayConnect;
-    if (rule === undefined) return false;
-    try {
-      return (
-        (await withinRuleTime(
-          rule(this.#principalOf(person), holder),
-          "connect({ mayConnect })",
-        )) === true
-      );
-    } catch (error) {
-      this.#host.logger.warn(
-        { err: error, phase: "may-connect" },
-        reasonOf(error),
-      );
-      return false;
-    }
-  }
-
-  /** The person as the principal the application's own rules read. */
-  #principalOf(person: McpBrowserPerson): Principal {
-    return this.#host.authority.brand({
-      kind: "custom",
-      scheme: "browser",
-      issuer: person.issuer,
-      subject: person.subject,
-      ...(person.email !== undefined ? { email: person.email } : {}),
-      ...(person.emailVerified !== undefined
-        ? { claims: { email_verified: person.emailVerified } }
-        : {}),
-      ...(person.name !== undefined ? { name: person.name } : {}),
-      ...(person.roles !== undefined ? { roles: [...person.roles] } : {}),
-    });
-  }
-
-  #requireStore(serverId: string): CredentialStore {
-    const store = this.#host.store();
-    if (store === undefined) {
-      throw rcError("RC5003", undefined, {
-        message: `MCP client "${serverId}" keeps each caller's credential in the credential store, and none is installed.`,
-      });
-    }
-    return store;
   }
 }
 

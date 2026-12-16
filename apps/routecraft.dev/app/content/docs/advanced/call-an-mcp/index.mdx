@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). Declare such a client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -189,7 +189,7 @@ A call is never served on another credential. A call with no admitted caller (a 
 
 What this needs:
 
-- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
+- `transport: 'http'` and `resource.url`. For an OAuth client, register the callback as a redirect URI: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
@@ -197,7 +197,7 @@ What this needs:
 With no shared credential, the application cannot list the vendor's tools at startup. Choose how the tool list is found:
 
 - **Live**, the default when the client sets no `pins`: when a caller who holds a credential lists the tools, the gateway lists the vendor's tools on that caller's own connection, and lists them again once `toolRefreshInterval` has passed. Until the first person connects, only `connections` is listed, so that person connects from the connections tool or screen. One list serves every caller, so a vendor that shows each account different tools is better pinned.
-- **Pinned**: set [`pins`](#pinning-a-servers-tools) and the gateway serves the definitions in the lockfile and never lists the vendor's tools. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`.
+- **Pinned**: set [`pins`](#pinning-a-servers-tools) and the gateway serves the definitions in the lockfile and never lists the vendor's tools. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`. A client that takes a [pasted key](#a-key-each-person-pastes) cannot be pinned, so its tools are listed live.
 
 #### The sign-in plugin \{#the-sign-in-plugin}
 
@@ -271,9 +271,9 @@ connect({
 })
 ```
 
-Everything else works as for a sign-in. A caller with no key gets the same `AI2005` and link on their first call, and the link opens your sign-in plugin's confirm screen, which shows a field for the key instead of sending the browser to the vendor and hands what the person pasted to `enter`. The key is kept in the credential store under the caller's identity, sealed when `ROUTECRAFT_CREDENTIALS_KEY` is set, and no API, event, log line or screen returns it. `owner`, `mayConnect`, `account` and `accountName` apply as above, so the person who looks after an agent can paste the agent's own key. A person replaces a key by entering a new one from their connections screen, and disconnect removes it.
+Everything else works as for a sign-in. A caller with no key gets the same `AI2005` and link on their first call, and the link opens your sign-in plugin's confirm screen, which shows a field for the key instead of sending the browser to the vendor and hands what the person pasted to `enter`. The key is kept in the credential store under the caller's identity, sealed when `ROUTECRAFT_CREDENTIALS_KEY` is set, and no API, event, log line or screen returns it. `owner`, `mayConnect`, `account` and `accountName` apply as above, so the person who looks after an agent can paste the agent's own key. A person replaces a key by entering a new one from their connections screen, and disconnect removes it. A key pasted before `ROUTECRAFT_CREDENTIALS_KEY` was set stays plain until it is replaced, since a key is never refreshed.
 
-`account` and `accountName` call the vendor with the pasted key through `upstream.json()`. There is no ID token, so `sameEmail()` cannot be used. A key the `account` rule refuses is not stored, and the screen is told `wrong-account`; a lookup the vendor answers 401 or 403 tells it `invalid`. Without an `account` rule any key is kept. When the vendor later answers a call with 401, the gateway removes that person's key and the failing call hands them a link to paste a new one; nobody else is affected and the client stays enabled.
+`account` and `accountName` call the vendor with the pasted key through `upstream.json()`. There is no ID token, so `sameEmail()` cannot be used. A key the `account` rule refuses is not stored, and the screen is told `wrong-account`; a lookup the vendor answers 401 or 403 tells it `invalid`, and a lookup the vendor does not answer usefully (a timeout, a 5xx) tells it `failed` and keeps nothing, so the person tries again. Without an `account` rule any key is kept. When the vendor later answers a call with 401, whatever the reason, the gateway removes that person's key, and only if it is still the key the call was made with and the failing call hands them a link to paste a new one; nobody else is affected and the client stays enabled.
 
 The OAuth options (`clientId`, `clientSecret`, `scopes`, `authorizationServer`, `resourceIndicator`, `authorizationParams`) do not apply to a key, and neither does `owner: 'client'`: one key shared by every caller is `auth: { token }`. `craft mcp pin` has no key to list the tools with, so leave `pins` unset and the tools are listed on a caller's key.
 

@@ -445,6 +445,11 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       const stored = await store.get(owner);
       const key = asKeyCredential(stored?.value)?.key;
       if (stored === undefined || key === undefined) {
+        // A record that is no key (the client took OAuth sign-ins before) is
+        // removed, so the caller is handed a link to paste one.
+        if (stored !== undefined) {
+          await grants.keyRefused(serverId, owner, stored.version);
+        }
         throw rcError("AI2005", undefined, {
           message: `MCP client "${serverId}" holds no key for this caller.`,
         });
