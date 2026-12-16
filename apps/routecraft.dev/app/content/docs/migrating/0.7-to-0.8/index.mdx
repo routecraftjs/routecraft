@@ -676,7 +676,8 @@ opsRoute(c, { id: 'acme.widgets.list', tier: 'introspection', scope: 'ops:widget
 opsRoute(c, { id: 'acme.widgets.get', tier: 'introspection', scope: 'ops:widgets:read', path: '/widgets/:id' },
   (route) => route
     .transform((_body, ex) => widgets.get(ex.headers['routecraft.http.params']?.id ?? ''))
-    .header('routecraft.http.response.status', (ex) => (ex.body === undefined ? 404 : 200)))
+    .header('routecraft.http.response.status', (ex) => (ex.body === undefined ? 404 : 200))
+    .transform((item) => (item === undefined ? { error: 'not found' } : item)))
 ```
 
 The built-in `deferrals` and `agent-sessions` listings are ops routes now, at the same paths with the same page envelope, and admit `ops:deferrals:read` or `ops:agent-sessions:read` beside the introspection tier. A deferral summary gains `exchangeId` and `principal` (subject and issuer), so whoever may read the listing sees who each piece of parked work belongs to; on an open introspection tier that is every caller. A custom `DeferralStore` returns both from `list`, read from the stored exchange's `routecraft.id` and `routecraft.auth.principal` headers; `deferralStoreConformance` checks it.
