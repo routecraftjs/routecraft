@@ -944,10 +944,12 @@ Management API request refused
 **Why it happens**  
 A paging argument on a management collection (`GET /ops/routes`) was refused rather than interpreted. Either the `limit` was not a positive integer within the server-side maximum, or the cursor could not be used: it was not a `nextCursor` this API minted, or it was replayed under a filter different from the one that produced it.
 
+The same code refuses a telemetry [rollup read](/docs/introduction/monitoring#meter) it cannot answer whole: a `from` or `to` that is not an ISO 8601 time with a zone, a window that starts at or after its end, an unknown `resolution`, a window wider than that resolution is kept, a `where` label that is not a lowercase word, or a read of more than 100,000 rows.
+
 Both are refusals rather than best-effort readings. A `limit` silently clamped to the maximum leaves a caller unable to tell a truncated page from a complete answer, and it will read page one forever believing it has everything. A cursor honoured under a changed filter would hand back a page of a different result set with nothing on the wire to signal it.
 
 **Suggestion**  
-Send a `limit` that is a positive integer within the documented maximum. Pass `nextCursor` back unchanged, and keep the filter parameters identical across a paged listing: changing a filter starts a new listing rather than resuming an old one under new terms.
+Send a `limit` that is a positive integer within the documented maximum. Pass `nextCursor` back unchanged, and keep the filter parameters identical across a paged listing: changing a filter starts a new listing rather than resuming an old one under new terms. For a rollup read, send zoned times, narrow the window or widen the resolution, or filter with `where`.
 
 ## RC5060
 Route is not dispatchable
@@ -1092,7 +1094,7 @@ Run the client build before starting the app, and check that `dir` points at its
 Instrument refused
 
 **Why it happens**  
-A plugin declared an instrument on the telemetry [meter](/docs/introduction/monitoring#meter) that the meter cannot keep: a name that is not lowercase dotted words (such as `routecraft.agent.tokens`), histogram bounds that are not finite and strictly ascending, or a name already declared with a different kind or different bounds. Thrown at declaration, so it surfaces when the plugin binds, never on a measurement.
+A plugin declared an instrument on the telemetry [meter](/docs/introduction/monitoring#meter) that the meter cannot keep: a name that is not lowercase dotted words (such as `Acme-Invoices` or `acme..sent`), histogram bounds that are not finite and strictly ascending, or a name already declared with a different kind or different bounds. Thrown at declaration, so it surfaces when the plugin binds, never on a measurement.
 
 **Suggestion**  
 Rename the instrument, fix its bounds, or declare it with the same kind and bounds everywhere it is used.

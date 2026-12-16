@@ -5,9 +5,11 @@ import {
   type MeterRecorder,
   type RollupCell,
   type RollupResolution,
+  type RollupStats,
 } from "./meter.ts";
 
 interface StoredRow {
+  kind: string;
   count: number;
   sum: number;
   min: number;
@@ -23,14 +25,18 @@ interface StoredRow {
  *
  * A histogram row keeps the bounds it was counted against. A cell counted
  * against other bounds (the instrument was redeclared across a deploy)
- * starts the row over rather than adding counts that mean different ranges.
+ * keeps the row's count, sum, min and max and starts its buckets over,
+ * rather than adding bucket counts that mean different ranges.
+ *
+ * Each flush is one `BEGIN IMMEDIATE` transaction: it reads rows and writes
+ * them back, and a deferred transaction sharing a WAL file with another
+ * writer could not upgrade to the write lock.
  */
 export class SqliteRollupWriter {
   private readonly select: {
     get(...params: unknown[]): unknown;
   };
   private readonly upsert: { run(...params: unknown[]): unknown };
-  private readonly writeAll: (cells: RollupCell[]) => void;
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
@@ -40,7 +46,7 @@ export class SqliteRollupWriter {
   ) {
     const db = connection.db;
     this.select = db.prepare(
-      `SELECT count, sum, min, max, bounds, buckets FROM rollups
+      `SELECT kind, count, sum, min, max, bounds, buckets FROM rollups
        WHERE instrument = ? AND resolution = ? AND bucket_start = ? AND labels = ?`,
     );
     this.upsert = db.prepare(
@@ -48,15 +54,6 @@ export class SqliteRollupWriter {
          (instrument, kind, labels, resolution, bucket_start, count, sum, min, max, bounds, buckets)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    this.writeAll = db.transaction((cells: RollupCell[]) => {
-      for (const cell of cells) {
-        for (const resolution of Object.keys(
-          ROLLUP_RESOLUTIONS,
-        ) as RollupResolution[]) {
-          this.add(cell, resolution);
-        }
-      }
-    });
     this.timer = setInterval(() => this.flush(), flushIntervalMs);
     this.timer.unref?.();
   }
@@ -76,16 +73,48 @@ export class SqliteRollupWriter {
     }
   }
 
+  /** Stops the timer and writes what is left; nothing retries after this. */
   close(): void {
     if (this.timer !== undefined) {
       clearInterval(this.timer);
       this.timer = undefined;
     }
-    this.flush();
+    const cells = this.recorder.drain();
+    if (cells.length === 0) return;
+    try {
+      this.writeAll(cells);
+    } catch (err) {
+      this.connection.logger?.warn(
+        { err, cells: cells.length },
+        "Failed to write telemetry rollups on stop; these measurements are lost",
+      );
+    }
+  }
+
+  private writeAll(cells: readonly RollupCell[]): void {
+    const db = this.connection.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const cell of cells) {
+        for (const resolution of Object.keys(
+          ROLLUP_RESOLUTIONS,
+        ) as RollupResolution[]) {
+          this.add(cell, resolution);
+        }
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // The failed statement may have rolled the transaction back already.
+      }
+      throw err;
+    }
   }
 
   private add(cell: RollupCell, resolution: RollupResolution): void {
-    const width = ROLLUP_RESOLUTIONS[resolution];
+    const width = ROLLUP_RESOLUTIONS[resolution].width;
     const start = Math.floor(cell.minute / width) * width;
     const bounds =
       cell.bounds === undefined ? null : JSON.stringify(cell.bounds);
@@ -95,21 +124,21 @@ export class SqliteRollupWriter {
       start,
       cell.labels,
     ) as StoredRow | null | undefined;
-    const merged = {
+    const merged: RollupStats = {
       count: cell.count,
       sum: cell.sum,
       min: cell.min,
       max: cell.max,
       buckets: cell.buckets === undefined ? undefined : [...cell.buckets],
     };
-    if (row && row.bounds === bounds) {
+    if (row && row.kind === cell.kind) {
       mergeInto(merged, {
         count: row.count,
         sum: row.sum,
         min: row.min,
         max: row.max,
         buckets:
-          row.buckets === null
+          row.buckets === null || row.bounds !== bounds
             ? undefined
             : (JSON.parse(row.buckets) as number[]),
       });

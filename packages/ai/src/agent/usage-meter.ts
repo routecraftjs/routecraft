@@ -1,13 +1,15 @@
 import type { Meter, PluginContext } from "@routecraft/routecraft";
 
 /**
- * Counts the tokens every agent run spends into `routecraft.agent.tokens`,
- * one series per agent, model, route, token kind and caller, from
- * `route:agent:usage`. A run that reported no figure for a kind adds
- * nothing for it.
+ * Counts agent runs and the tokens they spend, from `route:agent:usage`
+ * (one per finished run):
  *
- * The caller is kept so spend can be read per person; a run with no
- * principal has no `subject` or `issuer` label.
+ * - `routecraft.agent.runs`: by agent, model, route and caller.
+ * - `routecraft.agent.tokens`: the same labels plus the token `kind`. A run
+ *   that reported no figure for a kind adds nothing for it.
+ *
+ * The caller (`subject` with its `issuer`) is kept so spend can be read per
+ * person; a run with no principal has neither label.
  *
  * @internal
  */
@@ -15,11 +17,8 @@ export function meterAgentTokens(
   c: Pick<PluginContext, "observe">,
   meter: Meter,
 ): void {
-  const tokens = meter.counter("routecraft.agent.tokens", {
-    description:
-      "Tokens agent runs spent, by agent, model, route, kind and caller",
-    unit: "{token}",
-  });
+  const runs = meter.counter("routecraft.agent.runs");
+  const tokens = meter.counter("routecraft.agent.tokens");
   c.observe("route:agent:usage", ({ details }) => {
     const labels = {
       model: details.model,
@@ -32,6 +31,7 @@ export function meterAgentTokens(
         }),
       }),
     };
+    runs.add(1, labels);
     const spent = [
       ["input", details.inputTokens],
       ["output", details.outputTokens],

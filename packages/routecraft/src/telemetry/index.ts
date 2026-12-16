@@ -1,12 +1,10 @@
 export { telemetryPlugin } from "./plugin.ts";
 export {
   METER,
-  DEFAULT_HISTOGRAM_BOUNDS,
   type Meter,
   type Counter,
   type Histogram,
   type MeterLabels,
-  type InstrumentOptions,
   type HistogramOptions,
   type RollupResolution,
 } from "./meter.ts";

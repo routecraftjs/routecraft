@@ -17,17 +17,9 @@ export function meterRemoteCalls(
   c: Pick<PluginContext, "observe">,
   meter: Meter,
 ): void {
-  const calls = meter.counter("routecraft.mcp.remote.calls", {
-    description:
-      "Calls toward remote MCP tools, by server, tool, policy and outcome",
-  });
-  const duration = meter.histogram("routecraft.mcp.remote.duration", {
-    description: "How long calls toward remote MCP tools took",
-    unit: "ms",
-  });
-  const pins = meter.counter("routecraft.mcp.pins", {
-    description: "Pinned tools leaving the state the lockfile approved",
-  });
+  const calls = meter.counter("routecraft.mcp.remote.calls");
+  const duration = meter.histogram("routecraft.mcp.remote.duration");
+  const pins = meter.counter("routecraft.mcp.pins");
   c.observe("plugin:mcp:remote:settled", ({ details }) => {
     const labels = {
       server: details.serverId ?? details.origin,

@@ -21,18 +21,11 @@ export interface Histogram {
   record(value: number, labels?: MeterLabels): void;
 }
 
-/** What an instrument says about itself. */
-export interface InstrumentOptions {
-  readonly description?: string;
-  /** The unit its values are in, such as `ms` or `{token}`. */
-  readonly unit?: string;
-}
-
 /** A histogram's options. */
-export interface HistogramOptions extends InstrumentOptions {
+export interface HistogramOptions {
   /**
    * Upper bounds of its buckets, ascending; a value above the last falls in
-   * an overflow bucket. Defaults to {@link DEFAULT_HISTOGRAM_BOUNDS}.
+   * an overflow bucket. Defaults to millisecond bounds from 5 ms to 60 s.
    */
   readonly bounds?: readonly number[];
 }
@@ -46,7 +39,7 @@ export interface HistogramOptions extends InstrumentOptions {
  * kind and the bounds agree.
  */
 export interface Meter {
-  counter(name: string, options?: InstrumentOptions): Counter;
+  counter(name: string): Counter;
   histogram(name: string, options?: HistogramOptions): Histogram;
 }
 
@@ -59,15 +52,35 @@ export interface Meter {
 export const METER = port<Meter>("routecraft.meter@1");
 
 /** Bucket bounds in milliseconds, from a fast step to a slow agent turn. */
-export const DEFAULT_HISTOGRAM_BOUNDS: readonly number[] = [
+const DEFAULT_HISTOGRAM_BOUNDS: readonly number[] = [
   5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000,
 ];
 
-/** The resolutions a rollup is kept at, as bucket widths in seconds. */
-export const ROLLUP_RESOLUTIONS = { "1m": 60, "1h": 3_600, "1d": 86_400 };
+const DAY_MS = 86_400_000;
+
+/**
+ * The resolutions a rollup is kept at: the bucket width in seconds and how
+ * long its rows are kept. Day rows are kept for `retention.rollups`, and the
+ * finer resolutions never longer than that. A read at a resolution never
+ * spans more than its rows are kept, so a total is never silently short.
+ */
+export const ROLLUP_RESOLUTIONS = {
+  "1m": { width: 60, keptMs: 2 * DAY_MS },
+  "1h": { width: 3_600, keptMs: 35 * DAY_MS },
+  "1d": { width: 86_400, keptMs: undefined },
+} as const satisfies Record<
+  string,
+  { readonly width: number; readonly keptMs: number | undefined }
+>;
 
 /** A rollup resolution. */
 export type RollupResolution = keyof typeof ROLLUP_RESOLUTIONS;
+
+/** The measurements a rollup row or point adds up. */
+export type RollupStats = Pick<
+  RollupCell,
+  "count" | "sum" | "min" | "max" | "buckets"
+>;
 
 /** One series' measurements inside one minute. */
 export interface RollupCell {
@@ -97,10 +110,20 @@ const LABEL_KEY = /^[a-z][a-z0-9_]*$/;
  */
 const MAX_PENDING_CELLS = 10_000;
 
+/**
+ * Series one instrument may have. A label fed an unbounded value (a caller,
+ * an origin) would otherwise grow the store and every read with it; past the
+ * cap new label sets fold into one `{ overflow: true }` series.
+ */
+const MAX_SERIES = 2_000;
+
+const OVERFLOW_LABELS = canonicalLabels({ overflow: true });
+
 interface Declared {
   readonly kind: "counter" | "histogram";
   readonly bounds: readonly number[] | undefined;
   readonly instrument: Counter | Histogram;
+  readonly series: Set<string>;
 }
 
 /**
@@ -198,7 +221,7 @@ export class MeterRecorder implements Meter {
       kind === "counter"
         ? { add: (value, labels) => measure(value, labels) }
         : { record: (value, labels) => measure(value, labels) };
-    this.declared.set(name, { kind, bounds, instrument });
+    this.declared.set(name, { kind, bounds, instrument, series: new Set() });
     return instrument;
   }
 
@@ -212,20 +235,14 @@ export class MeterRecorder implements Meter {
     if (!this.keep) return;
     const refused = refusalOf(kind, value, labels);
     if (refused !== undefined) {
-      if (!this.warned.has(name)) {
-        this.warned.add(name);
-        this.logger?.warn(
-          { instrument: name, reason: refused },
-          "Telemetry dropped a measurement",
-        );
-      }
+      this.warnOnce(name, { instrument: name, reason: refused });
       return;
     }
     const minute = Math.floor(this.now() / 60_000) * 60;
     this.merge({
       instrument: name,
       kind,
-      labels: canonicalLabels(labels),
+      labels: this.seriesOf(name, canonicalLabels(labels)),
       minute,
       count: 1,
       sum: value,
@@ -234,6 +251,26 @@ export class MeterRecorder implements Meter {
       buckets: bounds === undefined ? undefined : bucketed(bounds, value),
       bounds,
     });
+  }
+
+  private seriesOf(name: string, labels: string): string {
+    const series = this.declared.get(name)?.series;
+    if (series === undefined || series.has(labels)) return labels;
+    if (series.size < MAX_SERIES) {
+      series.add(labels);
+      return labels;
+    }
+    this.warnOnce(`${name}\0series`, {
+      instrument: name,
+      reason: `more than ${MAX_SERIES} label sets; the rest count as { overflow: true }`,
+    });
+    return OVERFLOW_LABELS;
+  }
+
+  private warnOnce(key: string, details: Record<string, unknown>): void {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    this.logger?.warn(details, "Telemetry dropped a measurement");
   }
 
   private merge(cell: RollupCell): void {
@@ -255,17 +292,16 @@ export class MeterRecorder implements Meter {
  *
  * @internal
  */
-export function mergeInto(
-  into: Pick<RollupCell, "count" | "sum" | "min" | "max" | "buckets">,
-  cell: Pick<RollupCell, "count" | "sum" | "min" | "max" | "buckets">,
-): void {
+export function mergeInto(into: RollupStats, cell: RollupStats): void {
   into.count += cell.count;
   into.sum += cell.sum;
   into.min = Math.min(into.min, cell.min);
   into.max = Math.max(into.max, cell.max);
-  if (into.buckets !== undefined && cell.buckets !== undefined) {
-    into.buckets = into.buckets.map((n, i) => n + (cell.buckets?.[i] ?? 0));
-  }
+  if (cell.buckets === undefined) return;
+  into.buckets =
+    into.buckets === undefined
+      ? [...cell.buckets]
+      : into.buckets.map((n, i) => n + (cell.buckets?.[i] ?? 0));
 }
 
 function refusalOf(

@@ -92,6 +92,26 @@ describe("MeterRecorder", () => {
   });
 });
 
+describe("MeterRecorder series cap", () => {
+  /**
+   * @case An instrument fed an unbounded label
+   * @preconditions 2,001 distinct label sets on one counter
+   * @expectedResult 2,000 series are kept and the rest count under { overflow: true }, with one warning
+   */
+  test("folds series past the cap into one overflow series", () => {
+    const warned: unknown[] = [];
+    const meter = new MeterRecorder({
+      warn: ((d: unknown) => warned.push(d)) as never,
+    });
+    const calls = meter.counter("acme.calls");
+    for (let i = 0; i < 2_002; i++) calls.add(1, { caller: `c${i}` });
+    const cells = meter.drain();
+    expect(cells).toHaveLength(2_001);
+    expect(cells.find((c) => c.labels === '{"overflow":true}')?.sum).toBe(2);
+    expect(warned).toHaveLength(1);
+  });
+});
+
 describe("rollups in the store", () => {
   /**
    * @case A minute written to the store
@@ -175,9 +195,9 @@ describe("rollups in the store", () => {
   /**
    * @case A histogram redeclared with other bounds across a deploy
    * @preconditions A day row counted against [10]; a new minute against [20]
-   * @expectedResult The row starts over on the new bounds rather than adding counts for other ranges
+   * @expectedResult The row keeps its count and sum and starts its buckets over on the new bounds, rather than adding counts for other ranges
    */
-  test("starts a row over when the bounds change", async () => {
+  test("starts the buckets over when the bounds change", async () => {
     const conn = (await SqliteConnection.open({ dbPath }))!;
     const before = new MeterRecorder(undefined);
     const first = new SqliteRollupWriter(conn, before, 60_000);
@@ -189,10 +209,15 @@ describe("rollups in the store", () => {
     second.close();
     const row = conn.db
       .prepare(
-        "SELECT count, bounds, buckets FROM rollups WHERE instrument = 'acme.took' AND resolution = '1d'",
+        "SELECT count, sum, bounds, buckets FROM rollups WHERE instrument = 'acme.took' AND resolution = '1d'",
       )
-      .get() as { count: number; bounds: string; buckets: string };
-    expect(row).toEqual({ count: 1, bounds: "[20]", buckets: "[0,1]" });
+      .get() as { count: number; sum: number; bounds: string; buckets: string };
+    expect(row).toEqual({
+      count: 2,
+      sum: 35,
+      bounds: "[20]",
+      buckets: "[0,1]",
+    });
     conn.close();
   });
 
@@ -221,9 +246,49 @@ describe("rollups in the store", () => {
   });
 
   /**
+   * @case Rollups kept for good
+   * @preconditions Minute, hour and day rows 500 days old; retention.rollups off
+   * @expectedResult The prune keeps the day row and still removes the minute and hour rows
+   */
+  test("keeps days for good and still prunes minutes and hours", async () => {
+    const conn = (await SqliteConnection.open({ dbPath }))!;
+    const now = Date.UTC(2026, 11, 16);
+    const meter = new MeterRecorder(undefined, {
+      now: () => now - 500 * 86_400_000,
+    });
+    const writer = new SqliteRollupWriter(conn, meter, 60_000);
+    meter.counter("acme.calls").add(1);
+    writer.close();
+    conn.prune({}, now);
+    const kept = conn.db
+      .prepare("SELECT resolution FROM rollups")
+      .all() as Array<{ resolution: string }>;
+    expect(kept).toEqual([{ resolution: "1d" }]);
+    conn.close();
+  });
+
+  /**
+   * @case The store fails a flush
+   * @preconditions A writer whose connection's database is closed
+   * @expectedResult The flush does not throw; the cells go back to the recorder and the next drain still holds them
+   */
+  test("puts cells back when the store fails", async () => {
+    const conn = (await SqliteConnection.open({ dbPath }))!;
+    const meter = new MeterRecorder(undefined);
+    const writer = new SqliteRollupWriter(conn, meter, 60_000);
+    meter.counter("acme.calls").add(3);
+    conn.db.close();
+    expect(() => writer.flush()).not.toThrow();
+    const cells = meter.drain();
+    expect(cells.map((c) => [c.instrument, c.sum])).toEqual([
+      ["acme.calls", 3],
+    ]);
+  });
+
+  /**
    * @case Reading a window the reader refuses
    * @preconditions An open store
-   * @expectedResult A reversed window, a bad time and a minute read over three days are RC5059
+   * @expectedResult A reversed window, a bad time, a time without a zone, an inherited key as resolution, a minute read over three days, an hour read longer than hour rows are kept and a bad filter label are RC5059
    */
   test("refuses a window it cannot read", async () => {
     const conn = (await SqliteConnection.open({ dbPath }))!;
@@ -237,8 +302,27 @@ describe("rollups in the store", () => {
         to: "2026-12-16T09:00:00Z",
       }),
     ).toThrow(expect.objectContaining(refused));
+    for (const from of ["yesterday", "2026-12-16T09:00:00"]) {
+      expect(() => reader.rollups({ instrument: "acme.calls", from })).toThrow(
+        expect.objectContaining(refused),
+      );
+    }
     expect(() =>
-      reader.rollups({ instrument: "acme.calls", from: "yesterday" }),
+      reader.rollups({
+        instrument: "acme.calls",
+        resolution: "toString" as never,
+      }),
+    ).toThrow(expect.objectContaining(refused));
+    expect(() =>
+      reader.rollups({
+        instrument: "acme.calls",
+        from: "2026-10-01T00:00:00Z",
+        to: "2026-12-01T00:00:00Z",
+        resolution: "1h",
+      }),
+    ).toThrow(expect.objectContaining(refused));
+    expect(() =>
+      reader.rollups({ instrument: "acme.calls", where: { "a') OR (1": 1 } }),
     ).toThrow(expect.objectContaining(refused));
     expect(() =>
       reader.rollups({
@@ -262,8 +346,8 @@ describe("the telemetry plugin's meter", () => {
 
   /**
    * @case Exchanges counted, and a plugin measuring through the port
-   * @preconditions The SQLite sink, two routes run (one fails), a plugin that declares a counter through METER
-   * @expectedResult routecraft.exchanges holds both by route and status, the failure with its code; the duration histogram holds both; the plugin's counter is stored; all of it outlives deleting the raw rows
+   * @preconditions The SQLite sink, two routes run (one fails), a route tagged ops (excluded by default) run, a plugin that declares a counter through METER
+   * @expectedResult routecraft.exchanges holds the two by route and status, the failure with its code, and not the excluded route; the duration histogram holds both; the plugin's counter is stored; all of it outlives deleting the raw rows
    */
   test("counts exchanges and serves METER", async () => {
     const seen: { meter?: Meter; store?: TelemetryQueries | undefined } = {};
@@ -283,6 +367,7 @@ describe("the telemetry plugin's meter", () => {
       })
       .routes([
         craft().id("fine").from(direct()).to(noop()),
+        craft().id("hidden").tag("ops").from(direct()).to(noop()),
         craft()
           .id("broken")
           .from(direct())
@@ -293,6 +378,7 @@ describe("the telemetry plugin's meter", () => {
       .build();
     await t.startAndWaitReady();
     seen.meter!.counter("acme.widgets").add(7, { colour: "red" });
+    await t.client.sendDirect("hidden", {});
     await t.client.sendDirect("fine", {});
     await t.client.sendDirect("broken", {}).catch(() => undefined);
 

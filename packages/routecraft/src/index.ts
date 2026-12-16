@@ -843,7 +843,6 @@ export {
   TELEMETRY,
   TELEMETRY_EXCHANGE_STATUSES,
   METER,
-  DEFAULT_HISTOGRAM_BOUNDS,
 } from "./telemetry/index.ts";
 export {
   TOOL_SOURCE,
@@ -883,7 +882,6 @@ export type {
   Counter,
   Histogram,
   MeterLabels,
-  InstrumentOptions,
   HistogramOptions,
   RollupResolution,
 } from "./telemetry/index.ts";

@@ -180,20 +180,21 @@ The reader returns what is stored and nothing more: a snapshot exists only when 
 
 ### Meter and rollups \{#meter}
 
-Counts and durations live apart from the raw rows, so a total does not shrink when old exchanges and events are pruned. The telemetry plugin provides a meter through the `METER` port, and every measurement is added to a rollup as it is taken: one row per instrument, label set and minute, hour and day. Minute rows are kept for 2 days and hour rows for 35, enough for the last-hour, last-day, week and month views; day rows are kept for `retention.rollups`. With the SQLite sink off the port is still provided and keeps nothing.
+Counts and durations live apart from the raw rows, so a total does not shrink when old exchanges and events are pruned. The telemetry plugin provides a meter through the `METER` port, and every measurement is added to a rollup as it is taken: one row per instrument, label set and minute, hour and day. Minute rows are kept for 2 days and hour rows for 35, enough for the last-hour, last-day, week and month views; day rows are kept for `retention.rollups`, and minute and hour rows never longer than that. With the SQLite sink off the port is still provided and keeps nothing.
 
 The framework and the first-party plugins feed these instruments:
 
 | Instrument | Kind | Labels |
 | --- | --- | --- |
-| `routecraft.exchanges` | counter | `route`, `status` (`completed`, `failed`, `dropped`, `expired`, `denied`), `error_code` on a failure that carries one |
+| `routecraft.exchanges` | counter | `route`, `status` (`completed`, `failed`, `refused`, `dropped`, `expired`, `denied`), `error_code` on a failure that carries one |
 | `routecraft.exchange.duration` | histogram, ms | `route`, `status` |
+| `routecraft.agent.runs` | counter | `agent`, `model`, `route`, `subject` and `issuer` of the caller when the run had one |
 | `routecraft.agent.tokens` | counter, tokens | `agent`, `model`, `route`, `kind` (`input`, `output`, `cache_read`, `cache_write`), `subject` and `issuer` of the caller when the run had one |
 | `routecraft.mcp.remote.calls` | counter | `server`, `tool`, `policy`, `outcome` |
 | `routecraft.mcp.remote.duration` | histogram, ms | `server`, `tool`, `outcome` |
 | `routecraft.mcp.pins` | counter | `server`, `transition` (`held`, `changed`, `removed`) |
 
-Routes the store excludes are not counted. A plugin measures its own work the same way: declare `optional: [METER]`, declare an instrument once in `bind`, and measure. A name is lowercase dotted words; declaring it again with another kind or other bounds is `RC5074`. A label is one series, so give it a bounded set of values, never an id or error text.
+The exchange instruments leave out the routes the store excludes; agent and MCP spend is counted on every route, since a cost total that skips routes is wrong. A plugin measures its own work the same way: declare `optional: [METER]`, declare an instrument once in `bind`, and measure. A name is lowercase dotted words; declaring it again with another kind or other bounds is `RC5074`. A label is one series, so give it a bounded set of values, never an argument or error text. The agent instruments are the one exception that labels a caller, so spend can be read per person: each distinct caller adds rows, and those rows keep the caller's `subject` for as long as `retention.rollups`, which is longer than the exchanges they came from. An instrument keeps at most 2,000 label sets per process; past that, new ones count under `{ overflow: true }` and the meter warns once.
 
 ```ts
 import { definePlugin, METER } from '@routecraft/routecraft'
@@ -202,7 +203,7 @@ export const invoices = definePlugin({
   id: 'acme.invoices',
   optional: [METER],
   bind(c) {
-    const sent = c.lookup(METER)?.counter('acme.invoices.sent', { unit: '{invoice}' })
+    const sent = c.lookup(METER)?.counter('acme.invoices.sent')
     c.observe('route:exchange:completed', ({ details }) => {
       if (details.routeId === 'send-invoice') sent?.add(1, { channel: 'mail' })
     })
@@ -210,7 +211,7 @@ export const invoices = definePlugin({
 })
 ```
 
-`rollups()` on the reader answers one instrument per label set and bucket: `from` and `to` (default the last 24 hours), `resolution` (`1m`, `1h` or `1d`, chosen from the window when left out), `groupBy` label keys to keep apart, and `where` labels to match. Each series has its points and a total; a histogram's total carries `p50`, `p95` and `p99`, read as the upper bound of the bucket the rank falls in. A minute read covers at most 2 days and an hour read at most 92; a wider window is `RC5059`.
+`rollups()` on the reader answers one instrument per label set and bucket: `from` and `to` (ISO 8601 times with a zone, default the last 24 hours), `resolution` (`1m`, `1h` or `1d`, chosen from the window when left out), `groupBy` label keys to keep apart, and `where` labels to match. Each series has its points and a total; a histogram's total carries `p50`, `p95` and `p99`, read as the upper bound of the bucket the rank falls in. A read never spans more than its resolution is kept: a minute read covers at most 2 days, an hour read at most 35 and a day read at most 3,660; a wider window, a time without a zone, or a read of more than 100,000 rows is `RC5059`.
 
 ```ts
 import { openTelemetryReader } from '@routecraft/routecraft'

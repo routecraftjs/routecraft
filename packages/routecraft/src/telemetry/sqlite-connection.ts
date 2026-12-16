@@ -13,6 +13,7 @@ import {
   SETTLE_PARKED,
 } from "./schema.ts";
 import type { Logger } from "../logger.ts";
+import { ROLLUP_RESOLUTIONS, type RollupResolution } from "./meter.ts";
 
 /**
  * Default path for the telemetry database, relative to cwd.
@@ -40,19 +41,9 @@ export interface RetentionMs {
   readonly exchanges?: number;
   readonly events?: number;
   readonly snapshots?: number;
-  /** Day rollups; minute and hour rollups are kept shorter still (see {@link ROLLUP_SPANS_MS}). */
+  /** Day rollups; minute and hour rollups are kept shorter still (see {@link ROLLUP_RESOLUTIONS}). */
   readonly rollups?: number;
 }
-
-/**
- * The longest each rollup resolution is kept, in milliseconds: minutes for
- * the last-hour view, hours for the week and month views. Days are kept for
- * `retention.rollups`, and the two finer ones never longer than that.
- */
-export const ROLLUP_SPANS_MS = {
-  "1m": 2 * 86_400_000,
-  "1h": 35 * 86_400_000,
-} as const;
 
 /**
  * Names this subsystem in the absent-peer error, so a Node deployment
@@ -253,15 +244,17 @@ export class SqliteConnection {
     const exchanges = cutoff(retention.exchanges);
     const events = cutoff(retention.events);
     const snapshots = cutoff(retention.snapshots);
-    const rollupSpan = (span: number): number =>
-      retention.rollups ? Math.min(span, retention.rollups) : span;
-    const rollups: ReadonlyArray<readonly [string, number | undefined]> = [
-      ["1m", rollupSpan(ROLLUP_SPANS_MS["1m"])],
-      ["1h", rollupSpan(ROLLUP_SPANS_MS["1h"])],
-      ["1d", retention.rollups],
-    ];
     try {
-      for (const [resolution, ms] of rollups) {
+      for (const resolution of Object.keys(
+        ROLLUP_RESOLUTIONS,
+      ) as RollupResolution[]) {
+        const kept = ROLLUP_RESOLUTIONS[resolution].keptMs;
+        const ms =
+          kept === undefined
+            ? retention.rollups
+            : retention.rollups
+              ? Math.min(kept, retention.rollups)
+              : kept;
         if (!ms) continue;
         this.pruneBatches(
           `DELETE FROM rollups WHERE rowid IN (

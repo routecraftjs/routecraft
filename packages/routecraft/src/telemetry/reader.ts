@@ -16,6 +16,7 @@ import {
   ROLLUP_RESOLUTIONS,
   type MeterLabels,
   type RollupResolution,
+  type RollupStats,
 } from "./meter.ts";
 import {
   type CursorScope,
@@ -873,18 +874,35 @@ export class SqliteTelemetryReader implements TelemetryReader {
       series: [],
     };
     if (!this.shape.rollups) return empty;
+    const where = Object.entries(query.where ?? {});
+    for (const [key] of where) {
+      if (!LABEL_KEY.test(key)) {
+        throw rcError("RC5059", undefined, {
+          message: `Rollup filter label "${key}" is not a lowercase word`,
+        });
+      }
+    }
     const rows = this.statement(
-      "rollups",
+      `rollups:${where.map(([key]) => key).join(",")}`,
       `SELECT kind, labels, bucket_start AS start, count, sum, min, max, bounds, buckets
        FROM rollups WHERE instrument = ? AND resolution = ?
          AND bucket_start >= ? AND bucket_start < ?
-       ORDER BY bucket_start ASC`,
+         ${where.map(([key]) => `AND json_extract(labels, '$.${key}') = ?`).join(" ")}
+       ORDER BY bucket_start ASC LIMIT ${MAX_ROLLUP_ROWS + 1}`,
     ).all(
       query.instrument,
       window.resolution,
       window.from,
       window.to,
+      ...where.map(([, value]) =>
+        typeof value === "boolean" ? Number(value) : value,
+      ),
     ) as RollupRow[];
+    if (rows.length > MAX_ROLLUP_ROWS) {
+      throw rcError("RC5059", undefined, {
+        message: `A rollup read holds at most ${MAX_ROLLUP_ROWS} rows; narrow the window, widen the resolution or filter with where`,
+      });
+    }
     if (rows.length === 0) return empty;
     return groupRollups(query, window.resolution, rows);
   }
@@ -1124,6 +1142,11 @@ function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
 /** An ISO 8601 date-time that names its zone: `Z` or an offset. */
 const ZONED_TIME = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
+/** Milliseconds of an ISO 8601 time that names its zone, else `NaN`. */
+function zonedMs(value: string): number {
+  return ZONED_TIME.test(value) ? Date.parse(value) : Number.NaN;
+}
+
 /**
  * A time filter as the stored form: ISO 8601 in UTC, which orders as text.
  * A time without a zone is refused, since it would be read in the host's
@@ -1132,7 +1155,7 @@ const ZONED_TIME = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
  * @throws RC5003 when the value is not a time with a zone
  */
 function isoTime(value: string, field: string): string {
-  const ms = ZONED_TIME.test(value) ? Date.parse(value) : Number.NaN;
+  const ms = zonedMs(value);
   if (Number.isNaN(ms)) {
     throw rcError("RC5003", undefined, {
       message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time with a zone (Z or an offset).`,
@@ -1268,30 +1291,44 @@ interface RollupRow {
   buckets: string | null;
 }
 
-/** The widest window each resolution answers, in seconds, so a read stays a few thousand points. */
-const ROLLUP_WINDOW_LIMIT: Readonly<Record<RollupResolution, number>> = {
-  "1m": 2 * 86_400,
-  "1h": 92 * 86_400,
-  "1d": 3_660 * 86_400,
-};
+/** The widest day read, in seconds, so a read stays a few thousand points. */
+const DAY_READ_LIMIT_S = 3_660 * 86_400;
+
+/** Rows one rollup read may load, so a read stays bounded however many series an instrument has. */
+const MAX_ROLLUP_ROWS = 100_000;
+
+const LABEL_KEY = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * The widest window a resolution answers: never longer than its rows are
+ * kept, so a read the store cannot fill is refused rather than short.
+ */
+function readLimitS(resolution: RollupResolution): number {
+  const kept = ROLLUP_RESOLUTIONS[resolution].keptMs;
+  return kept === undefined ? DAY_READ_LIMIT_S : kept / 1000;
+}
 
 function rollupWindow(query: TelemetryRollupQuery): {
   resolution: RollupResolution;
   from: number;
   to: number;
 } {
-  const seconds = (iso: string | undefined, fallback: number): number => {
+  const seconds = (
+    iso: string | undefined,
+    field: string,
+    fallback: number,
+  ): number => {
     if (iso === undefined) return fallback;
-    const ms = Date.parse(iso);
+    const ms = zonedMs(iso);
     if (Number.isNaN(ms)) {
       throw rcError("RC5059", undefined, {
-        message: `Rollup window bound "${iso}" is not an ISO 8601 time`,
+        message: `Rollup "${field}": "${iso}" is not an ISO 8601 time with a zone (Z or an offset)`,
       });
     }
     return Math.floor(ms / 1000);
   };
-  const to = seconds(query.to, Math.floor(Date.now() / 1000));
-  const from = seconds(query.from, to - 86_400);
+  const to = seconds(query.to, "to", Math.floor(Date.now() / 1000));
+  const from = seconds(query.from, "from", to - 86_400);
   if (from >= to) {
     throw rcError("RC5059", undefined, {
       message: "Rollup window starts at or after its end",
@@ -1301,17 +1338,18 @@ function rollupWindow(query: TelemetryRollupQuery): {
   const resolution =
     query.resolution ??
     (span <= 2 * 3_600 ? "1m" : span <= 8 * 86_400 ? "1h" : "1d");
-  if (!(resolution in ROLLUP_RESOLUTIONS)) {
+  if (!Object.hasOwn(ROLLUP_RESOLUTIONS, resolution)) {
     throw rcError("RC5059", undefined, {
       message: `Rollup resolution "${String(resolution)}" is not one of ${Object.keys(ROLLUP_RESOLUTIONS).join(", ")}`,
     });
   }
-  if (span > ROLLUP_WINDOW_LIMIT[resolution]) {
+  const limit = readLimitS(resolution);
+  if (span > limit) {
     throw rcError("RC5059", undefined, {
-      message: `A ${resolution} rollup read covers at most ${ROLLUP_WINDOW_LIMIT[resolution] / 86_400} days; widen the resolution or narrow the window`,
+      message: `A ${resolution} rollup read covers at most ${limit / 86_400} days; widen the resolution or narrow the window`,
     });
   }
-  const width = ROLLUP_RESOLUTIONS[resolution];
+  const width = ROLLUP_RESOLUTIONS[resolution].width;
   return { resolution, from: Math.floor(from / width) * width, to };
 }
 
@@ -1327,7 +1365,7 @@ function groupRollups(
   const keys = query.groupBy ?? [];
   const series = new Map<
     string,
-    { labels: MeterLabels; points: Map<number, MutablePoint> }
+    { labels: MeterLabels; points: Map<number, RollupStats> }
   >();
   for (const row of rows) {
     if (row.kind !== kind) continue;
@@ -1392,20 +1430,12 @@ function groupRollups(
   };
 }
 
-interface MutablePoint {
-  count: number;
-  sum: number;
-  min: number;
-  max: number;
-  buckets: number[] | undefined;
-}
-
 function totalOf(
-  points: readonly MutablePoint[],
+  points: readonly RollupStats[],
   bounds: readonly number[] | undefined,
 ): TelemetryRollupTotal {
   if (points.length === 0) return { count: 0, sum: 0, min: null, max: null };
-  const total: MutablePoint = {
+  const total: RollupStats = {
     count: 0,
     sum: 0,
     min: Infinity,
@@ -1417,14 +1447,8 @@ function totalOf(
   };
   let bucketed = 0;
   for (const point of points) {
-    total.count += point.count;
-    total.sum += point.sum;
-    total.min = Math.min(total.min, point.min);
-    total.max = Math.max(total.max, point.max);
-    if (total.buckets !== undefined && point.buckets !== undefined) {
-      total.buckets = total.buckets.map(
-        (n, i) => n + (point.buckets?.[i] ?? 0),
-      );
+    mergeInto(total, point);
+    if (bounds !== undefined && point.buckets !== undefined) {
       bucketed += point.buckets.reduce((a, b) => a + b, 0);
     }
   }

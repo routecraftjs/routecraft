@@ -32,6 +32,7 @@ import {
   openTelemetryReader,
   queriesOf,
   TELEMETRY,
+  type TelemetryExchangeStatus,
   type TelemetryReader,
 } from "./reader.ts";
 import {
@@ -52,13 +53,7 @@ import { refusedExchangeOf } from "../authorization-refusal.ts";
 import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
-import {
-  METER,
-  MeterRecorder,
-  type Counter,
-  type Histogram,
-  type Meter,
-} from "./meter.ts";
+import { METER, MeterRecorder, type Counter, type Histogram } from "./meter.ts";
 import { QUIET_TAGS } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
 
@@ -262,16 +257,9 @@ class TelemetryRun {
           recorder,
           this.flushIntervalMs,
         );
-        const meter: Meter = recorder;
         this.exchangeMeter = {
-          count: meter.counter("routecraft.exchanges", {
-            description:
-              "Exchanges that ended, by route, status and error code",
-          }),
-          duration: meter.histogram("routecraft.exchange.duration", {
-            description: "How long exchanges ran, by route and status",
-            unit: "ms",
-          }),
+          count: recorder.counter("routecraft.exchanges"),
+          duration: recorder.histogram("routecraft.exchange.duration"),
         };
       } else {
         ctx.logger.warn(
@@ -370,14 +358,16 @@ class TelemetryRun {
    * when it resumes.
    */
   private measureEnd(
-    payload: { details: unknown },
-    status: string,
+    payload: { details: { routeId: string } },
+    status: Extract<
+      TelemetryExchangeStatus,
+      "completed" | "failed" | "refused" | "dropped" | "expired" | "denied"
+    >,
     duration?: number,
     errorCode?: string,
   ): void {
     if (this.exchangeMeter === undefined || !this.sinkFor(payload)) return;
-    const route = (payload.details as { routeId?: unknown }).routeId;
-    if (typeof route !== "string") return;
+    const route = payload.details.routeId;
     this.exchangeMeter.count.add(1, {
       route,
       status,
@@ -834,6 +824,7 @@ class TelemetryRun {
           contextId: string;
           details: {
             exchangeId: string;
+            routeId: string;
             duration: number;
             principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };
@@ -900,7 +891,12 @@ class TelemetryRun {
           const progress = this.progress.get(key);
           this.progress.delete(key);
           const code = rcCodeOf(error);
-          this.measureEnd(payload, "failed", duration, code);
+          this.measureEnd(
+            payload,
+            refusedExchangeOf(error) === exchangeId ? "refused" : "failed",
+            duration,
+            code,
+          );
 
           // SQLite
           this.sinkFor(payload)?.failExchange(
@@ -956,6 +952,7 @@ class TelemetryRun {
           contextId: string;
           details: {
             exchangeId: string;
+            routeId: string;
             reason?: string;
             principal?: PrincipalRef;
             _snapshot?: { exchange: ExchangeSnapshot };

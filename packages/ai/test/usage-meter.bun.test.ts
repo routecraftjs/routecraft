@@ -37,9 +37,9 @@ describe("agent token meter", () => {
   /**
    * @case An agent run reports its usage
    * @preconditions A run with input, output and cache-read tokens, no cache writes, run for a principal
-   * @expectedResult One add per reported kind, labelled by agent, model, route, kind and caller; no add for the missing kind
+   * @expectedResult One run counted, and one token add per reported kind, labelled by agent, model, route, kind and caller; no add for the missing kind
    */
-  test("adds each reported kind with the caller", () => {
+  test("counts the run and adds each reported kind with the caller", () => {
     const taken: Taken = [];
     const bus = fakeBus();
     meterAgentTokens(bus as never, fakeMeter(taken));
@@ -62,6 +62,7 @@ describe("agent token meter", () => {
       issuer: "https://idp",
     };
     expect(taken).toEqual([
+      ["routecraft.agent.runs", 1, base],
       ["routecraft.agent.tokens", 120, { ...base, kind: "input" }],
       ["routecraft.agent.tokens", 30, { ...base, kind: "output" }],
       ["routecraft.agent.tokens", 5, { ...base, kind: "cache_read" }],
@@ -71,8 +72,8 @@ describe("agent token meter", () => {
 
 describe("remote MCP call meter", () => {
   /**
-   * @case A remote call settles, and a pin is held
-   * @preconditions A routed call to a configured server, then a held pin
+   * @case A remote call settles, and a pin is held, changed and removed
+   * @preconditions A routed call to a configured server, then one event per pin transition
    * @expectedResult The call is counted by server, tool, policy and outcome and its duration recorded; the pin is counted by server and transition; no label holds the caller
    */
   test("counts calls, durations and pin transitions", () => {
@@ -95,6 +96,8 @@ describe("remote MCP call meter", () => {
       reason: "changed",
       live: "h",
     });
+    bus.emit("plugin:mcp:pin:changed", { serverId: "docs", tool: "search" });
+    bus.emit("plugin:mcp:pin:removed", { serverId: "docs", tool: "search" });
     expect(taken).toEqual([
       [
         "routecraft.mcp.remote.calls",
@@ -112,6 +115,8 @@ describe("remote MCP call meter", () => {
         { server: "docs", tool: "search", outcome: "completed" },
       ],
       ["routecraft.mcp.pins", 1, { server: "docs", transition: "held" }],
+      ["routecraft.mcp.pins", 1, { server: "docs", transition: "changed" }],
+      ["routecraft.mcp.pins", 1, { server: "docs", transition: "removed" }],
     ]);
   });
 });
