@@ -202,8 +202,8 @@ export interface HttpMountContext {
    * routes that opt out of auth simply never trigger verification.
    *
    * Memoized on the first call, hint included: the http dispatcher passes
-   * the hint for a matched route; fallbacks, ops tiers and built-ins call
-   * without one, and a request reaches only one of them.
+   * the hint for a matched route; built-in handlers such as the health
+   * probe call without one, and a request reaches only one of them.
    */
   readonly authenticate: (hint?: AuthHint) => Promise<AuthResult | undefined>;
   readonly authPolicy: HttpMountAuthPolicy | undefined;
