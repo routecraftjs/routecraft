@@ -1,4 +1,11 @@
-import { describe, test, expect, afterEach, beforeAll } from "bun:test";
+import {
+  describe,
+  test,
+  expect,
+  afterAll,
+  afterEach,
+  beforeAll,
+} from "bun:test";
 import type { TestContext } from "@routecraft/testing";
 import {
   craft,
@@ -6,7 +13,9 @@ import {
   site,
   type AnyRouteBuilder,
 } from "@routecraft/routecraft";
-import { bootSite, writeSite } from "./site/fixture";
+import { bootSite, removeTempDirs, writeSite } from "./site/fixture";
+
+afterAll(removeTempDirs);
 
 let dir: string;
 beforeAll(() => {

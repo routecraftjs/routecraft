@@ -878,7 +878,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Adapter",
     message: "Site directory unusable",
     suggestion:
-      'A site() route could not serve its directory: dir is missing or unreadable, a file the options name (index, spa or notFound) is not in it, or the files exceed maxBytes. The message names which. Run the client build before starting the app, set load: "request" in development so a missing build is read on each request, set index: false for an asset-only site, or raise maxBytes or move large media to a CDN.',
+      'A site() route could not serve its directory: dir is missing or unreadable, a file below it cannot be read, a file the options name (index, spa or notFound) is not in it, or the files exceed maxBytes. The message names which. Run the client build before starting the app, set load: "request" in development so a missing build is read on each request, set index: false for an asset-only site, or raise maxBytes or move large media to a CDN.',
     docs: `${DOCS_BASE}#rc-5073`,
     retryable: false,
   },

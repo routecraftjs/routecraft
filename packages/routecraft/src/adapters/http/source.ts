@@ -277,7 +277,7 @@ export async function subscribeHttpEntry<T>(
   assertUnclaimed();
   registry.set(routeId, entry);
 
-  sub.ready();
+  if (!sub.signal.aborted) sub.ready();
 
   // Hold the subscription open until the route is aborted. The dispatcher
   // calls the entry's handler for each incoming request; no per-request

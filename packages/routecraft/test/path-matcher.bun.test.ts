@@ -32,11 +32,19 @@ describe("path matcher rest segments", () => {
 
   /**
    * @case A rest segment anywhere but last is refused
-   * @preconditions patterns with * in the middle, two rest segments, and a * inside a literal
+   * @preconditions patterns with * in the middle, two rest segments, a * inside a literal, and a * inside a rest or param name
    * @expectedResult each throws RC5003
    */
   test("refuses a rest segment that is not last", () => {
-    for (const pattern of ["/a/*rest/b", "/*a/*b", "/a*b", "/a/*"]) {
+    for (const pattern of [
+      "/a/*rest/b",
+      "/*a/*b",
+      "/a*b",
+      "/a/*",
+      "/files/*a*b",
+      "/files/**",
+      "/:a*b",
+    ]) {
       expect(() => compilePathMatcher(pattern)).toThrow(
         expect.objectContaining({ rc: "RC5003" }),
       );

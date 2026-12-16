@@ -70,6 +70,9 @@ export interface CallerRefusalContext {
  * - `rate_limited`: 429 `RC5013` with `Retry-After` in whole seconds,
  *   rounded up so a client that waits exactly that long is admitted.
  *
+ * A `document` request gets the same status as plain text through
+ * `textRefusal`, which keeps only `Retry-After` and `WWW-Authenticate`.
+ *
  * @internal
  */
 export function callerRefusalResponse(

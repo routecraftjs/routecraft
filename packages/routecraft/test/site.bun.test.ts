@@ -1,4 +1,11 @@
-import { describe, test, expect, afterEach, beforeAll } from "bun:test";
+import {
+  describe,
+  test,
+  expect,
+  afterAll,
+  afterEach,
+  beforeAll,
+} from "bun:test";
 import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -11,7 +18,10 @@ import {
   NAVIGATE,
   rawStatus,
   writeSite,
+  removeTempDirs,
 } from "./site/fixture";
+
+afterAll(removeTempDirs);
 
 let dir: string;
 beforeAll(() => {
@@ -102,13 +112,16 @@ describe("site() answers", () => {
   /**
    * @case Fetch Metadata decides a dotted deep link; the Accept fallback does not
    * @preconditions a site at "/"; the path "/routes/ops.queues.list"
-   * @expectedResult with Sec-Fetch-Dest document it answers the SPA file; with only Accept text/html it answers 404; without a dot the Accept fallback answers the SPA file
+   * @expectedResult with Sec-Fetch-Dest document it answers the SPA file; with only Accept text/html it answers 404, also when the dot is encoded as %2E; without a dot the Accept fallback answers the SPA file
    */
   test("applies the document rule with and without Fetch Metadata", async () => {
     const get = await boot();
     expect((await get("/routes/ops.queues.list", NAVIGATE)).status).toBe(200);
     expect(
       (await get("/routes/ops.queues.list", { accept: "text/html" })).status,
+    ).toBe(404);
+    expect(
+      (await get("/routes/ops%2Equeues", { accept: "text/html" })).status,
     ).toBe(404);
     expect((await get("/routes/live", { accept: "text/html" })).status).toBe(
       200,

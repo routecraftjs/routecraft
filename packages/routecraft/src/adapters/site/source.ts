@@ -133,7 +133,9 @@ function validateOptions(options: SiteOptions): void {
   if (options.path !== undefined) {
     if (typeof options.path !== "string")
       throw siteError("path must be a string");
-    if (/[:*]/.test(options.path)) {
+    if (
+      options.path.split("/").some((s) => s.startsWith(":") || s.includes("*"))
+    ) {
       throw siteError(
         `path "${options.path}" must hold literal segments only: the site already matches every path below it`,
       );

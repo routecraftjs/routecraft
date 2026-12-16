@@ -1081,7 +1081,7 @@ Declare the login on the plugin whose command needs the credential, or move the 
 Site directory unusable
 
 **Why it happens**  
-A [`site()`](/docs/reference/adapters/site) route could not start: its `dir` is missing or unreadable, a file the options name is missing (the `index` file when `index` is not `false`, the `spa` file when `spa` is not `false`, the `notFound` file when set), or with `load: "start"` the directory holds more than `maxBytes`, in which case the message names the five largest files. The route fails at start, before the listener binds, so a missing build never serves 404s.
+A [`site()`](/docs/reference/adapters/site) route could not start: its `dir` is missing or unreadable, a file or folder below it cannot be read, a file the options name is missing (the `index` file when `index` is not `false`, the `spa` file when `spa` is not `false`, the `notFound` file when set), or with `load: "start"` the directory holds more than `maxBytes`, in which case the message names the five largest files. The route fails at start, before the listener binds, so a missing build never serves 404s.
 
 **Suggestion**  
 Run the client build before starting the app, and check that `dir` points at its output. For an asset-only directory set `index: false`. In development, set `load: "request"` so a rebuilt directory is read per request. For a large directory, raise `maxBytes` or move media to a CDN.
