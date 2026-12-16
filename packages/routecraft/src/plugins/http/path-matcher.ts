@@ -21,6 +21,16 @@ import { rcError } from "../../error";
 export interface PathMatcher {
   /** Try to match a concrete pathname. Returns the resolved params on success, null on miss. */
   match(pathname: string): Readonly<Record<string, string>> | null;
+  /**
+   * {@link match} over a pathname already split by {@link tokenisePath}.
+   * Optional so a hand-written matcher on a public pattern claim stays
+   * valid; callers fall back to {@link match}.
+   *
+   * @internal
+   */
+  matchSegments?(
+    parts: readonly string[],
+  ): Readonly<Record<string, string>> | null;
   /** Original pattern, e.g. `/orders/:id`. */
   readonly pattern: string;
   /** Names of `:param` segments in the pattern, in declaration order. */
@@ -45,7 +55,7 @@ export type SegmentKind = "literal" | "param" | "rest";
  * conflict checks and for the prefix a rest route claims.
  */
 export function staticPathPrefix(pattern: string): string {
-  const segments = tokenise(pattern);
+  const segments = tokenisePath(pattern);
   const literals: string[] = [];
   for (const segment of segments) {
     if (segment.startsWith(":") || segment.startsWith("*")) break;
@@ -60,10 +70,21 @@ interface CompiledSegment {
   readonly value: string;
 }
 
-function tokenise(value: string): string[] {
-  const stripped = value.replace(/\/+$/, "");
-  if (stripped === "" || stripped === "/") return [];
-  return stripped.split("/").filter((s) => s !== "");
+/**
+ * Split a pattern or pathname on `/`, dropping empty segments. The
+ * dispatcher calls it once per request and hands the segments to every
+ * route's {@link PathMatcher.matchSegments}.
+ */
+export function tokenisePath(value: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  for (let i = 0; i <= value.length; i++) {
+    if (i === value.length || value.charCodeAt(i) === 47) {
+      if (i > start) segments.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return segments;
 }
 
 function invalidPattern(pattern: string, reason: string): Error {
@@ -130,7 +151,7 @@ function decodeSegment(token: string): string | null {
  * last) so misconfiguration fails at startup rather than per request.
  */
 export function compilePathMatcher(pattern: string): PathMatcher {
-  const tokens = tokenise(pattern);
+  const tokens = tokenisePath(pattern);
   const segments = tokens.map((seg, i) =>
     compileSegment(seg, pattern, i === tokens.length - 1),
   );
@@ -148,6 +169,38 @@ export function compilePathMatcher(pattern: string): PathMatcher {
       )
       .join("/");
 
+  function matchSegments(
+    parts: readonly string[],
+  ): Readonly<Record<string, string>> | null {
+    if (restSegment === undefined) {
+      if (parts.length !== fixed.length) return null;
+    } else if (parts.length < fixed.length) {
+      return null;
+    }
+    const params: Record<string, string> = {};
+    for (let i = 0; i < fixed.length; i++) {
+      const seg = fixed[i]!;
+      const token = parts[i]!;
+      if (seg.kind === "literal") {
+        if (seg.value !== token) return null;
+        continue;
+      }
+      const decoded = decodeSegment(token);
+      if (decoded === null) return null;
+      params[seg.value] = decoded;
+    }
+    if (restSegment !== undefined) {
+      const rest: string[] = [];
+      for (const token of parts.slice(fixed.length)) {
+        const decoded = decodeSegment(token);
+        if (decoded === null) return null;
+        rest.push(decoded);
+      }
+      params[restSegment.value] = rest.join("/");
+    }
+    return Object.freeze(params);
+  }
+
   return {
     pattern,
     paramNames,
@@ -155,35 +208,9 @@ export function compilePathMatcher(pattern: string): PathMatcher {
     shape,
     kinds: segments.map((s) => s.kind),
     match(pathname: string): Readonly<Record<string, string>> | null {
-      const parts = tokenise(pathname);
-      if (restSegment === undefined) {
-        if (parts.length !== fixed.length) return null;
-      } else if (parts.length < fixed.length) {
-        return null;
-      }
-      const params: Record<string, string> = {};
-      for (let i = 0; i < fixed.length; i++) {
-        const seg = fixed[i]!;
-        const token = parts[i]!;
-        if (seg.kind === "literal") {
-          if (seg.value !== token) return null;
-          continue;
-        }
-        const decoded = decodeSegment(token);
-        if (decoded === null) return null;
-        params[seg.value] = decoded;
-      }
-      if (restSegment !== undefined) {
-        const rest: string[] = [];
-        for (const token of parts.slice(fixed.length)) {
-          const decoded = decodeSegment(token);
-          if (decoded === null) return null;
-          rest.push(decoded);
-        }
-        params[restSegment.value] = rest.join("/");
-      }
-      return Object.freeze(params);
+      return matchSegments(tokenisePath(pathname));
     },
+    matchSegments,
   };
 }
 

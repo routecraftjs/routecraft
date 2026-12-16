@@ -53,6 +53,52 @@ describe("named server ingress", () => {
   });
 
   /**
+   * @case A pattern claim whose matcher has only match() still routes
+   * @preconditions A mount claiming "/items/:id" through a hand-written matcher without matchSegments, beside a catch-all mount
+   * @expectedResult "/items/7" reaches the pattern mount and "/other" the catch-all
+   */
+  test("routes a pattern claim through a matcher without matchSegments", async () => {
+    const context = (await testContext().build()).ctx;
+    const ingress = new HttpMountRegistry("public", ingressHostOf(context));
+    const compiled = compilePathMatcher("/items/:id");
+    const matcher = {
+      match: compiled.match,
+      pattern: compiled.pattern,
+      paramNames: compiled.paramNames,
+      rest: compiled.rest,
+      shape: compiled.shape,
+      kinds: compiled.kinds,
+    };
+    ingress.mountHttp({
+      id: "fallback",
+      claims: () => [{ kind: "prefix", path: "/" }],
+      handler: () => new Response("fallback"),
+    });
+    ingress.mountHttp({
+      id: "items",
+      claims: () => [
+        {
+          kind: "pattern",
+          matcher,
+          staticPrefix: staticPathPrefix(matcher.pattern),
+          methods: ["GET"],
+        },
+      ],
+      handler: () => new Response("items"),
+    });
+
+    ingress.validate();
+    expect(
+      await (
+        await ingress.dispatch(new Request("http://local/items/7"))
+      ).text(),
+    ).toBe("items");
+    expect(
+      await (await ingress.dispatch(new Request("http://local/other"))).text(),
+    ).toBe("fallback");
+  });
+
+  /**
    * @case Claims are evaluated during start validation
    * @preconditions A dynamic HTTP route registered after mounting overlaps the health exact mount
    * @expectedResult Validation fails before the listener binds
