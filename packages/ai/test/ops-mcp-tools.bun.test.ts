@@ -112,13 +112,15 @@ describe("ops reads as MCP tools", () => {
 
   /**
    * @case The telemetry reads are tools, and the snapshot tool needs its own scope
-   * @preconditions ops.mcp true, the introspection tier on "ops:read", the telemetry plugin beside it
+   * @preconditions ops.mcp true, the introspection and events tiers on "ops:read", the telemetry plugin beside it
    * @expectedResult The tier holder is listed the six telemetry read tools but not ops-exchanges-snapshot; a holder of ops:snapshots:read alone is listed only the snapshot tool
    */
   test("lists the telemetry reads, the snapshot only to its scope", async () => {
-    const srv = await boot(true, undefined, [
-      telemetryPlugin({ disableSqlite: true }),
-    ]);
+    const srv = await boot(
+      true,
+      { introspection: "ops:read", events: "ops:read" },
+      [telemetryPlugin({ disableSqlite: true })],
+    );
 
     const tier = names(srv, who(["ops:read"]));
     expect(tier).toEqual(

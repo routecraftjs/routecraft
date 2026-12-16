@@ -272,8 +272,11 @@ export interface TelemetryReader {
   events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
   /** The highest event id stored, 0 when there are none. */
   lastEventId(): number;
-  /** The stored snapshot of an exchange, or null when none was captured; the latest when several contexts captured one. */
-  snapshot(exchangeId: string): TelemetrySnapshotRecord | null;
+  /** The stored snapshot of an exchange, or null when none was captured. Without `contextId`, the latest when several contexts captured one. */
+  snapshot(
+    exchangeId: string,
+    contextId?: string,
+  ): TelemetrySnapshotRecord | null;
   /** Counts over the whole store; averages and percentiles over the last `windowSeconds` (default 300). */
   metrics(windowSeconds?: number): TelemetryMetrics;
   /** Exchange counts in fixed buckets ending now. */
@@ -309,7 +312,7 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
     steps: (exchangeId, contextId) => reader.steps(exchangeId, contextId),
     events: (query) => reader.events(query),
     lastEventId: () => reader.lastEventId(),
-    snapshot: (exchangeId) => reader.snapshot(exchangeId),
+    snapshot: (exchangeId, contextId) => reader.snapshot(exchangeId, contextId),
     metrics: (windowSeconds) => reader.metrics(windowSeconds),
     traffic: (query) => reader.traffic(query),
   };
@@ -654,13 +657,24 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return row.id;
   }
 
-  snapshot(exchangeId: string): TelemetrySnapshotRecord | null {
+  snapshot(
+    exchangeId: string,
+    contextId?: string,
+  ): TelemetrySnapshotRecord | null {
     if (!this.shape.snapshots) return null;
-    const row = this.statement(
-      "snapshot",
-      `SELECT headers, body, truncated FROM exchange_snapshots
-       WHERE exchange_id = ? ORDER BY julianday(captured_at) DESC LIMIT 1`,
-    ).get(exchangeId) as
+    const row = (
+      contextId === undefined
+        ? this.statement(
+            "snapshot",
+            `SELECT headers, body, truncated FROM exchange_snapshots
+             WHERE exchange_id = ? ORDER BY julianday(captured_at) DESC LIMIT 1`,
+          ).get(exchangeId)
+        : this.statement(
+            "snapshotInContext",
+            `SELECT headers, body, truncated FROM exchange_snapshots
+             WHERE exchange_id = ? AND context_id = ? LIMIT 1`,
+          ).get(exchangeId, contextId)
+    ) as
       { headers: string; body: string | null; truncated: number } | undefined;
     if (!row) return null;
     return {

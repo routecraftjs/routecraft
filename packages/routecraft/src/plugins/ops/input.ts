@@ -59,7 +59,20 @@ type Issue = StandardSchemaV1.Issue;
 
 /** A date and a time with its zone, the only form a time filter compares right as text. */
 const ZONED_DATE_TIME =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
+
+/** Whether a time is one the calendar has: `Date.parse` rolls the 30th of February over to March. */
+function isZonedTime(raw: string): boolean {
+  const match = ZONED_DATE_TIME.exec(raw);
+  if (match === null || Number.isNaN(Date.parse(raw))) return false;
+  const [year, month, day] = [match[1], match[2], match[3]].map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return month >= 1 && month <= 12 && day >= 1 && day <= days;
+}
 
 /** Read one field, or the issue that refuses it. */
 function readField(
@@ -110,11 +123,7 @@ function readField(
       return { message: "must be true or false" };
     }
     case "time": {
-      if (
-        typeof raw !== "string" ||
-        !ZONED_DATE_TIME.test(raw) ||
-        Number.isNaN(Date.parse(raw))
-      ) {
+      if (typeof raw !== "string" || !isZonedTime(raw)) {
         return {
           message: "must be an ISO 8601 date and time with a zone",
         };

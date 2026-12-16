@@ -111,14 +111,14 @@ const EXCHANGE_GET_INPUT = opsInput(
   ["id"],
 );
 
-const SNAPSHOT_INPUT = opsInput({ id: EXCHANGE_ID_FIELD }, ["id"]);
+const SNAPSHOT_INPUT = EXCHANGE_GET_INPUT;
 
 const EVENT_HISTORY_INPUT = opsInput({
   afterId: {
     type: "integer",
     minimum: 0,
     description:
-      "Only events with an id above this one, the lastEventId of an earlier read, to poll for new events.",
+      "Only events with an id above this one: the pollAfterId of an earlier read, to poll for new events.",
   },
   from: { type: "time", description: "Only events at or after this time." },
   to: { type: "time", description: "Only events before this time." },
@@ -148,10 +148,10 @@ const EVENT_HISTORY_INPUT = opsInput({
     maxLength: 200,
     description: "Only events whose name starts with this text.",
   },
-  text: {
+  nameContains: {
     type: "string",
     maxLength: 200,
-    description: "Only events whose name or stored details contain this text.",
+    description: "Only events whose name contains this text.",
   },
   ...PAGE_FIELDS,
 });
@@ -200,7 +200,7 @@ export interface OpsExchangeSnapshot {
   truncated: boolean;
 }
 
-/** One stored event, its details parsed from the JSON text the sink stored. */
+/** One stored event, its details parsed from the JSON text the sink stored, without `_snapshot` payloads. */
 export type OpsEvent = Omit<TelemetryEventRecord, "details"> & {
   details: unknown;
 };
@@ -209,8 +209,13 @@ export type OpsEvent = Omit<TelemetryEventRecord, "details"> & {
 export interface OpsEventPage {
   items: OpsEvent[];
   nextCursor?: string;
-  /** The highest event id stored when the page was read; pass it as `afterId` to poll for newer ones. */
-  lastEventId: number;
+  /**
+   * Where to poll from next, passed back as `afterId`: the highest id
+   * stored when a complete read began, or the last id of an `asc` page
+   * that more pages follow. Absent on a `desc` page that more pages follow,
+   * which has no point to resume from until it is read to the end.
+   */
+  pollAfterId?: number;
 }
 
 /** Text the sink stored as JSON, parsed; the text itself when it does not parse. */
@@ -263,9 +268,9 @@ function eventHistory(
   reader: TelemetryQueries,
   query: EventHistoryQuery,
 ): OpsEventPage {
-  // Read before the page, so a poll from it never skips an event written
-  // between the two reads.
-  const lastEventId = reader.lastEventId();
+  // Read before the page, so an event written between the two reads is
+  // read again by the next poll rather than skipped.
+  const highest = reader.lastEventId();
   const page = reader.events({
     ...(query.afterId !== undefined ? { after: query.afterId } : {}),
     ...(query.from !== undefined ? { from: query.from } : {}),
@@ -277,18 +282,41 @@ function eventHistory(
       : {}),
     ...(query.name !== undefined ? { names: query.name } : {}),
     ...(query.namePrefix !== undefined ? { namePrefix: query.namePrefix } : {}),
-    ...(query.text !== undefined ? { text: query.text } : {}),
+    ...(query.nameContains !== undefined
+      ? { nameContains: query.nameContains }
+      : {}),
     limit: query.limit ?? DEFAULT_PAGE_SIZE,
     ...(query.after !== undefined ? { cursor: query.after } : {}),
   });
+  const last = page.items[page.items.length - 1];
+  const pollAfterId =
+    page.next === undefined
+      ? highest
+      : query.order === "asc" && last !== undefined
+        ? last.id
+        : undefined;
   return {
     items: page.items.map((event) => ({
       ...event,
-      details: parsed(event.details),
+      details: withoutSnapshots(event.details),
     })),
     ...(page.next !== undefined ? { nextCursor: page.next } : {}),
-    lastEventId,
+    ...(pollAfterId !== undefined ? { pollAfterId } : {}),
   };
+}
+
+/**
+ * Stored event details without their `_snapshot` payloads, at every level.
+ * A payload is what a caller sent, which only `ops:snapshots:read` opens.
+ */
+function withoutSnapshots(text: string): unknown {
+  try {
+    return JSON.parse(text, (key, value: unknown) =>
+      key === "_snapshot" ? undefined : value,
+    ) as unknown;
+  } catch {
+    return text;
+  }
 }
 
 /**
@@ -312,7 +340,8 @@ function readStore<B, T>(
 const NO_EXCHANGE = "No exchange with that id is recorded.";
 
 /**
- * Register the telemetry reads as ops routes under the introspection tier.
+ * Register the telemetry reads as ops routes: the event history under the
+ * events tier beside the live tail, the rest under the introspection tier.
  *
  * Called from the telemetry plugin's `bind`; registers nothing without an
  * ops plugin or with the introspection tier off. The snapshot read holds
@@ -365,7 +394,7 @@ export function registerTelemetryRoutes(
         return {
           ...record,
           steps: store.steps(id, record.contextId),
-          hasSnapshot: store.snapshot(id) !== null,
+          hasSnapshot: store.snapshot(id, record.contextId) !== null,
         };
       },
     ),
@@ -382,35 +411,38 @@ export function registerTelemetryRoutes(
       tool: {
         name: "ops-exchanges-snapshot",
         description:
-          "The headers and body stored for one exchange, when the store captured them.",
+          "The headers and body stored for one exchange, when the store captured them; the latest run unless contextId names one.",
       },
     },
-    readStore(reader, (store, { id }): OpsExchangeSnapshot | Refusal => {
-      const snapshot = store.snapshot(id);
-      if (snapshot === null) {
-        return refuse("No snapshot is stored for that exchange.", {
-          kind: "not_found",
-        });
-      }
-      return {
-        headers: parsed(snapshot.headers),
-        body: snapshot.body === null ? null : parsed(snapshot.body),
-        truncated: snapshot.truncated,
-      };
-    }),
+    readStore(
+      reader,
+      (store, { id, contextId }): OpsExchangeSnapshot | Refusal => {
+        const snapshot = store.snapshot(id, contextId);
+        if (snapshot === null) {
+          return refuse("No snapshot is stored for that exchange.", {
+            kind: "not_found",
+          });
+        }
+        return {
+          headers: parsed(snapshot.headers),
+          body: snapshot.body === null ? null : parsed(snapshot.body),
+          truncated: snapshot.truncated,
+        };
+      },
+    ),
   );
   opsRoute(
     c,
     {
       id: "routecraft.ops.events.history",
-      tier: "introspection",
+      tier: "events",
       scope: "ops:events:read",
       path: "/events/history",
       input: EVENT_HISTORY_INPUT,
       tool: {
         name: "ops-events-history",
         description:
-          "Stored events, newest first, filtered by exchange, journey, name, text or time, a page at a time; afterId polls for new ones.",
+          "Stored events, newest first, filtered by exchange, journey, name or time, a page at a time; afterId polls for new ones. Payloads are left out.",
       },
     },
     readStore(reader, eventHistory),

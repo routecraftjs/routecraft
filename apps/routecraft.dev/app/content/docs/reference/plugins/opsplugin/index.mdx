@@ -186,7 +186,7 @@ Five resources on the same mount (and the [listings](#deferrals-and-agent-sessio
 | `GET /ops/agent-sessions` and `GET /ops/agent-sessions/{session}` | `introspection` or `ops:agent-sessions:read` | [Every agent session](#deferrals-and-agent-sessions) |
 | `GET /ops/exchanges` and `GET /ops/exchanges/{id}` | `introspection` or `ops:exchanges:read` | [Recorded exchanges, one with its steps](#reading-the-telemetry-store) |
 | `GET /ops/exchanges/{id}/snapshot` | `ops:snapshots:read` only | [The headers and body stored for an exchange](#reading-the-telemetry-store) |
-| `GET /ops/events/history` | `introspection` or `ops:events:read` | [Stored events, paged and polled](#reading-the-telemetry-store) |
+| `GET /ops/events/history` | `events` or `ops:events:read` | [Stored events, paged and polled](#reading-the-telemetry-store) |
 | `GET /ops/metrics`, `GET /ops/metrics/routes` and `GET /ops/metrics/traffic` | `introspection` or `ops:metrics:read` | [Store metrics, per-route stats and traffic](#reading-the-telemetry-store) |
 
 Dispatching creates an exchange, so the exchange is a sub-resource of the route it runs on rather than a verb of its own.
@@ -432,22 +432,22 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/agent-sessions
 
 ### Reading the telemetry store
 
-The [telemetry plugin](/docs/introduction/monitoring) serves its store's reads as [ops routes](#ops-routes) under the introspection tier, so an instance without it answers 404 on these paths. With the plugin but no SQLite store (`disableSqlite`, no driver on this runtime, or an in-memory store) every read answers 503 with `RC5068` and the reason, rather than an empty page: "nothing is recorded" must never read as "nothing happened". What a read returns is what the store kept: an exchange the sink excluded (`ops`-tagged ones by default) is not there, and a snapshot exists only with `captureSnapshots`.
+The [telemetry plugin](/docs/introduction/monitoring) serves its store's reads as [ops routes](#ops-routes), the event history under the events tier beside the live tail and the rest under the introspection tier, so an instance without it answers 404 on these paths. With the plugin but no SQLite store (`disableSqlite`, no driver on this runtime, or an in-memory store) every read answers 503 with `RC5068` and the reason, rather than an empty page: "nothing is recorded" must never read as "nothing happened". What a read returns is what the store kept: an exchange the sink excluded (`ops`-tagged ones by default) is not there, and a snapshot exists only with `captureSnapshots`.
 
 | Read | Arguments |
 | --- | --- |
 | `GET /ops/exchanges` | `route`, `status`, `from`, `to`, `correlationId`, `errorCode`, `subject` (with `issuer`), `id` (repeatable, at most 100), `limit`, `after` |
 | `GET /ops/exchanges/{id}` | `contextId`, to pick one run when several contexts recorded the same id; the latest otherwise |
-| `GET /ops/exchanges/{id}/snapshot` | none |
-| `GET /ops/events/history` | `afterId`, `from`, `to`, `order` (`desc` by default), `exchangeId` (repeatable), `correlationId`, `name` (repeatable), `namePrefix`, `text`, `limit`, `after` |
+| `GET /ops/exchanges/{id}/snapshot` | `contextId`, as on the exchange |
+| `GET /ops/events/history` | `afterId`, `from`, `to`, `order` (`desc` by default), `exchangeId` (repeatable), `correlationId`, `name` (repeatable), `namePrefix`, `nameContains`, `limit`, `after` |
 | `GET /ops/metrics` and `GET /ops/metrics/routes` | `windowSeconds`, the recent window averages and percentiles cover (300 by default) |
 | `GET /ops/metrics/traffic` | `buckets` (60), `bucketSeconds` (5), `route` |
 
-The exchange list is newest first and pages like every collection (`{ items, nextCursor? }`, the cursor bound to the filters), and its first page also carries `total`, the rows the whole filter matches. Each row carries the failure's `error` text beside its `errorCode`: the store chose to keep the message, and the scope is the gate. `from` and `to` take an ISO 8601 date and time with a zone, and anything else is a 400. `GET /ops/exchanges/{id}` adds the run's `steps` in the order they started and `hasSnapshot`, and an id the store never saw answers 404.
+The exchange list is newest first and pages like every collection (`{ items, nextCursor? }`, the cursor bound to the filters), and its first page also carries `total`, the rows the whole filter matches. Each row carries the failure's `error` text beside its `errorCode`: the store chose to keep the message, and the scope is the gate. `from` and `to` take an ISO 8601 date and time with a zone, and anything else is a 400. `GET /ops/exchanges/{id}` adds the run's `steps` in the order they started and `hasSnapshot` for that run, and an id the store never saw answers 404. The introspection tier therefore reads who ran what (`principal`) and why it failed: give a dashboard the capability scopes it needs rather than the tier when that matters.
 
-**The snapshot read opens only to `ops:snapshots:read`**, never to the tier's scope, also on an open tier, where it then refuses every caller without that scope. A snapshot is the headers and body an exchange carried, which is the caller's data, and the tier is for reading what the instance did. It answers `{ headers, body, truncated }`, `body` parsed as JSON when the stored text parses and `null` when none was captured.
+**The snapshot read opens only to `ops:snapshots:read`**, never to the tier's scope, also on an open tier, where it then refuses every caller without that scope. A snapshot is the headers and body an exchange carried, which is the caller's data, and the tier is for reading what the instance did. It answers `{ headers, body, truncated }`, `body` parsed as JSON when the stored text parses and `null` when the snapshot kept headers but no body; an exchange with no stored snapshot (`captureSnapshots` off, or an id the store never saw) answers 404. On an open tier the route still needs the scope, so with no `ops.auth` validator it answers 401 to everyone.
 
-The event history answers stored events with their `details` parsed, newest first, and `lastEventId`, the highest id stored when the page was read: pass it back as `afterId` (with `order=asc`) to poll for what came after. The live stream is [`GET /ops/events`](#tailing-events); the history is what the store kept of it. `GET /ops/metrics` counts over the whole store, `GET /ops/metrics/routes` answers `{ items }` with each route's counts by outcome, and `GET /ops/metrics/traffic` answers `{ counts, failed }`, the exchanges per bucket ending now, oldest first.
+The event history answers stored events with their `details` parsed and their `_snapshot` payloads left out, newest first, and `pollAfterId`: pass it back as `afterId` (with `order=asc`) to poll for what came after. When more pages follow, an `asc` page's `pollAfterId` is its last event's id and a `desc` page carries none, so a poller never skips the rest of a burst. The live stream is [`GET /ops/events`](#tailing-events); the history is what the store kept of it, and a history id is a store row id, not a tail's `Last-Event-ID`. `GET /ops/metrics` counts over the whole store, `GET /ops/metrics/routes` answers `{ items }` with each route's counts by outcome, and `GET /ops/metrics/traffic` answers `{ counts, failed }`, the exchanges per bucket ending now, oldest first.
 
 ```bash
 curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/exchanges?status=failed&route=payout&limit=1'

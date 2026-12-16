@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,7 +73,10 @@ describe("the telemetry ops reads", () => {
         plugins: [
           opsPlugin({
             auth: keyAuth(),
-            tiers: options.tiers ?? { introspection: "ops:read" },
+            tiers: options.tiers ?? {
+              introspection: "ops:read",
+              events: "ops:read",
+            },
           }),
           options.sqlite === false
             ? telemetryPlugin({ disableSqlite: true })
@@ -196,8 +200,8 @@ describe("the telemetry ops reads", () => {
 
   /**
    * @case Bad filters are the caller's 400, never the instance's 500
-   * @preconditions A started store; a time without a zone, an issuer without a subject, an unknown status
-   * @expectedResult Each answers 400; the store's own RC5003 for a bad time never reaches the caller as a server fault
+   * @preconditions A started store; a time without a zone, impossible dates and hours, an issuer without a subject, an unknown status and an unknown argument
+   * @expectedResult Each answers 400 from the input schema, before the store sees it, so the store's own RC5003 for a bad time cannot reach the caller as a server fault
    */
   test("refuses bad filters as the caller's fault", async () => {
     await start();
@@ -205,8 +209,11 @@ describe("the telemetry ops reads", () => {
       "from=yesterday",
       "from=2026-13-45T00:00:00Z",
       "issuer=https://idp.test",
+      "from=2026-02-30T00:00:00Z",
+      "from=2026-01-01T24:00:00Z",
       "status=lost",
       "errorCode=5001",
+      "text=x",
     ]) {
       const res = await call(`/ops/exchanges?${query}`, "reader");
       expect({ query, status: res.status }).toEqual({ query, status: 400 });
@@ -275,7 +282,7 @@ describe("the telemetry ops reads", () => {
    * @expectedResult The exchange list answers an anonymous caller; the snapshot refuses it with 401 and admits ops:snapshots:read
    */
   test("keeps the snapshot closed on an open tier", async () => {
-    await start({ tiers: { introspection: true } });
+    await start({ tiers: { introspection: true, events: "ops:read" } });
     await record();
     const list = await call<{ items: Exchange[] }>(
       "/ops/exchanges?route=greet",
@@ -287,32 +294,89 @@ describe("the telemetry ops reads", () => {
   });
 
   /**
-   * @case The event history pages and polls by id
-   * @preconditions Recorded exchanges and their events
-   * @expectedResult 200 with parsed details and a lastEventId; afterId=lastEventId answers no older events
+   * @case The event history polls from pollAfterId without skipping a burst
+   * @preconditions Recorded events; a poll from the first event's id with limit=1, then a new exchange after a complete read
+   * @expectedResult A truncated asc page hands back its own last id, so the next poll reads the rest; after a complete read the next poll returns only the events written since. History ids never run ahead of what was returned
    */
-  test("reads the event history and polls past the last id", async () => {
+  test("polls the event history without skipping", async () => {
     await start();
     await record();
 
-    const history = await call<{
-      items: { id: number; eventName: string; details: unknown }[];
-      lastEventId: number;
-    }>("/ops/events/history?namePrefix=route:exchange", "reader");
-    expect(history.status).toBe(200);
-    expect(history.body.items.length).toBeGreaterThan(0);
-    expect(typeof history.body.items[0]!.details).toBe("object");
-    expect(history.body.lastEventId).toBeGreaterThanOrEqual(
-      history.body.items[0]!.id,
-    );
+    const first = await call<{
+      items: { id: number; details: unknown }[];
+      nextCursor?: string;
+      pollAfterId?: number;
+    }>("/ops/events/history?order=asc&limit=1", "reader");
+    expect(first.status).toBe(200);
+    expect(first.body.nextCursor).toBeDefined();
+    expect(first.body.pollAfterId).toBe(first.body.items[0]!.id);
+    expect(typeof first.body.items[0]!.details).toBe("object");
 
-    const after = await call<{ items: { id: number }[] }>(
-      `/ops/events/history?afterId=${String(history.body.lastEventId)}`,
+    const desc = await call<{ pollAfterId?: number }>(
+      "/ops/events/history?limit=1",
       "reader",
     );
-    expect(after.body.items.every((e) => e.id > history.body.lastEventId)).toBe(
-      true,
+    expect(desc.body.pollAfterId).toBeUndefined();
+
+    const all = await call<{ items: { id: number }[]; pollAfterId: number }>(
+      "/ops/events/history?order=asc&limit=200",
+      "reader",
     );
+    const mark = all.body.pollAfterId;
+    expect(mark).toBe(all.body.items[all.body.items.length - 1]!.id);
+
+    await t!.client.sendDirect("greet", { name: "grace" });
+    let fresh: { id: number }[] = [];
+    for (let i = 0; i < 100 && fresh.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      fresh = (
+        await call<{ items: { id: number }[] }>(
+          `/ops/events/history?order=asc&afterId=${String(mark)}`,
+          "reader",
+        )
+      ).body.items;
+    }
+    expect(fresh.length).toBeGreaterThan(0);
+    expect(fresh.every((e) => e.id > mark)).toBe(true);
+  });
+
+  /**
+   * @case The event history never carries a stored payload
+   * @preconditions A stored event whose details hold a _snapshot payload at the top and nested, read by a holder of ops:events:read scope through the tier
+   * @expectedResult The event is served with every _snapshot key removed and its other details kept, so the snapshot wall cannot be walked around through the history
+   */
+  test("leaves stored payloads out of the event history", async () => {
+    await start();
+    await record();
+    const db = new Database(resolve(dir, "telemetry.db"));
+    db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
+    ).run(
+      new Date().toISOString(),
+      "c1",
+      "route:agent:tool:completed",
+      JSON.stringify({
+        tool: "charge",
+        _snapshot: { input: { card: "4242-SECRET" } },
+        nested: { _snapshot: { output: "4242-SECRET" }, kept: true },
+      }),
+    );
+    db.close();
+
+    const res = await fetch(
+      `http://127.0.0.1:${String(port)}/ops/events/history?name=route:agent:tool:completed`,
+      { headers: { "x-api-key": "reader" } },
+    );
+    const raw = await res.text();
+    expect(res.status).toBe(200);
+    expect(raw).not.toContain("4242-SECRET");
+    const { items } = JSON.parse(raw) as {
+      items: { details: Record<string, unknown> }[];
+    };
+    expect(items[0]!.details).toEqual({
+      tool: "charge",
+      nested: { kept: true },
+    });
   });
 
   /**
@@ -347,6 +411,17 @@ describe("the telemetry ops reads", () => {
     );
     expect(traffic.body.counts).toHaveLength(10);
     expect(traffic.body.failed).toBe(1);
+  });
+
+  /**
+   * @case The event history sits behind the events tier, beside the live tail
+   * @preconditions introspection on "ops:read", events on "ops:events"; a caller holding only the introspection scope
+   * @expectedResult The exchange list answers it and the event history refuses it with 403: stored events carry failures and auth decisions, which the introspection tier does not open
+   */
+  test("keeps the event history behind the events tier", async () => {
+    await start({ tiers: { introspection: "ops:read", events: "ops:events" } });
+    expect((await call("/ops/exchanges", "reader")).status).toBe(200);
+    expect((await call("/ops/events/history", "reader")).status).toBe(403);
   });
 
   /**
