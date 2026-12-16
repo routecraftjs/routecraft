@@ -19,6 +19,7 @@ const INTERNAL_NAMES = [
   "opsItem",
   "parseRuntimeVersion",
   "principalIdentity",
+  "refuseBrowserCredential",
   "rejectStaleOptions",
 ];
 

@@ -22,9 +22,11 @@ import type {
 import type { ValidatorAuthOptions } from "../../principal.ts";
 import {
   createAuthMiddleware,
+  issuerOfAuth,
   type AuthResult,
   type HttpAuthMiddleware,
 } from "../http/auth.ts";
+import type { AuthHint } from "../http/session.ts";
 import {
   buildProtectedResourceMetadata,
   PROTECTED_RESOURCE_METADATA_PATH,
@@ -171,19 +173,6 @@ function scoreClaim(claim: PathClaim, path: string): number | undefined {
 
 /** Streaming responses one listener carries before it refuses more. */
 const DEFAULT_MAX_STREAMING_REQUESTS = 500;
-
-/**
- * The issuer an auth config advertises, when it has one: the declared
- * `issuer` of a validator config (`jwt()`, `jwks()` and custom validators
- * alike). An api-key config names none, and RFC 9728 allows the resulting
- * document to omit the field.
- */
-function issuerOf(
-  auth: HttpMount["auth"] | ValidatorAuthOptions | undefined,
-): string | string[] | undefined {
-  if (auth === undefined || auth === false) return undefined;
-  return "validator" in auth ? auth.issuer : undefined;
-}
 
 /**
  * The caller's address for one request: the socket peer, or with `hops`
@@ -353,9 +342,9 @@ export class HttpMountRegistry implements WebIngress {
       const auth = this.effectiveAuthOf(mount);
       this.authByMount.set(
         mount.id,
-        createAuthMiddleware(auth, this.host.authority),
+        createAuthMiddleware(auth, this.host.authority, this.host.logger),
       );
-      const issuer = issuerOf(auth);
+      const issuer = issuerOfAuth(auth);
       this.authPolicyByMount.set(
         mount.id,
         issuer !== undefined ? { issuer } : undefined,
@@ -490,7 +479,7 @@ export class HttpMountRegistry implements WebIngress {
     const issuer =
       mount !== undefined
         ? this.authPolicyByMount.get(mount.id)?.issuer
-        : issuerOf(this.serverAuth);
+        : issuerOfAuth(this.serverAuth);
     const origin = new URL(request.url).origin;
     const body = JSON.stringify(
       buildProtectedResourceMetadata({
@@ -581,11 +570,14 @@ export class HttpMountRegistry implements WebIngress {
     // listener is shared. Memoized so the mount and its inner dispatcher
     // resolve the same request at most once, with the events emitted at
     // that single resolution.
+    // The hint rides with the first call only: a request reaches one
+    // caller of admission (a matched route, a fallback, a tier or a
+    // built-in), so a later call never needs a different answer.
     let resolved: Promise<AuthResult | undefined> | undefined;
-    const authenticate = (): Promise<AuthResult | undefined> => {
+    const authenticate = (hint?: AuthHint): Promise<AuthResult | undefined> => {
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
-        const auth = await authMiddleware(request);
+        const auth = await authMiddleware(request, hint);
         if (auth.kind === "admit") {
           this.host.emit("auth:success", {
             subject: auth.principal.subject,

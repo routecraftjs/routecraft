@@ -187,6 +187,16 @@ export type {
   WebIngress,
 } from "./plugins/server/types.ts";
 export { apiKey } from "./plugins/http/auth.ts";
+export {
+  anyOf,
+  session,
+  type AnyOfAuthOptions,
+  type AnyOfMember,
+  type AuthHint,
+  type SessionAuthOptions,
+  type SessionRequestContext,
+  type SessionResolution,
+} from "./plugins/http/session.ts";
 export type { SseEvent } from "./plugins/http/sse.ts";
 export {
   bearerChallenge,

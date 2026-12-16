@@ -1,3 +1,4 @@
+import { refuseBrowserCredential } from "@routecraft/routecraft/internal";
 import { invalidOption } from "../shared/invalid-option.ts";
 import { isRecord } from "../shared/is-record.ts";
 import {
@@ -128,6 +129,7 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
   }
 
   // Validate auth options
+  refuseBrowserCredential(options.auth, "mcp.auth");
   if (options.auth !== undefined && options.auth !== false) {
     if (typeof options.auth !== "object" || options.auth === null) {
       throw invalidOption(

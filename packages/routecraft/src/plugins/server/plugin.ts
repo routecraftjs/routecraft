@@ -4,6 +4,7 @@ import { rcError } from "../../error.ts";
 import { type Duration, parseDuration } from "../../shared/duration.ts";
 import { rejectStaleOptions } from "../../shared/stale-options.ts";
 import { startServer, type HttpServerHandle } from "../http/server/index.ts";
+import { refuseBrowserCredential } from "../http/auth.ts";
 import { HttpMountRegistry, WEB_INGRESS } from "./registry.ts";
 import { resolveAllowedHostnames } from "./request-validation.ts";
 import type { ServerDefinitions } from "./types.ts";
@@ -288,6 +289,7 @@ function validateDefinitions(definitions: ServerDefinitions): void {
       });
     }
     rejectStaleOptions(definition, `servers.${name}`);
+    refuseBrowserCredential(definition.auth, `servers.${name}.auth`);
     if (definition.kind !== undefined && definition.kind !== "http") {
       throw rcError("RC5003", undefined, {
         message: `servers.${name}: unsupported kind ${JSON.stringify(definition.kind)}. Supported: "http".`,
