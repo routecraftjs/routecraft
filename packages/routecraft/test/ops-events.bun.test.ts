@@ -782,6 +782,35 @@ describe("the event tail's replay ring", () => {
   });
 
   /**
+   * @case An idle drop is judged in delivery order too
+   * @preconditions A 20 ms idle window; the ring receives seq 6 then 5 (delivery order differs from seq order); a reader reads 6 and leaves; the window passes with no further event; a reader resumes from 6, another from 5
+   * @expectedResult From 6: evicted, since 5 came after it and was dropped with the ring. From 5, the event let go of last: no notice
+   */
+  test("tells a resume about a gap the idle drop made", async () => {
+    const { tail, emit, deliver } = ring({}, 20);
+    const first = await join(tail);
+    deliver(6);
+    deliver(5);
+    await take(first, 1);
+    await first.return!();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const from6 = await join(tail, { lastEventId: "ctx:6" });
+    const [notice] = await take(from6, 1);
+    expect(notice).toMatchObject({ data: { reason: "evicted" } });
+    await from6.return!();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const from5 = await join(tail, { lastEventId: "ctx:5" });
+    const live = emit("context:error");
+    expect(await take(from5, 1)).toEqual([
+      expect.objectContaining({ id: `ctx:${live}` }),
+    ]);
+    await from5.return!();
+    tail.close();
+  });
+
+  /**
    * @case A filtered reader's resume point moves past what it skipped
    * @preconditions A reader filtered to route "a"; an event of "a", then three of "b"
    * @expectedResult After the "a" frame the reader is sent a bare id naming the last "b" event, so a reconnect resumes from there
