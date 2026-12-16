@@ -48,7 +48,6 @@ craft()
     const res = await fetch(url, { signal }); // aborts at 3s
     return { ...ex, body: await res.json() };
   })
-  .to(noop())
 ```
 
 Every function-form step receives the signal context as its trailing argument: `.process((ex, ctx) => ...)`, `.transform((body, ex, ctx) => ...)`, `.to((ex, ctx) => ...)`, `.enrich((ex, ctx) => ...)`. Adapter authors read the same field from the `StepContext` passed to `Step.execute`. The built-in `http()` destination forwards it automatically. Steps that ignore the signal behave as before: the timeout then only bounds how long the pipeline waits, not the work itself. `.tap()` deliberately receives no signal (taps run detached from the main flow, so an abandoned attempt must not cancel an observation in flight).
@@ -67,7 +66,6 @@ craft()
   .from(direct())
   .enrich(slowUpstream)
   .transform(format)
-  .to(noop())
 ```
 
 Route-scope `.timeout()` sits at position 8 of the [filter chain](/docs/advanced/filter-chain): inside route-scope `.retry()` (each attempt gets its own deadline) and outside the cache check (a cache hit counts as a fast success and never expires). Builder call order does not matter; the framework fixes the chain order.

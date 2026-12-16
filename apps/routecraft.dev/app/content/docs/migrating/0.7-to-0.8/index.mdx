@@ -104,7 +104,6 @@ craft()
   .from(direct())
   .authenticate(() => ({ scheme: 'test', subject: 'ada' }))
   .transform((_body, ex) => ex.auth.principal?.subject)
-  .to(noop())
 ```
 
 `ex.deferral` is unchanged in route callables; outside them, read `deferralOf(exchange)`. The principal authority (`mint`, `brand`, `isAuthentic`, `restore`, `isRestored`, `read`) is the `AUTHORITY` port the default `routecraft.principals` plugin provides. Brand and check through `authorityOf(exchangeOrContext)` instead of `markAuthentic`, `isAuthentic`, `markRestored` and `isRestored`, which are no longer exported; the default authority is exported as `defaultAuthority` for a replacement that decorates it, and the `restrict-principal-minting` lint rule flags its `mint()` and `brand()` too. `delegate()` takes the authority as its fourth argument: `delegate(subject, actor, options, authorityOf(exchange))`.

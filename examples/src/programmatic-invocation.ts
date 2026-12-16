@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { direct, craft, noop, ContextBuilder } from "@routecraft/routecraft";
+import { direct, craft, ContextBuilder } from "@routecraft/routecraft";
 
 // Programmatic invocation: use CraftClient to dispatch into routes from
 // any external framework (Commander, Express, Next.js, etc.).
@@ -9,14 +9,12 @@ const capabilities = craft()
   .id("greet")
   .from(direct())
   .transform((body) => `Hello, ${(body as { name: string }).name}!`)
-  .to(noop())
 
   .id("fail")
   .from(direct())
   .transform(() => {
     throw new Error("Something went wrong");
-  })
-  .to(noop());
+  });
 
 // 2. Build and start the context (don't await start -- direct sources block
 //    until aborted; the catch surfaces startup failures)
