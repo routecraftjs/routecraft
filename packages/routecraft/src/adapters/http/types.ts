@@ -325,7 +325,7 @@ export interface HttpPluginOptions {
   mounts?: Record<string, HttpMountDefinition>;
   /**
    * Maximum request body size in bytes. Requests exceeding this cap return
-   * 413 Payload Too Large. Defaults to 10 MB, the same number as the
+   * 413 Content Too Large. Defaults to 10 MB, the same number as the
    * `http()` client's response cap.
    *
    * Must be a positive integer. Unlike the client option of the same name,

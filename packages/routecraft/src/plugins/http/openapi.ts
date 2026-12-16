@@ -125,7 +125,7 @@ export function buildOpenApiDocument(
         "403": { description: "Forbidden" },
         "404": { description: "Not found" },
         "405": { description: "Method not allowed" },
-        "413": { description: "Payload too large" },
+        "413": { description: "Content too large" },
         "500": { description: "Internal server error" },
       },
     };
