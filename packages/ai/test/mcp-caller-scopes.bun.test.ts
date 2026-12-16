@@ -357,9 +357,9 @@ describe("connect({ scopes }): a person picks the vendor rights", () => {
   /**
    * @case A refresh of a credential stored with no recorded choice
    * @preconditions Alice's stored credential has no scopes kept beside its tokens, as one stored before scope choice
-   * @expectedResult The refresh asks for the required scope only, never for one made optional since
+   * @expectedResult The refresh asks for what the vendor granted, never for the declared scopes she left out
    */
-  test("a refresh with no recorded choice asks for the required scopes", async () => {
+  test("a refresh with no recorded choice asks for what was granted", async () => {
     server = oauthRemote(URL_);
     const { service, store } = await start();
     expect(
