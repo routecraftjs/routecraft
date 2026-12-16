@@ -182,11 +182,6 @@ export interface DispatchRequest {
   authenticate?: (hint?: AuthHint) => Promise<AuthResult | undefined>;
   /** Claims a streaming slot; `undefined` back means the listener is full. */
   claimStreamingSlot?: () => (() => void) | undefined;
-  /**
-   * Answers a request no route on the mount matches, in place of the 404.
-   * A path some route serves under another method still answers 405.
-   */
-  fallback?: () => Response | Promise<Response>;
   /** The caller's address as the listener resolved it. */
   peerAddress?: string | undefined;
   /**
@@ -213,7 +208,7 @@ export function createDispatcher(
     req: Request,
     request: DispatchRequest = {},
   ): Promise<Response> {
-    const { authenticate, claimStreamingSlot, fallback, peerAddress } = request;
+    const { authenticate, claimStreamingSlot, peerAddress } = request;
     const started = performance.now();
     const url = new URL(req.url);
     const method = req.method.toUpperCase() as HttpMethod;
@@ -310,16 +305,6 @@ export function createDispatcher(
           method: reported,
           path: pathname,
           status: 405,
-          durationMs: ms(started),
-        });
-        return response;
-      }
-      if (fallback !== undefined) {
-        const response = await fallback();
-        emitCompleted(opts, {
-          method: reported,
-          path: pathname,
-          status: response.status,
           durationMs: ms(started),
         });
         return response;

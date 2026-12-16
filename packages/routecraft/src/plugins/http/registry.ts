@@ -6,7 +6,6 @@ import type {
   HttpMethod,
   HttpResponder,
 } from "../../adapters/http/types";
-import type { HttpMountContext } from "../server/types.ts";
 import type { TraceContextMode } from "../../trace-context.ts";
 import type { PathMatcher } from "./path-matcher";
 import type { HttpWebhookSignatureOptions } from "./webhook-signature";
@@ -127,20 +126,6 @@ export interface HttpMountContribution {
   readonly traceContext?: TraceContextMode;
   /** The scopes the mount's RFC 9728 metadata advertises. */
   readonly scopesSupported?: readonly string[];
-  /**
-   * Answers a request no route on the mount matches, in place of the 404.
-   * A path a route serves under another method still answers 405.
-   *
-   * The mount's wall does not run first: the fallback owns its admission
-   * through `mount.authenticate`, and a streaming response claims its own
-   * slot with `mount.claimStreamingSlot` so `maxStreamingRequests` and the
-   * idle-timeout exemption hold. Its response emits
-   * `plugin:http:request:completed` like any other.
-   */
-  readonly fallback?: (
-    request: Request,
-    mount: HttpMountContext,
-  ) => Response | Promise<Response>;
 }
 
 /** What the http plugin offers: its mounts, and a way for a plugin to add one. */

@@ -29,7 +29,6 @@ function acmePortal(mount: Partial<HttpMountContribution> = {}) {
         path: "/portal",
         identify: "optional",
         scopesSupported: ["portal:read"],
-        fallback: () => Response.json({ from: "fallback" }, { status: 418 }),
         ...mount,
       });
       c.routes.register(
@@ -100,7 +99,7 @@ describe("outsider: a plugin contributes its own http mount", () => {
   /**
    * @case Routes on a contributed mount get the same chain as an application's
    * @preconditions `http: { mounts: {} }`, a server with a bearer validator, and a plugin contributing `/portal` with optional identity; a throttled route, an authorized route and a plain one on it; a listener on exchange events
-   * @expectedResult The throttle refuses the second call with 429 and a Retry-After; the authorized route answers 401 without a key and names the caller with one; the plain route answers anonymously without a key and names the caller with one; an unmatched path reaches the fallback; every exchange is on the event stream telemetry records
+   * @expectedResult The throttle refuses the second call with 429 and a Retry-After; the authorized route answers 401 without a key and names the caller with one; the plain route answers anonymously without a key and names the caller with one; an unmatched path on the mount answers 404; every exchange is on the event stream telemetry records
    */
   test("throttle, authorize and exchange events apply on the mount", async () => {
     await boot();
@@ -133,9 +132,7 @@ describe("outsider: a plugin contributes its own http mount", () => {
     });
     expect(await named.json()).toEqual({ subject: "ada" });
 
-    const fallback = await fetch(`${base}/portal/elsewhere`);
-    expect(fallback.status).toBe(418);
-    expect(await fallback.json()).toEqual({ from: "fallback" });
+    expect((await fetch(`${base}/portal/elsewhere`)).status).toBe(404);
 
     expect((await fetch(`${base}/ping`)).status).toBe(404);
 

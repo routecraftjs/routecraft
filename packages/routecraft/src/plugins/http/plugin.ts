@@ -50,7 +50,6 @@ interface ResolvedMount {
   readonly traceContext: TraceContextMode;
   readonly identifyOptionally?: boolean;
   readonly scopesSupported?: readonly string[];
-  readonly fallback?: HttpMountContribution["fallback"];
 }
 
 /**
@@ -306,7 +305,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           onScopeRefused,
           logger: c.logger,
         });
-        const fallback = mount.fallback;
         const unmount = ingress.mountHttp({
           id: mountId,
           // Forwarded verbatim, `false` included (see the plugin JSDoc).
@@ -377,9 +375,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
               authenticate: mountContext.authenticate,
               claimStreamingSlot: mountContext.claimStreamingSlot,
               peerAddress: mountContext.peerAddress,
-              ...(fallback === undefined
-                ? {}
-                : { fallback: () => fallback(request, mountContext) }),
             }),
         });
         // Recorded only once the ingress took it: a refused mount leaves nothing behind.
@@ -624,9 +619,6 @@ function resolveContribution(
       : {}),
     ...(contribution.scopesSupported !== undefined
       ? { scopesSupported: contribution.scopesSupported }
-      : {}),
-    ...(contribution.fallback !== undefined
-      ? { fallback: contribution.fallback }
       : {}),
   };
 }
