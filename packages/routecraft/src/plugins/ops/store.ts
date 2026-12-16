@@ -75,6 +75,15 @@ export interface OpsService {
    */
   advertiseScope(scope: string): void;
   /**
+   * Record that an ops route offers the named tool under a tier, and answer
+   * whether it is served: `ops.mcp` names it and the tier is a scope. An
+   * open tier is never served as a tool, because the tool door is the MCP
+   * server's listener, which the ops mount's network placement does not
+   * guard. {@link opsRoute} calls it for every route that declares a tool,
+   * registered or not, so the ops plugin can check `ops.mcp` at start.
+   */
+  offerTool(name: string, tier: OpsTier | undefined): boolean;
+  /**
    * Contribute an indicator to the health report.
    *
    * @returns The function to report through. A report made before the ops
@@ -88,7 +97,7 @@ export interface OpsService {
 }
 
 /** The operational surface of an application. */
-export const OPS = port<OpsService>("routecraft.ops@4");
+export const OPS = port<OpsService>("routecraft.ops@5");
 
 /**
  * The contributions one ops plugin collects for one application.
@@ -103,12 +112,26 @@ export class OpsContributions implements OpsService {
    * request time, so a route registered after the mount is still listed.
    */
   readonly scopes: string[] = [];
+  /** Every tool an ops route offered, served or not. */
+  readonly offeredTools = new Set<string>();
+  /** The offered tools whose tier is open, which are never served. */
+  readonly openTools = new Set<string>();
 
   constructor(
     readonly health: HealthLedger,
     readonly mount: string,
     private readonly tiers: OpsTiers,
+    private readonly mcp: boolean | readonly string[] = false,
   ) {}
+
+  offerTool(name: string, tier: OpsTier | undefined): boolean {
+    this.offeredTools.add(name);
+    if (tier === true) this.openTools.add(name);
+    if (typeof tier !== "string") return false;
+    return (
+      this.mcp === true || (Array.isArray(this.mcp) && this.mcp.includes(name))
+    );
+  }
 
   tier(name: keyof OpsTiers): OpsTier | undefined {
     return this.tiers[name];

@@ -1,3 +1,8 @@
+import {
+  TOOL_NAME_CHARACTER_CLASS,
+  TOOL_NAME_MAX_LENGTH,
+} from "@routecraft/routecraft/internal";
+
 /**
  * The single definition of what a tool name may look like once it
  * reaches a model provider.
@@ -14,18 +19,9 @@
  * MCP types module, the MCP source adapter, the block resolver). They
  * live here so a change to the provider contract is one edit rather
  * than three, and so no generation path can drift out of agreement with
- * the paths that validate.
+ * the paths that validate. The character class and the length come from
+ * core, which names tools too (an ops read served through `TOOL_SOURCE`).
  */
-
-/**
- * The one place the permitted characters are written down. Everything
- * else in this module composes from it, so raising the limit or
- * widening the set is a single edit rather than several that a reviewer
- * has to notice are related.
- *
- * @internal
- */
-const TOOL_NAME_CHARACTER_CLASS = "[A-Za-z0-9_-]";
 
 /**
  * Matches a single permitted character. Used to name the offending
@@ -47,12 +43,7 @@ const TOOL_NAME_CHARACTER = new RegExp(TOOL_NAME_CHARACTER_CLASS);
  */
 export const TOOL_NAME_CHARSET = new RegExp(`^${TOOL_NAME_CHARACTER_CLASS}+$`);
 
-/**
- * Maximum provider-facing tool-name length.
- *
- * @internal
- */
-export const TOOL_NAME_MAX_LENGTH = 64;
+export { TOOL_NAME_MAX_LENGTH };
 
 /**
  * The full constraint: charset plus length, anchored. Built from

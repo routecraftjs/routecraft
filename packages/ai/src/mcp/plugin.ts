@@ -9,10 +9,12 @@ import {
   parseDuration,
   WEB_INGRESS,
   CREDENTIALS_KEY_ENV,
+  TOOL_SOURCE,
 } from "@routecraft/routecraft";
 import { rejectStaleOptions } from "@routecraft/routecraft/internal";
 import { isMcpAdapter } from "../brand.ts";
 import { McpServer } from "./server.ts";
+import { mcpToolSources } from "./adapters/mcp/source.ts";
 import {
   MCP,
   MCP_PLUGIN_ID,
@@ -87,7 +89,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
   return {
     id: MCP_PLUGIN_ID,
     tooling: mcpTooling(options),
-    provides: [MCP],
+    provides: [MCP, TOOL_SOURCE],
     requires: [AUTHORITY],
     optional: [
       WEB_INGRESS,
@@ -177,6 +179,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         );
       };
       c.provide(MCP, service);
+      c.provide(TOOL_SOURCE, mcpToolSources);
       services.set(c, service);
 
       // Registered ahead of every refresh timer: disposers run in reverse, so

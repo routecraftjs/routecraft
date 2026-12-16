@@ -2133,6 +2133,8 @@ export class McpServer {
           remoteTool: found.proxied.remote.name,
           routeId,
         };
+      } else if (entry.routeId !== undefined) {
+        routeId = entry.routeId;
       }
 
       // Build exchange headers. The authenticated principal (when present)

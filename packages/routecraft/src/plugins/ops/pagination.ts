@@ -107,21 +107,44 @@ function fingerprintFilter(filter: PageFilter): string {
 }
 
 /**
- * Read `limit` and `after` off an ops route's raw query, as the mount reads
- * them for the route listing: a `limit` that is not a positive integer is
- * `RC5059`, which the mount answers as a 400 naming the rule.
+ * The paging arguments every ops listing takes, as `opsInput` fields.
+ *
+ * @internal
  */
-export function parsePageQuery(query: Readonly<Record<string, string>>): {
+export const PAGE_FIELDS = {
+  limit: {
+    type: "integer",
+    minimum: 1,
+    maximum: MAX_PAGE_SIZE,
+    description: `Items per page, at most ${String(MAX_PAGE_SIZE)}.`,
+  },
+  after: {
+    type: "string",
+    maxLength: 1024,
+    description: "The nextCursor of the previous page, passed back unchanged.",
+  },
+} as const;
+
+/**
+ * Read `limit` and `after` off an ops route's query: a `limit` that is not
+ * a positive integer is `RC5059`, which the ops mount answers as a 400
+ * naming the rule. A read whose input carries {@link PAGE_FIELDS} has
+ * refused one as `RC5065` before it gets here.
+ */
+export function parsePageQuery(query: {
+  readonly limit?: number | string | undefined;
+  readonly after?: string | undefined;
+}): {
   limit?: number;
   after?: string;
 } {
-  const raw = query["limit"];
+  const raw = query.limit;
   let limit: number | undefined;
   if (raw !== undefined) {
     limit = Number(raw);
     assertPageLimit(limit);
   }
-  const after = query["after"];
+  const after = query.after;
   return {
     ...(limit !== undefined ? { limit } : {}),
     ...(after !== undefined ? { after } : {}),

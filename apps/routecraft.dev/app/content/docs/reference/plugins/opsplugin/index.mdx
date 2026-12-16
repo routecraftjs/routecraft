@@ -105,6 +105,7 @@ Routes are always `deployment`. Indicators declare their own domain, and default
 | `tiers.introspection` | `false \| true \| string` | `false` | Admission to `GET /ops/routes`, `GET /ops/routes/{id}` and `GET /ops/health`, beside the capability scopes `ops:routes:read` and `ops:health:read`. See [Management API](#management-api). |
 | `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`, beside the capability scope `ops:routes:dispatch`. Always its own scope. |
 | `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the live event tail, beside the capability scope `ops:events:read`. See [Tailing events](#tailing-events). |
+| `mcp` | `boolean \| string[]` | `false` | Serve the ops reads as MCP tools as well, on the app's [`mcpPlugin()`](/docs/reference/plugins/mcpplugin) server. `true` serves every read whose tier is a scope, a list serves only the tools it names. See [Ops reads as MCP tools](#ops-reads-as-mcp-tools). |
 | `indicators` | `Indicator[]` | `[]` | Indicators to register. See [`defineIndicator`](#define-indicator). |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a request's W3C trace context joins an ops route's exchange, and a dispatched exchange with it, to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a caller that propagates W3C trace context sends it. `'authenticated'` adopts it only from a caller the mount's validator verified. Without adoption a dispatched exchange joins the dispatch route's own journey. |
 
@@ -307,6 +308,8 @@ Query parameters narrow the one collection:
 | `limit` | Page size. A positive integer, at most 200. Defaults to 50 |
 | `after` | The `nextCursor` from the previous page |
 
+A parameter the read does not name, or a value of the wrong kind, answers 400 with [`RC5065`](/docs/reference/errors#rc-5065) and one issue per parameter, so a misspelt filter fails rather than being ignored.
+
 **Listing and describing are ops routes**, so they run the route chain like any [ops route](#ops-routes): a token holding `ops:routes:read` reads both without the whole introspection tier, a tier token keeps working, and a refused scope answers 403 naming both scopes.
 
 ### Describing a route
@@ -348,7 +351,7 @@ The same object [`GET /health`](#get-health) answers, with component details gat
 
 The cursors are keyset, matching the deferral store's existing idiom rather than inventing a second one. That is not consistency for its own sake: the collections this API will grow are live and mutating while an operator reads them, and offset paging over a mutating set silently skips rows and repeats others, which surfaces as missing data rather than as an error.
 
-A cursor is valid **only for the filter that produced it**. Replaying one under a different filter would return a page of a different result set with nothing on the wire to signal it, so it is refused with [`RC5059`](/docs/reference/errors#rc-5059). A malformed `limit` is refused for the same reason rather than clamped: a caller silently handed a bounded page cannot tell a truncated answer from a complete one.
+A cursor is valid **only for the filter that produced it**. Replaying one under a different filter would return a page of a different result set with nothing on the wire to signal it, so it is refused with [`RC5059`](/docs/reference/errors#rc-5059). A `limit` that is not an integer from 1 to 200 is refused by the read's input schema with [`RC5065`](/docs/reference/errors#rc-5065) rather than clamped, for the same reason: a caller silently handed a bounded page cannot tell a truncated answer from a complete one.
 
 ### Dispatching
 
@@ -423,6 +426,34 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/agent-sessions
 }
 ```
 
+### Ops reads as MCP tools
+
+Each read above is one route with two doors: its `/ops` path, and an MCP tool of the same route when `ops.mcp` names it and the app serves MCP with [`mcpPlugin()`](/docs/reference/plugins/mcpplugin). Both doors apply the same scopes, run the same chain and validate with one schema, so an agent and a dashboard read the same thing.
+
+```ts
+import { defineProject } from '@routecraft/routecraft'
+
+export default defineProject({
+  ops: { tiers: { introspection: 'ops:read' }, mcp: ['ops-health', 'ops-deferrals-list'] },
+})
+```
+
+| Tool | Path | Scope |
+| --- | --- | --- |
+| `ops-routes-list` | `GET /ops/routes` | `ops:routes:read` |
+| `ops-routes-describe` | `GET /ops/routes/{id}` | `ops:routes:read` |
+| `ops-health` | `GET /ops/health` | `ops:health:read` |
+| `ops-deferrals-list` | `GET /ops/deferrals` | `ops:deferrals:read` |
+| `ops-deferrals-get` | `GET /ops/deferrals/{id}` | `ops:deferrals:read` |
+| `ops-agent-sessions-list` | `GET /ops/agent-sessions` | `ops:agent-sessions:read` |
+| `ops-agent-sessions-get` | `GET /ops/agent-sessions/{session}` | `ops:agent-sessions:read` |
+
+A tool takes the path's query parameters and path parameters as its arguments, and the query string is read into the same types (`limit=5` is the integer 5). A tool's name is not its route id, because route ids are dotted and tool clients refuse a dot. The tools join the application's own on the MCP server, so an `mcpPlugin({ tools })` allowlist applies to them like any tool. `tools/list` shows each caller only the tools its scopes admit, and a tool of a closed tier is not served.
+
+**The tool door authenticates through the MCP server, not `ops.auth`.** The caller a tool admits is the one the MCP server's validator verified, and the scopes are checked against it. When `ops.auth` and the MCP server's validator trust different issuers, a token from either one carrying the scope reads the data, each on its own door. **An open tier (`true`) is never served as a tool**, because the MCP listener is not the ops mount's: whatever kept an open `/ops` path private does not keep the MCP server private. `ops.mcp: true` skips those reads, and naming one fails the start with [`RC5053`](/docs/reference/errors#rc-5053); give the tier a scope to serve it. A name in `ops.mcp` that no ops route offers fails the start with `RC5053` naming the ones offered, and `ops.mcp` with no plugin serving tools fails the start with [`RC5003`](/docs/reference/errors#rc-5003). A bad argument answers 400 with `in: "query"` on the path and a tool error carrying the same issues over MCP.
+
+An id the read does not know answers 404 on the path, `{ "error": "not found", "code": "RC5068", "reason": "No deferral with that id." }`, and a tool error carrying the same reason over MCP: the refusal is the route's own [`.validate()`](/docs/reference/errors#rc-5068), so both doors answer it alike.
+
 ### Ops routes
 
 A plugin can serve an ops capability as an ordinary route on the `/ops` mount, so `.throttle()`, `.cache()`, telemetry and the rest of the route chain apply to it as to any route. `opsRoute` builds it from the plugin's `bind`:
@@ -442,6 +473,25 @@ export const queuesPlugin = definePlugin({
   },
 })
 ```
+
+A read that takes arguments declares them as `input`, and one that should also be a tool names it with `tool`. On a method without a body the query string and the path parameters are the body (the http source's [`queryAsBody`](/docs/reference/adapters/http)), so the one schema validates the path's query and the tool's arguments:
+
+```ts skip="fragment: queues is illustrative"
+opsRoute(
+  c,
+  {
+    id: 'acme.queues.get',
+    tier: 'introspection',
+    scope: 'ops:queues:read',
+    path: '/queues/:name',
+    input: queueNameSchema,
+    tool: { name: 'acme-queues-get', description: 'One queue by name: its depth and its oldest message.' },
+  },
+  (route) => route.transform(({ name }) => queues.get(name)),
+)
+```
+
+`tool.name` is `[A-Za-z0-9_-]`, at most 64 characters, and `tool` without `input`, or on a method with a body, fails the boot with `RC5053`. A query string carries every value as text and a tool call carries JSON, so an `input` schema accepts both forms of each field (`"5"` and `5` for a number).
 
 Each capability names its own scope, `ops:<area>:<verb>` in lowercase, and any other shape fails the boot with [`RC5053`](/docs/reference/errors#rc-5053). The tier keeps its meaning for the route: a scope string admits a caller carrying either the capability's scope or the tier's, so an operator can hand a dashboard `ops:queues:read` without the whole introspection tier while a tier token keeps working; `true` admits anonymous callers; unset or `false` registers nothing, so the path answers 404. A scope-gated capability's scope is listed in the `/ops` discovery document beside the tier scopes. The route is [`hidden`](/docs/reference/operations/visibility), tagged `ops` (and `read-only` for a `GET` or `HEAD`), and the telemetry store leaves `ops`-tagged (and `site`-tagged) exchanges out unless `telemetry.sqlite.exclude.tags` is set.
 
@@ -465,7 +515,7 @@ An ops route's path starts with a literal segment: a path with no first segment 
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 
-A route a plugin registered is answered as the framework's door rather than an author's API: a caller-caused refusal answers as on any `http()` route (a route-scope throttle's 429 with `Retry-After` among them), any other failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page limit or cursor) is a 400 carrying its message, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header, which lists `HEAD` beside a `GET`.
+A route a plugin registered is answered as the framework's door rather than an author's API: a caller-caused refusal answers as on any `http()` route (a route-scope throttle's 429 with `Retry-After` among them), any other failure is a 500 carrying its RC code and never its message, [`RC5059`](/docs/reference/errors#rc-5059) (a malformed page cursor) is a 400 carrying its message, a bad argument is a 400 carrying `RC5065` and its issues, and `HEAD` on a `GET` path answers the `GET`'s status and headers with no body. A wrong method on an ops route's path answers 405 with `{ error, allowed }` and an `Allow` header, which lists `HEAD` beside a `GET`.
 
 ### Not built here
 

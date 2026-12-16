@@ -151,8 +151,8 @@ export const SOURCE_TRAITS: unique symbol = Symbol.for(
  * the step `ctx.defer`. A `.to()` / `.enrich()` adapter implements it to
  * declare for the step that carries it.
  *
- * A registered symbol, so a step from the package's other build (ESM beside
- * CJS) declares the same thing.
+ * A registered symbol, so a step from another copy of the package (a second
+ * install) declares the same thing.
  */
 export const DEFERS: unique symbol = Symbol.for("routecraft.step.defers");
 

@@ -2,9 +2,11 @@ import type { CraftContext, Plugin } from "@routecraft/routecraft";
 import {
   AUTHORITY,
   ENFORCEMENT,
+  TOOL_SOURCE,
   WEB_INGRESS,
   authorityOf,
 } from "@routecraft/routecraft";
+import { mcpToolSources } from "../../src/mcp/adapters/mcp/source.ts";
 import { MCP, createMcpService, type McpService } from "../../src/mcp/port.ts";
 import { declaredExactProxies } from "../../src/mcp/proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "../../src/mcp/runtime.ts";
@@ -23,8 +25,9 @@ export type McpSeed = Parameters<typeof createMcpService>[0];
 export function mcpPort(seed: McpSeed = {}): Plugin {
   return {
     id: "test.mcp",
-    provides: [MCP],
+    provides: [MCP, TOOL_SOURCE],
     bind(c) {
+      c.provide(TOOL_SOURCE, mcpToolSources);
       c.provide(
         MCP,
         createMcpService({ ...seed, declaredProxies: declaredExactProxies(c) }),
