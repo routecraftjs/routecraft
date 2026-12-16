@@ -304,6 +304,38 @@ describe("the ops event tail", () => {
   });
 
   /**
+   * @case A credential already expired but inside the admitting tolerance opens the tail
+   * @preconditions A validator allowing 60 seconds of skew; a token that expired five seconds ago, carrying the events scope
+   * @expectedResult 200 and the tail stays open: the route's authorize() applies the door's tolerance instead of refusing with 401 expired
+   */
+  test("opens a tail for a credential the door admitted within its tolerance", async () => {
+    const secret = "ops-events-tolerance-secret-please-change-me";
+    const port = await start({
+      auth: jwt({
+        secret,
+        issuer: "https://idp.test",
+        audience: "https://api.test",
+        clockToleranceSec: 60,
+      }),
+      tiers: { events: "ops:events" },
+    });
+    const token = signHs256({
+      secret,
+      claims: {
+        scope: "ops:events",
+        exp: Math.floor(Date.now() / 1000) - 5,
+      },
+    });
+
+    const res = await fetch(`http://127.0.0.1:${port}/ops/events`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await readUntilClosed(res, 500)).toBe(false);
+  });
+
+  /**
    * @case The tail refuses a method it does not serve
    * @preconditions events tier is open; the caller sends POST
    * @expectedResult 405 with Allow: GET, HEAD

@@ -13,6 +13,7 @@ import { authorityOfHandler } from "../../fn/handler-context.ts";
 import { errorOf, outcomeOfResult } from "../session/runtime.ts";
 import { isDownstreamDeferred } from "../downstream-deferred.ts";
 import { AgentHeadersKeys } from "./headers.ts";
+import { carryAdmission } from "@routecraft/routecraft/internal";
 import {
   LAZY_FN_BRAND,
   FN_BACKGROUND,
@@ -51,7 +52,9 @@ function cloneFrozenPrincipal(
   if (rp.roles) out.roles = [...rp.roles];
   if (rp.claims)
     out.claims = structuredClone(rp.claims) as Record<string, unknown>;
-  return authority.isAuthentic(rp) ? authority.brand(out) : out;
+  return authority.isAuthentic(rp)
+    ? carryAdmission(rp, authority.brand(out))
+    : out;
 }
 
 /**

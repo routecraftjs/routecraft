@@ -1,4 +1,5 @@
 import { rcError } from "../error.ts";
+import { carryAdmission } from "./admission.ts";
 import type { PrincipalClaims } from "./authenticate.ts";
 import type { Authority } from "../kernel/authority.ts";
 import type {
@@ -216,5 +217,9 @@ export function delegate(
   if (options.grantId !== undefined) delegated.grantId = options.grantId;
   else delete delegated.grantId;
 
-  return authority.brand(delegated);
+  const branded = authority.brand(delegated);
+  // The subject's admission skew still bounds the subject's own expiry.
+  return expiresAt === subject.expiresAt
+    ? carryAdmission(subject, branded)
+    : branded;
 }

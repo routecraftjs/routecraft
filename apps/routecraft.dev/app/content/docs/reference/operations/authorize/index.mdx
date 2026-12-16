@@ -30,7 +30,7 @@ For mid-pipeline checks (rare, for example after a `.process()` swaps the princi
 | `actor` | `ActorSpec` | Constrain who is driving. Default `'none'`: any delegated principal is rejected until the route admits an actor. `'any'`, an `ActorMatcher`, an array (OR, may include `'none'`), or a predicate `(actor, subject) => boolean`. Matches the OUTERMOST actor only (RFC 8693 section 4.1); nested prior actors are audit data. |
 | `maxDelegationDepth` | `number` | Maximum actor-chain length once an actor is admitted at all. Default `1` (one hop; agent-to-sub-agent chains rejected). |
 | `predicate` | `(p: Principal) => boolean` | Custom check. Runs after the built-in checks. Return `false` to reject. |
-| `clockToleranceSec` | `number` | Clock skew tolerance for the `expiresAt` check. Default `0`. |
+| `clockToleranceSec` | `number` | Clock skew tolerance for the `expiresAt` check. Default: the tolerance of the verifier that admitted the principal at the door (`jwt()`, `jwks()`, `oauth()`), or `0` for a principal no door admitted. |
 
 Match actors by the `(issuer, subject)` pair: a bare `subject` matches a same-named actor from any issuer, which is ambiguous the moment two issuers exist.
 

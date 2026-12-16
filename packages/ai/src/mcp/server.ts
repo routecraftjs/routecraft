@@ -23,6 +23,7 @@ import {
   type ProtectedResourceMetadata,
 } from "@routecraft/routecraft";
 import {
+  carryAdmission,
   isDevelopmentRuntime,
   refuseBrowserCredential,
 } from "@routecraft/routecraft/internal";
@@ -1652,7 +1653,10 @@ export class McpServer {
       }
     }
     if (needed.size === 0) return undefined;
-    const asked: Principal = { ...principal, scopes: [...held, ...needed] };
+    const asked = carryAdmission(principal, {
+      ...principal,
+      scopes: [...held, ...needed],
+    });
     return this.admits(authorizers, asked) ? [...needed] : undefined;
   }
 
@@ -1773,7 +1777,7 @@ export class McpServer {
     const judged =
       principal === undefined
         ? undefined
-        : this.host.authority.brand(principal);
+        : carryAdmission(principal, this.host.authority.brand(principal));
     try {
       return authorizers.every((options) =>
         admits.call(enforcement, options, judged, this.host.authority),
