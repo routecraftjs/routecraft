@@ -30,7 +30,7 @@ import {
 } from "../../src/index.ts";
 import { delegate } from "../helpers/authority.ts";
 import { missingScopes } from "../../src/auth/authorize.ts";
-import { admitWithin, carryAdmission } from "../../src/auth/expiry.ts";
+import { admitWithin, carryAdmission } from "../../src/auth/admission.ts";
 
 type FailedEventDetails = { details: { error: unknown } };
 

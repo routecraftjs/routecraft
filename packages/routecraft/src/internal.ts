@@ -55,4 +55,4 @@ export {
 export { opsItem } from "./plugins/ops/not-found.ts";
 export { refuseBrowserCredential } from "./plugins/http/credentials.ts";
 export { parseCookies } from "./plugins/http/cookies.ts";
-export { carryAdmission } from "./auth/expiry.ts";
+export { carryAdmission } from "./auth/admission.ts";

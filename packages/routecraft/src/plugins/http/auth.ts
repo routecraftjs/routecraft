@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { rcError } from "../../error";
 import { classifyRejectionReason } from "../../auth/error-classification";
-import { admitWithin, isPrincipalExpired } from "../../auth/expiry";
+import { admitWithin } from "../../auth/admission";
+import { isPrincipalExpired } from "../../auth/expiry";
 import type { Authority } from "../../kernel/authority.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import type { Principal, TokenVerifier } from "../../principal";

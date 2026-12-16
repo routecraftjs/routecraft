@@ -1,5 +1,5 @@
 import { rcError } from "../error.ts";
-import { carryAdmission } from "./expiry.ts";
+import { carryAdmission } from "./admission.ts";
 import type { PrincipalClaims } from "./authenticate.ts";
 import type { Authority } from "../kernel/authority.ts";
 import type {
