@@ -13,7 +13,9 @@
 #        .github/scripts/trivy.sh gate <image|fs> <trivy arguments...> <target>
 set -euo pipefail
 
-TRIVY_IMAGE="aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969"
+# Pulled through Google's Docker Hub mirror: Docker Hub refuses runner addresses
+# that other repositories have spent, and the digest pins the same image.
+TRIVY_IMAGE="mirror.gcr.io/aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969"
 
 if [ "${1:-}" = "gate" ]; then
   shift
