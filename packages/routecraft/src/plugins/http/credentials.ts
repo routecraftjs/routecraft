@@ -1,3 +1,4 @@
+import { rcError } from "../../error";
 import { bearerChallenge } from "../server/protected-resource.ts";
 import type { TokenVerifier } from "../../principal";
 import type {
@@ -120,4 +121,21 @@ export function reject(
     ...(cause !== undefined ? { cause } : {}),
     ...(redirect !== undefined ? redirect : {}),
   };
+}
+
+/**
+ * Refuse a browser credential (`session()`, or `anyOf` holding one) where a
+ * cookie must never admit a call: server-level auth and protocol mounts.
+ *
+ * @throws RC5003 naming `where`
+ * @internal
+ */
+export function refuseBrowserCredential(auth: unknown, where: string): void {
+  if (isSessionAuth(auth) || isAnyOfAuth(auth)) {
+    throw rcError("RC5003", undefined, {
+      message: `${where}: ${isSessionAuth(auth) ? "session()" : "anyOf()"} is accepted only on an http mount's auth or ops.auth. A cookie never admits a protocol call or a whole server; use jwt(...) / jwks(...) here.`,
+      suggestion:
+        "Put the session (or the anyOf holding it) on the http mount or ops.auth that serves the browser, and keep a bearer validator here.",
+    });
+  }
 }

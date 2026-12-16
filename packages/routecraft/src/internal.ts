@@ -53,5 +53,5 @@ export {
   type RuntimeVersion,
 } from "./shared/runtime-version.ts";
 export { opsItem } from "./plugins/ops/not-found.ts";
-export { refuseBrowserCredential } from "./plugins/http/auth.ts";
+export { refuseBrowserCredential } from "./plugins/http/credentials.ts";
 export { parseCookies } from "./plugins/http/cookies.ts";

@@ -4,7 +4,7 @@ import { rcError } from "../../error.ts";
 import { type Duration, parseDuration } from "../../shared/duration.ts";
 import { rejectStaleOptions } from "../../shared/stale-options.ts";
 import { startServer, type HttpServerHandle } from "../http/server/index.ts";
-import { refuseBrowserCredential } from "../http/auth.ts";
+import { refuseBrowserCredential } from "../http/credentials.ts";
 import { HttpMountRegistry, WEB_INGRESS } from "./registry.ts";
 import { resolveAllowedHostnames } from "./request-validation.ts";
 import type { ServerDefinitions } from "./types.ts";
