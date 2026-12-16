@@ -38,21 +38,19 @@ export interface ResolvedSqliteDriver {
  * | Runtime | `bun:sqlite` | `node:sqlite` | `better-sqlite3` |
  * | --- | --- | --- | --- |
  * | Bun >= 1.1 (our floor) | built in | n/a | installable |
- * | Node 22.0 - 22.4 (our floor) | n/a | does not exist | installable |
- * | Node 22.5+ | n/a | behind `--experimental-sqlite` | installable |
- * | Node 24+ | n/a | unflagged | installable |
+ * | Node 22.12 (our floor) | n/a | behind `--experimental-sqlite` | installable |
+ * | Node 22.13+ | n/a | unflagged | installable |
  *
- * Core's floor is Node 22.0, so across the supported range `node:sqlite`
- * either does not exist or needs a CLI flag the framework cannot set on the
- * user's behalf. That inverts the naive preference order for the Node arm
- * and leaves `better-sqlite3` as the only Node option that works on the
- * whole range.
+ * Core's floor is Node 22.12, where `node:sqlite` still needs a CLI flag
+ * the framework cannot set on the user's behalf. That inverts the naive
+ * preference order for the Node arm and leaves `better-sqlite3` as the only
+ * Node option that works on the whole range.
  *
  * ## Graduation condition for `node:sqlite`
  *
  * `node:sqlite` becomes the preferred Node driver, ahead of
  * `better-sqlite3`, once `@routecraft/routecraft`'s `engines.node` floor
- * moves past the first Node major where it runs unflagged (Node 24). At
+ * reaches a Node where it runs unflagged (22.13). At
  * that point it is a built-in with no install step and no native rebuild,
  * which beats an optional peer on every axis; `better-sqlite3` stays
  * supported as a fallback for anyone below the new floor. Revisit this
@@ -130,7 +128,7 @@ export function defaultLoaders(consumer: string): SqliteDriverLoaders {
  * Refuse a `better-sqlite3` the running Node cannot load.
  *
  * From 13 its binaries target Node-API 10, which Node ships from 22.14.
- * Core's floor is Node 22.0, and below 22.14 constructing a database does
+ * Core's floor is Node 22.12, and below 22.14 constructing a database does
  * not throw: the addon segfaults the process past every catch. The pairing
  * is therefore refused before the first database opens, with the same
  * RC5017 a missing driver raises, so the stores fall back or fail at start

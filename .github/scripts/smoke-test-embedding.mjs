@@ -145,6 +145,38 @@ if (!output.includes("Hello, embedded-node!")) {
 
 console.log(output);
 
+// 4b. A CommonJS consumer loads the ESM-only package through require(esm),
+//     unflagged from Node 22.12, the engines floor.
+const requireRunnerSource = `const { craft, direct, ContextBuilder } = require("@routecraft/routecraft");
+
+(async () => {
+  const route = craft()
+    .id("greet")
+    .from(direct())
+    .transform((body) => "Hello, " + body.name + "!");
+  const { context, client } = await new ContextBuilder().routes(route).build();
+  context.start();
+  try {
+    await client.sendDirect("greet", { name: "required" });
+    console.log("[smoke-embedding] require OK");
+  } finally {
+    await context.stop();
+  }
+})();
+`;
+writeFileSync(join(smokeDir, "require-runner.cjs"), requireRunnerSource);
+const requireOutput = run("node require-runner.cjs", {
+  cwd: smokeDir,
+  stdio: ["ignore", "pipe", "pipe"],
+  env: { ...process.env, CRAFT_LOG_LEVEL: "silent" },
+}).toString();
+if (!requireOutput.includes("[smoke-embedding] require OK")) {
+  console.error(
+    "Expected require() of the package to dispatch, got:\n" + requireOutput,
+  );
+  process.exit(1);
+}
+
 // 5. Negative arm: a runner that uses cron() (whose driver `croner` is an
 //    optional peer dep that we deliberately did not install) should fail
 //    with the friendly RC5017 message rather than `ERR_MODULE_NOT_FOUND`.

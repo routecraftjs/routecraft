@@ -3,21 +3,19 @@
   "version": "0.7.2",
   "description": "Test utilities for Routecraft capabilities",
   "type": "module",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.js",
+  "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "default": "./dist/index.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs --dts",
+    "build": "tsup src/index.ts --format esm --dts",
     "test": "bun test",
     "prepublishOnly": "bun run build"
   },
@@ -44,5 +42,8 @@
   "repository": "https://github.com/routecraftjs/routecraft",
   "publishConfig": {
     "access": "public"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

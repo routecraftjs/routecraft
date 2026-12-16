@@ -28,7 +28,7 @@ Bun has native TypeScript support, which means the CLI can load `.ts` capability
 
 ## Embedding in Node
 
-Users who want to run Routecraft inside a Node application embed the library directly instead of going through the CLI. The library itself works on **Node 22.6 or later** (for runtime type stripping) and is recommended on **Node 23.6 or later** where stripping is on by default.
+Users who want to run Routecraft inside a Node application embed the library directly instead of going through the CLI. The library itself works on **Node 22.12 or later**, the first Node that loads its ESM-only build from `require()` without a flag, and is recommended on **Node 23.6 or later** where type stripping is on by default.
 
 The features that keep state in SQLite behave differently on Node. The telemetry SQLite sink, the deferral store behind durable agents, and the agent session store use `bun:sqlite` under Bun and the optional peer `better-sqlite3` under Node. Without that peer on Node, a store left at its default logs a warning and degrades: the telemetry sink switches off, and the deferral and session stores fall back to memory, so their state does not survive a restart. A store given an explicit path (`deferral: { store }`, `sessions: { store }`) fails the context at startup instead, so a deployment that asked for durability never runs without it. Install `better-sqlite3` on Node, and for production telemetry under either runtime, configure an OTLP exporter (Datadog, Honeycomb, Better Stack, etc.) through `telemetry: { tracerProvider }` in `defineProject`.
 
@@ -40,7 +40,7 @@ The features that keep state in SQLite behave differently on Node. The telemetry
 | --- | --- | --- |
 | Running a project scaffolded by `create-routecraft` | Bun | `bun run start` |
 | Quick `.ts` script | Bun | `bunx craft run capabilities/my-route.ts` |
-| Embedded inside an existing Node application | Node 22.6+ | Import `@routecraft/routecraft`; do not invoke the CLI |
+| Embedded inside an existing Node application | Node 22.12+ | Import `@routecraft/routecraft`; do not invoke the CLI |
 | Embedded inside a Bun application | Bun | Import `@routecraft/routecraft`; do not invoke the CLI |
 
 ---
