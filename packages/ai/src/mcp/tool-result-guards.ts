@@ -121,7 +121,7 @@ export async function enforceAdvertisedOutput(
           invalidOutput: {
             in: "body" as const,
             issues,
-            routeId: entry.endpoint,
+            routeId: entry.routeId ?? entry.endpoint,
           },
         }) satisfies OutputValidationFailure);
   throw rcError("AI2001", cause, {

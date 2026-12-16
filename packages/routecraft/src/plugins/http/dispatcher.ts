@@ -477,6 +477,9 @@ export function createDispatcher(
       if (queryKeys.has(k)) continue;
       queryObject[k] = v;
     }
+    if (entry.queryAsBody === true) {
+      parsedBody = queryBodyOf(url.searchParams, queryKeys, params);
+    }
     const reqHeaders: Record<string, string> = {};
     req.headers.forEach((value, key) => {
       if (headerKeys.has(key)) return;
@@ -747,6 +750,7 @@ export function createDispatcher(
         callerRefusalResponse(err, {
           ...refusalContext,
           routeId: entry.routeId,
+          queryAsBody: entry.queryAsBody,
         }) ??
         (dispatched !== undefined
           ? callerRefusalResponse(err, {
@@ -1181,4 +1185,26 @@ function signInRedirect(location: string, clearCookie?: string): Response {
       ...(clearCookie !== undefined ? { "set-cookie": clearCookie } : {}),
     },
   });
+}
+
+/**
+ * The body of a `queryAsBody` route: each query key once, as an array when
+ * the query repeats it, then the path parameters over them. A credential
+ * carried in the query is no part of it.
+ */
+function queryBodyOf(
+  search: URLSearchParams,
+  skip: ReadonlySet<string>,
+  params: Readonly<Record<string, string>>,
+): Record<string, string | string[]> {
+  // fromEntries defines own properties, so `__proto__` reaches the schema as a key.
+  const body = Object.fromEntries(
+    [...new Set(search.keys())]
+      .filter((key) => !skip.has(key))
+      .map((key) => {
+        const values = search.getAll(key);
+        return [key, values.length === 1 ? values[0]! : values];
+      }),
+  ) as Record<string, string | string[]>;
+  return { ...body, ...params };
 }

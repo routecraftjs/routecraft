@@ -230,6 +230,7 @@ export {
   type OpsRouteOptions,
   type OpsRoutePrepare,
   type OpsRouteStart,
+  type OpsRouteTool,
   type OpsScope,
 } from "./plugins/ops/route.ts";
 // Paging for ops route collections, so each carries the
@@ -842,6 +843,11 @@ export {
   TELEMETRY,
   TELEMETRY_EXCHANGE_STATUSES,
 } from "./telemetry/index.ts";
+export {
+  TOOL_SOURCE,
+  type ToolSources,
+  type ToolSourceOptions,
+} from "./tool-source.ts";
 export type {
   TelemetryExclude,
   TelemetryOptions,

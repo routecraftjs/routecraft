@@ -113,6 +113,15 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
       });
     }
 
+    if (options.queryAsBody === true) {
+      const method = normalizeMethod(this.options);
+      if (!METHODS_WITHOUT_BODY.has(method)) {
+        throw rcError("RC5003", undefined, {
+          message: `http() source: queryAsBody needs a method without a body, got "${method}". A ${method} carries its own body; read the query from routecraft.http.query instead.`,
+        });
+      }
+    }
+
     if (options.signature !== undefined) {
       // The body parser skips METHODS_WITHOUT_BODY entirely, which would
       // silently skip verification too. A signature gate on a route that
@@ -142,6 +151,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
       path: this.options.path,
       mount: this.options.mount,
       rawBody: this.options.rawBody ?? false,
+      ...(this.options.queryAsBody === true ? { queryAsBody: true } : {}),
       signature: this.options.signature,
       respond: this.options.respond,
       ...(this.answersFor !== undefined ? { answersFor: this.answersFor } : {}),
@@ -166,6 +176,8 @@ export interface HttpEntrySpec {
   readonly path: string;
   readonly mount: string | undefined;
   readonly rawBody: boolean;
+  /** See {@link HttpServerOptions.queryAsBody}. */
+  readonly queryAsBody?: boolean;
   readonly signature: HttpServerOptions["signature"];
   readonly respond: HttpResponder | undefined;
   /** Refusal message when a responder meets a batching consumer. */
@@ -274,6 +286,7 @@ export async function subscribeHttpEntry<T>(
     matcher,
     requiresPrincipal,
     rawBody: spec.rawBody,
+    ...(spec.queryAsBody === true ? { queryAsBody: true } : {}),
     signature: spec.signature,
     respond: spec.respond,
     discovery: meta?.discovery,

@@ -8,15 +8,19 @@ const repoRoot = new URL("../../../", import.meta.url).pathname;
 
 /** Runtime names only: the type-only exports leave no trace to assert on. */
 const INTERNAL_NAMES = [
+  "PAGE_FIELDS",
   "RC_ADAPTER_OVERRIDES",
   "RENAMED_TO_INPUT",
   "SOURCE_FIXTURE",
+  "TOOL_NAME_CHARACTER_CLASS",
+  "TOOL_NAME_MAX_LENGTH",
   "carryAdmission",
   "clipText",
   "compareRuntimeVersion",
   "describeSteps",
   "isDevelopmentRuntime",
   "isSourceFixture",
+  "opsInput",
   "opsItem",
   "parseCookies",
   "parseRuntimeVersion",

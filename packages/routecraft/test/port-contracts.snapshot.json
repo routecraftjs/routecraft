@@ -185,7 +185,7 @@
       "contribute": "(mount: HttpMountContribution) => void"
     }
   },
-  "routecraft.ops@4": {
+  "routecraft.ops@5": {
     "export": "OPS",
     "value": "OpsService",
     "members": {
@@ -193,6 +193,7 @@
       "mount": "string",
       "tier": "(name: keyof OpsTiers) => OpsTier | undefined",
       "advertiseScope": "(scope: string) => void",
+      "offerTool": "(name: string, tier: OpsTier | undefined) => boolean",
       "contributeIndicator": "(definition: IndicatorContribution) => (health: Health) => void"
     }
   },
@@ -222,6 +223,13 @@
     "value": "TelemetryStore",
     "members": {
       "reader": "TelemetryQueries | undefined"
+    }
+  },
+  "routecraft.tool-source@1": {
+    "export": "TOOL_SOURCE",
+    "value": "ToolSources",
+    "members": {
+      "source": "(options: ToolSourceOptions) => Source<unknown>"
     }
   },
   "routecraft.trace.spans@1": {

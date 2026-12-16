@@ -45,6 +45,8 @@ export interface CallerRefusalContext {
    * and the failure stays the route's.
    */
   unauthenticated?: (() => Response) | undefined;
+  /** The route reads its body from the query string, so a body issue is the query's. */
+  queryAsBody?: boolean | undefined;
   /** Told when the answer is an `insufficient_scope` 403, so the door can count it. */
   onScopeRefused?: (() => void) | undefined;
   /**
@@ -107,7 +109,10 @@ function refusalResponse(
         {
           error: "bad request",
           code: "RC5065",
-          in: refusal.in,
+          in:
+            context.queryAsBody === true && refusal.in === "body"
+              ? "query"
+              : refusal.in,
           issues: refusal.issues,
           ...(refusal.omitted > 0 ? { truncated: refusal.omitted } : {}),
         },

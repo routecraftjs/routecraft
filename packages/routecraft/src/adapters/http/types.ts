@@ -628,6 +628,21 @@ export interface HttpServerOptions {
    */
   rawBody?: boolean;
   /**
+   * Hand the route its query string and path parameters as the body, so
+   * one `.input({ body })` schema validates a `GET` the same way it
+   * validates the arguments another source of the route delivers, such as
+   * an MCP tool call. A key the query repeats arrives as an array of its
+   * values, a key given once as its one value, and a path parameter wins
+   * over a query key of the same name. Every value is a string: the schema
+   * coerces what it needs as numbers or booleans.
+   *
+   * Only on a method without a body (`GET`, `HEAD`, `DELETE`, `OPTIONS`);
+   * any other method throws `RC5003` at construction. The query and the
+   * parameters stay on `routecraft.http.query` and `routecraft.http.params`
+   * as well. Defaults to `false`.
+   */
+  queryAsBody?: boolean;
+  /**
    * Declarative webhook-signature verification. When set, the plugin
    * verifies the raw request bytes against the configured header before
    * any route step runs; a missing, invalid, or expired signature returns

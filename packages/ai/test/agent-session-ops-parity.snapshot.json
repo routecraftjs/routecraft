@@ -119,7 +119,14 @@
     },
     "body": {
       "error": "bad request",
-      "message": "The page limit must be a positive integer; received 0."
+      "code": "RC5065",
+      "in": "query",
+      "issues": [
+        {
+          "path": "limit",
+          "message": "must be at least 1"
+        }
+      ]
     }
   },
   "by agent": {
@@ -155,7 +162,9 @@
       "content-type": "application/json; charset=utf-8"
     },
     "body": {
-      "error": "not found"
+      "error": "not found",
+      "code": "RC5068",
+      "reason": "No agent session with that id."
     }
   },
   "pair path": {

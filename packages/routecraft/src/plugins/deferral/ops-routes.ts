@@ -6,8 +6,11 @@ import {
   decodeCursor,
   encodeCursor,
   malformedCursor,
+  PAGE_FIELDS,
   parsePageQuery,
 } from "../ops/pagination.ts";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
+import { opsInput } from "../ops/input.ts";
 import { opsRoute } from "../ops/route.ts";
 import type { CursorScope } from "../ops/pagination.ts";
 import type { OpsDeferralSummary, OpsPage } from "../ops/types.ts";
@@ -151,19 +154,28 @@ function scopeOf(state: DeferralState | "all", routeId?: string): CursorScope {
   return cursorScope(DEFERRALS_SCOPE, state, routeId);
 }
 
-/**
- * The state a query asks for. `all` is a filter value rather than an
- * omitted parameter so a cursor can be bound to it: "no state given" and
- * "both states" would otherwise fingerprint differently while paging the
- * same result set.
- */
-function stateOf(raw: string | undefined): DeferralState | "all" {
-  if (raw === undefined) return DEFAULT_STATE;
-  if (raw === "waiting" || raw === "settled" || raw === "all") return raw;
-  throw rcError("RC5059", undefined, {
-    message: `The state filter must be "waiting", "settled" or "all"; received ${JSON.stringify(raw)}.`,
-  });
-}
+const DEFERRAL_LIST_INPUT = opsInput({
+  state: {
+    type: "enum",
+    values: ["waiting", "settled", "all"],
+    description: "Waiting (the default), settled, or all deferrals.",
+  },
+  route: {
+    type: "string",
+    maxLength: 256,
+    description: "Only deferrals parked by this route id.",
+  },
+  ...PAGE_FIELDS,
+});
+
+type DeferralListQuery = StandardSchemaV1.InferOutput<
+  typeof DEFERRAL_LIST_INPUT
+>;
+
+const DEFERRAL_ID_INPUT = opsInput(
+  { id: { type: "string", maxLength: 256, description: "The deferral id." } },
+  ["id"],
+);
 
 /**
  * The store's listing, or a refusal naming what is missing.
@@ -192,12 +204,10 @@ function listingOf(store: DeferralStore): DeferralStore["list"] {
  * summaries under the listing's filters, and one summary by id.
  *
  * @throws RC5066 when no runtime is bound or its store does not implement `list`
- * @throws RC5059 on a malformed state, limit or cursor
+ * @throws RC5059 on a malformed cursor
  */
 interface DeferralReads {
-  list(
-    query: Readonly<Record<string, string>>,
-  ): Promise<OpsPage<OpsDeferralSummary>>;
+  list(query: DeferralListQuery): Promise<OpsPage<OpsDeferralSummary>>;
   get(id: string): Promise<OpsDeferralSummary | undefined>;
 }
 
@@ -222,8 +232,8 @@ function deferralReads(
         });
       }
       const list = listingOf(runtime.store);
-      const state = stateOf(query["state"]);
-      const routeId = query["route"];
+      const state = query.state ?? DEFAULT_STATE;
+      const routeId = query.route;
       const scope = scopeOf(state, routeId);
       const page = parsePageQuery(query);
       const limit = page.limit ?? DEFAULT_PAGE_SIZE;
@@ -282,11 +292,14 @@ export function registerDeferralRoutes(
       tier: "introspection",
       scope: "ops:deferrals:read",
       path: "/deferrals",
+      input: DEFERRAL_LIST_INPUT,
+      tool: {
+        name: "ops-deferrals-list",
+        description:
+          "List parked runs (deferrals) by state and route, a page at a time.",
+      },
     },
-    (route) =>
-      route.transform((_body, ex) =>
-        reads.list(ex.headers["routecraft.http.query"] ?? {}),
-      ),
+    (route) => route.transform((query) => reads.list(query)),
   );
   opsRoute(
     c,
@@ -295,7 +308,13 @@ export function registerDeferralRoutes(
       tier: "introspection",
       scope: "ops:deferrals:read",
       path: "/deferrals/:id",
+      input: DEFERRAL_ID_INPUT,
+      tool: {
+        name: "ops-deferrals-get",
+        description:
+          "One parked run by deferral id: its route, state, what it waits for, when it expires and how it settled.",
+      },
     },
-    opsItem("id", (id) => reads.get(id)),
+    opsItem("deferral", ({ id }) => reads.get(id)),
   );
 }
