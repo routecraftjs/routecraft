@@ -235,10 +235,11 @@ describe("outsider: a route scope refusal is counted", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(rejections).toHaveLength(3);
 
-    await fetch(`${base}/orders/awaiting`, {
+    const awaiting = await fetch(`${base}/orders/awaiting`, {
       method: "POST",
       headers: { authorization: `Bearer ${token("other")}` },
     });
+    expect(awaiting.status).toBe(403);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(rejections).toHaveLength(4);
   });
