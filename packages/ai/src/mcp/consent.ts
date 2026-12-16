@@ -12,7 +12,10 @@ import {
   type PathClaim,
   type Principal,
 } from "@routecraft/routecraft";
-import { principalIdentity } from "@routecraft/routecraft/internal";
+import {
+  parseCookies,
+  principalIdentity,
+} from "@routecraft/routecraft/internal";
 import "../errors.ts";
 import type { McpGrantEvent } from "../errors.ts";
 import type {
@@ -1180,11 +1183,7 @@ function grantOf(serverId: string, owner: string): McpGrantEvent {
 }
 
 function cookieOf(request: Request, name: string): string | undefined {
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [key, ...value] = part.trim().split("=");
-    if (key === name) return value.join("=");
-  }
-  return undefined;
+  return parseCookies(request.headers.get("cookie"))[name];
 }
 
 /** What went wrong, as the boundary's log line. */

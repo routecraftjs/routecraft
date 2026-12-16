@@ -7,6 +7,8 @@ import type {
   ValidatorAuthOptions,
 } from "../../principal";
 import type { HttpOpenApiInfo } from "../../plugins/http/openapi";
+import type { AnyOfAuthOptions } from "../../plugins/http/any-of.ts";
+import type { SessionAuthOptions } from "../../plugins/http/session.ts";
 import type {
   HttpWebhookSignatureOptions,
   HttpWebhookSignatureScheme,
@@ -244,7 +246,7 @@ export interface OAuthAuthOptionsReserved {
 }
 
 /**
- * Auth strategy accepted at the plugin level. Three shapes:
+ * Auth strategy accepted at the plugin level:
  *
  * - {@link ValidatorAuthOptions} / {@link OAuthValidatorAuthOptions}:
  *   anything that exposes a `validator(token) -> Principal` -- typically the
@@ -252,6 +254,10 @@ export interface OAuthAuthOptionsReserved {
  *   `Authorization: Bearer <token>`.
  * - {@link ApiKeyAuthOptions}: header or query API key. Discriminated by
  *   `kind: "apiKey"`.
+ * - {@link SessionAuthOptions}: a browser session cookie resolved by the
+ *   sign-in plugin that issued it (`session({...})`).
+ * - {@link AnyOfAuthOptions}: several of the above on one mount
+ *   (`anyOf(...)`), the first credential present deciding.
  * - {@link OAuthAuthOptionsReserved}: placeholder for the upcoming OAuth
  *   2.1 server flow (`kind: "oauth"`). Not implementable in v1.
  */
@@ -259,6 +265,8 @@ export type HttpAuth =
   | ValidatorAuthOptions
   | OAuthValidatorAuthOptions
   | ApiKeyAuthOptions
+  | SessionAuthOptions
+  | AnyOfAuthOptions
   | OAuthAuthOptionsReserved;
 
 /** Event toggles for the http plugin. */
@@ -488,15 +496,18 @@ export interface HttpRespondRequest {
   /** Parsed request body, by the same content-type rules the route sees. */
   body: HttpRequestBody;
   /**
-   * Raw request headers, lower-cased and unfiltered, so `authorization`
-   * arrives verbatim wherever the caller sent one. A responder that logs or
+   * Raw request headers, lower-cased, so `authorization` arrives verbatim
+   * wherever the caller sent one. The one exception: on a mount whose auth
+   * reads a `session()` cookie, that cookie is left out of `cookie`. A responder that logs or
    * echoes this map leaks the bearer; read `principal` for identity instead.
    */
   headers: Readonly<Record<string, string>>;
   /**
    * The request's cookies by name, as the route reads them on
    * `routecraft.http.cookies`. A session cookie is a credential: a responder
-   * that logs or echoes this map leaks it, as it would leak `headers`.
+   * that logs or echoes this map leaks it, as it would leak `headers`. On a
+   * mount whose auth reads a `session()` cookie, that cookie is left out of
+   * this map and of `headers.cookie`.
    */
   cookies: Readonly<Record<string, string>>;
   /** Resolved path parameters. */
@@ -746,7 +757,8 @@ declare module "@routecraft/routecraft" {
      * Raw request headers as a flat lower-cased map. This is the open-ended,
      * pass-through wire-header remainder (mirrors `routecraft.mail.rawHeaders`);
      * the parsed request envelope (method, path, query, params) is promoted to
-     * its own keys above.
+     * its own keys above. On a mount whose auth reads a `session()` cookie,
+     * that cookie is left out of the `cookie` entry.
      */
     "routecraft.http.rawHeaders"?: Readonly<Record<string, string>>;
     /**
@@ -755,9 +767,15 @@ declare module "@routecraft/routecraft" {
      * as sent (not percent-decoded or unquoted). A name sent twice keeps its
      * first value, which browsers order most specific path first. Empty when
      * the request carries no cookie. A name the request did not send reads
-     * as `undefined`, never as an inherited property.
+     * as `undefined`, never as an inherited property. On a mount whose auth
+     * reads a `session()` cookie, that cookie is left out.
      */
     "routecraft.http.cookies"?: Readonly<Record<string, string>>;
+    /**
+     * The non-secret handle of the session that admitted the caller, when
+     * the provider's `resolve` returned one. Absent otherwise.
+     */
+    "routecraft.http.session"?: string;
     /**
      * Exact wire bytes of the request body. Only present when the route
      * opted in via `http({ rawBody: true })`; empty-body requests carry an

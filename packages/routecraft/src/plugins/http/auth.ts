@@ -1,15 +1,31 @@
 import { createHash } from "node:crypto";
 import { rcError } from "../../error";
-import { bearerChallenge } from "../server/protected-resource.ts";
 import { classifyRejectionReason } from "../../auth/error-classification";
 import { isPrincipalExpired } from "../../auth/expiry";
 import type { Authority } from "../../kernel/authority.ts";
+import { defaultLogger, type Logger } from "../../logger";
 import type { Principal, TokenVerifier } from "../../principal";
-import type {
-  ApiKeyAuthOptions,
-  HttpAuth,
-  OAuthAuthOptionsReserved,
-} from "../../adapters/http/types";
+import type { ApiKeyAuthOptions, HttpAuth } from "../../adapters/http/types";
+import {
+  apiKeyLocationOf,
+  isAnyOfAuth,
+  isApiKeyAuth,
+  isOAuthReserved,
+  isSessionAuth,
+  isValidatorAuth,
+  reject,
+} from "./credentials.ts";
+import { sessionMember } from "./session.ts";
+import { assertAnyOfMembers } from "./any-of.ts";
+
+/** What the caller of admission knows about the matched route. */
+export interface AuthHint {
+  /**
+   * The matched route serves documents and the request is a page load.
+   * Omitted: false.
+   */
+  readonly document?: boolean;
+}
 
 /**
  * Result of running the auth middleware on a request.
@@ -28,6 +44,10 @@ import type {
  *   return (401, or 500 when verification itself failed on the server
  *   side), plus the `reason` and `scheme` that drive the `auth:rejected`
  *   event payload.
+ *
+ * `signIn` on `absent` and `reject` is set only by a session member, only
+ * for a page load, and asks the dispatcher to redirect there instead of
+ * answering the 401; `clearCookie` rides with it when the cookie is dead.
  */
 export type AuthResult =
   | {
@@ -48,18 +68,45 @@ export type AuthResult =
        * Two resolutions of one setting can drift; an inherited value cannot.
        */
       clockToleranceSec: number;
+      /**
+       * Aborted when the credential is revoked (a session the provider
+       * ended). A stream admitted on it closes then, as at `expiresAt`.
+       */
+      revoked?: AbortSignal;
+      /** A session's non-secret handle, set on the exchange as `routecraft.http.session`. */
+      handle?: string;
     }
-  | { kind: "absent"; scheme: string }
+  | { kind: "absent"; scheme: string; signIn?: string }
   | {
       kind: "reject";
       response: Response;
       reason: string;
       scheme: string;
       cause?: unknown;
+      signIn?: string;
+      clearCookie?: string;
     };
 
 /** Request-level middleware produced by {@link createAuthMiddleware}. */
-export type HttpAuthMiddleware = (req: Request) => Promise<AuthResult>;
+export type HttpAuthMiddleware = (
+  req: Request,
+  hint?: AuthHint,
+) => Promise<AuthResult>;
+
+/**
+ * One credential's admission, run alone or as a member of `anyOf`.
+ *
+ * @internal
+ */
+export interface CredentialMember {
+  /** The scheme an `absent` answer names. */
+  readonly scheme: string;
+  /** Whether the request carries this member's credential at all. */
+  present(req: Request): boolean;
+  run(req: Request, hint: AuthHint | undefined): Promise<AuthResult>;
+  /** The sign-in redirect for a page load, from a session member. */
+  signInFor?(req: Request, hint: AuthHint | undefined): string | undefined;
+}
 
 /**
  * Build an API-key auth strategy. Use with `http: { auth: apiKey({...}) }`.
@@ -142,96 +189,53 @@ export function apiKey(
  * surfaces; api-key keeps its documented literal.
  */
 export function missingCredentialReason(scheme: string): string {
-  return scheme === "apiKey" ? "missing api key" : "missing_header";
+  if (scheme === "apiKey") return "missing api key";
+  return scheme === "session" ? "missing_session" : "missing_header";
 }
 
-function reject(
-  reason: string,
-  scheme: string,
-  requestUrl: string,
-  cause?: unknown,
-): AuthResult {
-  // An infrastructure failure (JWKS unreachable, userinfo fetch failed) is a
-  // server-side fault, never the caller's credential: it maps to 500 so the
-  // client retries later instead of discarding a valid cached token and
-  // stampeding the IdP with refreshes (`.standards/security.md` Boundaries).
-  // The classification string stays on the AuthResult for the event payload
-  // but is not echoed to anonymous callers in the body.
-  const infrastructure = reason === "infrastructure";
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-  };
-  // `WWW-Authenticate` advertises a scheme the server actually accepts. Only
-  // emit it for the bearer scheme; sending `Bearer` on an api-key rejection
-  // mis-signals the protocol (RFC 7235) and confuses auto-refreshing clients.
-  // A 500 carries no challenge at all: the credential was never judged.
-  // `resource_metadata` (RFC 9728 section 5.1) points a refused caller at
-  // the document naming who issues acceptable tokens; the ingress serves it
-  // for every mount, so the hint goes on every bearer challenge.
-  if (scheme === "bearer" && !infrastructure) {
-    headers["www-authenticate"] = bearerChallenge({ requestUrl });
-  }
-  const response = new Response(
-    JSON.stringify(
-      infrastructure
-        ? { error: "authentication_unavailable" }
-        : { error: "unauthorized", reason },
-    ),
-    {
-      status: infrastructure ? 500 : 401,
-      headers,
-    },
-  );
-  return {
-    kind: "reject",
-    response,
-    reason,
-    scheme,
-    ...(cause !== undefined ? { cause } : {}),
-  };
-}
-
-function isApiKeyAuth(auth: HttpAuth): auth is ApiKeyAuthOptions {
-  return (auth as { kind?: string }).kind === "apiKey";
-}
-
-function isOAuthReserved(auth: HttpAuth): auth is OAuthAuthOptionsReserved {
-  return (auth as { kind?: string }).kind === "oauth";
-}
-
-function isValidatorAuth(auth: HttpAuth): auth is { validator: TokenVerifier } {
-  return (
-    typeof (auth as { validator?: unknown }).validator === "function" &&
-    !isApiKeyAuth(auth) &&
-    !isOAuthReserved(auth)
-  );
-}
-
-// Default key name differs per location to match each convention: `x-api-key`
-// for headers, `api_key` for query strings. Lookups also differ on casing:
-// header names are case-insensitive (HTTP), so the header path lowercases;
-// query parameter names are case-sensitive (URL spec), so the query path
-// matches verbatim. Both behaviours are documented on the adapters reference
-// page.
-function defaultApiKeyName(where: "header" | "query"): string {
-  return where === "header" ? "x-api-key" : "api_key";
+/** The members of an auth config: an `anyOf`'s list, else the config itself. */
+function membersOf(auth: HttpAuth | false | undefined): readonly unknown[] {
+  if (auth === undefined || auth === false) return [];
+  return isAnyOfAuth(auth) ? auth.members : [auth];
 }
 
 /**
- * Where a mount's auth reads an API key from, or `undefined` when it reads
- * none. The header name is lowercased, as request headers are.
+ * Where a mount's auth reads API keys from, one entry per `apiKey` member
+ * (alone or inside `anyOf`). Header names are lowercased, as request headers
+ * are.
  *
  * @internal
  */
-export function apiKeyLocationOf(
+export function apiKeyLocationsOf(
   auth: HttpAuth | false | undefined,
-): { readonly in: "header" | "query"; readonly name: string } | undefined {
-  if (auth === undefined || auth === false || !isApiKeyAuth(auth)) {
-    return undefined;
-  }
-  const where = auth.in ?? "header";
-  const name = auth.name ?? defaultApiKeyName(where);
-  return { in: where, name: where === "header" ? name.toLowerCase() : name };
+): readonly { readonly in: "header" | "query"; readonly name: string }[] {
+  return membersOf(auth).filter(isApiKeyAuth).map(apiKeyLocationOf);
+}
+
+/**
+ * The session cookie a mount's auth reads (alone or inside `anyOf`), or
+ * `undefined` when it has no session member.
+ *
+ * @internal
+ */
+export function sessionCookieOf(
+  auth: HttpAuth | false | undefined,
+): string | undefined {
+  return membersOf(auth).find(isSessionAuth)?.cookie;
+}
+
+/**
+ * The issuer a mount's auth advertises: a validator's declared `issuer`,
+ * alone or as the first validator inside `anyOf`.
+ *
+ * @internal
+ */
+export function issuerOfAuth(
+  auth: HttpAuth | false | undefined,
+): string | string[] | undefined {
+  const validator = membersOf(auth).find(isValidatorAuth) as
+    { issuer?: string | string[] } | undefined;
+  return validator?.issuer;
 }
 
 function syntheticApiKeyPrincipal(
@@ -265,45 +269,85 @@ function syntheticApiKeyPrincipal(
 export function createAuthMiddleware(
   auth: HttpAuth | undefined,
   authority: Authority,
+  logger: Logger = defaultLogger(),
 ): HttpAuthMiddleware | undefined {
   if (auth === undefined) return undefined;
+  if (!isAnyOfAuth(auth)) {
+    const member = memberFor(auth, authority, logger);
+    return (req, hint) => member.run(req, hint);
+  }
+  assertAnyOfMembers(auth.members);
+  const members = auth.members.map((m) => memberFor(m, authority, logger));
+  // Nothing presented names the first bearer member, so agents and the CLI
+  // still get the RFC 9728 challenge; a browser still gets its redirect.
+  const challenger = members.find((m) => m.scheme === "bearer") ?? members[0]!;
+  const session = members.find((m) => m.signInFor !== undefined);
+  return async (req, hint) => {
+    for (const member of members) {
+      if (member.present(req)) return member.run(req, hint);
+    }
+    const signIn = session?.signInFor?.(req, hint);
+    return {
+      kind: "absent",
+      scheme: challenger.scheme,
+      ...(signIn !== undefined ? { signIn } : {}),
+    };
+  };
+}
 
+function memberFor(
+  auth: unknown,
+  authority: Authority,
+  logger: Logger,
+): CredentialMember {
   if (isOAuthReserved(auth)) {
     throw rcError("RC5003", undefined, {
       message:
         "OAuth 2.1 auth is reserved on the http plugin but not implemented in this release. Use jwt(...) / jwks(...) for bearer auth, or apiKey(...) for API-key auth.",
     });
   }
+  if (isSessionAuth(auth)) return sessionMember(auth, authority, logger);
+  if (isApiKeyAuth(auth)) return apiKeyMember(auth, authority);
+  if (isValidatorAuth(auth)) return validatorMember(auth, authority);
+  throw rcError("RC5003", undefined, {
+    message:
+      "http plugin: unsupported auth shape. Pass jwt(...) / jwks(...), apiKey({...}), session({...}), anyOf(...), or { validator: (token) => Principal }.",
+  });
+}
 
-  if (isApiKeyAuth(auth)) {
-    const where = auth.in ?? "header";
-    const name = auth.name ?? defaultApiKeyName(where);
-    const lowerName = name.toLowerCase();
-    const allowedSet =
-      auth.keys && auth.keys.length > 0 ? new Set(auth.keys) : undefined;
-    const verify = auth.verify;
+function apiKeyMember(
+  auth: ApiKeyAuthOptions,
+  authority: Authority,
+): CredentialMember {
+  const at = apiKeyLocationOf(auth);
+  const allowedSet =
+    auth.keys && auth.keys.length > 0 ? new Set(auth.keys) : undefined;
+  const verify = auth.verify;
 
-    // The factory guarantees exactly one of `allowedSet` / `verify` is set;
-    // assert here so a future bug in the factory surfaces as RC5003 instead
-    // of a silent 401.
-    if (!allowedSet && !verify) {
-      throw rcError("RC5003", undefined, {
-        message:
-          "apiKey middleware reached construction with neither `keys` nor `verify`. Check the apiKey() factory.",
-      });
+  // The factory guarantees exactly one of `allowedSet` / `verify` is set;
+  // assert here so a future bug in the factory surfaces as RC5003 instead
+  // of a silent 401.
+  if (!allowedSet && !verify) {
+    throw rcError("RC5003", undefined, {
+      message:
+        "apiKey middleware reached construction with neither `keys` nor `verify`. Check the apiKey() factory.",
+    });
+  }
+
+  const read = (req: Request): string | null => {
+    if (at.in === "header") return req.headers.get(at.name);
+    try {
+      return new URL(req.url).searchParams.get(at.name);
+    } catch {
+      return null;
     }
+  };
 
-    return async (req: Request): Promise<AuthResult> => {
-      let raw: string | null = null;
-      if (where === "header") {
-        raw = req.headers.get(lowerName);
-      } else {
-        try {
-          raw = new URL(req.url).searchParams.get(name);
-        } catch {
-          raw = null;
-        }
-      }
+  return {
+    scheme: "apiKey",
+    present: (req) => read(req) !== null,
+    async run(req) {
+      const raw = read(req);
       // `absent` is reserved for "no credential was presented at all" (the
       // header / query parameter is missing). An empty string or whitespace
       // is a *presented* credential that fails validation -- treat it as
@@ -344,18 +388,21 @@ export function createAuthMiddleware(
       } catch {
         return reject("invalid api key", "apiKey", req.url);
       }
-    };
-  }
+    },
+  };
+}
 
-  if (isValidatorAuth(auth)) {
-    const validator = auth.validator;
-    const clockToleranceSec =
-      "clockToleranceSec" in auth &&
-      typeof (auth as { clockToleranceSec?: unknown }).clockToleranceSec ===
-        "number"
-        ? (auth as { clockToleranceSec: number }).clockToleranceSec
-        : 0;
-    return async (req: Request): Promise<AuthResult> => {
+function validatorMember(
+  auth: { validator: TokenVerifier },
+  authority: Authority,
+): CredentialMember {
+  const validator = auth.validator;
+  const declared = (auth as { clockToleranceSec?: unknown }).clockToleranceSec;
+  const clockToleranceSec = typeof declared === "number" ? declared : 0;
+  return {
+    scheme: "bearer",
+    present: (req) => req.headers.get("authorization") !== null,
+    async run(req) {
       // `absent` is reserved for "no Authorization header at all". A header
       // with a different scheme (Basic, Digest, etc.) or a Bearer scheme
       // with an empty token is a *presented* credential that fails
@@ -392,11 +439,6 @@ export function createAuthMiddleware(
       } catch (error) {
         return reject(classifyRejectionReason(error), "bearer", req.url, error);
       }
-    };
-  }
-
-  throw rcError("RC5003", undefined, {
-    message:
-      "http plugin: unsupported auth shape. Pass jwt(...) / jwks(...), apiKey({...}), or { validator: (token) => Principal }.",
-  });
+    },
+  };
 }

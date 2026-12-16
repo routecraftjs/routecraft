@@ -11,6 +11,7 @@
 
 import { missingScopes } from "../../auth/authorize";
 import type { Principal } from "../../principal";
+import type { AuthResult } from "../http/auth";
 import type { HttpMountContext } from "../server/types";
 import type { OpsTier } from "./types";
 
@@ -38,6 +39,8 @@ export type TierVerdict =
        * principal carries `0` honestly, because no credential was checked.
        */
       clockToleranceSec: number;
+      /** Aborted when the admitting credential is revoked (a session ended). */
+      revoked?: AbortSignal;
     }
   | { kind: "unauthenticated"; scheme: string }
   | { kind: "rejected"; response: Response }
@@ -73,11 +76,7 @@ export async function admitToTier(
     }
     const result = await context.authenticate();
     return result?.kind === "admit"
-      ? {
-          kind: "admit",
-          principal: result.principal,
-          clockToleranceSec: result.clockToleranceSec,
-        }
+      ? admitted(result)
       : { kind: "admit", clockToleranceSec: 0 };
   }
 
@@ -104,9 +103,14 @@ export async function admitToTier(
       scheme: result.principal.scheme,
     };
   }
+  return admitted(result);
+}
+
+function admitted(result: Extract<AuthResult, { kind: "admit" }>): TierVerdict {
   return {
     kind: "admit",
     principal: result.principal,
     clockToleranceSec: result.clockToleranceSec,
+    ...(result.revoked !== undefined ? { revoked: result.revoked } : {}),
   };
 }
