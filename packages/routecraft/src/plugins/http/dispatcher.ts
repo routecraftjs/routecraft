@@ -1,5 +1,6 @@
 import { jsonResponse, missingCredentialResponse } from "./response.ts";
 import { callerRefusalResponse } from "./caller-refusal.ts";
+import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import {
@@ -527,7 +528,16 @@ export function createDispatcher(
         // boundary has already logged it; logging again would duplicate.
         const settled = finished.then(
           (result) => result,
-          () => undefined,
+          (err: unknown) => {
+            if (
+              principal !== undefined &&
+              callerRefusalOf(err, { routeId: entry.routeId, principal })
+                ?.kind === "insufficient_scope"
+            ) {
+              safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+            }
+            return undefined;
+          },
         );
         // The response is built by the responder, so nothing will ever read
         // the exchange's body, and a stream holds its socket or file

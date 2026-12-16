@@ -98,7 +98,8 @@ export function registerManagementReads(
     opsItem("id", (id) => api.describeRoute(id)),
   );
   // Always 200: a read of the report, not a probe. The status that pages is
-  // the probe's, on `/health`.
+  // the probe's, on `/health`. The body varies with the credential, so no
+  // cache may keep it.
   registerOpsRoute(
     ops,
     routes,
@@ -109,13 +110,17 @@ export function registerManagementReads(
       path: "/health",
     },
     (route) =>
-      route.transform((_body, exchange) =>
-        projectReport(
-          health.report("all"),
-          details === "always" ||
-            (details === "when-authenticated" &&
-              principalOf(exchange) !== undefined),
+      route
+        .header("routecraft.http.response.headers", () => ({
+          "cache-control": "no-store",
+        }))
+        .transform((_body, exchange) =>
+          projectReport(
+            health.report("all"),
+            details === "always" ||
+              (details === "when-authenticated" &&
+                principalOf(exchange) !== undefined),
+          ),
         ),
-      ),
   );
 }

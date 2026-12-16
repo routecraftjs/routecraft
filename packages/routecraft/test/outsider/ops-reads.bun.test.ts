@@ -9,7 +9,12 @@ import {
   type CraftConfig,
   type HealthDetailsExposure,
 } from "@routecraft/routecraft";
-import { bootServer, signHs256, type TestContext } from "@routecraft/testing";
+import {
+  bootServer,
+  signHs256,
+  waitFor,
+  type TestContext,
+} from "@routecraft/testing";
 
 const SECRET = "ops-reads-outsider-secret-please-change-me";
 const ISSUER = "https://idp.test";
@@ -101,6 +106,11 @@ describe("outsider: the route listing and the health report as ops routes", () =
     const probe = (await (
       await get(base, "/health", "ops:health:read")
     ).json()) as Record<string, unknown>;
+    expect(
+      (await get(base, "/ops/health", "ops:health:read")).headers.get(
+        "cache-control",
+      ),
+    ).toBe("no-store");
     expect(read["view"]).toBe("all");
     expect(read["status"]).toBe(probe["status"]);
     expect(withoutAge(read["context"])).toEqual(withoutAge(probe["context"]));
@@ -133,7 +143,7 @@ describe("outsider: a route scope refusal is counted", () => {
   /**
    * @case An http() route's authorize() refuses an authenticated caller for a missing scope
    * @preconditions A walled default server with a jwt validator and a route requiring scope orders:write
-   * @expectedResult 403, and one auth:rejected with reason insufficient_scope, scheme bearer and source http; a caller holding the scope emits none
+   * @expectedResult 403, and one auth:rejected with reason insufficient_scope, scheme bearer and source http; a caller holding the scope emits none; a route that answers 202 before its pipeline runs still reports the refusal once the pipeline refuses
    */
   test("emits auth:rejected with insufficient_scope", async () => {
     const booted = await bootServer((builder) =>
@@ -154,6 +164,17 @@ describe("outsider: a route scope refusal is counted", () => {
             .authorize({ scopes: ["orders:write"] })
             .from(http({ path: "/orders", method: "POST" }))
             .transform(() => ({ ok: true })),
+          craft()
+            .id("orders-async")
+            .authorize({ scopes: ["orders:write"] })
+            .from(
+              http({
+                path: "/orders/async",
+                method: "POST",
+                respond: () => ({ status: 202 }),
+              }),
+            )
+            .transform(() => ({ ok: true })),
         ]),
     );
     t = booted.ctx;
@@ -173,6 +194,13 @@ describe("outsider: a route scope refusal is counted", () => {
     expect(rejections).toEqual([
       { reason: "insufficient_scope", scheme: "bearer", source: "http" },
     ]);
+
+    const detached = await fetch(`${base}/orders/async`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token("other")}` },
+    });
+    expect(detached.status).toBe(202);
+    expect(await waitFor(() => rejections.length === 2)).toBe(true);
   });
 });
 
