@@ -54,6 +54,13 @@ export interface OpsRouteOptions<I = HttpRequestBody> {
   tier: keyof OpsTiers;
   /** The capability's own scope, granted beside the tier's scope. */
   scope: OpsScope;
+  /**
+   * Whether the tier's scope admits a caller too. Default `true`. `false`
+   * for a read the tier must not hand out wholesale, such as the stored
+   * headers and body of an exchange: only {@link scope} admits, also on an
+   * open tier, where the route then refuses every caller without it.
+   */
+  tierGrants?: boolean;
   /** Path under `/ops`, such as `/deferrals`. */
   path: string;
   /** Default `GET`. A `GET` or `HEAD` route is tagged `read-only`. */
@@ -101,7 +108,7 @@ export type OpsRoutePrepare = PreFromBuilder<RootState>;
  */
 function startOpsRoute<I>(
   mount: string,
-  tierScope: string | undefined,
+  scopes: readonly string[] | undefined,
   options: OpsRouteOptions<I>,
   exposed: OpsRouteTool | undefined,
   door?: OpsRouteDoor,
@@ -117,9 +124,9 @@ function startOpsRoute<I>(
   }
   const prepared = options.prepare ? options.prepare(base) : base;
   const gated =
-    tierScope === undefined
+    scopes === undefined
       ? prepared
-      : prepared.authorize({ anyScope: [options.scope, tierScope] });
+      : prepared.authorize({ anyScope: [...scopes] });
   const source = {
     mount,
     path: options.path,
@@ -171,7 +178,9 @@ export type OpsRouteStart<B = HttpRequestBody> = Retyped<
  * so it admits anonymous callers as the tier does; a scope string admits a
  * caller carrying either the capability's own `scope` or the tier's, which
  * is how an operator hands out one capability without the whole tier, and
- * the capability scope is then listed in the `/ops` discovery document. The
+ * the capability scope is then listed in the `/ops` discovery document.
+ * `tierGrants: false` drops the tier's scope, open tier included, so only
+ * the capability's own scope admits. The
  * route is `hidden`, tagged `ops` (left out of the telemetry store by
  * default) and `read-only` for a `GET` or `HEAD`, and runs the whole route chain:
  * `.throttle()`, `.cache()` and the rest apply as on any route.
@@ -191,7 +200,7 @@ export type OpsRouteStart<B = HttpRequestBody> = Retyped<
  * ```
  *
  * @param c - The contributing plugin's context
- * @param options - Id, tier, scope, path, method, input and tool
+ * @param options - Id, tier, scope, tierGrants, path, method, input and tool
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
  * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, `path` does not
@@ -317,9 +326,14 @@ function register<I>(
       : undefined;
   if (tier === undefined || tier === false) return false;
   claimPath(ops, options);
-  const tierScope = tier === true ? undefined : tier;
-  const start = startOpsRoute(ops.mount, tierScope, options, exposed, door);
+  const scopes =
+    options.tierGrants === false
+      ? [options.scope]
+      : tier === true
+        ? undefined
+        : [options.scope, tier];
+  const start = startOpsRoute(ops.mount, scopes, options, exposed, door);
   routes.register(...finish(start).build());
-  if (tierScope !== undefined) ops.advertiseScope(options.scope);
+  if (scopes !== undefined) ops.advertiseScope(options.scope);
   return true;
 }

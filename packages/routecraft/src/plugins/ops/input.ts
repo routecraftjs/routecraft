@@ -21,6 +21,7 @@ export type OpsInputField =
       readonly maximum?: number;
     }
   | { readonly type: "boolean"; readonly description: string }
+  | { readonly type: "time"; readonly description: string }
   | {
       readonly type: "enum";
       readonly description: string;
@@ -55,6 +56,10 @@ export type OpsInputOf<
 };
 
 type Issue = StandardSchemaV1.Issue;
+
+/** A date and a time with its zone, the only form a time filter compares right as text. */
+const ZONED_DATE_TIME =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
 /** Read one field, or the issue that refuses it. */
 function readField(
@@ -104,6 +109,18 @@ function readField(
       if (raw === false || raw === "false") return { value: false };
       return { message: "must be true or false" };
     }
+    case "time": {
+      if (
+        typeof raw !== "string" ||
+        !ZONED_DATE_TIME.test(raw) ||
+        Number.isNaN(Date.parse(raw))
+      ) {
+        return {
+          message: "must be an ISO 8601 date and time with a zone",
+        };
+      }
+      return { value: raw };
+    }
     case "enum": {
       if (typeof raw !== "string" || !field.values.includes(raw)) {
         return { message: `must be one of ${field.values.join(", ")}` };
@@ -135,6 +152,8 @@ function jsonSchemaOf(field: OpsInputField): Record<string, unknown> {
       };
     case "boolean":
       return { type: "boolean", description };
+    case "time":
+      return { type: "string", format: "date-time", description };
     case "enum":
       return { type: "string", enum: [...field.values], description };
     case "strings":
