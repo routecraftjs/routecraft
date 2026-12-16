@@ -49,8 +49,7 @@ import { rcCodeOf } from "../brand.ts";
 import { refusedExchangeOf } from "../authorization-refusal.ts";
 import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
-import { OPS_TAG } from "../plugins/ops/tag.ts";
-import { SITE_TAG } from "../adapters/site/tag.ts";
+import { QUIET_TAGS } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
 
 /**
@@ -1076,7 +1075,7 @@ function excludes(
 function withOpsDefault(
   exclude: TelemetryExclude | undefined,
 ): TelemetryExclude {
-  return { ...exclude, tags: exclude?.tags ?? [OPS_TAG, SITE_TAG] };
+  return { ...exclude, tags: exclude?.tags ?? [...QUIET_TAGS] };
 }
 
 /** How many excluded exchange ids the event filter remembers. */

@@ -14,11 +14,14 @@ All events share the same envelope:
 
 ```ts skip="fragment: not a complete statement on its own"
 {
-  ts: string       // ISO timestamp
-  context: CraftContext
-  details: {...}   // event-specific fields (see tables below)
+  ts: string         // ISO timestamp
+  contextId: string  // the context that emitted it
+  seq: number        // the event's place in its context, from 1
+  details: {...}     // event-specific fields (see tables below)
 }
 ```
+
+`seq` counts every event the context emits, subscribed or not, so `contextId` and `seq` together name one event. A gap between two numbers a subscriber saw is events it did not receive. The [ops event tail](/docs/reference/plugins/opsplugin#tailing-events) uses the pair as its SSE id to resume a dropped connection.
 
 An [`event()`](/docs/reference/adapters/event) route is not delivered the events its own exchanges cause, so an observability route cannot feed on itself.
 

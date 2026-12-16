@@ -56,6 +56,9 @@ export class EventBus {
   /** Catch-all handlers subscribed via `"*"` (receive every event) */
   private readonly catchAllHandlers: Subscribers = new Map();
 
+  /** The `seq` of the last event emitted. */
+  private lastSeq = 0;
+
   /** Header names left out of every snapshot, lowercased. */
   private secretHeaders: ReadonlySet<string> = new Set(CREDENTIAL_HEADERS);
 
@@ -87,7 +90,7 @@ export class EventBus {
    * `ctx.on("route:exchange:failed", forRoute("orders", handler))`.
    *
    * @param event - Exact event name or `"*"`
-   * @param handler - Callback receiving `{ ts, contextId, details }`
+   * @param handler - Callback receiving `{ ts, contextId, seq, details }`
    * @param options - `snapshots: true` to receive the `_snapshot` envelope.
    *   It holds for this subscription alone: the same handler subscribed to
    *   another event without it receives no envelope there
@@ -160,7 +163,7 @@ export class EventBus {
    * Accepts the same names as `on()` (exact names or `"*"`).
    *
    * @param event - Exact event name or `"*"`
-   * @param handler - Callback receiving `{ ts, contextId, details }`
+   * @param handler - Callback receiving `{ ts, contextId, seq, details }`
    * @param options - `snapshots: true` to receive the `_snapshot` envelope
    * @param reader - Who the subscription is counted under
    * @returns Unsubscribe function (call to remove the handler before it fires)
@@ -209,6 +212,9 @@ export class EventBus {
     details: EventDetailsMap[K],
     exchange?: EventExchange,
   ): void {
+    // Taken before the early return, so a gap between two numbers a reader
+    // saw always means events it did not see, never a quiet bus.
+    const seq = ++this.lastSeq;
     const exactSet = this.handlers.get(event);
     const exactCount = exactSet ? exactSet.size : 0;
     if (exactCount === 0 && this.catchAllHandlers.size === 0) return;
@@ -217,6 +223,7 @@ export class EventBus {
     const payloadOf = (given: EventDetailsMap[K]): EventPayload<K> => ({
       ts,
       contextId: this.contextId,
+      seq,
       details: given,
       _event: event,
     });

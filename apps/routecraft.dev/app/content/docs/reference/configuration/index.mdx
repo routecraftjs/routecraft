@@ -240,7 +240,7 @@ export default defineProject({
 | `health` | `{ details?: 'always' \| 'when-authenticated' \| 'never' }` | `{ details: 'when-authenticated' }` | How much per-component detail to expose. Statuses are always served; with no validator in scope the default withholds details (explicit `when-authenticated` with none refuses the boot). |
 | `tiers.introspection` | `false \| true \| string` | `false` | Admission to `GET /ops/routes`, `GET /ops/routes/{id}` and `GET /ops/health`, beside the capability scopes `ops:routes:read` and `ops:health:read`. See the [management API](/docs/reference/plugins/opsplugin#management-api). |
 | `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`, beside the capability scope `ops:routes:dispatch`. Always its own scope. |
-| `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the [live event tail](/docs/reference/plugins/opsplugin#tailing-events). |
+| `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the [live event tail](/docs/reference/plugins/opsplugin#tailing-events), beside the capability scope `ops:events:read`. |
 | `indicators` | `Indicator[]` | `[]` | Indicators to register, declared with [`defineIndicator`](/docs/reference/plugins/opsplugin#define-indicator). |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a request's W3C trace context joins an ops route's exchange, and a dispatched exchange with it, to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a remote sends it. |
 

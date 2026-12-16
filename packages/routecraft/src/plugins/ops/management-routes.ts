@@ -1,6 +1,6 @@
 /**
  * The management API as ops routes: route listing, route describe, the
- * health report and dispatch.
+ * health report, dispatch and the event tail.
  *
  * Each is an ordinary route on the ops mount, so it runs the whole route
  * chain and admits a caller holding its own capability scope or its tier's.
@@ -22,6 +22,7 @@ import {
 } from "../../trace-context.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { ManagementApi, OpsDispatchRefusal } from "./management";
+import type { EventTail } from "./event-tail.ts";
 import { NOT_FOUND, opsItem } from "./not-found.ts";
 import { projectReport } from "./report.ts";
 import { registerOpsRoute } from "./route.ts";
@@ -319,5 +320,48 @@ export function registerDispatch(
             .outcome,
         })),
     { answersFor: "id", rawBody: true, respond: respondWithDispatch },
+  );
+}
+
+/**
+ * Register `GET /ops/events` under the events tier: the context event bus
+ * tailed as Server-Sent Events.
+ *
+ * `Last-Event-ID` resumes a reconnecting `EventSource`; `?lastEventId=` is
+ * the same for a client that reconnects by hand, and the header wins when
+ * both are sent. `?route=` repeats, so it is read from the URL rather than
+ * from the parsed query, which keeps one value per name. A filter narrows
+ * what the caller sees; it is not authorization, which the tier decides.
+ *
+ * @param ops - The ops service the plugin provides as `OPS`
+ * @param routes - The ops plugin's route registry
+ * @param tail - The replay ring every tail reads
+ * @internal
+ */
+export function registerEventTail(
+  ops: OpsService,
+  routes: PluginContext["routes"],
+  tail: EventTail,
+): void {
+  registerOpsRoute(
+    ops,
+    routes,
+    {
+      id: "routecraft.ops.events.tail",
+      tier: "events",
+      scope: "ops:events:read",
+      path: "/events",
+    },
+    (route) =>
+      route.transform((_body, exchange) => {
+        const { headers } = exchange;
+        const url = new URL(headers["routecraft.http.url"] as string);
+        return tail.open({
+          lastEventId:
+            headers["routecraft.http.rawHeaders"]?.["last-event-id"] ??
+            headers["routecraft.http.query"]?.["lastEventId"],
+          routes: url.searchParams.getAll("route"),
+        });
+      }),
   );
 }

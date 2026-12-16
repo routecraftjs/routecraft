@@ -400,7 +400,8 @@ export interface OpsTiers {
   /** `POST /ops/routes/{id}/exchanges`. */
   dispatch?: OpsTier;
   /**
-   * `GET /ops/events`, the context event bus tailed as Server-Sent Events.
+   * `GET /ops/events`, the context event bus tailed as Server-Sent Events,
+   * resumable from `Last-Event-ID` and filterable by route.
    *
    * Its own tier rather than a corner of introspection: the route listing
    * describes an app's shape, while the tail carries what it is doing right
@@ -564,36 +565,6 @@ export interface OpsRouteQuery extends OpsRouteFilter {
   limit?: number;
   after?: string;
 }
-
-/**
- * One item from the event tail.
- *
- * `dropped` and `heartbeat` are the tail's own signals rather than bus
- * events: a slow reader must learn that it missed something instead of
- * silently seeing a gap, and an idle app must still put a byte on the wire
- * often enough that an intermediary does not reap the connection.
- */
-export type OpsEventTailItem =
-  | {
-      kind: "event";
-      /** The bus event's name, which rides the SSE `event` field. */
-      name: string;
-      /**
-       * The frame's payload, already rendered to JSON.
-       *
-       * Rendered when the event is emitted rather than when the reader takes
-       * it, for two reasons. A bus payload may carry `exchange.body`, which
-       * the framework deliberately leaves mutable, so a reference held until
-       * the reader catches up could report a value that never existed at the
-       * moment it was emitted. And holding a few hundred payloads by
-       * reference pins whatever they reach, which on a route moving large
-       * bodies is all of it. Rendering unpins that; the tail's byte budget
-       * is what bounds what remains.
-       */
-      data: string;
-    }
-  | { kind: "dropped"; count: number }
-  | { kind: "heartbeat" };
 
 /**
  * What a dispatch produced.

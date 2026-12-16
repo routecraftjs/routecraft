@@ -277,7 +277,6 @@ export type {
   OpsRouteFilter,
   OpsRouteQuery,
   OpsRouteSchemas,
-  OpsEventTailItem,
   OpsRouteSummary,
   OpsTier,
   OpsTiers,
