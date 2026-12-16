@@ -53,6 +53,12 @@ export {
   type RuntimeVersion,
 } from "./shared/runtime-version.ts";
 export { opsItem } from "./plugins/ops/not-found.ts";
+export { opsInput } from "./plugins/ops/input.ts";
+export {
+  TOOL_NAME_CHARACTER_CLASS,
+  TOOL_NAME_MAX_LENGTH,
+} from "./tool-source.ts";
+export { PAGE_FIELDS } from "./plugins/ops/pagination.ts";
 export { refuseBrowserCredential } from "./plugins/http/credentials.ts";
 export { parseCookies } from "./plugins/http/cookies.ts";
 export { carryAdmission } from "./auth/admission.ts";

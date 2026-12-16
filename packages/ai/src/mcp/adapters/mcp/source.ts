@@ -6,6 +6,7 @@ import {
   type Exchange,
   type Source,
   type Subscription,
+  type ToolSources,
 } from "@routecraft/routecraft";
 import { MCP, type McpService } from "../../port.ts";
 import type {
@@ -125,7 +126,15 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
    */
   readonly proxyRef: McpProxyRef | undefined;
 
-  constructor(options: McpServerOptions = {}) {
+  /**
+   * @param options - The `mcp()` source options
+   * @param toolName - Internal: the tool's name in place of the route id,
+   *   for a route served through `TOOL_SOURCE` whose id is dotted
+   */
+  constructor(
+    options: McpServerOptions = {},
+    private readonly toolName?: string,
+  ) {
     (this as unknown as Record<symbol, boolean>)[BRAND_MCP_ADAPTER] = true;
     if (options.ui !== undefined) assertValidUiOptions(options.ui);
     this.proxyRef = assertValidProxyOptions(options);
@@ -143,7 +152,7 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
       });
     }
 
-    const endpoint = meta.routeId;
+    const endpoint = this.toolName ?? meta.routeId;
     if (this.proxyRef !== undefined) {
       return this.subscribeProxy(sub, this.proxyRef, endpoint, meta.discovery);
     }
@@ -195,12 +204,13 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
       endpoint,
       description,
       handler: entryHandler,
-      ...this.routeToolMetadata(context, endpoint, discovery),
+      ...this.routeToolMetadata(context, meta.routeId, discovery),
     };
     if (discovery?.input !== undefined) entry.input = discovery.input;
     if (discovery?.output !== undefined) entry.output = discovery.output;
     if (this.options.ui !== undefined) entry.ui = this.options.ui;
     if (meta.registeredBy !== undefined) entry.registeredBy = meta.registeredBy;
+    if (endpoint !== meta.routeId) entry.routeId = meta.routeId;
 
     await this.holdUntilAborted(sub, () => service.registerLocal(entry));
   }
@@ -516,3 +526,13 @@ function assertValidProxyOptions(
   }
   return ref;
 }
+
+/**
+ * Serves a route core declares as a tool (`TOOL_SOURCE`) as an MCP tool,
+ * under the name it gives rather than the route id.
+ *
+ * @internal
+ */
+export const mcpToolSources: ToolSources = {
+  source: ({ name }) => new McpSourceAdapter({}, name),
+};

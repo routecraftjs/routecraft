@@ -186,6 +186,46 @@ describe("HTTP Source Adapter", () => {
   });
 
   /**
+   * @case A GET route with queryAsBody reads its body from the query string
+   * @preconditions http({ path: "/orders/:id", method: "GET", queryAsBody: true }); the query repeats `tag` and also names `id`
+   * @expectedResult The body holds each query key once, a repeated key as an array, and the path parameter over the query key of the same name
+   */
+  test("queryAsBody turns the query and path params into the body", async () => {
+    const bound = await bootHttp({
+      routes: craft()
+        .id("query-body")
+        .from(http({ path: "/orders/:id", method: "GET", queryAsBody: true }))
+        .transform((body) => ({ echo: body }))
+        .to(noop()),
+      http: { port: 0 },
+    });
+    t = bound.ctx;
+
+    const res = await fetch(
+      `http://127.0.0.1:${bound.port}/orders/o-1?limit=5&tag=a&tag=b&id=other`,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      echo: { limit: "5", tag: ["a", "b"], id: "o-1" },
+    });
+  });
+
+  /**
+   * @case queryAsBody on a method that carries a body
+   * @preconditions http({ path: "/items", method: "POST", queryAsBody: true })
+   * @expectedResult The http() call throws RC5003: a POST has its own body
+   */
+  test("queryAsBody on a POST is refused with RC5003", () => {
+    let caught: unknown;
+    try {
+      http({ path: "/items", method: "POST", queryAsBody: true });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ rc: "RC5003" });
+  });
+
+  /**
    * @case DELETE with no return body responds 204 No Content
    * @preconditions Route's final body is undefined
    * @expectedResult Server responds 204 and Content-Length 0

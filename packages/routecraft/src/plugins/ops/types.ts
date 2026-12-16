@@ -262,6 +262,21 @@ export interface OpsPluginOptions {
    * fails the boot rather than admitting everyone.
    */
   tiers?: OpsTiers;
+  /**
+   * Serve the ops reads as MCP tools as well, on the application's MCP
+   * server: `true` exposes every read whose tier is a scope, a list names
+   * the tools to expose, such as `["ops-deferrals-list", "ops-health"]`.
+   * Default `false`.
+   *
+   * A tool is the same route as its `/ops` path, so it applies the same
+   * scopes and runs the same chain, and `tools/list` shows a caller only
+   * the tools it may call. The caller is the one the MCP server's validator
+   * admitted, not `ops.auth`'s. A disabled tier serves no tool, and an open
+   * tier (`true`) is never served as one, because the MCP listener is not
+   * the ops mount's. Needs `mcpPlugin()`; a name no ops route offers, or
+   * one whose tier is open, fails the start with `RC5053`.
+   */
+  mcp?: boolean | readonly string[];
   /** Indicators to register. See `defineIndicator`. */
   indicators?: readonly Indicator[];
   /**

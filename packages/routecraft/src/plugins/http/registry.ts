@@ -32,6 +32,8 @@ export interface HttpRouteEntry {
   readonly requiresPrincipal: boolean;
   /** Whether the route opted in to `routecraft.http.rawBody` on the exchange. */
   readonly rawBody: boolean;
+  /** The route takes its query string and path parameters as the body. */
+  readonly queryAsBody?: boolean;
   /** Webhook-signature gate; requests failing verification 401 before the route runs. */
   readonly signature: HttpWebhookSignatureOptions | undefined;
   /**

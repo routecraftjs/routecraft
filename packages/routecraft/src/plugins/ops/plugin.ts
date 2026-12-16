@@ -195,6 +195,7 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         state,
         opsMountName(serverName),
         tiers,
+        options.mcp ?? false,
       );
       const runtime: Runtime = {
         state,
@@ -421,6 +422,22 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
       const runtime = runtimes.get(c);
       if (!runtime) return;
 
+      if (Array.isArray(options.mcp)) {
+        const { offeredTools, openTools } = runtime.contributions;
+        const unknown = options.mcp.filter((name) => !offeredTools.has(name));
+        if (unknown.length > 0) {
+          throw rcError("RC5053", undefined, {
+            message: `ops.mcp names ${unknown.map((n) => `"${n}"`).join(", ")}, which no ops route offers. Offered: ${[...offeredTools].sort().join(", ") || "(none)"}.`,
+          });
+        }
+        const open = options.mcp.filter((name) => openTools.has(name));
+        if (open.length > 0) {
+          throw rcError("RC5053", undefined, {
+            message: `ops.mcp names ${open.map((n) => `"${n}"`).join(", ")}, whose tier is open (true). An open tier is not served as a tool, because the MCP server's listener is not the ops mount's; give the tier a scope.`,
+          });
+        }
+      }
+
       // An indicator naming a route that does not exist is a typo that would
       // otherwise present as a dependency stuck reporting nothing. Routes are
       // registered by the time start() runs, so this is the first point the
@@ -545,6 +562,16 @@ function validate(options: OpsPluginOptions): void {
   if (trace !== undefined && !isTraceContextMode(trace)) {
     throw rcError("RC5003", undefined, {
       message: `ops.traceContext must be one of ${TRACE_CONTEXT_MODES.map((m) => JSON.stringify(m)).join(", ")}; received ${JSON.stringify(trace)}.`,
+    });
+  }
+  const mcp = options.mcp;
+  if (
+    mcp !== undefined &&
+    typeof mcp !== "boolean" &&
+    !(Array.isArray(mcp) && mcp.every((name) => typeof name === "string"))
+  ) {
+    throw rcError("RC5053", undefined, {
+      message: `ops.mcp must be true, false, or a list of tool names; received ${JSON.stringify(mcp)}.`,
     });
   }
   for (const [name, value] of Object.entries(options.tiers ?? {})) {

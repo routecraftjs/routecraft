@@ -8,7 +8,12 @@ import {
   type PluginContext,
   type OpsPage,
 } from "@routecraft/routecraft";
-import { opsItem } from "@routecraft/routecraft/internal";
+import {
+  opsInput,
+  opsItem,
+  PAGE_FIELDS,
+} from "@routecraft/routecraft/internal";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { AgentSessionRuntime } from "./session/runtime.ts";
 import type {
   AgentSessionScope,
@@ -362,6 +367,28 @@ function driveSessionsAtBoot(
   );
 }
 
+const SESSION_LIST_INPUT = opsInput({
+  agent: {
+    type: "string",
+    maxLength: 256,
+    description: "Only sessions of this agent id.",
+  },
+  ...PAGE_FIELDS,
+});
+
+type SessionListQuery = StandardSchemaV1.InferOutput<typeof SESSION_LIST_INPUT>;
+
+const SESSION_ID_INPUT = opsInput(
+  {
+    session: {
+      type: "string",
+      maxLength: 256,
+      description: "The agent session id.",
+    },
+  },
+  ["session"],
+);
+
 /**
  * The agent sessions listing as two ops routes: every named session the
  * store knows, with its turn state and inbox depth, at
@@ -384,13 +411,12 @@ function registerSessionRoutes(
 ): void {
   const scope: AgentSessionScope = "operator";
   const list = (
-    query: Readonly<Record<string, string>>,
+    query: SessionListQuery,
   ): Promise<OpsPage<AgentSessionSummary>> => {
     if (sessions === undefined) return Promise.resolve({ items: [] });
-    const agent = query["agent"];
     return sessions.summaries({
       scope,
-      ...(agent !== undefined ? { agent } : {}),
+      ...(query.agent !== undefined ? { agent: query.agent } : {}),
       ...parsePageQuery(query),
     });
   };
@@ -401,11 +427,14 @@ function registerSessionRoutes(
       tier: "introspection",
       scope: "ops:agent-sessions:read",
       path: "/agent-sessions",
+      input: SESSION_LIST_INPUT,
+      tool: {
+        name: "ops-agent-sessions-list",
+        description:
+          "List agent sessions, optionally for one agent, a page at a time.",
+      },
     },
-    (route) =>
-      route.transform((_body, ex) =>
-        list(ex.headers["routecraft.http.query"] ?? {}),
-      ),
+    (route) => route.transform((query) => list(query)),
   );
   opsRoute(
     c,
@@ -414,8 +443,16 @@ function registerSessionRoutes(
       tier: "introspection",
       scope: "ops:agent-sessions:read",
       path: "/agent-sessions/:session",
+      input: SESSION_ID_INPUT,
+      tool: {
+        name: "ops-agent-sessions-get",
+        description:
+          "One agent session by id: its agent, owner, turn state, message and turn counts, and when it last changed.",
+      },
     },
-    opsItem("session", (session) => sessions?.summary(session, scope)),
+    opsItem("agent session", ({ session }) =>
+      sessions?.summary(session, scope),
+    ),
   );
 }
 
