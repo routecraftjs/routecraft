@@ -1779,7 +1779,11 @@ export class McpServer {
       }
       // The built-in, or the application route that replaced it.
       const connections = this.service.local.get(CONNECTIONS_TOOL);
-      if (connections !== undefined && !served.has(CONNECTIONS_TOOL)) {
+      if (
+        connections !== undefined &&
+        !served.has(CONNECTIONS_TOOL) &&
+        this.passesToolsFilter(connections)
+      ) {
         served.set(CONNECTIONS_TOOL, { entry: connections });
       }
       return served;

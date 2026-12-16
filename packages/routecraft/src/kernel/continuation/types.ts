@@ -123,8 +123,8 @@ export type DeferralPrincipal = Pick<PrincipalRef, "subject" | "issuer">;
 
 /**
  * The exchange id and principal a stored exchange carries, read from its
- * headers. Shared by both backends so the memory store's summary and the
- * sqlite store's query projection read the same fields.
+ * headers. The memory store's summary reads it; the sqlite store repeats the
+ * same header reads in SQL (`ORIGIN_COLUMNS`), so change both together.
  *
  * @internal
  */

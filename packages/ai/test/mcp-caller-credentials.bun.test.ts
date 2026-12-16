@@ -1660,6 +1660,27 @@ describe("per-caller credentials over the MCP door", () => {
   });
 
   /**
+   * @case The tools filter hides an application replacement on every mount
+   * @preconditions A per-caller client, an application mcp() route with id "connections", and a tools filter naming only the proxied tool
+   * @expectedResult Neither the root nor the client mount lists "connections": the filter exempts only the plugin's own tool, so a mount cannot serve what the root hides
+   */
+  test("the tools filter hides an application replacement", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start({
+      tools: ["drive_echo"],
+      routes: craft()
+        .id("connections")
+        .description("The application's own connections tool")
+        .from(mcp())
+        .transform(() => "the application's answer")
+        .build(),
+    });
+    const bearer = token("alice", "alice@acme.test");
+    expect(await listed(port, bearer)).toEqual(["drive_echo"]);
+    expect(await listed(port, bearer, "/mcp/drive")).toEqual(["echo"]);
+  });
+
+  /**
    * @case The tools filter and a client mount still carry the connections tool
    * @preconditions A per-caller client, a tools filter naming only the proxied tool, and a listing on the client's own mount
    * @expectedResult Both the root and the client mount list "connections" beside the proxied tool: it belongs to per-caller sign-in, not to the capabilities the filter selects

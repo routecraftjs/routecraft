@@ -34,5 +34,5 @@ export function opsItem<T>(
       .header("routecraft.http.response.status", (exchange) =>
         exchange.body === undefined ? 404 : 200,
       )
-      .transform((item) => item ?? NOT_FOUND);
+      .transform((item) => (item === undefined ? NOT_FOUND : item));
 }

@@ -447,8 +447,8 @@ export interface OpsPage<T> {
  * What is absent is as deliberate as what is here. Never the resume
  * token, which is the credential; never the stored exchange, which is the
  * caller's data and can be anything; never the step state or the
- * resume-payload schema. A listing answers what is waiting, on what, and
- * for how long.
+ * resume-payload schema. A listing answers what is waiting, on what, for
+ * how long, which exchange parked it and who that exchange ran as.
  */
 export interface OpsDeferralSummary {
   /** Deferral id, distinct from the deferred exchange's own id. */
@@ -477,7 +477,10 @@ export interface OpsDeferralSummary {
     /** Who resumed it. Only ever set on a `resumed` outcome. */
     by?: { subject: string; issuer?: string; clientId?: string };
   };
-  /** The deferred exchange's own id, the one its telemetry rows carry. */
+  /**
+   * The deferred exchange's own id, which its telemetry rows carry. Absent
+   * on a record whose stored exchange holds no id.
+   */
   exchangeId?: string;
   /** Who the deferred exchange ran as when it parked. Absent when it ran as nobody. */
   principal?: { subject: string; issuer?: string };

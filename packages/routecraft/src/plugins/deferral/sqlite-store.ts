@@ -533,8 +533,10 @@ export class SqliteDeferralStore implements DeferralStore {
     assertSweepLimit(query.limit);
     assertListCursor(query.after);
     return guard("list deferrals", () => {
-      // Only the summary's own columns, so a page never reads a serialized
-      // exchange out of the database to then drop it.
+      // The summary's own columns, plus the exchange id and principal read
+      // from the stored exchange in SQL (ORIGIN_COLUMNS): each row on the
+      // page parses its exchange once there, but the exchange never leaves
+      // the database.
       const where: string[] = [];
       const params: Array<string | number> = [];
       if (query.state !== undefined) {
@@ -773,7 +775,7 @@ interface DeferralRow {
   outcome_reason: string | null;
   outcome_by: string | null;
   continuation: string | null;
-  // Nullable-or-absent like `error_path`: all three arrive with version 5.
+  // Projected only by the list() query (ORIGIN_COLUMNS); absent from SELECT * rows.
   exchange_id?: string | null;
   principal_subject?: string | null;
   principal_issuer?: string | null;
@@ -782,8 +784,9 @@ interface DeferralRow {
 /**
  * The columns the management listing selects. Derived from
  * {@link DeferralRow} rather than re-typed, so the column-to-type mapping
- * for this table lives once: the query names these so the exchange, the
- * step state and the schema are never read at all.
+ * for this table lives once. The exchange's id and principal are projected
+ * from the stored exchange at query time; the exchange itself, the step
+ * state and the schema are never returned.
  */
 type DeferralSummaryRow = Pick<
   DeferralRow,

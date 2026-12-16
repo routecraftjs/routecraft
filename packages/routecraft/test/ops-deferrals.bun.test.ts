@@ -381,5 +381,6 @@ describe("the deferral summary projection", () => {
       "state",
       "waitingFor",
     ]);
+    expect(summary!.exchangeId).toBe("ex-1");
   });
 });
