@@ -594,6 +594,16 @@ jobs:
       - name: Smoke test Node embedding (pack + npm install + node runner.ts)
         run: node .github/scripts/smoke-test-embedding.mjs
 
+      # The engines floor: the first Node that loads the ESM-only build from
+      # require() without a flag.
+      - name: Use the Node floor from engines
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.12.0"
+
+      - name: Smoke test Node embedding on the floor
+        run: node .github/scripts/smoke-test-embedding.mjs
+
   # The outsider suites pass in `test` against the workspace sources. This
   # job runs the same files against the packed tarballs, which is the only
   # place a dropped export or a missing `exports` entry shows.

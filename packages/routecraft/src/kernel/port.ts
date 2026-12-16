@@ -39,8 +39,8 @@ const PORT_NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+@[0-9]+$/;
  *
  * Call it once, at module scope, and export the result. The identity is the
  * name: the token's key is `Symbol.for(name)`, so two copies of the module
- * declaring a port (the ESM and CJS builds of one package, a global CLI
- * beside a project's own install) mint tokens that resolve as one port. The
+ * declaring a port (two installs, or a global CLI beside a
+ * project's own install) mint tokens that resolve as one port. The
  * version segment is what makes that safe: two copies that agree on the name
  * agree on the contract, and a shape change ships under a new version. A
  * token with the name of a port but a key `port()` did not mint is refused

@@ -3,7 +3,7 @@ import { assertBetterSqliteRuns } from "../src/shared/sqlite/driver.ts";
 
 describe("assertBetterSqliteRuns", () => {
   /**
-   * @case better-sqlite3 13 on a Node without Node-API 10 (Node 22.0 to 22.13)
+   * @case better-sqlite3 13 on a Node without Node-API 10 (Node 22.12 and 22.13)
    * @preconditions version "13.0.3", nodeApi "9"
    * @expectedResult Throws RC5017 naming the consumer, the Node 22.14 floor and the better-sqlite3@12 fallback, instead of letting the addon segfault the process
    */

@@ -58,7 +58,7 @@ Bind `0.0.0.0` on the servers you publish, as on any container host, and put a D
 
 A service that embeds `@routecraft/routecraft` in its own Node application, rather than running `craft`, can use the Node buildpack directly:
 
-- **Runtime:** Node 22.6 or later.
+- **Runtime:** Node 22.12 or later.
 - **Build command:** `npm ci --omit=dev`, or your own build script.
 - **Run command:** `node --experimental-strip-types src/server.ts`, without the flag on Node 23.6 or later.
 

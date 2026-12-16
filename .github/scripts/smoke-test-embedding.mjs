@@ -15,7 +15,13 @@
  *   version: optional; defaults to packages/routecraft/package.json version
  */
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
@@ -36,9 +42,9 @@ if (!version) {
 }
 
 const packDir = join(rootDir, "dist", "packs");
-const smokeDir = process.env.RUNNER_TEMP
-  ? join(process.env.RUNNER_TEMP, "smoke-embedding")
-  : join(tmpdir(), "routecraft-smoke-embedding");
+const smokeDir = mkdtempSync(
+  join(process.env.RUNNER_TEMP ?? tmpdir(), "routecraft-smoke-embedding-"),
+);
 
 function run(cmd, opts = {}) {
   const cwd = opts.cwd || rootDir;
@@ -72,7 +78,6 @@ if (tarballs.length !== 1) {
 }
 
 // 2. Temp dir: npm init + install routecraft from the tarball only.
-mkdirSync(smokeDir, { recursive: true });
 run("npm init -y", { cwd: smokeDir });
 const smokePkgPath = join(smokeDir, "package.json");
 const smokePkg = JSON.parse(readFileSync(smokePkgPath, "utf8"));
@@ -144,6 +149,38 @@ if (!output.includes("Hello, embedded-node!")) {
 }
 
 console.log(output);
+
+// 4b. A CommonJS consumer loads the ESM-only package through require(esm),
+//     unflagged from Node 22.12, the engines floor.
+const requireRunnerSource = `const { craft, direct, ContextBuilder } = require("@routecraft/routecraft");
+
+(async () => {
+  const route = craft()
+    .id("greet")
+    .from(direct())
+    .transform((body) => "Hello, " + body.name + "!");
+  const { context, client } = await new ContextBuilder().routes(route).build();
+  context.start();
+  try {
+    await client.sendDirect("greet", { name: "required" });
+    console.log("[smoke-embedding] require OK");
+  } finally {
+    await context.stop();
+  }
+})();
+`;
+writeFileSync(join(smokeDir, "require-runner.cjs"), requireRunnerSource);
+const requireOutput = run("node require-runner.cjs", {
+  cwd: smokeDir,
+  stdio: ["ignore", "pipe", "pipe"],
+  env: { ...process.env, CRAFT_LOG_LEVEL: "silent" },
+}).toString();
+if (!requireOutput.includes("[smoke-embedding] require OK")) {
+  console.error(
+    "Expected require() of the package to dispatch, got:\n" + requireOutput,
+  );
+  process.exit(1);
+}
 
 // 5. Negative arm: a runner that uses cron() (whose driver `croner` is an
 //    optional peer dep that we deliberately did not install) should fail
