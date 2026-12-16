@@ -50,6 +50,30 @@ export function sqliteChanges(db: SqliteDatabase): number {
   return row.changed;
 }
 
+/** Run `work` as one write transaction, so no other writer lands inside it. */
+export function sqliteWriteTransaction<T>(
+  db: SqliteDatabase,
+  work: () => T,
+): T {
+  let open = false;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    open = true;
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    if (open) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // The failed statement already ended the transaction.
+      }
+    }
+    throw error;
+  }
+}
+
 /**
  * Which store a database file belongs to, stamped into
  * `PRAGMA application_id` so a store can tell its own file from another's.

@@ -13,8 +13,8 @@
 #        .github/scripts/trivy.sh gate <image|fs> <trivy arguments...> <target>
 set -euo pipefail
 
-# Pulled through Google's Docker Hub mirror: Docker Hub refuses runner addresses
-# that other repositories have spent, and the digest pins the same image.
+# Through Google's Docker Hub mirror: Docker Hub refuses anonymous pulls from
+# a runner address other repositories have spent. The digest pins the bytes.
 TRIVY_IMAGE="mirror.gcr.io/aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969"
 
 if [ "${1:-}" = "gate" ]; then

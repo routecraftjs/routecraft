@@ -428,11 +428,6 @@ export function connectOwner(serverId: string): string {
   return `mcp:${serverId}`;
 }
 
-/** The client a store owner made by {@link connectOwner} names, or `undefined` for any other owner. */
-export function connectOwnerClient(owner: string): string | undefined {
-  return owner.startsWith("mcp:") ? owner.slice("mcp:".length) : undefined;
-}
-
 /**
  * The store owner the client a gateway registered for itself is kept under,
  * one per configured client: every caller's grant was issued to it.

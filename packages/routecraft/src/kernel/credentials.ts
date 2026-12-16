@@ -23,6 +23,17 @@ export interface StoredCredential {
   readonly updatedAt: number;
 }
 
+/**
+ * What a store lists about one credential: everything but its value, so a
+ * listing never reads, unseals or returns a secret.
+ */
+export interface CredentialRecord {
+  readonly owner: string;
+  readonly version: number;
+  readonly issuedAt: number;
+  readonly updatedAt: number;
+}
+
 /** What a compare-and-swap write reports. */
 export type CredentialWrite =
   | { readonly written: true; readonly version: number }
@@ -55,7 +66,9 @@ export interface CredentialStore {
    *
    * A store must never issue the same version twice for one owner, also
    * after a {@link delete}: a writer that read a record before it was
-   * removed must not pass against the record that replaced it.
+   * removed must not pass against the record that replaced it. Drawing
+   * every version from one counter for the whole store meets this without
+   * remembering removed owners.
    *
    * @param value - A JSON value: the SQLite store keeps it as JSON, so a
    *   `Date`, `Map` or class instance does not come back as written
@@ -78,8 +91,16 @@ export interface CredentialStore {
     owner: string,
     options?: { readonly ifVersion?: number },
   ): Promise<boolean>;
-  /** Every owner and its credential. */
-  list(): Promise<Array<StoredCredential & { readonly owner: string }>>;
+  /**
+   * The owners held, in owner order, without their values: read one with
+   * {@link get}.
+   *
+   * @param options.prefix - Only owners that start with it, such as
+   *   {@link callerCredentialPrefix} for the callers of one client
+   */
+  list(options?: {
+    readonly prefix?: string;
+  }): Promise<readonly CredentialRecord[]>;
   /** Release the store's handle. */
   close(): Promise<void>;
 }
@@ -124,6 +145,22 @@ export function callerCredentialOwner(
     chain.push([hop.issuer, hop.subject]);
   }
   return `${CALLER_OWNER_PREFIX}${JSON.stringify([base, chain])}`;
+}
+
+/**
+ * What every owner {@link callerCredentialOwner} builds for `base` starts
+ * with, and no other owner does: the prefix that lists one client's callers.
+ * Given `holder`, only the owners whose outermost hop is that holder, the
+ * holder's own credential and those kept for it through an agent.
+ */
+export function callerCredentialPrefix(
+  base: string,
+  holder?: { readonly issuer: string; readonly subject: string },
+): string {
+  const prefix = `${CALLER_OWNER_PREFIX}[${JSON.stringify(base)},`;
+  return holder === undefined
+    ? prefix
+    : `${prefix}[${JSON.stringify([holder.issuer, holder.subject])}`;
 }
 
 /**

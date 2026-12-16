@@ -17,4 +17,4 @@ Routecraft serves no page for this. A sign-in plugin provides the new port `MCP_
 - Events `plugin:mcp:grant:required | stored | refused | lost`.
 - `craft connect --list` shows who is signed in; `craft disconnect <client> --subject <sub>`, `--subject <sub> --all` and `--all-callers` remove callers' credentials.
 - Core exports `callerCredentialOwner` and `parseCallerCredentialOwner`; `CredentialLogin.callers` marks a login with no shared credential.
-- The shipped credential stores never issue the same version twice for one owner, also after a delete, so a write that read a removed record cannot pass against its replacement; `CredentialStore` now states this as a rule for a custom store. The SQLite store adds a `retired_versions` table (schema version 2).
+- The shipped credential stores never issue the same version twice for one owner, also after a delete, so a write that read a removed record cannot pass against its replacement; `CredentialStore` now states this as a rule for a custom store.

@@ -1,5 +1,5 @@
 import type { CacheProvider } from "@routecraft/routecraft";
-import type { ConformanceRunner } from "./deferral-store-conformance";
+import type { ConformanceRunner } from "./conformance-runner";
 
 /**
  * The contract every `CacheProvider` meets, as a suite a backend runs

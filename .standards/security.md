@@ -299,9 +299,12 @@ Per-caller credentials hold these rules, and a change that weakens one is a
   to the gateway's login; the account's name is stored with the credential
   so the person sees what they connected. A client's `account` rule, such
   as `sameEmail()`, runs before anything is stored when it is set.
-- **A stored version is never issued twice.** A credential store keeps the
-  last version of a removed owner, so a refresh that began before a
-  disconnect cannot overwrite the account connected after it.
+- **A stored version is never issued twice.** A credential store never
+  issues a version twice for one owner, also after a delete, so a refresh
+  that began before a disconnect cannot overwrite the account connected
+  after it. The shipped stores draw every version from one counter for the
+  whole store, so they keep nothing about an owner once it is removed.
+  `credentialStoreConformance` from `@routecraft/testing` checks the rule.
 
 If an agent needs to thread user-specific data into an MCP tool call (e.g.
 "only fetch documents for tenant X"), do it as a regular tool argument: the

@@ -117,8 +117,10 @@ export function scopedCredentialStore(
       allow(owner);
       return store.delete(owner, options);
     },
-    async list() {
-      return (await store.list()).filter((held) => owners.has(held.owner));
+    async list(options) {
+      return (await store.list(options)).filter((held) =>
+        owners.has(held.owner),
+      );
     },
     async close() {},
   };
