@@ -764,11 +764,30 @@ export class McpServer {
         const principal = auth?.kind === "admit" ? auth.principal : undefined;
         const token = auth?.kind === "admit" ? auth.credential : undefined;
         let grantable: readonly string[] | undefined;
+        const discover = this.service.discover;
+        const stepUp =
+          principal?.scheme === "bearer" && this.host.stepUp?.() !== undefined;
+        const call =
+          principal !== undefined && (discover !== undefined || stepUp)
+            ? await rpcCallOf(request)
+            : undefined;
         if (
-          principal?.scheme === "bearer" &&
-          this.host.stepUp?.() !== undefined
+          principal !== undefined &&
+          discover !== undefined &&
+          call !== undefined &&
+          call.tool === undefined
         ) {
-          const call = await rpcCallOf(request);
+          await discover(
+            {
+              principal: this.host.authority.brand(principal),
+              authority: this.host.authority,
+            },
+            endpoint.mount.kind === "client"
+              ? [endpoint.mount.segment]
+              : undefined,
+          );
+        }
+        if (principal !== undefined && stepUp) {
           if (call !== undefined) {
             grantable = await this.grantableFor(principal);
             if (call.tool !== undefined && grantable !== undefined) {
