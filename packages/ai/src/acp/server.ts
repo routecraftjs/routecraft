@@ -156,7 +156,7 @@ export class AcpServer {
             "ACP request refused: origin is not allowed by this mount's CORS policy",
           );
           return Response.json(
-            { error: "Forbidden" },
+            { error: "forbidden" },
             { status: 403, headers: corsHeaders },
           );
         }
@@ -168,7 +168,7 @@ export class AcpServer {
         }
         if (url.pathname !== path && url.pathname !== `${path}/`) {
           return Response.json(
-            { error: "Not Found", path: url.pathname },
+            { error: "not found", path: url.pathname },
             { status: 404, headers: corsHeaders },
           );
         }
@@ -203,7 +203,7 @@ export class AcpServer {
               "ACP request presented a credential for another connection's owner",
             );
             return Response.json(
-              { error: "Forbidden" },
+              { error: "forbidden" },
               { status: 403, headers: corsHeaders },
             );
           }

@@ -110,7 +110,7 @@ export function methodNotAllowed(allow: string): Response {
   return new Response(null, { status: 405, headers: { Allow: allow } });
 }
 
-/** Reason phrases for the statuses a door refuses with. */
+/** Reason phrases for the statuses a door refuses with (RFC 9110 names). */
 const STATUS_TEXT: Readonly<Record<number, string>> = {
   400: "Bad Request",
   401: "Unauthorized",
@@ -119,10 +119,19 @@ const STATUS_TEXT: Readonly<Record<number, string>> = {
   405: "Method Not Allowed",
   409: "Conflict",
   410: "Gone",
+  413: "Content Too Large",
   429: "Too Many Requests",
   500: "Internal Server Error",
   503: "Service Unavailable",
 };
+
+/**
+ * The `error` word a JSON refusal carries for its status: the reason phrase in
+ * lower case. One table, so a status and the word sent with it cannot drift.
+ */
+export function errorLabel(status: number): string {
+  return (STATUS_TEXT[status] ?? "error").toLowerCase();
+}
 
 /**
  * A refusal re-rendered for a browser loading a page: the same status as

@@ -6,6 +6,7 @@ import {
 } from "../../pipeline/caller-refusal.ts";
 import {
   bearerChallengeHeaders,
+  errorLabel,
   insufficientScopeResponse,
   jsonResponse,
   textRefusal,
@@ -153,16 +154,18 @@ function refusalResponse(
   }
 }
 
+const answer = (status: number) => ({ status, error: errorLabel(status) });
+
 /** The status and the `error` word each refusal kind answers with. */
 const REFUSAL_STATUS: Record<RefusalKind, { status: number; error: string }> = {
-  invalid: { status: 400, error: "bad request" },
-  unauthenticated: { status: 401, error: "unauthorized" },
-  forbidden: { status: 403, error: "forbidden" },
-  not_found: { status: 404, error: "not found" },
-  conflict: { status: 409, error: "conflict" },
-  gone: { status: 410, error: "gone" },
-  rate_limited: { status: 429, error: "too many requests" },
-  unavailable: { status: 503, error: "service unavailable" },
+  invalid: answer(400),
+  unauthenticated: answer(401),
+  forbidden: answer(403),
+  not_found: answer(404),
+  conflict: answer(409),
+  gone: answer(410),
+  rate_limited: answer(429),
+  unavailable: answer(503),
 };
 
 /**

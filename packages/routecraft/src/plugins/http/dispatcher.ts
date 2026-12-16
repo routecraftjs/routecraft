@@ -1,4 +1,5 @@
 import {
+  errorLabel,
   foldResponseHeaders,
   jsonResponse,
   missingCredentialResponse,
@@ -439,7 +440,7 @@ export function createDispatcher(
         // never err.message (see .standards/security.md section 10).
         safeNotify(() => opts.onSignatureRejected?.(err.signatureRejection));
         const response = jsonResponse(
-          { error: "unauthorized", reason: err.signatureRejection },
+          { error: errorLabel(err.httpStatus), reason: err.signatureRejection },
           { status: err.httpStatus },
         );
         emitCompleted(opts, {
@@ -457,10 +458,7 @@ export function createDispatcher(
       const message =
         err instanceof Error ? err.message : "request body could not be parsed";
       const response = jsonResponse(
-        {
-          error: status === 413 ? "content too large" : "bad request",
-          message,
-        },
+        { error: errorLabel(status), message },
         { status },
       );
       emitCompleted(opts, {
