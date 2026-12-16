@@ -17,6 +17,7 @@ const INTERNAL_NAMES = [
   "isDevelopmentRuntime",
   "isSourceFixture",
   "opsItem",
+  "parseCookies",
   "parseRuntimeVersion",
   "principalIdentity",
   "refuseBrowserCredential",

@@ -215,7 +215,7 @@ Cookies show the rule handling a value that is *both* a wire header and a struct
 - **Inbound (`Cookie` request header).** A collection (`sid=abc; theme=dark`) encoded inside one transport slot, the same animal as the query string inside the URL. It earns a promoted *map* key, `routecraft.http.cookies: Record<string, string>`, exactly like `routecraft.http.query`. The raw form stays in `routecraft.http.rawHeaders["cookie"]`.
 - **Outbound (`Set-Cookie`).** Multi-valued, attribute-bearing (`Path` / `Domain` / `Max-Age` / `HttpOnly` / `Secure` / `SameSite`), and an instruction the adapter must serialise. It is a response hint, `routecraft.http.response.cookies: CookieSpec[]`, alongside `response.status` / `response.contentType`. It needs its own structured slot precisely because the flat `response.headers` map cannot express "two cookies, each with attributes."
 
-Neither is ever `body`: you never `.transform(body => newBody)` a cookie. (The HTTP source does not parse cookies today; `routecraft.http.cookies` and `routecraft.http.response.cookies` are the worked design for when it does.)
+Neither is ever `body`: you never `.transform(body => newBody)` a cookie. The HTTP source parses inbound cookies into `routecraft.http.cookies`, and leaves a session cookie off both slots on a mount whose auth reads it ([security.md](security.md) section 6b). `routecraft.http.response.cookies` is not built yet; it is the worked design for outbound cookies.
 
 ### Why the asymmetry across adapters is OK
 

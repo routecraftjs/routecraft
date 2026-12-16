@@ -46,8 +46,12 @@ export function resolveAllowedHostnames(
   );
 }
 
-/** Only serialized HTTP(S) origins are browser-admission identities. */
-function isBrowserOrigin(origin: string): boolean {
+/**
+ * Only serialized HTTP(S) origins are browser-admission identities.
+ *
+ * @internal
+ */
+export function isBrowserOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
     return (

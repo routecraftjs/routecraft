@@ -7,10 +7,8 @@ import type {
   ValidatorAuthOptions,
 } from "../../principal";
 import type { HttpOpenApiInfo } from "../../plugins/http/openapi";
-import type {
-  AnyOfAuthOptions,
-  SessionAuthOptions,
-} from "../../plugins/http/session.ts";
+import type { AnyOfAuthOptions } from "../../plugins/http/any-of.ts";
+import type { SessionAuthOptions } from "../../plugins/http/session.ts";
 import type {
   HttpWebhookSignatureOptions,
   HttpWebhookSignatureScheme,

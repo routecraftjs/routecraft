@@ -1,6 +1,8 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import type { TestContext } from "@routecraft/testing";
 import {
+  anyOf,
+  apiKey,
   craft,
   DefaultExchange,
   HTTP,
@@ -147,5 +149,54 @@ describe("the session cookie stays off the exchange", () => {
     };
     expect(body.cookies[COOKIE]).toBe(value);
     expect(body.session).toBeNull();
+  });
+
+  /**
+   * @case An API key inside anyOf stays off the exchange, wherever it is read
+   * @preconditions a mount with anyOf(apiKey in query "k", apiKey in header "x-key", session); one request per key location
+   * @expectedResult the query key is absent from routecraft.http.query and routecraft.http.url; the header key is absent from rawHeaders
+   */
+  test("strips every API key member of anyOf", async () => {
+    const sessions = memorySessions();
+    const bound = await bootSite({
+      routes: craft()
+        .id("keys")
+        .from(http({ path: "/keys", method: "GET" }))
+        .process(async (ex) =>
+          DefaultExchange.rewrap(ex, {
+            body: {
+              query: { ...ex.headers["routecraft.http.query"] },
+              url: ex.headers["routecraft.http.url"] ?? null,
+              raw: { ...ex.headers["routecraft.http.rawHeaders"] },
+            },
+          }),
+        )
+        .to(noop()),
+      http: {
+        auth: anyOf(
+          apiKey({ in: "query", name: "k", keys: ["query-secret-1"] }),
+          apiKey({ name: "X-Key", keys: ["header-secret-2"] }),
+          sessions.auth,
+        ),
+      },
+    });
+    t = bound.ctx;
+
+    const byQuery = await fetch(bound.url("/keys?k=query-secret-1&page=2"));
+    expect(byQuery.status).toBe(200);
+    const queried = (await byQuery.json()) as {
+      query: Record<string, string>;
+      url: string | null;
+    };
+    expect(queried.query).toEqual({ page: "2" });
+    expect(JSON.stringify(queried)).not.toContain("query-secret-1");
+
+    const byHeader = await fetch(bound.url("/keys"), {
+      headers: { "x-key": "header-secret-2" },
+    });
+    expect(byHeader.status).toBe(200);
+    const headed = (await byHeader.json()) as { raw: Record<string, string> };
+    expect(headed.raw["x-key"]).toBeUndefined();
+    expect(JSON.stringify(headed)).not.toContain("header-secret-2");
   });
 });

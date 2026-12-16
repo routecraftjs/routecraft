@@ -1,8 +1,7 @@
 import type { Duration } from "../../shared/duration.ts";
 import type { HttpAuth, HttpMethod } from "../../adapters/http/types.ts";
 import type { ValidatorAuthOptions } from "../../principal.ts";
-import type { AuthResult } from "../http/auth.ts";
-import type { AuthHint } from "../http/session.ts";
+import type { AuthHint, AuthResult } from "../http/auth.ts";
 import type { PathMatcher } from "../http/path-matcher.ts";
 
 export interface HttpServerDefinition {
@@ -202,7 +201,7 @@ export interface HttpMountContext {
    * protocol paths (discovery documents, health probes, CORS preflight) and
    * routes that opt out of auth simply never trigger verification.
    *
-   * Memoised on the FIRST call, hint included: the http dispatcher passes
+   * Memoized on the first call, hint included: the http dispatcher passes
    * the hint for a matched route; fallbacks, ops tiers and built-ins call
    * without one, and a request reaches only one of them.
    */

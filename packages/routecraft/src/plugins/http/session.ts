@@ -2,14 +2,11 @@ import { rcError } from "../../error";
 import { isPrincipalExpired } from "../../auth/expiry";
 import type { Authority } from "../../kernel/authority.ts";
 import type { Logger } from "../../logger";
-import type {
-  OAuthValidatorAuthOptions,
-  Principal,
-  ValidatorAuthOptions,
-} from "../../principal";
-import type { ApiKeyAuthOptions } from "../../adapters/http/types";
-import type { AuthResult, CredentialMember } from "./auth.ts";
+import type { Principal } from "../../principal";
+import { isBrowserOrigin } from "../server/request-validation.ts";
+import type { AuthHint, AuthResult, CredentialMember } from "./auth.ts";
 import { parseCookies } from "./cookies.ts";
+import { reject } from "./credentials.ts";
 
 /** What a session provider answers for a live cookie. */
 export interface SessionResolution {
@@ -52,8 +49,6 @@ export interface SessionRequestContext {
  * (configured or contributed) and `ops.auth`, alone or inside {@link anyOf}.
  * Refused (RC5003) by `servers.<name>.auth`, `mcp.auth` and the ACP mount:
  * a cookie never admits a protocol call.
- *
- * @experimental
  */
 export interface SessionAuthOptions {
   readonly kind: "session";
@@ -90,36 +85,6 @@ export interface SessionAuthOptions {
   signIn?(returnTo: string, request: Request): string;
 }
 
-/**
- * Several credentials on one mount. A member decides when its credential is
- * present on the request (an `Authorization` header for a validator, the key
- * for `apiKey`, the cookie for `session`), in the order given; a credential
- * that is present and rejected is the answer, it never falls through to the
- * next member.
- *
- * @experimental
- */
-export interface AnyOfAuthOptions {
-  readonly kind: "anyOf";
-  readonly members: readonly AnyOfMember[];
-}
-
-/** A credential {@link anyOf} accepts as a member. */
-export type AnyOfMember =
-  | ValidatorAuthOptions
-  | OAuthValidatorAuthOptions
-  | ApiKeyAuthOptions
-  | SessionAuthOptions;
-
-/** What the caller of admission knows about the matched route. */
-export interface AuthHint {
-  /**
-   * The matched route serves documents and the request is a page load.
-   * Omitted: false.
-   */
-  readonly document?: boolean;
-}
-
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 /**
@@ -128,11 +93,17 @@ const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  * @throws RC5003 when `cookie` is not a cookie name, `origin` is not an
  *   origin, the `__Host-` prefix does not match the origin's scheme, or
  *   `resolve` / `signIn` is not a function
- * @experimental
  */
 export function session(
   options: Omit<SessionAuthOptions, "kind">,
 ): SessionAuthOptions {
+  const built: SessionAuthOptions = { ...options, kind: "session" };
+  validateSession(built);
+  return Object.freeze(built);
+}
+
+/** Run at construction and again when a mount builds the member, so a hand-written `{ kind: "session" }` gets the same checks. */
+function validateSession(options: SessionAuthOptions): void {
   const { cookie, origin } = options;
   if (typeof cookie !== "string" || !COOKIE_NAME.test(cookie)) {
     throw rcError("RC5003", undefined, {
@@ -140,22 +111,12 @@ export function session(
         "session() `cookie` must be a cookie name (an HTTP token, RFC 6265 section 4.1.1).",
     });
   }
-  let parsed: URL | undefined;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    parsed = undefined;
-  }
-  if (
-    parsed === undefined ||
-    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
-    parsed.origin !== origin
-  ) {
+  if (typeof origin !== "string" || !isBrowserOrigin(origin)) {
     throw rcError("RC5003", undefined, {
       message: `session() \`origin\` must be an origin exactly as browsers send it in the Origin header (scheme, host and port, no path, query, fragment or trailing slash); got ${JSON.stringify(origin)}.`,
     });
   }
-  const secure = parsed.protocol === "https:";
+  const secure = origin.startsWith("https:");
   if (secure !== cookie.startsWith("__Host-")) {
     throw rcError("RC5003", undefined, {
       message: secure
@@ -173,77 +134,6 @@ export function session(
       message: "session() `signIn` must be a function when given.",
     });
   }
-  return { ...options, kind: "session" };
-}
-
-/**
- * Combine credentials on one mount: `anyOf(access.auth(url), access.session)`.
- *
- * @throws RC5003 for fewer than two members, a nested `anyOf`, two session
- *   members, a session member that is not last, a member of an unknown
- *   shape, or two members that read the same header or query parameter
- * @experimental
- */
-export function anyOf(...members: readonly AnyOfMember[]): AnyOfAuthOptions {
-  if (members.length < 2) {
-    throw rcError("RC5003", undefined, {
-      message:
-        "anyOf() needs at least two credentials; pass the one credential directly.",
-    });
-  }
-  const sessions = members.filter((member) => kindOf(member) === "session");
-  if (sessions.length > 1) {
-    throw rcError("RC5003", undefined, {
-      message: "anyOf() accepts at most one session() member.",
-    });
-  }
-  if (sessions.length === 1 && kindOf(members.at(-1)) !== "session") {
-    throw rcError("RC5003", undefined, {
-      message:
-        "anyOf(): the session() member must come last, so a bearer token or API key presented beside a cookie decides.",
-    });
-  }
-  const reads = new Map<string, number>();
-  members.forEach((member, index) => {
-    const read = readsFrom(member);
-    if (read === undefined) {
-      throw rcError("RC5003", undefined, {
-        message: `anyOf(): member ${index + 1} is not a credential anyOf accepts. Pass jwt(...) / jwks(...) / a { validator }, apiKey({...}) or session({...}); anyOf() does not nest.`,
-      });
-    }
-    const earlier = reads.get(read);
-    if (earlier !== undefined) {
-      throw rcError("RC5003", undefined, {
-        message: `anyOf(): members ${earlier + 1} and ${index + 1} both read ${read}, so the first would always decide and the second could never be reached.`,
-      });
-    }
-    reads.set(read, index);
-  });
-  return { kind: "anyOf", members: Object.freeze([...members]) };
-}
-
-function kindOf(value: unknown): string | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as { kind?: string }).kind
-    : undefined;
-}
-
-/** Where a member reads its credential, or `undefined` for an unknown shape. */
-function readsFrom(member: AnyOfMember): string | undefined {
-  const kind = kindOf(member);
-  if (kind === "session") return "the cookie header";
-  if (kind === "apiKey") {
-    const key = member as ApiKeyAuthOptions;
-    const where = key.in ?? "header";
-    const name = key.name ?? (where === "header" ? "x-api-key" : "api_key");
-    return where === "header"
-      ? `the ${name.toLowerCase()} header`
-      : `the ${name} query parameter`;
-  }
-  if (kind === "anyOf" || kind === "oauth") return undefined;
-  return typeof (member as { validator?: unknown }).validator === "function"
-    ? "the authorization header"
-    : undefined;
 }
 
 /** Which row of the cross-site rule admitted or refused a cookie. */
@@ -283,28 +173,15 @@ function judge(
   return { row: "S3", admitted: sentOrigin === null || sentOrigin === origin };
 }
 
-function refusal(
-  status: 401 | 403 | 500,
-  reason: string,
-  extra?: { cause?: unknown; signIn?: string; clearCookie?: string },
-): AuthResult {
-  const body =
-    status === 500
-      ? { error: "authentication_unavailable" }
-      : { error: status === 403 ? "forbidden" : "unauthorized", reason };
+function crossSiteRefusal(): AuthResult {
   return {
     kind: "reject",
-    response: new Response(JSON.stringify(body), {
-      status,
-      headers: { "content-type": "application/json" },
-    }),
-    reason,
+    response: new Response(
+      JSON.stringify({ error: "forbidden", reason: "cross_site_request" }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    ),
+    reason: "cross_site_request",
     scheme: "session",
-    ...(extra?.cause !== undefined ? { cause: extra.cause } : {}),
-    ...(extra?.signIn !== undefined ? { signIn: extra.signIn } : {}),
-    ...(extra?.clearCookie !== undefined
-      ? { clearCookie: extra.clearCookie }
-      : {}),
   };
 }
 
@@ -319,6 +196,7 @@ export function sessionMember(
   authority: Authority,
   logger: Logger,
 ): CredentialMember {
+  validateSession(options);
   const secure = options.origin.startsWith("https:");
   const clearCookie = `${options.cookie}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
   const cookieOf = (request: Request): string | undefined =>
@@ -376,7 +254,7 @@ export function sessionMember(
         };
       }
       const { row, admitted } = judge(request, options.origin, hint);
-      if (!admitted) return refusal(403, "cross_site_request");
+      if (!admitted) return crossSiteRefusal();
 
       const invalid = (): AuthResult => {
         // Only a top-level load is redirected, and only it may clear the
@@ -384,9 +262,11 @@ export function sessionMember(
         // a new sign-in just set.
         const signIn =
           row === "N" || row === "S3" ? signInFor(request, hint) : undefined;
-        return refusal(
-          401,
+        return reject(
           "invalid_session",
+          "session",
+          request.url,
+          undefined,
           signIn !== undefined ? { signIn, clearCookie } : undefined,
         );
       };
@@ -398,7 +278,11 @@ export function sessionMember(
           document: hint?.document === true,
         });
       } catch (error) {
-        return refusal(500, "infrastructure", { cause: error });
+        logger.error(
+          { err: error, cookie: options.cookie },
+          "session(): resolve threw; answering 500",
+        );
+        return reject("infrastructure", "session", request.url, error);
       }
       if (resolution === null || resolution === undefined) return invalid();
       const principal = resolution.principal;
@@ -437,13 +321,16 @@ export function sessionMember(
   };
 }
 
-/** A same-origin path (`/x`, never `//host`) or an absolute URL on `origin`. */
+/**
+ * Whether `location` lands on `origin`, read the way a browser reads a
+ * `Location` header: resolved against the origin by the URL parser. Tab, CR
+ * and LF are refused first, because the parser strips them (`/\t/evil`
+ * becomes `//evil`) and a header cannot carry them.
+ */
 function isSameOrigin(location: string, origin: string): boolean {
-  if (location.startsWith("/")) {
-    return !location.startsWith("//") && !location.startsWith("/\\");
-  }
+  if (/[\t\n\r]/.test(location)) return false;
   try {
-    return new URL(location).origin === origin;
+    return new URL(location, origin).origin === origin;
   } catch {
     return false;
   }

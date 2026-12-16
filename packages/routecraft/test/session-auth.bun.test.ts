@@ -54,6 +54,33 @@ describe("session() construction", () => {
   const resolve = async () => null;
 
   /**
+   * @case A hand-written session literal gets the same checks as session()
+   * @preconditions an https origin with a plain cookie name, written as { kind: "session" } and handed to a mount
+   * @expectedResult booting the mount throws RC5003
+   */
+  test("checks a hand-written literal when the mount is built", async () => {
+    await expect(
+      boot({
+        kind: "session",
+        cookie: "sid",
+        origin: "https://app.example",
+        resolve,
+      }),
+    ).rejects.toThrow(/__Host-/);
+  });
+
+  /**
+   * @case The built options cannot be changed after the checks ran
+   * @preconditions a session() result
+   * @expectedResult it is frozen
+   */
+  test("freezes what it builds", () => {
+    expect(
+      Object.isFrozen(session({ cookie: COOKIE, origin: ORIGIN, resolve })),
+    ).toBe(true);
+  });
+
+  /**
    * @case The __Host- prefix follows the origin's scheme
    * @preconditions session() with an https origin and a plain name, and an http origin with a __Host- name
    * @expectedResult both throw RC5003; the matching pairs construct
@@ -230,7 +257,7 @@ describe("session() resolution", () => {
   /**
    * @case A provider failure is a server fault
    * @preconditions resolve throws
-   * @expectedResult 500 authentication_unavailable and auth:rejected reason infrastructure
+   * @expectedResult 500 authentication_unavailable, auth:rejected reason infrastructure, and an error log naming the failure
    */
   test("a throwing resolve answers 500", async () => {
     const events: Array<{ name: string; details: unknown }> = [];
@@ -248,6 +275,9 @@ describe("session() resolution", () => {
     });
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "authentication_unavailable" });
+    expect(JSON.stringify(t.contextLogger.error.mock.calls)).toContain(
+      "resolve threw",
+    );
     expect(events).toContainEqual(
       expect.objectContaining({
         name: "rejected",

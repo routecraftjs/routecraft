@@ -27,8 +27,7 @@ import type {
   HttpResponseHeaders,
   HttpResponseHint,
 } from "../../adapters/http/types";
-import type { AuthResult } from "./auth";
-import type { AuthHint } from "./session.ts";
+import type { AuthHint, AuthResult } from "./auth.ts";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
 import { compareSpecificity } from "./path-matcher";
 import { isDocumentRequest } from "./document.ts";

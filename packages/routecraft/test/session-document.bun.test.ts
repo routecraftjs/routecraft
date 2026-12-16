@@ -257,6 +257,25 @@ describe("session() sign-in redirect", () => {
       "RC5003",
     );
   });
+
+  /**
+   * @case A sign-in location the browser would read as another host is refused
+   * @preconditions signIn returns "/\t/evil.test/login", which a browser's URL parser turns into //evil.test/login
+   * @expectedResult the page load gets the 401, not a redirect
+   */
+  test("refuses a location that only looks same-origin", async () => {
+    const sessions = memorySessions({
+      signIn: () => "/\t/evil.test/login",
+    });
+    const bound = await bootWalled(sessions.auth);
+    t = bound.ctx;
+    const res = await fetch(bound.url("/live"), {
+      headers: NAVIGATE,
+      redirect: "manual",
+    });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("location")).toBeNull();
+  });
 });
 
 describe("session() on an identify optional mount", () => {

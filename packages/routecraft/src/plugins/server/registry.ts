@@ -23,10 +23,10 @@ import type { ValidatorAuthOptions } from "../../principal.ts";
 import {
   createAuthMiddleware,
   issuerOfAuth,
+  type AuthHint,
   type AuthResult,
   type HttpAuthMiddleware,
 } from "../http/auth.ts";
-import type { AuthHint } from "../http/session.ts";
 import {
   buildProtectedResourceMetadata,
   PROTECTED_RESOURCE_METADATA_PATH,
@@ -569,12 +569,19 @@ export class HttpMountRegistry implements WebIngress {
     // pay validator work or pollute the auth event stream just because the
     // listener is shared. Memoized so the mount and its inner dispatcher
     // resolve the same request at most once, with the events emitted at
-    // that single resolution.
-    // The hint rides with the first call only: a request reaches one
-    // caller of admission (a matched route, a fallback, a tier or a
-    // built-in), so a later call never needs a different answer.
+    // that single resolution. First call's hint wins; see
+    // HttpMountContext.authenticate.
     let resolved: Promise<AuthResult | undefined> | undefined;
+    let firstDocument: boolean | undefined;
     const authenticate = (hint?: AuthHint): Promise<AuthResult | undefined> => {
+      const document = hint?.document === true;
+      if (resolved !== undefined && document !== firstDocument) {
+        this.host.logger.warn(
+          { source: mount.id, document, firstDocument },
+          "authenticate() called again with a different hint; the first answer stands",
+        );
+      }
+      firstDocument ??= document;
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
         const auth = await authMiddleware(request, hint);

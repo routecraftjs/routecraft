@@ -1,22 +1,30 @@
 import { createHash } from "node:crypto";
 import { rcError } from "../../error";
-import { bearerChallenge } from "../server/protected-resource.ts";
 import { classifyRejectionReason } from "../../auth/error-classification";
 import { isPrincipalExpired } from "../../auth/expiry";
 import type { Authority } from "../../kernel/authority.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import type { Principal, TokenVerifier } from "../../principal";
-import type {
-  ApiKeyAuthOptions,
-  HttpAuth,
-  OAuthAuthOptionsReserved,
-} from "../../adapters/http/types";
+import type { ApiKeyAuthOptions, HttpAuth } from "../../adapters/http/types";
 import {
-  sessionMember,
-  type AnyOfAuthOptions,
-  type AuthHint,
-  type SessionAuthOptions,
-} from "./session.ts";
+  apiKeyLocationOf,
+  isAnyOfAuth,
+  isApiKeyAuth,
+  isOAuthReserved,
+  isSessionAuth,
+  isValidatorAuth,
+  reject,
+} from "./credentials.ts";
+import { sessionMember } from "./session.ts";
+
+/** What the caller of admission knows about the matched route. */
+export interface AuthHint {
+  /**
+   * The matched route serves documents and the request is a page load.
+   * Omitted: false.
+   */
+  readonly document?: boolean;
+}
 
 /**
  * Result of running the auth middleware on a request.
@@ -184,98 +192,10 @@ export function missingCredentialReason(scheme: string): string {
   return scheme === "session" ? "missing_session" : "missing_header";
 }
 
-function reject(
-  reason: string,
-  scheme: string,
-  requestUrl: string,
-  cause?: unknown,
-): AuthResult {
-  // An infrastructure failure (JWKS unreachable, userinfo fetch failed) is a
-  // server-side fault, never the caller's credential: it maps to 500 so the
-  // client retries later instead of discarding a valid cached token and
-  // stampeding the IdP with refreshes (`.standards/security.md` Boundaries).
-  // The classification string stays on the AuthResult for the event payload
-  // but is not echoed to anonymous callers in the body.
-  const infrastructure = reason === "infrastructure";
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-  };
-  // `WWW-Authenticate` advertises a scheme the server actually accepts. Only
-  // emit it for the bearer scheme; sending `Bearer` on an api-key rejection
-  // mis-signals the protocol (RFC 7235) and confuses auto-refreshing clients.
-  // A 500 carries no challenge at all: the credential was never judged.
-  // `resource_metadata` (RFC 9728 section 5.1) points a refused caller at
-  // the document naming who issues acceptable tokens; the ingress serves it
-  // for every mount, so the hint goes on every bearer challenge.
-  if (scheme === "bearer" && !infrastructure) {
-    headers["www-authenticate"] = bearerChallenge({ requestUrl });
-  }
-  const response = new Response(
-    JSON.stringify(
-      infrastructure
-        ? { error: "authentication_unavailable" }
-        : { error: "unauthorized", reason },
-    ),
-    {
-      status: infrastructure ? 500 : 401,
-      headers,
-    },
-  );
-  return {
-    kind: "reject",
-    response,
-    reason,
-    scheme,
-    ...(cause !== undefined ? { cause } : {}),
-  };
-}
-
-function kindOf(auth: unknown): string | undefined {
-  return typeof auth === "object" && auth !== null
-    ? (auth as { kind?: string }).kind
-    : undefined;
-}
-
-function isApiKeyAuth(auth: unknown): auth is ApiKeyAuthOptions {
-  return kindOf(auth) === "apiKey";
-}
-
-function isOAuthReserved(auth: unknown): auth is OAuthAuthOptionsReserved {
-  return kindOf(auth) === "oauth";
-}
-
-function isSessionAuth(auth: unknown): auth is SessionAuthOptions {
-  return kindOf(auth) === "session";
-}
-
-function isAnyOfAuth(auth: unknown): auth is AnyOfAuthOptions {
-  return kindOf(auth) === "anyOf";
-}
-
-const NOT_VALIDATOR_KINDS = new Set(["apiKey", "oauth", "session", "anyOf"]);
-
-function isValidatorAuth(auth: unknown): auth is { validator: TokenVerifier } {
-  const kind = kindOf(auth);
-  return (
-    (kind === undefined || !NOT_VALIDATOR_KINDS.has(kind)) &&
-    typeof (auth as { validator?: unknown } | null)?.validator === "function"
-  );
-}
-
 /** The members of an auth config: an `anyOf`'s list, else the config itself. */
 function membersOf(auth: HttpAuth | false | undefined): readonly unknown[] {
   if (auth === undefined || auth === false) return [];
   return isAnyOfAuth(auth) ? auth.members : [auth];
-}
-
-// Default key name differs per location to match each convention: `x-api-key`
-// for headers, `api_key` for query strings. Lookups also differ on casing:
-// header names are case-insensitive (HTTP), so the header path lowercases;
-// query parameter names are case-sensitive (URL spec), so the query path
-// matches verbatim. Both behaviours are documented on the adapters reference
-// page.
-function defaultApiKeyName(where: "header" | "query"): string {
-  return where === "header" ? "x-api-key" : "api_key";
 }
 
 /**
@@ -288,16 +208,7 @@ function defaultApiKeyName(where: "header" | "query"): string {
 export function apiKeyLocationsOf(
   auth: HttpAuth | false | undefined,
 ): readonly { readonly in: "header" | "query"; readonly name: string }[] {
-  return membersOf(auth)
-    .filter(isApiKeyAuth)
-    .map((key) => {
-      const where = key.in ?? "header";
-      const name = key.name ?? defaultApiKeyName(where);
-      return {
-        in: where,
-        name: where === "header" ? name.toLowerCase() : name,
-      };
-    });
+  return membersOf(auth).filter(isApiKeyAuth).map(apiKeyLocationOf);
 }
 
 /**
@@ -423,9 +334,7 @@ function apiKeyMember(
   auth: ApiKeyAuthOptions,
   authority: Authority,
 ): CredentialMember {
-  const where = auth.in ?? "header";
-  const name = auth.name ?? defaultApiKeyName(where);
-  const lowerName = name.toLowerCase();
+  const at = apiKeyLocationOf(auth);
   const allowedSet =
     auth.keys && auth.keys.length > 0 ? new Set(auth.keys) : undefined;
   const verify = auth.verify;
@@ -441,9 +350,9 @@ function apiKeyMember(
   }
 
   const read = (req: Request): string | null => {
-    if (where === "header") return req.headers.get(lowerName);
+    if (at.in === "header") return req.headers.get(at.name);
     try {
-      return new URL(req.url).searchParams.get(name);
+      return new URL(req.url).searchParams.get(at.name);
     } catch {
       return null;
     }

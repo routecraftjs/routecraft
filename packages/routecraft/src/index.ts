@@ -186,13 +186,14 @@ export type {
   ServerDefinitions,
   WebIngress,
 } from "./plugins/server/types.ts";
-export { apiKey } from "./plugins/http/auth.ts";
+export { apiKey, type AuthHint } from "./plugins/http/auth.ts";
 export {
   anyOf,
-  session,
   type AnyOfAuthOptions,
   type AnyOfMember,
-  type AuthHint,
+} from "./plugins/http/any-of.ts";
+export {
+  session,
   type SessionAuthOptions,
   type SessionRequestContext,
   type SessionResolution,
