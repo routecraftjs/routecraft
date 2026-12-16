@@ -350,7 +350,7 @@ describe("telemetry reader never writes", () => {
     conn!.close();
 
     const schema = schemaOf(dbPath);
-    expect(schema).toContain("index:idx_events_exchange_id");
+    expect(schema).toContain("index:idx_events_trace");
     expect(schema).toContain("index:idx_events_correlation_id");
     const check = new Database(dbPath, { readonly: true });
     const columns = (

@@ -676,6 +676,35 @@ describe("retention by age", () => {
   });
 
   /**
+   * @case A trace with more events than one prune batch holds
+   * @preconditions Exchange "big" with 6,000 events all past the age, exchange "spans" with 6,000 old events and one recent one; event age 30d
+   * @expectedResult Every event of "big" goes and every event of "spans" stays: a trace is removed whole or not at all
+   */
+  test("removes a trace larger than a batch whole", async () => {
+    const now = Date.parse("2026-03-01T00:00:00.000Z");
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    await writer();
+    const insert = conn!.db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c', 'route:step:started', '{}', ?)",
+    );
+    conn!.db.exec("BEGIN");
+    for (let i = 0; i < 6000; i++) {
+      insert.run(ago(40 * DAY), "big");
+      insert.run(ago(40 * DAY), "spans");
+    }
+    insert.run(ago(1 * DAY), "spans");
+    conn!.db.exec("COMMIT");
+
+    conn!.prune({ events: 30 * DAY }, now);
+
+    const count = conn!.db.prepare(
+      "SELECT COUNT(*) AS n FROM events WHERE exchange_id = ?",
+    );
+    expect((count.get("big") as { n: number }).n).toBe(0);
+    expect((count.get("spans") as { n: number }).n).toBe(6001);
+  });
+
+  /**
    * @case Retention options the store cannot honour, and the removed row caps
    * @preconditions events longer than exchanges, snapshots kept for good under aged exchanges, maxExchanges, and exchanges shorter than the unset defaults
    * @expectedResult Each explicit contradiction is refused with RC5003 when the plugin is created; unset ages shrink to the exchanges age instead

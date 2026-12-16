@@ -220,18 +220,11 @@ export class SqliteConnection {
       if (events !== undefined) {
         this.pruneBatches(
           `DELETE FROM events WHERE id IN (
-             SELECT id FROM events e WHERE e.timestamp < ?
-               AND (e.exchange_id IS NULL OR (
-                 NOT EXISTS (SELECT 1 FROM events n
-                   WHERE n.exchange_id = e.exchange_id
-                     AND n.context_id = e.context_id AND n.timestamp >= ?)
-                 AND NOT EXISTS (SELECT 1 FROM exchanges x
-                   WHERE x.id = e.exchange_id AND x.context_id = e.context_id
-                     AND (x.status = 'deferred' OR (x.completed_at IS NULL
-                       AND x.context_id IN (SELECT value FROM json_each(?)))))))
+             SELECT id FROM events WHERE exchange_id IS NULL AND timestamp < ?
              LIMIT ${PRUNE_BATCH})`,
-          [events, events, JSON.stringify([...this.live])],
+          [events],
         );
+        this.pruneTraces(events);
       }
       if (snapshots !== undefined) {
         this.pruneBatches(
@@ -275,6 +268,44 @@ export class SqliteConnection {
         `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
          DELETE FROM exchange_snapshots WHERE (exchange_id, context_id) IN (${batch});
          DELETE FROM exchanges WHERE (id, context_id) IN (${batch});`,
+      );
+      this.db.exec("COMMIT");
+      if (n < PRUNE_BATCH) return;
+    }
+  }
+
+  /**
+   * Remove whole traces: each batch picks exchanges whose newest event is
+   * past the cutoff and deletes all their events in one statement, so no
+   * reader or crash ever sees a trace with its front cut off.
+   */
+  private pruneTraces(cutoff: string): void {
+    this.db.exec(
+      "CREATE TEMP TABLE IF NOT EXISTS prune_traces (exchange_id TEXT NOT NULL, context_id TEXT NOT NULL)",
+    );
+    const pick = this.db.prepare(
+      `INSERT INTO prune_traces (exchange_id, context_id)
+       SELECT DISTINCT e.exchange_id, e.context_id FROM events e
+       WHERE e.exchange_id IS NOT NULL AND e.timestamp < ?
+         AND NOT EXISTS (SELECT 1 FROM events n
+           WHERE n.exchange_id = e.exchange_id
+             AND n.context_id = e.context_id AND n.timestamp >= ?)
+         AND NOT EXISTS (SELECT 1 FROM exchanges x
+           WHERE x.id = e.exchange_id AND x.context_id = e.context_id
+             AND (x.status = 'deferred' OR (x.completed_at IS NULL
+               AND x.context_id IN (SELECT value FROM json_each(?)))))
+       LIMIT ${PRUNE_BATCH}`,
+    );
+    const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_traces");
+    const live = JSON.stringify([...this.live]);
+    for (;;) {
+      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("DELETE FROM prune_traces");
+      pick.run(cutoff, cutoff, live);
+      const { n } = picked.get() as { n: number };
+      this.db.exec(
+        `DELETE FROM events WHERE (exchange_id, context_id) IN (
+           SELECT exchange_id, context_id FROM prune_traces)`,
       );
       this.db.exec("COMMIT");
       if (n < PRUNE_BATCH) return;

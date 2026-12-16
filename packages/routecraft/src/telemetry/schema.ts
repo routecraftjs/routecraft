@@ -85,9 +85,14 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_route_started ON exchanges(route_id, st
 export const CREATE_EXCHANGES_CORRELATION_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_correlation_id ON exchanges(correlation_id)`;
 
-/** Index on events.exchange_id for exchange-scoped event lookups. */
+/**
+ * Index on an exchange's events in time order, for exchange-scoped lookups
+ * and for retention, which asks whether a trace has any event past its age.
+ * Replaces the single-column `idx_events_exchange_id`, dropped as redundant.
+ */
 export const CREATE_EVENTS_EXCHANGE_ID_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_events_exchange_id ON events(exchange_id)`;
+CREATE INDEX IF NOT EXISTS idx_events_trace ON events(exchange_id, context_id, timestamp);
+DROP INDEX IF EXISTS idx_events_exchange_id`;
 
 /** Index on events.correlation_id for correlation chain event lookups. */
 export const CREATE_EVENTS_CORRELATION_ID_INDEX = `
