@@ -27,6 +27,7 @@ import {
   type AuthResult,
   type HttpAuthMiddleware,
 } from "../http/auth.ts";
+import { tokenisePath } from "../http/path-matcher.ts";
 import {
   buildProtectedResourceMetadata,
   PROTECTED_RESOURCE_METADATA_PATH,
@@ -80,8 +81,8 @@ function prefixContains(prefix: string, path: string): boolean {
 }
 
 function patternsOverlap(left: string, right: string): boolean {
-  const a = left.replace(/\/+$/, "").split("/").filter(Boolean);
-  const b = right.replace(/\/+$/, "").split("/").filter(Boolean);
+  const a = tokenisePath(left);
+  const b = tokenisePath(right);
   if (a.length !== b.length) return false;
   return a.every((segment, index) => {
     const other = b[index]!;
@@ -99,14 +100,8 @@ function patternsOverlap(left: string, right: string): boolean {
  * literal root route (static prefix `/`) against every mount.
  */
 function patternOverlapsPrefix(pattern: string, prefixPath: string): boolean {
-  const patternSegments = pattern
-    .replace(/\/+$/, "")
-    .split("/")
-    .filter(Boolean);
-  const prefixSegments = prefixPath
-    .replace(/\/+$/, "")
-    .split("/")
-    .filter(Boolean);
+  const patternSegments = tokenisePath(pattern);
+  const prefixSegments = tokenisePath(prefixPath);
   if (patternSegments.length < prefixSegments.length) return false;
   return prefixSegments.every((segment, index) => {
     const candidate = patternSegments[index]!;
@@ -159,14 +154,20 @@ function describeClaim(claim: PathClaim): string {
  * beats a prefix, and the `/` fallback (length 1) loses to every other
  * prefix. Within a tier, the longer static path wins.
  */
-function scoreClaim(claim: PathClaim, path: string): number | undefined {
+function scoreClaim(
+  claim: PathClaim,
+  path: string,
+  segments: readonly string[],
+): number | undefined {
   if (claim.kind === "exact") {
     return claim.path === path ? 1_000_000 + path.length : undefined;
   }
   if (claim.kind === "pattern") {
-    return claim.matcher.match(path)
-      ? 500_000 + claim.staticPrefix.length
-      : undefined;
+    const params =
+      claim.matcher.matchSegments !== undefined
+        ? claim.matcher.matchSegments(segments)
+        : claim.matcher.match(path);
+    return params ? 500_000 + claim.staticPrefix.length : undefined;
   }
   return prefixContains(claim.path, path) ? claim.path.length : undefined;
 }
@@ -421,10 +422,11 @@ export class HttpMountRegistry implements WebIngress {
    * exactly one owning mount whose auth the document must state.
    */
   private resolveOwningMount(path: string): HttpMount | undefined {
+    const segments = tokenisePath(path);
     let best: { mount: HttpMount; score: number } | undefined;
     for (const { mount, claims } of this.evaluatedClaims) {
       for (const claim of claims) {
-        const score = scoreClaim(claim, path);
+        const score = scoreClaim(claim, path, segments);
         if (score === undefined) continue;
         if (best === undefined || score > best.score) {
           best = { mount, score };
@@ -533,12 +535,13 @@ export class HttpMountRegistry implements WebIngress {
     runtime?: HttpServerRuntime,
   ): Promise<Response> {
     const path = new URL(request.url).pathname;
+    const segments = tokenisePath(path);
     const method = request.method.toUpperCase() as HttpMethod;
     let best: { mount: HttpMount; claim: PathClaim; score: number } | undefined;
     search: for (const { mount, claims } of this.evaluatedClaims) {
       for (const claim of claims) {
         if (!methodsOf(claim).includes(method)) continue;
-        const score = scoreClaim(claim, path);
+        const score = scoreClaim(claim, path, segments);
         if (score === undefined) continue;
         if (best === undefined || score > best.score) {
           best = { mount, claim, score };
