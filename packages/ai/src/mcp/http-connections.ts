@@ -36,10 +36,14 @@ interface HttpConnection extends DisposableEntry {
  * @internal
  */
 export interface McpHttpConnections {
-  /** List a registered client's tools on its connection. */
+  /**
+   * List a registered client's tools on its connection: the client's own,
+   * or with `owner` the connection on that caller's credential.
+   */
   listTools(
     serverId: string,
     config: McpClientHttpConfig,
+    owner?: string,
   ): Promise<{ tools: McpTool[] }>;
   /**
    * Call a registered client's tool on its connection: the client's own,
@@ -274,8 +278,8 @@ export function createMcpHttpConnections(
   }
 
   return {
-    listTools: (serverId, config) =>
-      use(serverId, config, (connection) => connection.listTools()),
+    listTools: (serverId, config, owner) =>
+      use(serverId, config, (connection) => connection.listTools(), owner),
     callTool: (serverId, config, toolName, args, meta, owner) =>
       use(
         serverId,

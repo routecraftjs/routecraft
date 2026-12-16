@@ -43,7 +43,7 @@ import {
   StoreOAuthProvider,
   type McpConnectAuth,
 } from "./connect.ts";
-import { CallerGrants } from "./consent.ts";
+import { CallerGrants, type McpCaller } from "./consent.ts";
 import { connectionsRoute } from "./connections-route.ts";
 import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
 import { MCP_STEP_UP } from "./step-up.ts";
@@ -52,6 +52,7 @@ import { createMcpHttpConnections } from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
+import { LiveToolLists } from "./live-tools.ts";
 import { mcpTooling } from "./tooling.ts";
 import { isStdioConfig, stdioManagerOptions } from "./client-config.ts";
 import {
@@ -102,6 +103,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       const authProviders = new Map<string, AuthProvider>();
       const lockfile = await pinnedLockfile();
       const grants = callerGrants(c, () => service);
+      const live =
+        grants === undefined
+          ? undefined
+          : new LiveToolLists({
+              grants,
+              interval: refreshInterval(),
+              list: (serverId, config, owner) =>
+                listHttpClientTools(c, service, serverId, config, owner),
+            });
       // The maps are shared, so the disposer that removes a manager removes what dispatch sees.
       const service: McpService = createMcpService({
         tools: new McpToolRegistry({
@@ -128,6 +138,14 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         }),
         declaredProxies: declaredExactProxies(c),
         grants,
+        ...(live !== undefined
+          ? {
+              discover: (caller: McpCaller, serverIds?: readonly string[]) =>
+                live.size === 0
+                  ? Promise.resolve()
+                  : live.discover(caller, serverIds),
+            }
+          : {}),
       });
       if (grants !== undefined) {
         c.onDispose(() => grants.clear());
@@ -216,14 +234,18 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             continue;
           }
           clients.set(serverId, config);
-          service.tools.setToolsForSource(
-            serverId,
-            "http",
-            // A locked definition was pinned from the tool its server listed.
-            Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
-              (locked) => locked.definition as McpTool,
-            ),
-          );
+          if (config.pins === undefined) {
+            live?.add(serverId, config);
+          } else {
+            service.tools.setToolsForSource(
+              serverId,
+              "http",
+              // A locked definition was pinned from the tool its server listed.
+              Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
+                (locked) => locked.definition as McpTool,
+              ),
+            );
+          }
           c.emit(
             `plugin:mcp:client:${serverId}:registered` as EventName,
             { serverId, transport: "http" } as Record<string, unknown>,
@@ -583,20 +605,25 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     }
   }
 
+  /**
+   * List a client's tools and publish them: on its own connection, or with
+   * `owner` on that caller's. Resolves whether the listing succeeded.
+   */
   async function listHttpClientTools(
     c: PluginContext,
     service: McpService,
     serverId: string,
     config: McpClientHttpConfig,
-  ): Promise<void> {
+    owner?: string,
+  ): Promise<boolean> {
     // Switched off since the last listing: its login was refused.
-    if (!service.clients.has(serverId)) return;
+    if (!service.clients.has(serverId)) return false;
     try {
-      // On the client's shared connection. A failure the remote did not
-      // answer evicts it, so the next refresh reconnects.
-      const result = await service.http.listTools(serverId, config);
+      // A failure the remote did not answer evicts the connection, so the
+      // next refresh reconnects.
+      const result = await service.http.listTools(serverId, config, owner);
       // Disabled while the listing was in flight.
-      if (!service.clients.has(serverId)) return;
+      if (!service.clients.has(serverId)) return false;
       const tools = result.tools ?? [];
       service.tools.setToolsForSource(serverId, "http", tools);
 
@@ -607,12 +634,31 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           toolCount: tools.length,
         } as Record<string, unknown>,
       );
+      return true;
     } catch (error) {
       c.logger.warn(
-        { err: error, serverId, url: config.url, operation: "listTools" },
+        {
+          err: error,
+          serverId,
+          url: config.url,
+          operation: "listTools",
+          ...(owner !== undefined ? { onCaller: true } : {}),
+        },
         "Failed to list tools from HTTP client",
       );
+      return false;
     }
+  }
+
+  /** How often a client's tools are listed again; 0 or less never. */
+  function refreshInterval(): number {
+    return options.toolRefreshInterval === undefined
+      ? 60_000
+      : parseDuration(
+          options.toolRefreshInterval,
+          "mcpPlugin.toolRefreshInterval",
+          0,
+        );
   }
 
   function setupHttpToolRefresh(
@@ -621,14 +667,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     serverId: string,
     config: McpClientHttpConfig,
   ): void {
-    const interval =
-      options.toolRefreshInterval === undefined
-        ? 60_000
-        : parseDuration(
-            options.toolRefreshInterval,
-            "mcpPlugin.toolRefreshInterval",
-            0,
-          );
+    const interval = refreshInterval();
     if (interval <= 0) return;
 
     const timer = setInterval(() => {
