@@ -8,6 +8,7 @@ import {
   bearerChallengeHeaders,
   insufficientScopeResponse,
   jsonResponse,
+  textRefusal,
 } from "./response.ts";
 
 /**
@@ -43,6 +44,12 @@ export interface CallerRefusalContext {
   unauthenticated?: (() => Response) | undefined;
   /** Told when the answer is an `insufficient_scope` 403, so the door can count it. */
   onScopeRefused?: (() => void) | undefined;
+  /**
+   * The request is a browser loading a page from a document route (a
+   * `site()` route). The refusal is answered as plain text with the same
+   * status and headers, rather than a JSON body.
+   */
+  document?: boolean;
 }
 
 /**
@@ -65,9 +72,22 @@ export interface CallerRefusalContext {
  * - `rate_limited`: 429 `RC5013` with `Retry-After` in whole seconds,
  *   rounded up so a client that waits exactly that long is admitted.
  *
+ * A `document` request gets the same status as plain text through
+ * `textRefusal`, which keeps only `Retry-After` and `WWW-Authenticate`.
+ *
  * @internal
  */
 export function callerRefusalResponse(
+  error: unknown,
+  context: CallerRefusalContext,
+): Response | undefined {
+  const response = refusalResponse(error, context);
+  return response !== undefined && context.document === true
+    ? textRefusal(response)
+    : response;
+}
+
+function refusalResponse(
   error: unknown,
   context: CallerRefusalContext,
 ): Response | undefined {

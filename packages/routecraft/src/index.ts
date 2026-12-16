@@ -213,6 +213,7 @@ export {
   type OpsService,
 } from "./plugins/ops/store.ts";
 export { OPS_TAG } from "./plugins/ops/tag.ts";
+export { SITE_TAG } from "./adapters/site/tag.ts";
 export {
   opsRoute,
   type OpsRouteOptions,
@@ -691,6 +692,13 @@ export { direct } from "./adapters/direct/index.ts";
 export { timer } from "./adapters/timer/index.ts";
 export { cron } from "./adapters/cron/index.ts";
 export { http } from "./adapters/http/index.ts";
+export {
+  site,
+  type SiteAsset,
+  type SiteCacheOptions,
+  type SiteCsp,
+  type SiteOptions,
+} from "./adapters/site/index.ts";
 export {
   isRedirect,
   HTTP_REDIRECT_STATUSES,

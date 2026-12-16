@@ -1215,6 +1215,38 @@ describe("HTTP Source Adapter", () => {
   });
 
   /**
+   * @case A rest segment is documented as a path parameter
+   * @preconditions a route at "/files/:bucket/*key"
+   * @expectedResult the document lists "/files/{bucket}/{key}" with both bucket and key as required path parameters
+   */
+  test("documents a rest segment as a path parameter", async () => {
+    const bound = await bootHttp({
+      routes: [
+        craft()
+          .id("get-file")
+          .from(http({ path: "/files/:bucket/*key", method: "GET" }))
+          .transform(() => ({ ok: true }))
+          .to(noop()),
+      ],
+      http: { port: 0 },
+    });
+    t = bound.ctx;
+
+    const res = await fetch(`http://127.0.0.1:${bound.port}/openapi.json`);
+    const doc = (await res.json()) as {
+      paths: Record<
+        string,
+        Record<string, { parameters?: Array<{ name: string; in: string }> }>
+      >;
+    };
+    const op = doc.paths["/files/{bucket}/{key}"]?.["get"];
+    expect(op?.parameters?.map((p) => [p.name, p.in])).toEqual([
+      ["bucket", "path"],
+      ["key", "path"],
+    ]);
+  });
+
+  /**
    * @case http() source used without httpPlugin throws RC5003 on start
    * @preconditions defineProject has no `http` block
    * @expectedResult Starting the context surfaces RC5003

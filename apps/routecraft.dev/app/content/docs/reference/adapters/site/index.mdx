@@ -1,0 +1,157 @@
+---
+title: site
+---
+
+<Lead>
+[← All adapters](/docs/reference/adapters)
+</Lead>
+
+`site()` is a **Source** that serves a built web app from a directory: documents, scripts, styles, fonts and images. One route answers every path at and below `path` on its mount, so `.authorize()`, `.throttle()`, `.error()` and telemetry apply to every page and asset, and a client-side router's deep links reload into the app.
+
+```ts skip="signature: a type signature, not a statement"
+site(options: SiteOptions): Source<SiteAsset>
+```
+
+`site()` is built on [`http()`](/docs/reference/adapters/http): it needs `servers` and `http` in [`defineProject`](/docs/reference/configuration#servers-and-http), lives on an http mount, and follows that mount's authentication. It never builds or bundles; point it at the output of `vite build`, `Bun.build` or any other bundler. The guide [Serve a web app from a route](/docs/advanced/serve-a-web-app) walks through a React app end to end.
+
+```ts
+import { craft, http, site } from '@routecraft/routecraft'
+
+// The literal API route wins over the site by specificity, whatever the order.
+export const api = craft()
+  .id('todos-list')
+  .from(http({ path: '/api/todos' }))
+  .transform(() => [{ id: 1, title: 'Write the docs' }])
+
+export const web = craft()
+  .id('web')
+  .from(site({ dir: './dist', cache: { immutable: ['assets/**'] } }))
+```
+
+## Options
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `dir` | `string \| URL` | -- | Directory holding the built app. Required. A string resolves against the working directory when the route starts; a `URL` must be a `file:` URL, such as `new URL('../dist/client/', import.meta.url)` from a package. |
+| `path` | `string` | `"/"` | Path the site answers at and below, relative to the mount prefix. Literal segments only: `:param` or `*rest` is refused with `RC5003`. |
+| `mount` | `string` | `"default"` | Named http mount the site serves on, as in `http({ mount })`. |
+| `index` | `string \| false` | `"index.html"` | File served for a directory request (`/`, `/docs/`) and for `path` itself. `false` makes an asset-only site: a directory request answers as a missing file. |
+| `spa` | `string \| false` | the `index` value | File served with 200 for a document request no file matches: the client router's deep links. `false` turns it off. |
+| `notFound` | `string` | -- | File served with 404 for a document request nothing else answers. Without it, a plain-text 404. |
+| `exclude` | `string[]` | `[".*", "**/.*", "**/*.map"]` | Globs relative to `dir` that are never served; an excluded file answers as a missing one. A list replaces the default. A glob that matches a directory excludes everything below it. |
+| `cache` | `SiteCacheOptions` | -- | Cache policy, see [Cache headers](#cache-headers). |
+| `precompressed` | `boolean` | `true` | Serve `<file>.br` or `<file>.gz` when it exists and `Accept-Encoding` allows it, preferring `br`. Siblings are never served by name. |
+| `csp` | `SiteCsp \| false` | see [Security headers](#security-headers) | CSP directives for HTML, merged per directive over the default; a directive set to `false` is removed. `false` sends no CSP. |
+| `headers` | `HttpResponseHeaders` | -- | Extra headers on every response of this site, applied after the site's own. A name replaces case-insensitively; an empty array removes the header. |
+| `types` | `Record<string, string>` | -- | Content types by lower-case extension with the dot (`".avif"`), merged over the built-in table. |
+| `load` | `"start" \| "request"` | `"start"` | `"start"` reads the directory once at start and serves from memory, so a deploy is atomic and a request never touches the disk. `"request"` reads each file per request, for a directory rewritten while the app runs (`vite build --watch`). |
+| `maxBytes` | `number` | 64 MiB | Upper bound on the bytes `load: "start"` holds, precompressed siblings included. Above it the route fails to start with `RC5073`. |
+
+`SiteCacheOptions`:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `immutable` | `string[]` | `[]` | Globs for content-hashed files, answered `max-age=31536000, immutable`. Nothing is immutable unless you say so: a name that only looks hashed would pin a stale file in browsers for a year. |
+| `maxAge` | `number` | `0` | `max-age` in seconds for every other non-HTML file. `0` is sent as `no-cache`, so the browser revalidates with the ETag and gets a 304. |
+
+## What a site answers
+
+The site resolves the raw request path below `path`. A path with `..`, `.`, a NUL byte, a backslash, an encoded `/` or `\` (`%2F`, `%5C`), or one that leaves `dir` through a symlink answers as a missing file.
+
+| Request | Answer | Status |
+| --- | --- | --- |
+| Path names a file in `dir` | The file | 200 |
+| Same, and `If-None-Match` matches its ETag | Empty | 304 |
+| Path names a directory, or is `path` itself | The `index` file | 200 |
+| Same, with `index: false` | As a missing file (rows below) | |
+| Document request, no file | The `spa` file | 200 |
+| Document request, no file, `spa: false` | The `notFound` file, else plain text | 404 |
+| Any other request, no file | Plain text `not found` | 404 |
+| `HEAD` | The headers of the `GET` answer | same |
+| Any other method | `Allow: GET, HEAD` | 405 |
+
+A **document request** is a `GET` or `HEAD` that either carries `Sec-Fetch-Dest: document`, or carries no `Sec-Fetch-Dest`, accepts `text/html`, and has a last path segment without a dot. A fetch, an image, a script or an `iframe` is never a document request, so a mistyped asset URL never answers 200 with HTML. A dotted deep link such as `/routes/ops.queues.list` still reloads into the app in every browser that sends Fetch Metadata.
+
+A response whose answer depended on the document rule (the `spa` file, the `notFound` file, a plain-text 404 for a path with no file) carries `vary: sec-fetch-dest, accept`, and a file with precompressed siblings carries `vary: accept-encoding`, so a shared cache never hands one client's answer to another.
+
+`If-None-Match` uses the weak comparison of RFC 9110 over a comma-separated list, so `W/"x"` matches `"x"` and `*` matches any file. `Range` is ignored and every answer carries `accept-ranges: none`.
+
+ETags are strong with `load: "start"` (a hash of the bytes sent, per encoding) and weak with `load: "request"` (size and modification time).
+
+### Content types
+
+`.html` `text/html; charset=utf-8`, `.js` and `.mjs` `text/javascript; charset=utf-8`, `.css` `text/css; charset=utf-8`, `.json` `application/json`, `.webmanifest` `application/manifest+json`, `.svg` `image/svg+xml`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico` `image/x-icon`, `.woff`, `.woff2`, `.ttf`, `.otf`, `.txt` `text/plain; charset=utf-8`, `.xml` `application/xml`, `.wasm` `application/wasm`, `.pdf` `application/pdf`. Anything else is `application/octet-stream`; `types` adds or replaces entries.
+
+### Cache headers
+
+| Response | Public site | Route with `.authorize()`, or on a walled mount |
+| --- | --- | --- |
+| HTML (file, index, spa, notFound) | `no-cache` | `private, no-store` |
+| File matching `cache.immutable` | `public, max-age=31536000, immutable` | `private, max-age=31536000, immutable` |
+| Other file | `max-age=<maxAge>`, or `no-cache` when `0` | `private, ` and the same |
+| Plain-text 404 | `no-store` | `no-store` |
+
+A signed-in page is never stored, so the back button after signing out does not show it. The column is fixed when the route starts, so one route sends one policy whoever asks.
+
+### Security headers
+
+Every response carries `x-content-type-options: nosniff`. HTML responses carry:
+
+```text
+content-security-policy: default-src 'none'; script-src 'self'; style-src 'self';
+  img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self';
+  base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'
+referrer-policy: same-origin
+x-frame-options: DENY
+cross-origin-opener-policy: same-origin
+```
+
+Files a browser can open as a page of their own (SVG, XML, PDF, plain text, JSON, `application/octet-stream`) carry `content-security-policy: default-src 'none'; frame-ancestors 'none'; sandbox`, so an SVG opened directly cannot run script. Scripts, WebAssembly, stylesheets, fonts and raster images carry no CSP: a worker takes its policy from its script response.
+
+`csp` merges per directive. To allow profile pictures from Google and opt in to Trusted Types:
+
+```ts
+import { site } from '@routecraft/routecraft'
+
+export const source = site({
+  dir: './dist',
+  csp: {
+    'img-src': ["'self'", 'data:', 'https://lh3.googleusercontent.com'],
+    'require-trusted-types-for': ["'script'"],
+    'trusted-types': ["'none'"],
+  },
+})
+```
+
+At start the site scans its HTML once and logs a warning naming each file with an inline `<script>` or an `on*=` attribute that its own `script-src` would block. `referrer-policy` is `same-origin` and not `no-referrer`, because with `no-referrer` a form post sends `Origin: null` and an origin check on the server refuses it.
+
+## Refusals answer documents in text
+
+A refusal of a document request, a 401 from the mount, a 403 from `.authorize()` or a 429 from `.throttle()`, answers `text/plain` with the status text and `cache-control: no-store`, keeping the status and `WWW-Authenticate` or `Retry-After`. Any other request keeps the JSON bodies every http route sends.
+
+## The exchange
+
+Every request the route matches is an exchange, 304s and 404s included. Its body is a `SiteAsset`, a description of the answer, never the bytes:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `path` | `string` | Request path relative to the site, without a leading slash. |
+| `file` | `string \| undefined` | File answered, relative to `dir`. |
+| `status` | `200 \| 304 \| 404` | Status the response will carry. |
+| `kind` | `"file" \| "index" \| "spa" \| "not-found"` | What the site decided the request is. |
+| `contentType`, `size`, `etag` | | Of the bytes sent. |
+| `encoding` | `"br" \| "gzip" \| undefined` | Content coding of a precompressed sibling. |
+
+The answer is decided before the route's steps run, and only that decision is served (editing a field of the `SiteAsset` changes nothing), so `.authorize()` and `.throttle()` see it and a refused request reads nothing from disk. After the pipeline, an untouched `SiteAsset` is answered as the file. A step that replaces the body is answered by ordinary `http()` serialisation instead, and a route's `.header()` overrides the site's headers.
+
+The route is tagged `site` (`SITE_TAG`). It is listed in `/ops/routes` with that tag, left out of `/openapi.json`, and never becomes an MCP tool. The telemetry SQLite store leaves `site` routes out by default; see [monitoring](/docs/introduction/monitoring). Span export and the `plugin:http:request:completed` event still see every request.
+
+## Refused combinations
+
+| Combination | Code |
+| --- | --- |
+| `site()` beside another source in the same `.from()` | `RC2001` |
+| Route-scope `.cache()` on a site route: the site already serves from memory with ETag and 304, and a cached copy loses the site answer | `RC2001` |
+| `.batch()` on a site route | `RC5003` |
+| `path` with `:` or `*`, a glob with `..`, a bad `dir`, `maxBytes` or `maxAge` | `RC5003` |
+| `dir` missing or unreadable, a file the options name missing, `maxBytes` exceeded (checked before any file is read) | [`RC5073`](/docs/reference/errors#rc-5073) at start |

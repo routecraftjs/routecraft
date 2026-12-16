@@ -106,7 +106,7 @@ export const account = craft()
 
 | Field | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
-| `path` | `string` | -- | Yes | Path pattern with `:param` segments (e.g. `/orders/:id`). |
+| `path` | `string` | -- | Yes | Path pattern with `:param` segments (e.g. `/orders/:id`) and, as the last segment only, one `*name` rest segment that matches zero or more remaining segments. See [Path patterns and specificity](#path-patterns-and-specificity). |
 | `method` | `HttpMethod` | `GET` | No | HTTP method this route handles. |
 | `mount` | `string` | `"default"` | No | Named mount under `http.mounts` this route belongs to; `path` is relative to the mount prefix. The mount decides authentication. See [Mounts and authentication](#mounts-and-authentication) below. |
 | `rawBody` | `boolean` | `false` | No | Attach the exact wire bytes of the request body to the exchange as `routecraft.http.rawBody` (a `Uint8Array`). See [Signed webhooks](#signed-webhooks). |
@@ -730,6 +730,16 @@ Bound admission instead: give `.concurrency()` a `maxQueue`, or `mode: "reject"`
 **What a responder gives up.** Response hints (`routecraft.http.response.status` and its siblings) are inert, because the descriptor is the answer and it is built here rather than from the exchange. Streaming and the deferral acknowledgement both live on the framework's own path, so a route that streams omits the option; an exchange body that turns out to be a stream is cancelled once the pipeline finishes, since nothing will read it and it may hold a socket or a file descriptor. And `/openapi.json` advertises no success code for a route with a responder, because the document cannot know what a function returns; the rejection codes stay, since every gate still runs ahead of it. A route that wants documented success codes omits the option.
 
 **What this does not do.** A delivery answered for and then lost to a crash is not retried, replayed, or persisted; that is the sender's redelivery to make, which is what deduplicating on `webhook-id` in the route is for.
+
+### Path patterns and specificity
+
+A pattern is literal segments, `:name` segments that match one segment each, and at most one `*name` rest segment, last. `/files/*rest` matches `/files`, `/files/a` and `/files/a/b`; the route reads the remainder, decoded per segment and joined by `/`, on `routecraft.http.params.<name>`, so `params.rest` here. A `*` anywhere else, inside a name (`/files/*a*b`, `/files/**`), or two of them, is refused with `RC5003`.
+
+When several routes on a mount match a path with the request's method, the most specific wins, whatever order they registered in. Patterns compare segment by segment: a literal beats a `:param`, which beats a rest segment, and a pattern that matched the path exactly beats one whose rest segment matched nothing. So `/orders/new` beats `/orders/:id`, and `/api/todos` beats a catch-all at `/*rest`.
+
+Two routes with the same method and the same shape on one mount are refused at start with `RC5003`, naming the route already holding it: `/orders/:id` beside `/orders/:orderId` is one shape, and so is `/files/*rest` beside `/files/*path`. A path whose only matches end in a rest segment is offered to `/health`, `/ready` and `/openapi.json` first, so a catch-all never hides them. A route with a rest segment claims its static prefix on the server, so a longer mount prefix (`/ops`, `/mcp`) still wins over a catch-all at `/`.
+
+When no matching route has the request's method, the answer is `405` with an `Allow` header listing the methods of every matching route. [`site()`](/docs/reference/adapters/site) is built on rest segments.
 
 ### Route matching and information disclosure
 

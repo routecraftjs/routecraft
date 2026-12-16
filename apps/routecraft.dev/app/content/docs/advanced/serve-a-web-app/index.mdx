@@ -1,0 +1,155 @@
+---
+title: Serve a web app from a route
+---
+
+<Lead>
+Build a one-page React app with Tailwind and serve it, API beside it, from the same Routecraft project.
+</Lead>
+
+A web app is a route like any other. [`site()`](/docs/reference/adapters/site) serves the output of your bundler as one route: every page and asset passes `.authorize()`, `.throttle()`, `.error()` and telemetry, and the client-side router's deep links reload into the app. Routecraft never builds the app; you run the bundler, then point `site()` at its output.
+
+## The project
+
+```text
+my-app/
+  craft.config.ts
+  capabilities/web.ts        the site route
+  capabilities/todos.ts      API routes
+  web/index.html             the page
+  web/main.tsx               the React entry
+  web/app.css                @import "tailwindcss";
+  build-web.ts               the build script
+  dist/web/                  build output, served
+```
+
+`web/index.html` loads the entry as a module script and holds no inline script, so the page runs under the site's default Content-Security-Policy:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="./app.css" />
+    <title>Todos</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
+```
+
+```tsx skip="client code: needs react and react-dom, which the docs check does not install"
+// web/main.tsx
+import { createRoot } from 'react-dom/client'
+
+function App() {
+  return <h1 className="p-8 text-2xl font-semibold">Todos</h1>
+}
+
+createRoot(document.getElementById('root')!).render(<App />)
+```
+
+## Build
+
+Bun bundles an HTML entry directly, with `bun-plugin-tailwind` for the stylesheet. Run `bun build-web.ts` before you start the app, and in CI before the image is built:
+
+```ts skip="build script: needs Bun's types and bun-plugin-tailwind, which the docs check does not install"
+// build-web.ts
+import tailwind from 'bun-plugin-tailwind'
+
+const result = await Bun.build({
+  entrypoints: ['./web/index.html'],
+  outdir: './dist/web',
+  publicPath: '/', // absolute asset URLs, so /todos/42 loads /chunk-x.js and not /todos/chunk-x.js
+  minify: true,
+  splitting: true,
+  define: { 'process.env.NODE_ENV': '"production"' },
+  plugins: [tailwind],
+})
+if (!result.success) throw new AggregateError(result.logs, 'web build failed')
+```
+
+Without the `define` line the bundle is React's development build. The output is `index.html` with external `<link>` and `<script>` tags and content-hashed `chunk-<hash>` files at the root of `dist/web`.
+
+Vite works the same way: `vite build` with `base: '/'`. Its hashed files sit under `assets/`, so a Vite app uses `cache: { immutable: ['assets/**'] }`.
+
+## Serve
+
+The site route:
+
+```ts
+// capabilities/web.ts
+import { craft, site } from '@routecraft/routecraft'
+
+export default craft()
+  .id('web')
+  .from(site({ dir: './dist/web', cache: { immutable: ['chunk-*'] } }))
+```
+
+`cache.immutable` names the files whose content never changes at their URL; browsers keep them for a year. Every other file is revalidated with its ETag and answered 304 when unchanged, and `index.html` is revalidated on every load (`no-cache`), so a deploy reaches every user on their next page load.
+
+The API beside it:
+
+```ts
+// capabilities/todos.ts
+import { craft, http } from '@routecraft/routecraft'
+
+export default craft()
+  .id('todos-list')
+  .from(http({ path: '/api/todos' }))
+  .transform(() => [{ id: 1, title: 'Ship the app' }])
+```
+
+`GET /api/todos` reaches the API route even though the site answers every path below `/`: a literal path segment is more specific than the site's catch-all, whatever order the routes register in. `/health`, `/ready` and `/openapi.json` stay reachable too.
+
+The project needs a server and the http plugin. `site()` without `mount` serves on the mount named `default`, which `http: {}` creates at `/`:
+
+```ts
+// craft.config.ts
+import { defineProject } from '@routecraft/routecraft'
+
+export default defineProject({
+  name: 'my-app',
+  servers: { default: { port: 8080 } },
+  http: {},
+})
+```
+
+`craft run` the project and open `http://localhost:8080`. A reload on `/todos/42` serves `index.html`, and the React router takes it from there.
+
+## Signed in
+
+A site route takes `.authorize()` like any route. On a signed-in route, HTML is answered `private, no-store` and assets `private`, so a shared cache never holds a signed-in page and the back button after signing out does not show one:
+
+```ts
+import { byPeerAddress, craft, site } from '@routecraft/routecraft'
+
+export default craft()
+  .id('admin-ui')
+  .authorize({ scopes: ['admin'] })
+  .throttle({ rate: 50, per: 'second', mode: 'reject', key: byPeerAddress })
+  .from(site({ path: '/admin', dir: './dist/admin' }))
+```
+
+A refused page request gets a plain-text 401, 403 or 429 instead of the JSON an API client reads. One page load is one document and many asset requests on the same route, and `.throttle()` without a `key` pools every visitor into one bucket, so one visitor's page load can starve the rest: key it per caller, by peer address as above or by `ex.auth.principal?.subject` on a signed-in route.
+
+## In development
+
+`site()` reads the directory once when the route starts and serves from memory. With a bundler in watch mode, read each file per request instead:
+
+```ts
+import { craft, site } from '@routecraft/routecraft'
+
+const dev = process.env.NODE_ENV !== 'production'
+
+export default craft()
+  .id('web')
+  .from(site({ dir: './dist/web', load: dev ? 'request' : 'start' }))
+```
+
+A missing build fails the start with [`RC5073`](/docs/reference/errors#rc-5073) instead of serving 404s.
+
+## Cost
+
+Every request is an exchange: events, hooks and spans run for each script and image. The telemetry store leaves `site` routes out by default, but a span is still exported per asset. Without a tracer exporting spans, a site route answers noticeably fewer requests per second than a bare `http()` route returning the same bytes; `packages/routecraft/bench/site.ts` measures both. For a busy public site, put a CDN in front, which honours the `immutable`, ETag and `Vary` headers the site sends.

@@ -178,12 +178,18 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
         mount: ResolvedMount,
         ingress: ReturnType<typeof requireWebIngress>,
       ): void => {
+        const mountId =
+          mount.name === "default" ? "http" : `http:${mount.name}`;
+        // The effective-auth rule lives in the registry; these are facts.
+        const mountAuth = ingress.resolveMountAuth(mount.auth);
+        // An optional-identity mount keeps its validator and drops the wall.
+        const walled =
+          mount.identifyOptionally === true ? false : mountAuth.walled;
         const runtime: HttpMountRuntime = {
           path: mount.path,
           registry: new Map(),
+          walled,
         };
-        const mountId =
-          mount.name === "default" ? "http" : `http:${mount.name}`;
 
         // The shared ingress emits auth:success / auth:rejected when the
         // `authenticate` thunk resolves an admit or a reject; `absent` is
@@ -220,11 +226,6 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           });
         };
 
-        // The effective-auth rule lives in the registry; these are facts.
-        const mountAuth = ingress.resolveMountAuth(mount.auth);
-        // An optional-identity mount keeps its validator and drops the wall.
-        const walled =
-          mount.identifyOptionally === true ? false : mountAuth.walled;
         const isDefaultRoot = mount.name === "default" && mount.path === "/";
         const authConfigured = walled;
         const serverRoutes = routesOnServer(
@@ -345,12 +346,22 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
                 claims.push({ kind: "exact", path, methods: ["GET"] });
             }
             for (const entry of runtime.registry.values()) {
-              claims.push({
-                kind: "pattern",
-                matcher: entry.matcher,
-                staticPrefix: staticPathPrefix(entry.matcher.pattern),
-                methods: [entry.method],
-              });
+              // A rest segment matches any depth below its literals, so it
+              // scores as a prefix: a longer prefix of another mount still
+              // wins, and a rest route at "/" is the server's fallback.
+              claims.push(
+                entry.matcher.rest !== undefined
+                  ? {
+                      kind: "prefix",
+                      path: staticPathPrefix(entry.matcher.pattern),
+                    }
+                  : {
+                      kind: "pattern",
+                      matcher: entry.matcher,
+                      staticPrefix: staticPathPrefix(entry.matcher.pattern),
+                      methods: [entry.method],
+                    },
+              );
             }
             return claims;
           },

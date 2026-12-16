@@ -58,7 +58,11 @@ import {
   nestedStepsOf,
 } from "./kernel/continuation/sites.ts";
 import type { WrapperStep } from "./operations/wrapper.ts";
-import { AUTHENTICATES } from "./dsl-symbol.ts";
+import {
+  AUTHENTICATES,
+  SOURCE_TRAITS,
+  type SourceTraits,
+} from "./dsl-symbol.ts";
 import {
   type Splitter,
   type CallableSplitter,
@@ -514,6 +518,44 @@ function assertRouteScopeCacheCompatibility(route: RouteDefinition): void {
         `value, or use step-scope .cache() to wrap the expensive operation.`,
     });
   }
+}
+
+/**
+ * Apply what each source declares about its route (see {@link SourceTraits}):
+ * refuse a sole source beside another one and a route-scope cache the source
+ * cannot live with, and add its tags to the route's.
+ *
+ * @throws RC2001 for either refusal
+ */
+function applySourceTraits(
+  id: string,
+  sources: ReadonlyArray<Source<unknown>>,
+  discovery: RouteDiscovery | undefined,
+  hasRouteCache: boolean,
+): RouteDiscovery | undefined {
+  let tags = discovery?.tags ?? [];
+  for (const source of sources) {
+    const traits = (source as { [SOURCE_TRAITS]?: SourceTraits })[
+      SOURCE_TRAITS
+    ];
+    if (traits === undefined) continue;
+    if (traits.sole === true && sources.length > 1) {
+      throw rcError("RC2001", undefined, {
+        message: `Route "${id}": ${(source as { adapterId?: string }).adapterId ?? "this source"} must be the only source of its .from(). Give the other source its own route.`,
+      });
+    }
+    if (traits.routeCache === false && hasRouteCache) {
+      throw rcError("RC2001", undefined, {
+        message:
+          `Route "${id}": route-scope .cache() cannot sit on this route. ${traits.routeCacheRefusal ?? ""}`.trim(),
+      });
+    }
+    for (const tag of traits.tags ?? []) {
+      if (!tags.includes(tag)) tags = [...tags, tag];
+    }
+  }
+  if (tags.length === 0 || tags === discovery?.tags) return discovery;
+  return { ...discovery, tags };
 }
 
 /**
@@ -1478,10 +1520,20 @@ export class RouteBuilder<
     const throttleConfigs = this.pendingOptions?.throttleConfigs;
     const circuitBreakerConfig = this.pendingOptions?.circuitBreakerConfig;
     const concurrencyConfigs = this.pendingOptions?.concurrencyConfigs;
-    const discovery = this.pendingOptions?.discovery;
+    const declared = this.pendingOptions?.discovery;
     const enablement = this.pendingOptions?.enablement;
     const authorizers = this.pendingOptions?.authorizers ?? [];
     const visibility = this.pendingOptions?.visibility;
+
+    const normalizedSources: Source<T>[] = sources.map((source) =>
+      toSource(source),
+    );
+    const discovery = applySourceTraits(
+      id,
+      normalizedSources,
+      declared,
+      cacheConfig !== undefined,
+    );
 
     // Multi-ingress routes feed one shared pipeline, so they need one shared
     // input contract. Require `.input()` (with a body schema) so every
@@ -1490,15 +1542,11 @@ export class RouteBuilder<
     // before the pipeline runs. Without it the pipeline body would be an
     // unsound union of the raw source types. A single source keeps the
     // existing behaviour (type flows from `.from<T>()` or the source).
-    if (sources.length > 1 && !discovery?.input?.body) {
+    if (sources.length > 1 && !declared?.input?.body) {
       throw rcError("RC2001", undefined, {
         message: `Route "${id}": .from() with multiple sources requires .input({ body }) so every ingress validates to one shared body type. Declare .input() before .from(), or expose each channel as its own single-source route.`,
       });
     }
-
-    const normalizedSources: Source<T>[] = sources.map((source) =>
-      toSource(source),
-    );
 
     this.currentRoute = {
       id,
