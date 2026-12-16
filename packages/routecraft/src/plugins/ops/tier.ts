@@ -12,7 +12,7 @@
 import { missingScopes } from "../../auth/authorize";
 import type { Principal } from "../../principal";
 import type { HttpMountContext } from "../server/types";
-import type { OpsTier, OpsTiers } from "./types";
+import type { OpsTier } from "./types";
 
 /**
  * What admission decided. Transport-neutral apart from the `rejected` arm,
@@ -109,9 +109,4 @@ export async function admitToTier(
     principal: result.principal,
     clockToleranceSec: result.clockToleranceSec,
   };
-}
-
-/** Whether any tier is scope-gated, and so actually enforces a wall. */
-export function enforcesWall(tiers: OpsTiers): boolean {
-  return Object.values(tiers).some((value) => typeof value === "string");
 }

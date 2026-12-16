@@ -456,6 +456,62 @@ describe("telemetry sink exclusion", () => {
       expect.arrayContaining(["kept", "polled", "quiet"]),
     );
   });
+
+  /**
+   * @case With no exclude set, routes tagged ops are left out and everything else is kept
+   * @preconditions The SQLite sink without an exclude option; one route tagged ops beside one plain route
+   * @expectedResult Only the plain route's exchange is recorded
+   */
+  test("leaves out ops-tagged exchanges by default", async () => {
+    await record(
+      {},
+      craft()
+        .id("plain")
+        .from(simple([1]))
+        .to(noop()),
+      craft()
+        .id("probe")
+        .tag("ops")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges().items.map((e) => e.routeId)).toEqual(["plain"]);
+  });
+
+  /**
+   * @case Setting tags replaces the ops default, while other exclusions keep it
+   * @preconditions One route tagged ops beside a plain control route; first an exclude by visibility only, then `tags: []`
+   * @expectedResult With visibility only the control route is recorded and the ops route is still left out; with an empty tag list the ops route is recorded
+   */
+  test("only an explicit tags list replaces the ops default", async () => {
+    await record(
+      { exclude: { visibility: ["internal"] } },
+      craft()
+        .id("control")
+        .from(simple([1]))
+        .to(noop()),
+      craft()
+        .id("probe")
+        .tag("ops")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges().items.map((e) => e.routeId)).toEqual(["control"]);
+    reader.close();
+    rmSync(dbPath, { force: true });
+    await record(
+      { exclude: { tags: [] } },
+      craft()
+        .id("probe")
+        .tag("ops")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchanges().items.map((e) => e.routeId)).toEqual(["probe"]);
+  });
 });
 
 describe("TELEMETRY port", () => {

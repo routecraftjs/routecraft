@@ -205,7 +205,7 @@ Give the plugin a different `namespace`.
 Hook broke its phase
 
 **Why it happens**  
-An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`exit` and `error` have no `validate`), or a `perAttempt` hook is not a wrapper.
+An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`, `routecraft.peer.address`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`exit` and `error` have no `validate`), or a `perAttempt` hook is not a wrapper.
 
 **Suggestion**  
 Return nothing from `observe`, change the exchange only in `mutate`, and decide only in `validate`. A `perAttempt` hook is `{ wrap(proceed, exchange, info) }` and calls `proceed()` exactly once; calling it twice is this error too.
@@ -403,7 +403,9 @@ Over HTTP the in-route case answers 401 only where a credential could have suppl
 Rate limited
 
 **Why it happens**  
-Service returned 429 or quota exceeded.
+Service returned 429 or quota exceeded, or a `.throttle()` in `mode: 'reject'` refused the exchange.
+
+A route's own route-scope `.throttle()` in `mode: 'reject'` (declared before `.from()`) is the caller's fault: every http door answers it with `429` and `Retry-After` in whole seconds, and an MCP tool call with the refusal and the wait. A step-scope throttle or an adapter relaying an upstream's limit stays the route's failure.
 
 **Suggestion**  
 Reduce request frequency or configure retry with backoff.
@@ -868,10 +870,12 @@ Ops plugin misconfigured
 **Why it happens**  
 The `ops` config does not describe a surface the plugin can serve. The common causes, each with its own message: an indicator bound to a `route` id no route declares (the message lists the known ids), two indicators sharing a name, a value in `ops.indicators` that `defineIndicator()` did not produce, an invalid `health.details` value, `health.details: 'when-authenticated'` written explicitly with no validator in scope (no `ops.auth` and no `servers.<name>.auth`), or `ops.auth: false`, which is refused as a no-op because the health surface never walls.
 
-A [contributed resource](/docs/reference/plugins/opsplugin#contributed-resources) is refused with the same code at `registerOpsResource()`: a name that is not one lowercase path segment (letters, digits and dashes), a name the mount serves itself (`routes`, `events`), or a name another contributor already registered on the context.
+A [contributed resource](/docs/reference/plugins/opsplugin#contributed-resources) is refused with the same code at `registerOpsResource()`: a name that is not one lowercase path segment (letters, digits and dashes), a name the mount serves itself (`routes`, `events`), or a name another contributor already registered on the context. An [ops route](/docs/reference/plugins/opsplugin#ops-routes) is refused with it at `opsRoute()` when its scope does not read `ops:<area>:<verb>` in lowercase.
 
 **Suggestion**  
 For a bound route, check the id against the route's `.id(...)`; the binding is by id, not by variable name. For a duplicate, rename one indicator: names are the keys of the health report, so a duplicate would shadow one dependency with another. For a hand-rolled handle, declare it with `defineIndicator({ name })`: an object of the same shape has no ledger to report into, so every push through it would be silently dropped, and a dependency nobody is watching looks healthy. For the explicit gate with nothing to gate on, set `ops.auth` (or `servers.<name>.auth`), or say what you mean with `health.details: 'always'` or `'never'`. For `ops.auth: false`, remove it; if the intent was serving details to every caller, that is `health.details: 'always'`.
+
+For an ops route scope, name the capability's area and verb, such as `ops:queues:read`.
 
 For a resource name, pick one that matches `^[a-z][a-z0-9-]*$` and is neither `routes` nor `events`; for a duplicate, one contributor owns a name, so a second plugin that wants the same collection checks `c.lookup(OPS)?.hasResource(name)` rather than registering again.
 

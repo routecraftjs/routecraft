@@ -4,11 +4,13 @@ import {
   craft,
   defineIndicator,
   direct,
+  http,
   jwt,
   noop,
   opsPlugin,
   simple,
   type HealthReport,
+  type RouteHealthReport,
   type Indicator,
   type OpsPluginOptions,
 } from "../src/index.ts";
@@ -22,7 +24,7 @@ type Routes = Parameters<ReturnType<typeof testContext>["routes"]>[0];
 
 interface Fetched {
   status: number;
-  body: HealthReport & Record<string, unknown>;
+  body: HealthReport & RouteHealthReport & Record<string, unknown>;
 }
 
 async function get(
@@ -127,7 +129,10 @@ describe("the ops plugin", () => {
       status: "up",
       domain: "instance",
     });
-    expect(health.body.routes["worker"]).toMatchObject({ status: "up" });
+    expect(health.body).not.toHaveProperty("routes");
+    const routes = await get(port, "/health/routes");
+    expect(routes.status).toBe(200);
+    expect(routes.body.routes["worker"]).toMatchObject({ status: "up" });
 
     const live = await get(port, "/health/live");
     expect(live.status).toBe(200);
@@ -137,6 +142,8 @@ describe("the ops plugin", () => {
     const ready = await get(port, "/health/ready");
     expect(ready.status).toBe(200);
     expect(ready.body.view).toBe("readiness");
+    expect(ready.body).not.toHaveProperty("routes");
+    expect((await get(port, "/ready")).body).toEqual(ready.body);
   });
 
   /**
@@ -163,8 +170,9 @@ describe("the ops plugin", () => {
     // the assertion below is negative.
     expect(health.status).toBe(200);
     expect(health.body.status).toBe("up");
-    expect(health.body.routes["thrower"]?.status).not.toBe("down");
-    expect(health.body.routes["thrower"]?.details).toMatchObject({
+    const routes = (await get(port, "/health/routes")).body.routes;
+    expect(routes["thrower"]?.status).not.toBe("down");
+    expect(routes["thrower"]?.details).toMatchObject({
       failures: 1,
     });
   });
@@ -418,6 +426,28 @@ describe("the ops plugin", () => {
   });
 
   /**
+   * @case An application route at /ready on a server that carries ops
+   * @preconditions The http plugin and ops on one server, and an app route serving GET /ready
+   * @expectedResult The boot fails with RC5003: ops owns the readiness path there, and a route quietly answering it instead would take the routing signal away from the orchestrator
+   */
+  test("refuses an application route at /ready beside ops", async () => {
+    t = await testContext()
+      .with({
+        servers: { default: { port: 0, host: "127.0.0.1" } },
+        http: {},
+        plugins: [opsPlugin()],
+      })
+      .routes([
+        craft()
+          .id("my-ready")
+          .from(http({ path: "/ready", method: "GET" }))
+          .transform(() => ({ ok: true })),
+      ])
+      .build();
+    await expect(t.ctx.start()).rejects.toMatchObject({ rc: "RC5003" });
+  });
+
+  /**
    * @case Ops supersedes the http /health built-in on a shared server
    * @preconditions Both plugins in their minimal documented form on one server
    * @expectedResult The context starts and /health is the real report, not the constant. Refusing the most natural pair of config keys would be a worse answer than letting the superset win, and the http built-in is a constant that can never go red
@@ -444,10 +474,11 @@ describe("the ops plugin", () => {
     const health = await get(port, "/health");
     expect(health.status).toBe(200);
     expect(health.body.view).toBe("all");
-    expect(health.body.routes["worker"]).toMatchObject({ status: "up" });
 
-    // /ready is not under an ops claim, so the http built-in still owns it.
-    expect((await get(port, "/ready")).status).toBe(200);
+    // The built-in /ready stands down too: ops answers its readiness view.
+    const ready = await get(port, "/ready");
+    expect(ready.status).toBe(200);
+    expect(ready.body.view).toBe("readiness");
   });
 
   /**
@@ -562,8 +593,9 @@ describe("the ops plugin", () => {
     expect(health.body.indicators["mail"]?.details).toBeUndefined();
     expect(health.body.indicators["mail"]?.status).toBe("down");
     expect(health.body.context.details).toBeUndefined();
-    expect(health.body.routes["worker"]?.details).toBeUndefined();
-    expect(health.body.routes["worker"]?.status).toBe("up");
+    const routes = (await get(port, "/health/routes")).body.routes;
+    expect(routes["worker"]?.details).toBeUndefined();
+    expect(routes["worker"]?.status).toBe("up");
   });
 
   /**
@@ -587,7 +619,7 @@ describe("the ops plugin", () => {
     await t.startAndWaitReady();
     if (port === undefined) throw new Error("no server reported a port");
 
-    const health = await get(port, "/health");
+    const health = await get(port, "/health/routes");
     expect(health.status).toBe(200);
     expect(health.body.routes["worker"]?.status).toBe("up");
     expect(health.body.routes["worker"]?.details).toBeUndefined();
@@ -692,12 +724,12 @@ describe("the ops plugin", () => {
       true,
     );
 
-    const anonymous = await get(port, "/health");
+    const anonymous = await get(port, "/health/routes");
     expect(anonymous.status).toBe(200);
     expect(anonymous.body.routes["worker"]?.status).toBe("up");
     expect(anonymous.body.routes["worker"]?.details).toBeUndefined();
 
-    const admitted = await get(port, "/health", makeJwt());
+    const admitted = await get(port, "/health/routes", makeJwt());
     expect(admitted.status).toBe(200);
     expect(admitted.body.routes["worker"]?.details).toEqual({
       lifecycle: "running",
@@ -720,21 +752,21 @@ describe("the ops plugin", () => {
       health: { details: "when-authenticated" },
     });
 
-    const anonymous = await get(port, "/health");
+    const anonymous = await get(port, "/health/routes");
     expect(anonymous.status).toBe(200);
     expect(anonymous.body.routes["worker"]?.details).toBeUndefined();
 
     const live = await get(port, "/health/live");
     expect(live.status).toBe(200);
 
-    const wrongKey = await fetch(`http://127.0.0.1:${port}/health`, {
+    const wrongKey = await fetch(`http://127.0.0.1:${port}/health/routes`, {
       headers: { "x-ops-key": "wrong" },
     });
     expect(wrongKey.status).toBe(200);
     const wrongBody = (await wrongKey.json()) as Fetched["body"];
     expect(wrongBody.routes["worker"]?.details).toBeUndefined();
 
-    const rightKey = await fetch(`http://127.0.0.1:${port}/health`, {
+    const rightKey = await fetch(`http://127.0.0.1:${port}/health/routes`, {
       headers: { "x-ops-key": "s3cret" },
     });
     expect(rightKey.status).toBe(200);
@@ -752,12 +784,12 @@ describe("the ops plugin", () => {
   test("serves details only to an admitted caller when a validator exists", async () => {
     const port = await start({}, undefined, true);
 
-    const anonymous = await get(port, "/health");
+    const anonymous = await get(port, "/health/routes");
     expect(anonymous.status).toBe(200);
     expect(anonymous.body.routes["worker"]?.status).toBe("up");
     expect(anonymous.body.routes["worker"]?.details).toBeUndefined();
 
-    const authenticated = await get(port, "/health", makeJwt());
+    const authenticated = await get(port, "/health/routes", makeJwt());
     expect(authenticated.status).toBe(200);
     expect(authenticated.body.routes["worker"]?.details).toEqual({
       lifecycle: "running",

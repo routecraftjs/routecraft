@@ -1,0 +1,177 @@
+{
+  "list": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": [
+        {
+          "agent": "max",
+          "session": "s1",
+          "owner": null,
+          "turn": "idle",
+          "inbox": 0,
+          "background": 0,
+          "deferred": false,
+          "messages": 2,
+          "turns": 1,
+          "updatedAt": "<time>"
+        },
+        {
+          "agent": "max",
+          "session": "s2",
+          "owner": null,
+          "turn": "idle",
+          "inbox": 0,
+          "background": 0,
+          "deferred": false,
+          "messages": 2,
+          "turns": 1,
+          "updatedAt": "<time>"
+        },
+        {
+          "agent": "max",
+          "session": "s3",
+          "owner": null,
+          "turn": "idle",
+          "inbox": 0,
+          "background": 0,
+          "deferred": false,
+          "messages": 2,
+          "turns": 1,
+          "updatedAt": "<time>"
+        }
+      ]
+    }
+  },
+  "first page": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": [
+        {
+          "agent": "max",
+          "session": "s1",
+          "owner": null,
+          "turn": "idle",
+          "inbox": 0,
+          "background": 0,
+          "deferred": false,
+          "messages": 2,
+          "turns": 1,
+          "updatedAt": "<time>"
+        },
+        {
+          "agent": "max",
+          "session": "s2",
+          "owner": null,
+          "turn": "idle",
+          "inbox": 0,
+          "background": 0,
+          "deferred": false,
+          "messages": 2,
+          "turns": 1,
+          "updatedAt": "<time>"
+        }
+      ],
+      "nextCursor": "<cursor>"
+    }
+  },
+  "second page": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": [
+        {
+          "agent": "max",
+          "session": "s3",
+          "owner": null,
+          "turn": "idle",
+          "inbox": 0,
+          "background": 0,
+          "deferred": false,
+          "messages": 2,
+          "turns": 1,
+          "updatedAt": "<time>"
+        }
+      ]
+    }
+  },
+  "cursor under another filter": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "bad request",
+      "message": "The cursor was produced under a different filter. A cursor pages one result set, so changing a filter starts a new listing: drop the cursor, or restore the filter it was issued under."
+    }
+  },
+  "bad limit": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "bad request",
+      "message": "The page limit must be a positive integer; received 0."
+    }
+  },
+  "by agent": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": []
+    }
+  },
+  "one": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "agent": "max",
+      "session": "s1",
+      "owner": null,
+      "turn": "idle",
+      "inbox": 0,
+      "background": 0,
+      "deferred": false,
+      "messages": 2,
+      "turns": 1,
+      "updatedAt": "<time>"
+    }
+  },
+  "unknown id needing encoding": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "pair path": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "post": {
+    "status": 405,
+    "headers": {
+      "allow": "GET, HEAD"
+    },
+    "body": null
+  }
+}

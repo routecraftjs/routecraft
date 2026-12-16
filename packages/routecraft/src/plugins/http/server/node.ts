@@ -23,11 +23,6 @@ export interface NodeServerOptions {
   fetch: (req: Request, runtime: HttpServerRuntime) => Promise<Response>;
 }
 
-/** Node timeouts do not govern response streaming, so the exemption is inert. */
-const NODE_RUNTIME: HttpServerRuntime = {
-  exemptFromIdleTimeout: () => {},
-};
-
 /**
  * Bridge Node's `http.createServer` into a Web-standard `(Request) => Response`
  * handler. Used on Node 22+ where `Bun.serve` is not available.
@@ -115,7 +110,12 @@ async function handle(
       if (!nRes.writableEnded) onAborted();
     });
     const webReq = toWebRequest(nReq, fallbackHost, abort.signal);
-    const webRes = await fetchHandler(webReq, NODE_RUNTIME);
+    const runtime: HttpServerRuntime = {
+      // Node timeouts do not govern response streaming, so the exemption is inert.
+      exemptFromIdleTimeout: () => {},
+      peerAddress: () => nReq.socket.remoteAddress,
+    };
+    const webRes = await fetchHandler(webReq, runtime);
     await writeNodeResponse(nRes, webRes, abort.signal);
   } catch {
     // The dispatcher is responsible for normalising everything to a Response;

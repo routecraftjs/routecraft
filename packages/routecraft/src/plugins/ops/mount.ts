@@ -400,7 +400,13 @@ async function dispatchExchange(
 
   let outcome: Awaited<ReturnType<ManagementApi["dispatch"]>>;
   try {
-    outcome = await api.dispatch(id, body, principal, trace);
+    outcome = await api.dispatch(
+      id,
+      body,
+      principal,
+      trace,
+      context.peerAddress,
+    );
   } catch (error: unknown) {
     if (!isRoutecraftError(error)) throw error;
     const code = rcCodeOf(error);

@@ -53,6 +53,8 @@ export {
   isDropped,
   OperationType,
   principalOf,
+  peerAddressOf,
+  byPeerAddress,
   sourceOf,
   wasOutputValidated,
   type RoutecraftHeaders,
@@ -168,7 +170,11 @@ export {
   WEB_INGRESS,
   type IngressHost,
 } from "./plugins/server/registry.ts";
-export { HTTP, type HttpMounts } from "./plugins/http/registry.ts";
+export {
+  HTTP,
+  type HttpMountContribution,
+  type HttpMounts,
+} from "./plugins/http/registry.ts";
 export { normalizeStaticPathPrefix } from "./plugins/server/mount-path.ts";
 export type {
   HttpMount,
@@ -207,6 +213,14 @@ export {
   type IndicatorContribution,
   type OpsService,
 } from "./plugins/ops/store.ts";
+export { OPS_TAG } from "./plugins/ops/tag.ts";
+export {
+  opsRoute,
+  type OpsRouteOptions,
+  type OpsRoutePrepare,
+  type OpsRouteStart,
+  type OpsScope,
+} from "./plugins/ops/route.ts";
 // Paging for contributed resources, so a contributor's collection carries the
 // same cursor contract as the route listing rather than a second one.
 export {
@@ -235,6 +249,7 @@ export type {
   HealthDetailsExposure,
   HealthDetailValue,
   HealthReport,
+  RouteHealthReport,
   HealthStatus,
   HealthView,
   Indicator,

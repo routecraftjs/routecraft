@@ -17,7 +17,12 @@ import {
   type GatedBuiltins,
   type RequestCompletedHandler,
 } from "./dispatcher";
-import { HTTP, type HttpMountRuntime, type HttpRouteView } from "./registry";
+import {
+  HTTP,
+  type HttpMountContribution,
+  type HttpMountRuntime,
+  type HttpRouteView,
+} from "./registry";
 import type { HttpOpenApiInfo } from "./openapi";
 import type { HttpWebhookSignatureRejection } from "./webhook-signature";
 import { findPackageInfo } from "./package-info";
@@ -39,6 +44,9 @@ interface ResolvedMount {
   readonly server: string;
   readonly auth: HttpAuth | false | undefined;
   readonly traceContext: TraceContextMode;
+  readonly identifyOptionally?: boolean;
+  readonly scopesSupported?: readonly string[];
+  readonly fallback?: HttpMountContribution["fallback"];
 }
 
 /**
@@ -103,20 +111,23 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
   // mount ON THAT MOUNT'S SERVER only. Aggregating across servers would
   // publish an internal listener's route inventory and schemas through the
   // public listener's OpenAPI document.
+  // Read live, so a mount a plugin contributes after the built-ins were
+  // wired is still reported.
   const routesOnServer = (
+    mounts: readonly ResolvedMount[],
     mountRuntimes: ReadonlyMap<string, HttpMountRuntime>,
     server: string,
   ): HttpRouteView => ({
     get size() {
       let total = 0;
-      for (const mount of mountsResolved) {
+      for (const mount of mounts) {
         if (mount.server !== server) continue;
         total += mountRuntimes.get(mount.name)!.registry.size;
       }
       return total;
     },
     *values() {
-      for (const mount of mountsResolved) {
+      for (const mount of mounts) {
         if (mount.server !== server) continue;
         yield* mountRuntimes.get(mount.name)!.registry.values();
       }
@@ -131,14 +142,8 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
     async bind(c: PluginContext) {
       const unmounts: Array<() => void> = [];
       const mountRuntimes = new Map<string, HttpMountRuntime>();
-      for (const mount of mountsResolved) {
-        mountRuntimes.set(mount.name, {
-          path: mount.path,
-          registry: new Map(),
-        });
-      }
+      const mounts: ResolvedMount[] = [];
       runtimes.set(c, { unmounts, mountRuntimes });
-      c.provide(HTTP, { mounts: mountRuntimes });
 
       const onRequestCompleted: RequestCompletedHandler | undefined =
         perRequestEnabled
@@ -168,9 +173,15 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           requireWebIngress(ingressMap, mount.server),
         ]),
       );
-      for (const mount of mountsResolved) {
-        const ingress = ingresses.get(mount.name)!;
-        const runtime = mountRuntimes.get(mount.name)!;
+
+      const mountOne = (
+        mount: ResolvedMount,
+        ingress: ReturnType<typeof requireWebIngress>,
+      ): void => {
+        const runtime: HttpMountRuntime = {
+          path: mount.path,
+          registry: new Map(),
+        };
         const mountId =
           mount.name === "default" ? "http" : `http:${mount.name}`;
 
@@ -203,10 +214,16 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
 
         // The effective-auth rule lives in the registry; these are facts.
         const mountAuth = ingress.resolveMountAuth(mount.auth);
-        const walled = mountAuth.walled;
+        // An optional-identity mount keeps its validator and drops the wall.
+        const walled =
+          mount.identifyOptionally === true ? false : mountAuth.walled;
         const isDefaultRoot = mount.name === "default" && mount.path === "/";
         const authConfigured = walled;
-        const serverRoutes = routesOnServer(mountRuntimes, mount.server);
+        const serverRoutes = routesOnServer(
+          mounts,
+          mountRuntimes,
+          mount.server,
+        );
 
         // Built-ins layering (default-root mount only). See the matrix in
         // HttpBuiltinOptions: /ready and /openapi.json gate on the mount
@@ -257,6 +274,9 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
         const dispatcher = createDispatcher({
           registry: runtime.registry,
           walled,
+          ...(mount.identifyOptionally === true
+            ? { identifyOptionally: true }
+            : {}),
           maxBodySize,
           builtins,
           ...(authAwareBuiltins !== undefined ? { authAwareBuiltins } : {}),
@@ -269,65 +289,93 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           onSignatureRejected,
           logger: c.logger,
         });
-        unmounts.push(
-          ingress.mountHttp({
-            id: mountId,
-            // Forwarded verbatim, `false` included (see the plugin JSDoc).
-            ...(mount.auth !== undefined ? { auth: mount.auth } : {}),
-            claims: () => {
-              // Routes that demand identity on an unwalled mount need a
-              // validator in scope; with none anywhere the route can never
-              // serve, so refuse at bind rather than 401 every request.
-              if (!walled && !mountAuth.configured) {
-                for (const entry of runtime.registry.values()) {
-                  if (entry.requiresPrincipal) {
-                    throw rcError("RC5003", undefined, {
-                      message: `http mount "${mount.name}": route "${entry.routeId}" declares .authorize() but no validator is in scope. Set auth on the mount or on servers.${mount.server}.auth.`,
-                    });
-                  }
+        const fallback = mount.fallback;
+        const unmount = ingress.mountHttp({
+          id: mountId,
+          // Forwarded verbatim, `false` included (see the plugin JSDoc).
+          ...(mount.auth !== undefined ? { auth: mount.auth } : {}),
+          ...(mount.identifyOptionally === true ? { enforcesWall: false } : {}),
+          ...(mount.scopesSupported !== undefined
+            ? {
+                resourceMetadata: {
+                  scopesSupported: mount.scopesSupported,
+                },
+              }
+            : {}),
+          claims: () => {
+            // Routes that demand identity on an unwalled mount need a
+            // validator in scope; with none anywhere the route can never
+            // serve, so refuse at bind rather than 401 every request.
+            if (!walled && !mountAuth.configured) {
+              for (const entry of runtime.registry.values()) {
+                if (entry.requiresPrincipal) {
+                  throw rcError("RC5003", undefined, {
+                    message: `http mount "${mount.name}": route "${entry.routeId}" declares .authorize() but no validator is in scope. Set auth on the mount or on servers.${mount.server}.auth.`,
+                  });
                 }
               }
-              const claims: PathClaim[] = [
-                { kind: "prefix", path: mount.path },
-              ];
-              // Built-ins are answered inside this mount's dispatcher, so
-              // without an explicit claim they are invisible to bind-time
-              // validation and any other surface claiming the same path wins
-              // silently on dispatch score instead of being refused.
-              //
-              // The ops surface is the deliberate exception: its `/health` is
-              // a strict superset of the constant this one serves, so rather
-              // than refusing the most natural pair of config keys
-              // (`http: {}` alongside `ops: {}`) the built-in stands down and
-              // lets ops answer. Every other collision still fails at bind.
-              const opsOwnsHealth = ingress.hasMount("ops");
-              for (const [path, enabled] of [
-                ["/health", isDefaultRoot && healthEnabled && !opsOwnsHealth],
-                ["/ready", isDefaultRoot && readyEnabled],
-                ["/openapi.json", isDefaultRoot && openapiEnabled],
-              ] as const) {
-                if (enabled)
-                  claims.push({ kind: "exact", path, methods: ["GET"] });
-              }
-              for (const entry of runtime.registry.values()) {
-                claims.push({
-                  kind: "pattern",
-                  matcher: entry.matcher,
-                  staticPrefix: staticPathPrefix(entry.matcher.pattern),
-                  methods: [entry.method],
-                });
-              }
-              return claims;
-            },
-            handler: (request, mountContext) =>
-              dispatcher(
-                request,
-                mountContext.authenticate,
-                mountContext.claimStreamingSlot,
-              ),
-          }),
-        );
+            }
+            const claims: PathClaim[] = [{ kind: "prefix", path: mount.path }];
+            // Built-ins are answered inside this mount's dispatcher, so
+            // without an explicit claim they are invisible to bind-time
+            // validation and any other surface claiming the same path wins
+            // silently on dispatch score instead of being refused.
+            //
+            // The ops surface is the deliberate exception: its `/health`
+            // and `/ready` are strict supersets of the ones this serves, so
+            // rather than refusing the most natural pair of config keys
+            // (`http: {}` alongside `ops: {}`) the built-ins stand down and
+            // let ops answer. Every other collision still fails at bind.
+            const opsOwnsHealth = ingress.hasMount("ops");
+            for (const [path, enabled] of [
+              ["/health", isDefaultRoot && healthEnabled && !opsOwnsHealth],
+              ["/ready", isDefaultRoot && readyEnabled && !opsOwnsHealth],
+              ["/openapi.json", isDefaultRoot && openapiEnabled],
+            ] as const) {
+              if (enabled)
+                claims.push({ kind: "exact", path, methods: ["GET"] });
+            }
+            for (const entry of runtime.registry.values()) {
+              claims.push({
+                kind: "pattern",
+                matcher: entry.matcher,
+                staticPrefix: staticPathPrefix(entry.matcher.pattern),
+                methods: [entry.method],
+              });
+            }
+            return claims;
+          },
+          handler: (request, mountContext) =>
+            dispatcher(request, {
+              authenticate: mountContext.authenticate,
+              claimStreamingSlot: mountContext.claimStreamingSlot,
+              peerAddress: mountContext.peerAddress,
+              ...(fallback === undefined
+                ? {}
+                : { fallback: () => fallback(request, mountContext) }),
+            }),
+        });
+        // Recorded only once the ingress took it: a refused mount leaves nothing behind.
+        mountRuntimes.set(mount.name, runtime);
+        mounts.push(mount);
+        unmounts.push(unmount);
+      };
+
+      for (const mount of mountsResolved) {
+        mountOne(mount, ingresses.get(mount.name)!);
       }
+
+      c.provide(HTTP, {
+        mounts: mountRuntimes,
+        contribute(contribution) {
+          const mount = resolveContribution(
+            contribution,
+            mounts,
+            traceContextModeOf(options.traceContext, "httpPlugin"),
+          );
+          mountOne(mount, requireWebIngress(ingressMap, mount.server));
+        },
+      });
     },
     async stop(c: PluginContext) {
       const runtime = runtimes.get(c);
@@ -441,12 +489,10 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
     ];
   }
   const fallback = traceContextModeOf(options.traceContext, "httpPlugin");
+  // `mounts: {}` is a deliberate "no configured mount": no catch-all and
+  // none of its built-ins, for an application whose http mounts all come
+  // from plugins.
   const entries = Object.entries(options.mounts);
-  if (entries.length === 0) {
-    throw rcError("RC5003", undefined, {
-      message: "httpPlugin: `mounts` must declare at least one mount.",
-    });
-  }
   // Keyed by server AND path: two mounts may claim the same path on
   // different listeners. The registry re-checks claim overlap per server at
   // bind; this is the same refusal made early, with the config names.
@@ -488,6 +534,74 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
     });
   }
   return resolved;
+}
+
+/**
+ * A plugin's contributed mount, checked as a configured one is, against
+ * every mount this context already holds.
+ *
+ * @throws RC5003 when the name is empty or taken, or another mount claims
+ *   the same path on the same server
+ */
+function resolveContribution(
+  contribution: HttpMountContribution,
+  existing: readonly ResolvedMount[],
+  defaultTraceContext: ResolvedMount["traceContext"],
+): ResolvedMount {
+  const { name } = contribution;
+  const site = `http mount contribution "${name}"`;
+  if (typeof name !== "string" || name.length === 0) {
+    throw rcError("RC5003", undefined, {
+      message: "http mount contribution: the mount name must not be empty",
+    });
+  }
+  if (contribution.server !== undefined && contribution.server.length === 0) {
+    throw rcError("RC5003", undefined, {
+      message: `${site}: server name must not be empty`,
+    });
+  }
+  if (existing.some((mount) => mount.name === name)) {
+    throw rcError("RC5003", undefined, {
+      message: `${site}: a mount named "${name}" already exists. Mount names are shared by configured and contributed mounts.`,
+    });
+  }
+  const server = contribution.server ?? "default";
+  const path = normalizeStaticPathPrefix(contribution.path, site);
+  const owner = existing.find(
+    (mount) => mount.server === server && mount.path === path,
+  );
+  if (owner !== undefined) {
+    throw rcError("RC5003", undefined, {
+      message: `${site}: mount "${owner.name}" already claims path "${path}" on servers.${server}.`,
+    });
+  }
+  if (
+    contribution.identify !== undefined &&
+    contribution.identify !== "optional"
+  ) {
+    throw rcError("RC5003", undefined, {
+      message: `${site}: invalid identify ${JSON.stringify(contribution.identify)}. Pass "optional" or leave it out.`,
+    });
+  }
+  return {
+    name,
+    path,
+    server,
+    auth: contribution.auth,
+    traceContext:
+      contribution.traceContext === undefined
+        ? defaultTraceContext
+        : traceContextModeOf(contribution.traceContext, site),
+    ...(contribution.identify === "optional"
+      ? { identifyOptionally: true }
+      : {}),
+    ...(contribution.scopesSupported !== undefined
+      ? { scopesSupported: contribution.scopesSupported }
+      : {}),
+    ...(contribution.fallback !== undefined
+      ? { fallback: contribution.fallback }
+      : {}),
+  };
 }
 
 function normalizeMountPath(

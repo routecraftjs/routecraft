@@ -47,12 +47,12 @@ Invalid options are rejected at build time (`RC5003`).
 
 ## Delay vs reject
 
-By default an over-limit exchange is **delayed** (paced) until a token frees: this smooths bursty traffic into a steady rate and never drops an exchange. Set `mode: 'reject'` to instead **fail fast** -- the exchange throws `RC5013` immediately (emitting `route:throttle:rejected`), which a source can translate into a `429` and which a route-scope `.error()` can catch. Reject does not consume a token, and it avoids the unbounded in-flight buffering that delay can accumulate under a source that pulls faster than the rate.
+By default an over-limit exchange is **delayed** (paced) until a token frees: this smooths bursty traffic into a steady rate and never drops an exchange. Set `mode: 'reject'` to instead **fail fast** -- the exchange throws `RC5013` immediately (emitting `route:throttle:rejected`), which a route-scope `.error()` can catch. Declared before `.from()` on a route an http door serves, the refusal is the caller's: the door answers `429` with `Retry-After`. Declared after `.from()`, it paces an upstream the route calls, and its refusal is the route's failure (a `500`). Reject does not consume a token, and it avoids the unbounded in-flight buffering that delay can accumulate under a source that pulls faster than the rate.
 
 ```ts skip="fragment: httpSource, handler are illustrative"
 craft()
-  .from(httpSource)
   .throttle({ rate: 100, per: 'minute', mode: 'reject' }) // 429 over the limit
+  .from(httpSource)
   .to(handler)
 ```
 
@@ -68,7 +68,7 @@ craft()
   .to(destination)
 ```
 
-Common selectors: `principalOf(ex)?.subject` (per user; add `issuer` when several identity providers can issue the same subject), `ex.headers['x-forwarded-for']` (per IP), `ex.headers['x-tenant-id']` (per tenant). The selector must return a string for every exchange, so coalesce missing values (`?? 'anonymous'`); a selector that throws fails the exchange like any user callback. `maxKeys` must be between 1 and 1,000,000 (the per-key store pre-allocates to its bound).
+Common selectors: `principalOf(ex)?.subject` (per user; add `issuer` when several identity providers can issue the same subject), `byPeerAddress` (per caller address, as the http door resolved it; an exchange with no address, which today is every MCP and ACP call, shares one `"unknown"` bucket; behind a reverse proxy set the server's [`trustedProxies`](/docs/reference/plugins/serversplugin), and never key on `x-forwarded-for` yourself, since any client can send it), `ex.headers['x-tenant-id']` (per tenant). The selector must return a string for every exchange, so coalesce missing values (`?? 'anonymous'`); a selector that throws fails the exchange like any user callback. `maxKeys` must be between 1 and 1,000,000 (the per-key store pre-allocates to its bound).
 
 The per-key buckets live in an LRU bounded by `maxKeys`, and an idle key's bucket is evicted once it would have fully refilled (a full bucket is indistinguishable from a fresh one, so this is lossless). A key seen again after eviction simply starts with a full bucket. This keeps memory bounded even with an unbounded key space.
 

@@ -72,6 +72,17 @@ function resolveMaxStreamingRequests(
   return max;
 }
 
+/** Refuse a proxy count that is not a whole number of hops. */
+function resolveTrustedProxies(name: string, hops: number | undefined): number {
+  if (hops === undefined) return 0;
+  if (!Number.isInteger(hops) || hops < 0) {
+    throw rcError("RC5003", undefined, {
+      message: `servers.${name}.trustedProxies must be a non-negative integer; received ${JSON.stringify(hops)}.`,
+    });
+  }
+  return hops;
+}
+
 async function closeServer(
   handle: HttpServerHandle,
   graceMs: number,
@@ -137,6 +148,7 @@ export function serversPlugin(definitions: ServerDefinitions): Plugin {
               definitions[name]?.maxStreamingRequests,
             ),
             definitions[name]?.allowedHostnames,
+            resolveTrustedProxies(name, definitions[name]?.trustedProxies),
           ),
         );
       }
@@ -300,6 +312,7 @@ function validateDefinitions(definitions: ServerDefinitions): void {
     resolveShutdownGrace(name, definition.shutdownGrace);
     resolveIdleTimeout(name, definition.idleTimeout);
     resolveMaxStreamingRequests(name, definition.maxStreamingRequests);
+    resolveTrustedProxies(name, definition.trustedProxies);
     const host = (definition.host ?? DEFAULT_HOST).toLowerCase();
     const key = `${host}:${definition.port}`;
     const existing = binds.get(key);

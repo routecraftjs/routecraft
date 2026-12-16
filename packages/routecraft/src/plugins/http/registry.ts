@@ -1,7 +1,13 @@
 import { port } from "../../kernel/port.ts";
 import type { Exchange, ExchangeHeaders } from "../../exchange";
-import type { RouteDiscovery, RouteVisibility } from "../../route";
-import type { HttpMethod, HttpResponder } from "../../adapters/http/types";
+import type { RouteDiscovery, RouteOrigin, RouteVisibility } from "../../route";
+import type {
+  HttpAuth,
+  HttpMethod,
+  HttpResponder,
+} from "../../adapters/http/types";
+import type { HttpMountContext } from "../server/types.ts";
+import type { TraceContextMode } from "../../trace-context.ts";
 import type { PathMatcher } from "./path-matcher";
 import type { HttpWebhookSignatureOptions } from "./webhook-signature";
 
@@ -38,6 +44,13 @@ export interface HttpRouteEntry {
   readonly discovery: RouteDiscovery | undefined;
   /** The route's level; /openapi.json documents only public routes. */
   readonly visibility: RouteVisibility;
+  /**
+   * Who registered the route. A plugin's route is a framework door: a failure
+   * answers with its RC code, `RC5059` answers 400 with its message, and
+   * `HEAD` is served from its `GET`. An application's route keeps the wire its
+   * author owns.
+   */
+  readonly registeredBy: RouteOrigin;
   /** Provided by the source on subscribe; the dispatcher calls it once it has a parsed body. */
   readonly handler: (
     body: unknown,
@@ -71,14 +84,61 @@ export interface HttpMountRuntime {
   readonly registry: HttpRouteRegistry;
 }
 
-/** What the http plugin offers the http source: its configured mounts. */
+/**
+ * A mount a plugin contributes in its own `bind`, beside the configured
+ * ones. It passes the same checks as a configured mount, its routes get the
+ * same door, and `/ready` and OpenAPI report them.
+ */
+export interface HttpMountContribution {
+  /** The name routes select with `http({ mount })`; unique across every mount. */
+  readonly name: string;
+  /** Path prefix the mount owns. */
+  readonly path: string;
+  /** Named entry from `CraftConfig.servers`. Defaults to `"default"`. */
+  readonly server?: string;
+  /** As on a configured mount: unset inherits the server's, `false` removes the wall. */
+  readonly auth?: HttpAuth | false;
+  /**
+   * `"optional"`: no wall, and every caller the validator admits is named on
+   * the exchange; a missing or rejected credential leaves the caller
+   * anonymous. A route that needs identity refuses through `.authorize()`.
+   */
+  readonly identify?: "optional";
+  /** This mount's inbound trace-context rule; unset takes the http plugin's `traceContext`. */
+  readonly traceContext?: TraceContextMode;
+  /** The scopes the mount's RFC 9728 metadata advertises. */
+  readonly scopesSupported?: readonly string[];
+  /**
+   * Answers a request no route on the mount matches, in place of the 404.
+   * A path a route serves under another method still answers 405.
+   *
+   * The mount's wall does not run first: the fallback owns its admission
+   * through `mount.authenticate`, and a streaming response claims its own
+   * slot with `mount.claimStreamingSlot` so `maxStreamingRequests` and the
+   * idle-timeout exemption hold. Its response emits
+   * `plugin:http:request:completed` like any other.
+   */
+  readonly fallback?: (
+    request: Request,
+    mount: HttpMountContext,
+  ) => Response | Promise<Response>;
+}
+
+/** What the http plugin offers: its mounts, and a way for a plugin to add one. */
 export interface HttpMounts {
-  /** Every configured mount, by name. */
+  /** Every mount, configured or contributed, by name. */
   readonly mounts: ReadonlyMap<string, HttpMountRuntime>;
+  /**
+   * Add a mount. Call it from `bind` of a plugin that requires {@link HTTP}.
+   *
+   * @throws RC5003 when the name or the server and path are taken, the
+   *   server is unknown, or the server has already validated its mounts
+   */
+  contribute(mount: HttpMountContribution): void;
 }
 
 /**
  * The http plugin's mount table. An `http()` source resolves its mount here
  * at subscribe time and registers its route in that mount's registry.
  */
-export const HTTP = port<HttpMounts>("routecraft.http@1");
+export const HTTP = port<HttpMounts>("routecraft.http@2");

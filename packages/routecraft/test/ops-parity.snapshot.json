@@ -1,0 +1,243 @@
+{
+  "list": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "<uuid>~0",
+          "routeId": "payout",
+          "state": "waiting",
+          "waitingFor": "resume",
+          "claimed": false,
+          "deferredAt": "<time>",
+          "expiresAt": "<time>"
+        },
+        {
+          "id": "<uuid>~0",
+          "routeId": "payout",
+          "state": "waiting",
+          "waitingFor": "resume",
+          "claimed": false,
+          "deferredAt": "<time>",
+          "expiresAt": "<time>"
+        }
+      ]
+    }
+  },
+  "first page": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "<uuid>~0",
+          "routeId": "payout",
+          "state": "waiting",
+          "waitingFor": "resume",
+          "claimed": false,
+          "deferredAt": "<time>",
+          "expiresAt": "<time>"
+        }
+      ],
+      "nextCursor": "<cursor>"
+    }
+  },
+  "second page": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "<uuid>~0",
+          "routeId": "payout",
+          "state": "waiting",
+          "waitingFor": "resume",
+          "claimed": false,
+          "deferredAt": "<time>",
+          "expiresAt": "<time>"
+        }
+      ]
+    }
+  },
+  "cursor under another filter": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "bad request",
+      "message": "The cursor was produced under a different filter. A cursor pages one result set, so changing a filter starts a new listing: drop the cursor, or restore the filter it was issued under."
+    }
+  },
+  "bad state": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "bad request",
+      "message": "The state filter must be \"waiting\", \"settled\" or \"all\"; received \"bogus\"."
+    }
+  },
+  "bad cursor": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "bad request",
+      "message": "The cursor is malformed. Pass back the `nextCursor` from the previous page unchanged, or omit it to start from the first page."
+    }
+  },
+  "bad limit": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "bad request",
+      "message": "The page limit must be a positive integer; received 0."
+    }
+  },
+  "by route": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": []
+    }
+  },
+  "one": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "id": "<uuid>~0",
+      "routeId": "payout",
+      "state": "waiting",
+      "waitingFor": "resume",
+      "claimed": false,
+      "deferredAt": "<time>",
+      "expiresAt": "<time>"
+    }
+  },
+  "unknown id needing encoding": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "post": {
+    "status": 405,
+    "headers": {
+      "allow": "GET, HEAD"
+    },
+    "body": null
+  },
+  "head": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": null
+  },
+  "unknown resource": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "client list": {
+    "items": [
+      {
+        "id": "<uuid>~0",
+        "routeId": "payout",
+        "state": "waiting",
+        "waitingFor": "resume",
+        "claimed": false,
+        "deferredAt": "<time>",
+        "expiresAt": "<time>"
+      },
+      {
+        "id": "<uuid>~0",
+        "routeId": "payout",
+        "state": "waiting",
+        "waitingFor": "resume",
+        "claimed": false,
+        "deferredAt": "<time>",
+        "expiresAt": "<time>"
+      }
+    ]
+  },
+  "client describe missing": "OpsClientError: not found",
+  "gated, anonymous": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "www-authenticate": "Bearer realm=\"routecraft\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/deferrals\""
+    },
+    "body": {
+      "error": "unauthorized",
+      "reason": "missing_header"
+    }
+  },
+  "gated, wrong scope": {
+    "status": 403,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "www-authenticate": "Bearer realm=\"routecraft\", error=\"insufficient_scope\", scope=\"ops:introspection\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/deferrals\""
+    },
+    "body": {
+      "error": "forbidden",
+      "reason": "insufficient_scope",
+      "scope": "ops:introspection"
+    }
+  },
+  "gated, operator": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "items": []
+    }
+  },
+  "gated, disabled tier": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "error": "not found"
+    }
+  },
+  "discovery": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "cache-control": "no-cache"
+    },
+    "body": {
+      "resource": "<base>/ops",
+      "bearer_methods_supported": ["header"],
+      "authorization_servers": ["https://idp.test"],
+      "scopes_supported": ["ops:introspection"]
+    }
+  },
+  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:introspection."
+}

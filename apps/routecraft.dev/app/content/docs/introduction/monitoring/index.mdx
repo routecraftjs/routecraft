@@ -138,7 +138,7 @@ export default defineProject({
 })
 ```
 
-`exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (its `context:error` included), no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. Nothing is excluded by default.
+`exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (its `context:error` included), no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. By default routes tagged `ops` are left out, which is every [ops route](/docs/reference/plugins/opsplugin#ops-routes), so a dashboard polling the instance does not fill the store with its own reads; the default holds until you set `tags` yourself, so `tags: []` stores them again and other exclusions leave it in place.
 
 ### Reading the store
 

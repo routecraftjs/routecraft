@@ -92,6 +92,8 @@ function refusalText(tool: string, refusal: CallerRefusal): string {
     }
     case "refused":
       return `Tool "${tool}" refused the call (${refusal.as}, RC5068): ${refusal.reason}`;
+    case "rate_limited":
+      return `Tool "${tool}" refused the call: rate limit exceeded (RC5013). Retry after ${String(Math.max(1, Math.ceil(refusal.retryAfterMs / 1000)))}s.`;
   }
 }
 

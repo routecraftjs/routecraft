@@ -21,6 +21,7 @@ import { resolve } from "node:path";
 import { version } from "../package.json";
 import { MISSING_BUN_MESSAGE } from "./bun-requirement.js";
 import type { EnvironmentNote } from "./util.js";
+import type { SettingsOverrides } from "./settings.js";
 
 if (!process.versions["bun"]) {
   // eslint-disable-next-line no-console
@@ -686,8 +687,11 @@ function opsOption<T extends import("commander").Command>(command: T): T {
 opsOption(
   ops
     .command("health")
-    .description("Operational health: every component, whatever its domain"),
-).action(async (options: Record<string, string>) => {
+    .description(
+      "Operational health: overall status, context and indicators; --routes for each route",
+    )
+    .option("--routes", "Each route's health instead of the aggregate"),
+).action(async (options: SettingsOverrides & { routes?: boolean }) => {
   const { healthCommand } = await import("./ops.js");
   settle(await healthCommand(options));
 });

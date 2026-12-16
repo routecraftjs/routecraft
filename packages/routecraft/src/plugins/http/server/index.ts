@@ -21,6 +21,8 @@ export interface HttpServerHandle {
  */
 export interface HttpServerRuntime {
   exemptFromIdleTimeout(req: Request): void;
+  /** The socket peer's address, or `undefined` when the runtime cannot tell. */
+  peerAddress(req: Request): string | undefined;
 }
 
 export interface StartServerOptions {
@@ -40,6 +42,7 @@ interface BunServeHandle {
   stop(closeActiveConnections?: boolean): Promise<void> | void;
   /** Per-request idle timeout override; 0 disables it for that request. */
   timeout?(req: Request, seconds: number): void;
+  requestIP?(req: Request): { address: string } | null;
 }
 
 interface BunLike {
@@ -91,6 +94,7 @@ export async function startServer(
             // declare long-lived streams (MCP, SSE) opt their requests out
             // while every other connection keeps being reaped.
             exemptFromIdleTimeout: (r) => bunServer.timeout?.(r, 0),
+            peerAddress: (r) => bunServer.requestIP?.(r)?.address,
           }),
       });
       // Bun before 1.1.27 has no per-request timeout override, so quiet

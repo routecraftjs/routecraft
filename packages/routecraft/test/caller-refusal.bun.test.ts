@@ -521,6 +521,75 @@ describe("callerRefusalOf()", () => {
       omitted: 0,
     });
   });
+
+  /**
+   * @case A route-scope throttle in reject mode refuses the second exchange
+   * @preconditions Route "limited" with `.throttle({ rate: 1, per: "minute", mode: "reject" })` before `.from()`, fed two bodies
+   * @expectedResult A rate_limited refusal with a positive retryAfterMs for "limited"; undefined for any other route id
+   */
+  test("classifies a route-scope throttle refusal by its route", async () => {
+    t = await testContext()
+      .routes(
+        craft()
+          .id("limited")
+          .throttle({ rate: 1, per: "minute", mode: "reject" })
+          .from(simple([1, 2]))
+          .to(noop()),
+      )
+      .build();
+    await t.test();
+    const error = t.errors[0];
+
+    const refusal = callerRefusalOf(error, {
+      routeId: "limited",
+      principal: undefined,
+    });
+    expect(refusal).toMatchObject({ kind: "rate_limited" });
+    expect(
+      (refusal as { retryAfterMs: number } | undefined)?.retryAfterMs,
+    ).toBeGreaterThan(0);
+    expect(
+      callerRefusalOf(error, { routeId: "other", principal: undefined }),
+    ).toBeUndefined();
+  });
+
+  /**
+   * @case A step-scope throttle in reject mode refuses an exchange
+   * @preconditions Route "paced" with `.throttle({ rate: 1, per: "minute", mode: "reject" })` wrapping its `.to()`, fed two bodies
+   * @expectedResult The RC5013 is the instance's: it paces an upstream the route calls, not the caller
+   */
+  test("leaves a step-scope throttle refusal the instance's", async () => {
+    t = await testContext()
+      .routes(
+        craft()
+          .id("paced")
+          .from(simple([1, 2]))
+          .throttle({ rate: 1, per: "minute", mode: "reject" })
+          .to(noop()),
+      )
+      .build();
+    await t.test();
+    const error = t.errors[0];
+
+    expect((error as { rc?: string }).rc).toBe("RC5013");
+    expect(
+      callerRefusalOf(error, { routeId: "paced", principal: undefined }),
+    ).toBeUndefined();
+  });
+
+  /**
+   * @case An RC5013 an adapter raised for an upstream's own rate limit
+   * @preconditions A bare `rcError("RC5013")`
+   * @expectedResult Undefined: only the route's own gate binds a rate limit
+   */
+  test("leaves a bare RC5013 the instance's", () => {
+    expect(
+      callerRefusalOf(rcError("RC5013"), {
+        routeId: "any",
+        principal: undefined,
+      }),
+    ).toBeUndefined();
+  });
 });
 
 describe("wireIssues()", () => {

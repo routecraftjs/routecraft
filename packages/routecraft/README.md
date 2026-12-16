@@ -101,7 +101,7 @@ await ctx.start();
 - Run on a schedule or hand to an agent as a tool -- the same capability file works for both
 - Secure by design: agents can only invoke the capabilities you expose; no filesystem or shell access unless a capability you wrote grants it
 - Work that survives a restart: `.defer()` parks an exchange in a store and `.resume()` revives it by signed token, hours or days later, from any transport
-- Operable: named `servers` carry HTTP routes, MCP and the ops surface; the ops plugin serves `/health`, `/ops/routes`, `/ops/deferrals` and `/ops/events`, and an `mcp.clients` entry plus a proxy route exposes another instance's MCP tools here
+- Operable: named `servers` carry HTTP routes, MCP and the ops surface; the ops plugin serves `/health` (status and indicators, routes at `/health/routes`), `/ops/routes`, `/ops/deferrals` and `/ops/events`, plugins add ops capabilities as routes on the `/ops` mount, and an `mcp.clients` entry plus a proxy route exposes another instance's MCP tools here
 - Minimal dependencies
 
 ## Event System

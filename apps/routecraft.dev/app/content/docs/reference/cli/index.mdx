@@ -378,7 +378,7 @@ The file is `mcp.lock` in the directory the command runs in, or the path [`lockf
 Inspect a running instance: health, readiness, routes, indicators.
 
 ```bash
-craft ops health
+craft ops health [--routes]
 craft ops ready
 craft ops routes [id] [--dispatchable] [--source <kind>]
 craft ops deferrals [id] [--state <state>] [--route <id>] [--limit <n>] [--after <cursor>]
@@ -389,7 +389,8 @@ Every subcommand takes the same `--profile`, `--project`, `--url`, `--token` and
 
 | Command | What it answers |
 | --- | --- |
-| `craft ops health` | Operational health: every component, whatever its failure domain. What an uptime monitor pages on |
+| `craft ops health` | Operational health: the overall status, the app's lifecycle and the indicators, with every route counted in the status. What an uptime monitor pages on |
+| `craft ops health --routes` | Each route's health component, the drill-down the aggregate leaves out |
 | `craft ops ready` | Readiness: whether this replica should receive traffic. A different question, for a different consumer |
 | `craft ops routes` | The route inventory, following the cursor across every page |
 | `craft ops routes <id>` | One route: its definition and its health component, together |

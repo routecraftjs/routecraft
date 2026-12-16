@@ -78,7 +78,10 @@ export interface TelemetrySqliteOptions {
 
   /**
    * Routes whose exchanges are not recorded, such as the routes an
-   * operations dashboard polls. Nothing is excluded by default.
+   * operations dashboard polls. Routes tagged `"ops"` are left out unless
+   * `tags` is set: the ops routes that read this store would otherwise fill
+   * it with their own polling. A `tags` list replaces that default, so
+   * include `"ops"` in it to keep them out; `tags: []` records them again.
    */
   exclude?: TelemetryExclude;
 }

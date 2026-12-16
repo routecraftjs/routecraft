@@ -9,6 +9,7 @@ import type { Principal } from "../principal.ts";
 import { raisedHookRefusalOf, type RefusalKind } from "../kernel/hooks.ts";
 import { MAX_WIRE_ISSUES, raisedInputValidationOf } from "./validation.ts";
 import { clipText } from "../shared/text.ts";
+import { raisedRateLimitOf } from "./rate-limit-refusal.ts";
 
 /** One schema issue as a door shows it to a caller: where, and what. */
 export interface WireIssue {
@@ -92,6 +93,9 @@ export function wireIssues(
  *   for the caller, clipped like a schema issue. The hook or step and the
  *   slot stay in the log: naming them would tell a prober which check it
  *   tripped.
+ * - `rate_limited`: the dispatched route's own `.throttle()` gate, in
+ *   `reject` mode, refused the exchange. `retryAfterMs` is how long until
+ *   the gate would admit it.
  */
 export type CallerRefusal =
   | ({ kind: "input"; in: "body" | "headers" } & WireIssues)
@@ -99,7 +103,8 @@ export type CallerRefusal =
   | { kind: "expired" }
   | { kind: "insufficient_permissions" }
   | { kind: "insufficient_scope"; scopes: string[]; anyOf: boolean }
-  | { kind: "refused"; as: RefusalKind; reason: string };
+  | { kind: "refused"; as: RefusalKind; reason: string }
+  | { kind: "rate_limited"; retryAfterMs: number };
 
 /** What a door knows about the call whose route failed. */
 export interface CallerRefusalOrigin {
@@ -171,6 +176,10 @@ export interface CallerRefusalOrigin {
  *   self-asserted principal) and `RC5043` (one restored from a deferral) are
  *   never mapped: a door brands every principal it verifies, so either one
  *   was put there by the route.
+ * - `RC5013` maps only when the dispatched route's route-scope throttle
+ *   gate raised it. A step-scope gate paces an upstream the route calls,
+ *   and an adapter raises the same code for an upstream's own limit; both
+ *   are the route's failure.
  *
  * @param error - What the route threw
  * @param origin - The dispatched route and the principal the door admitted
@@ -193,6 +202,13 @@ export function callerRefusalOf(
       issues: wire.issues,
       omitted: wire.omitted + invalid.omitted,
     };
+  }
+  if (code === "RC5013") {
+    const limited = raisedRateLimitOf(error);
+    if (limited === undefined || limited.routeId !== origin.routeId) {
+      return undefined;
+    }
+    return { kind: "rate_limited", retryAfterMs: limited.retryAfterMs };
   }
   if (code === "RC5068") {
     const refused = raisedHookRefusalOf(error);

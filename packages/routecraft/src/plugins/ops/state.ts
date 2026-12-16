@@ -204,6 +204,8 @@ export interface HealthLedger {
   /** Where the app is in its serving lifecycle. */
   readonly lifecycle: ContextState;
   report(view?: HealthView): HealthReport;
+  /** Every tracked route's component, keyed by route id. */
+  routeComponents(): Record<string, HealthComponent>;
   routeComponentOf(routeId: string): HealthComponent | undefined;
   indicatorComponentOf(name: string): HealthComponent | undefined;
 }
@@ -677,7 +679,16 @@ export class HealthState implements HealthLedger {
         ? "degraded"
         : "up";
 
-    return { view, status, context, routes, indicators };
+    return { view, status, context, indicators };
+  }
+
+  /** Every tracked route's component, keyed by route id. */
+  routeComponents(): Record<string, HealthComponent> {
+    const routes: Record<string, HealthComponent> = Object.create(
+      null,
+    ) as Record<string, HealthComponent>;
+    for (const [id, record] of this.routes) routes[id] = routeComponent(record);
+    return routes;
   }
 
   /** One route's component, or `undefined` if no such route is tracked. */
