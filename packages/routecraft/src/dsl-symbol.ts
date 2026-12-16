@@ -79,8 +79,8 @@ export const COLLECT_STEPS: unique symbol = Symbol.for(
  * plugin's step inside it, goes unrefused, and a park inside it is
  * `RC5051`. A step-scope wrapper forwards it to the step it wraps.
  *
- * A registered symbol, so a step built against the package's other build
- * (ESM beside CJS) answers the same walk.
+ * A registered symbol, so a step built against another copy of the
+ * package (a second install) answers the same walk.
  *
  * @example
  * ```ts
@@ -105,8 +105,8 @@ export const NESTED_STEPS: unique symbol = Symbol.for(
  * before the step ran, with a key that never saw the identity. A step of
  * yours that mints a principal carries the mark for the same reason.
  *
- * A registered symbol, so the shipped step from the package's other build
- * (ESM beside CJS) is still seen by the guard.
+ * A registered symbol, so the shipped step from another copy of the
+ * package (a second install) is still seen by the guard.
  */
 export const AUTHENTICATES: unique symbol = Symbol.for(
   "routecraft.step.authenticates",
@@ -134,8 +134,8 @@ export interface SourceTraits {
 
 /**
  * The symbol a source carries its {@link SourceTraits} under. A registered
- * symbol, so a source from the package's other build (ESM beside CJS) is
- * still read.
+ * symbol, so a source from another copy of the package (a second
+ * install) is still read.
  *
  * @internal
  */

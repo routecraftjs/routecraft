@@ -563,7 +563,7 @@ function applySourceTraits(
  * nested sub-pipelines, establishes the principal.
  *
  * By mark and by shape rather than by class: the shipped step from the
- * package's other build (ESM beside CJS) is another class with the same
+ * package's other copy (a second install) is another class with the same
  * mark, and a class check would let a route-scope cache through on it.
  */
 function containsAuthenticate(steps: ReadonlyArray<Step<Adapter>>): boolean {

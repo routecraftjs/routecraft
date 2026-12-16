@@ -97,7 +97,7 @@ Give one of the two plugins an explicit `namespace`.
 Port name invalid, or two keys under one port name
 
 **Why it happens**  
-A port name is not of the form `owner.capability@version`, or two tokens carry one port name under different keys: declared by installed plugins, or presented at a lookup when the application holds that name under another key. A `port()` token's key is the registered symbol for its name, so two copies of the module that declares the port (the ESM and CJS builds of one package, a global CLI beside a project's install) resolve as one port; only a token built by hand with a key of its own misses.
+A port name is not of the form `owner.capability@version`, or two tokens carry one port name under different keys: declared by installed plugins, or presented at a lookup when the application holds that name under another key. A `port()` token's key is the registered symbol for its name, so two copies of the module that declares the port (two installs of one package, a global CLI beside a project's install) resolve as one port; only a token built by hand with a key of its own misses.
 
 **Suggestion**  
 Name the port `owner.capability@1` and declare it with `port()` at module scope; export that token and share it, instead of building one by hand. Ship a shape change under a new version segment.

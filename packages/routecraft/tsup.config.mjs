@@ -7,8 +7,8 @@ export default defineConfig({
   clean: true,
   outDir: "dist",
   sourcemap: true,
-  // Maps point at the published sources' line numbers without carrying
-  // the sources, which were most of the tarball.
+  // Maps keep the mappings for stack-trace line numbers but not the sources,
+  // which were most of the tarball; src/ is not published.
   esbuildOptions(options) {
     options.sourcesContent = false;
   },

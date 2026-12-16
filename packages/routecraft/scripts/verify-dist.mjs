@@ -60,8 +60,14 @@ if (expected.length === 0 || found.shipped === 0) {
 
 // Reject an unrecognised mode instead of defaulting to ESM, so a typo in the
 // build script cannot report success while checking nothing.
-const ENTRIES = { esm: "dist/index.js" };
+const MODES = ["esm", "internal", "require"];
 const mode = process.argv[2] ?? "esm";
+if (!MODES.includes(mode)) {
+  console.error(
+    `verify-dist: unknown mode "${mode}"; expected one of ${MODES.join(", ")}.`,
+  );
+  process.exit(1);
+}
 
 /**
  * One route over every wrapper, the nesting steps and the helpers that
@@ -177,12 +183,19 @@ if (mode === "internal") {
 /**
  * A CommonJS consumer loads the ESM build through `require(esm)`, unflagged
  * from Node 22.12. Run under Node: both entries must load from `require()`
- * and expose what `import` exposes, and loading must register the config
- * appliers.
+ * and expose what `import` exposes. The registry itself is the esm mode's
+ * check: `require(esm)` loads the same module graph.
  */
 if (mode === "require") {
-  if (typeof globalThis.Bun !== "undefined") {
-    console.error("verify-dist: run the require mode under node, not bun.");
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (
+    typeof globalThis.Bun !== "undefined" ||
+    major < 22 ||
+    (major === 22 && minor < 12)
+  ) {
+    console.error(
+      "verify-dist: the require mode needs a real Node >= 22.12 on PATH, not bun or an older node.",
+    );
     process.exit(1);
   }
   const { createRequire } = await import("node:module");
@@ -200,27 +213,13 @@ if (mode === "require") {
       process.exit(1);
     }
   }
-  const registry = globalThis[Symbol.for("routecraft.config-applier-registry")];
-  const missing = expected.filter((key) => !registry?.has(key));
-  if (missing.length > 0) {
-    console.error(
-      `verify-dist: require() left config applier(s) unregistered: ${missing.join(", ")}.`,
-    );
-    process.exit(1);
-  }
   console.log(
     `verify-dist: require(esm) loads both entries on Node ${process.versions.node}.`,
   );
   process.exit(0);
 }
 
-const entry = ENTRIES[mode];
-if (entry === undefined) {
-  console.error(
-    `verify-dist: unknown mode "${mode}"; expected one of ${[...Object.keys(ENTRIES), "internal", "require"].join(", ")}.`,
-  );
-  process.exit(1);
-}
+const entry = "dist/index.js";
 await import(pathToFileURL(join(pkgRoot, entry)).href);
 
 const registry = globalThis[Symbol.for("routecraft.config-applier-registry")];

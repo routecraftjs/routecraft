@@ -50,7 +50,8 @@ export interface ResolvedSqliteDriver {
  *
  * `node:sqlite` becomes the preferred Node driver, ahead of
  * `better-sqlite3`, once `@routecraft/routecraft`'s `engines.node` floor
- * reaches a Node where it runs unflagged (22.13). At
+ * reaches a Node where it is no longer experimental (unflagged from
+ * 22.13, but still Stability 1 there). At
  * that point it is a built-in with no install step and no native rebuild,
  * which beats an optional peer on every axis; `better-sqlite3` stays
  * supported as a fallback for anyone below the new floor. Revisit this

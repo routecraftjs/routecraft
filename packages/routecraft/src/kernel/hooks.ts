@@ -67,7 +67,7 @@ export interface HookInfo {
 
 /**
  * The brand a refusal carries. Registered rather than module-local, so a
- * hook written against the package's other build (ESM beside CJS) returns
+ * hook written against another copy of the package (a second install) returns
  * a refusal this host still reads as one, not as a contract breach.
  */
 const REFUSAL: unique symbol = Symbol.for("routecraft.hook.refusal");

@@ -9,7 +9,7 @@ System requirements, creating a project, and adding Routecraft to an existing on
 ## System requirements
 
 - **Bun 1.1.0 or later**: required to run the `craft` CLI. Bun has native TypeScript support, so `.ts` capabilities run directly with no build step.
-- **Node.js 22.12 or later**: only needed if you embed `@routecraft/routecraft` inside a Node application instead of using the CLI. The package ships as ESM only; a CommonJS project loads it with `require()`, which Node runs on ESM without a flag from 22.12. Node 23.6+ recommended (type stripping is on by default).
+- **Node.js 22.12 or later**: only needed if you embed `@routecraft/routecraft` inside a Node application instead of using the CLI. The package ships as ESM only; a CommonJS project loads it with `require()`, which Node runs on ESM without a flag from 22.12. A tool with its own CommonJS loader, such as Jest without its ESM mode, needs its ESM support or a transform. Node 23.6+ recommended (type stripping is on by default).
 - macOS, Windows (including WSL), or Linux.
 
 The CLI is Bun-only. See the [Runtime reference](/docs/reference/runtime) for the rationale and the Node embedding path.
