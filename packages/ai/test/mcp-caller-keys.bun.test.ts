@@ -320,7 +320,7 @@ describe("connect({ key }): per-caller keys", () => {
   /**
    * @case The vendor's account lookup is down, or answers no JSON, while a key is pasted
    * @preconditions A key client whose account rule reads an endpoint answering 503, then one answering a malformed body
-   * @expectedResult failed each time, not invalid or wrong-account; nothing stored and no refusal reported
+   * @expectedResult failed each time, not invalid or wrong-account; nothing stored, no refusal reported, and the key echoed in the malformed body reaches no warning
    */
   test("a vendor outage at paste time keeps nothing and blames no key", async () => {
     server = keyRemote(URL_);
@@ -343,6 +343,11 @@ describe("connect({ key }): per-caller keys", () => {
     expect(
       events.filter((each) => each.event === "plugin:mcp:grant:refused"),
     ).toEqual([]);
+    const warned = JSON.stringify(t!.contextLogger.warn.mock.calls, (_, v) =>
+      v instanceof Error ? { message: v.message, cause: v.cause } : v,
+    );
+    expect(warned).toContain("lookup");
+    expect(warned).not.toContain("alice-key");
   });
 
   /**

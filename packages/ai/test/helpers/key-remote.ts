@@ -5,7 +5,8 @@ import { statefulRemote } from "./stateful-remote.ts";
  * `fetch`. A request to the MCP URL answers 401 unless `header` carries a
  * key it holds, and `GET {origin}/me` answers the name of the key's account
  * the same way, as a vendor's "who am I" endpoint does; `GET {origin}/down`
- * answers 503, as a vendor in an outage does.
+ * answers 503, as a vendor in an outage does, and `GET {origin}/garbled`
+ * answers a malformed body that echoes the key.
  *
  * @param header - The header the key travels in; `authorization` reads a bearer
  */
@@ -29,7 +30,7 @@ export function keyRemote(mcpUrl: string, header = "authorization") {
   function handle(request: Request): Response | undefined {
     const url = new URL(request.url);
     if (url.origin === origin && url.pathname === "/garbled") {
-      return new Response("{not json", { status: 200 });
+      return new Response(`{not json ${keyOf(request) ?? ""}`, { status: 200 });
     }
     if (url.origin === origin && url.pathname === "/down") {
       return new Response("Service Unavailable", { status: 503 });
