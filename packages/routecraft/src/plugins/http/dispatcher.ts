@@ -290,6 +290,9 @@ export function createDispatcher(
 
     if (!methodMatch) {
       if (pathMatchMethods.length > 0) {
+        if (frameworkGet && !pathMatchMethods.includes("HEAD")) {
+          pathMatchMethods.push("HEAD");
+        }
         const response = jsonResponse(
           { error: "method not allowed", allowed: pathMatchMethods },
           { status: 405, headers: { Allow: pathMatchMethods.join(", ") } },

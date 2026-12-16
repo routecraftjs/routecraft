@@ -438,7 +438,7 @@ describe("outsider: an ops capability as a route", () => {
   /**
    * @case Framework routes on an http mount follow the framework door's wire; an application route on the same mount keeps its own
    * @preconditions Open introspection tier; plugin ops routes raising RC5059 and RC5014; an application GET route and an application route that throws on the ops mount
-   * @expectedResult RC5059 is 400 with its message; another failure is 500 with its code and no message; HEAD on a plugin GET route is its GET status with no body; the application route answers 500 with no code and HEAD stays 405
+   * @expectedResult RC5059 is 400 with its message; another failure is 500 with its code and no message; HEAD on a plugin GET route is its GET status with no body, and a wrong method there lists HEAD beside GET; the application route answers 500 with no code and HEAD stays 405
    */
   test("framework routes carry the code, a page refusal and HEAD", async () => {
     const booted = await bootServer((builder) =>
@@ -477,6 +477,9 @@ describe("outsider: an ops capability as a route", () => {
     const head = await fetch(`${base}/ops/queues`, { method: "HEAD" });
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
+    const post = await fetch(`${base}/ops/queues`, { method: "POST" });
+    expect(post.status).toBe(405);
+    expect(post.headers.get("allow")).toBe("GET, HEAD");
 
     const app = await fetch(`${base}/ops/app`);
     expect(app.status).toBe(500);
