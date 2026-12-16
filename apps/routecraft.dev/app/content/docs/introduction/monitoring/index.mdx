@@ -189,7 +189,7 @@ The framework and the first-party plugins feed these instruments:
 | `routecraft.exchanges` | counter | `route`, `status` (`completed`, `failed`, `refused`, `dropped`, `expired`, `denied`), `error_code` on a failure that carries one |
 | `routecraft.exchange.duration` | histogram, ms | `route`, `status` |
 | `routecraft.agent.runs` | counter | `agent`, `model`, `route`, `subject` and `issuer` of the caller when the run had one |
-| `routecraft.agent.tokens` | counter, tokens | `agent`, `model`, `route`, `kind` (`input`, `output`, `cache_read`, `cache_write`), `subject` and `issuer` of the caller when the run had one |
+| `routecraft.agent.tokens.input`, `.output`, `.cache_read`, `.cache_write` | counter, tokens | the same as `routecraft.agent.runs`; `input` counts the input neither read from nor written to the cache, so the four sum to every token a run spent |
 | `routecraft.mcp.remote.calls` | counter | `server`, `tool`, `policy`, `outcome` |
 | `routecraft.mcp.remote.duration` | histogram, ms | `server`, `tool`, `outcome` |
 | `routecraft.mcp.pins` | counter | `server`, `transition` (`held`, `changed`, `removed`) |
@@ -211,14 +211,14 @@ export const invoices = definePlugin({
 })
 ```
 
-`rollups()` on the reader answers one instrument per label set and bucket: `from` and `to` (ISO 8601 times with a zone, default the last 24 hours), `resolution` (`1m`, `1h` or `1d`, chosen from the window when left out), `groupBy` label keys to keep apart, and `where` labels to match. Each series has its points and a total; a histogram's total carries `p50`, `p95` and `p99`, read as the upper bound of the bucket the rank falls in. A read never spans more than its resolution is kept: a minute read covers at most 2 days, an hour read at most 35 and a day read at most 3,660; a wider window, a time without a zone, or a read of more than 100,000 rows is `RC5059`.
+`rollups()` on the reader answers one instrument per label set and bucket: `from` and `to` (ISO 8601 times with a zone, default the last 24 hours), `resolution` (`1m`, `1h` or `1d`, chosen from the window when left out), `groupBy` label keys to keep apart, and `where` labels to match. Each series has its points and a total; a histogram's total carries `p50`, `p95` and `p99`, read as the upper bound of the bucket the rank falls in. A read never spans more than its resolution is kept: a minute read covers at most 2 days, an hour read at most 35 and a day read at most 3,660; a wider window, a time without a zone, or a read of more than 100,000 points is `RC5059`. A counter is summed per `groupBy` value as it is read, so the limit counts the answer, not the label sets behind it.
 
 ```ts
 import { openTelemetryReader } from '@routecraft/routecraft'
 
 const reader = await openTelemetryReader()
 const spend = reader.rollups({
-  instrument: 'routecraft.agent.tokens',
+  instrument: 'routecraft.agent.tokens.output',
   from: '2026-12-01T00:00:00Z',
   resolution: '1d',
   groupBy: ['model'],
