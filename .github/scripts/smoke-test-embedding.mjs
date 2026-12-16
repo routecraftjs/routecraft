@@ -15,7 +15,13 @@
  *   version: optional; defaults to packages/routecraft/package.json version
  */
 
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
@@ -36,9 +42,9 @@ if (!version) {
 }
 
 const packDir = join(rootDir, "dist", "packs");
-const smokeDir = process.env.RUNNER_TEMP
-  ? join(process.env.RUNNER_TEMP, "smoke-embedding")
-  : join(tmpdir(), "routecraft-smoke-embedding");
+const smokeDir = mkdtempSync(
+  join(process.env.RUNNER_TEMP ?? tmpdir(), "routecraft-smoke-embedding-"),
+);
 
 function run(cmd, opts = {}) {
   const cwd = opts.cwd || rootDir;
@@ -72,7 +78,6 @@ if (tarballs.length !== 1) {
 }
 
 // 2. Temp dir: npm init + install routecraft from the tarball only.
-mkdirSync(smokeDir, { recursive: true });
 run("npm init -y", { cwd: smokeDir });
 const smokePkgPath = join(smokeDir, "package.json");
 const smokePkg = JSON.parse(readFileSync(smokePkgPath, "utf8"));
