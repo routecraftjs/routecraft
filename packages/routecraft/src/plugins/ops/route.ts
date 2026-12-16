@@ -1,5 +1,5 @@
 import { craft, type PreFromBuilder, type RootState } from "../../builder.ts";
-import { http } from "../../adapters/http/index.ts";
+import { dispatchingHttpSource, http } from "../../adapters/http/index.ts";
 import type { HttpMethod } from "../../adapters/http/types.ts";
 import { rcError } from "../../error.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
@@ -32,6 +32,16 @@ export interface OpsRouteOptions {
   prepare?: (route: OpsRoutePrepare) => OpsRoutePrepare;
 }
 
+/**
+ * The ops plugin's own route options: `answersFor` names the path parameter
+ * of a route this one runs on the caller's behalf (dispatch), and `rawBody`
+ * keeps the request bytes on the exchange.
+ */
+interface CoreOpsRouteOptions extends OpsRouteOptions {
+  answersFor?: string;
+  rawBody?: boolean;
+}
+
 /** The route before its source, as {@link OpsRouteOptions.prepare} sees it. */
 export type OpsRoutePrepare = PreFromBuilder<RootState>;
 
@@ -50,7 +60,7 @@ const RESERVED_SEGMENTS = new Set(["routes", "events", "health"]);
 function startOpsRoute(
   mount: string,
   tierScope: string | undefined,
-  options: OpsRouteOptions,
+  options: CoreOpsRouteOptions,
 ) {
   const method = options.method ?? "GET";
   const verb = method.toUpperCase();
@@ -65,7 +75,17 @@ function startOpsRoute(
     tierScope === undefined
       ? prepared
       : prepared.authorize({ anyScope: [options.scope, tierScope] });
-  return gated.from(http({ mount, path: options.path, method }));
+  const source = {
+    mount,
+    path: options.path,
+    method,
+    ...(options.rawBody === true ? { rawBody: true } : {}),
+  };
+  return gated.from(
+    options.answersFor === undefined
+      ? http(source)
+      : dispatchingHttpSource(source, options.answersFor),
+  );
 }
 
 /** What {@link opsRoute} hands the plugin to finish the route with. */
@@ -123,7 +143,7 @@ export function opsRoute(
 export function registerOpsRoute(
   ops: OpsService,
   routes: PluginContext["routes"],
-  options: OpsRouteOptions,
+  options: CoreOpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
 ): boolean {
   validateOpsRoute(options, false);
@@ -159,7 +179,7 @@ function validateOpsRoute(
 function register(
   ops: OpsService,
   routes: PluginContext["routes"],
-  options: OpsRouteOptions,
+  options: CoreOpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
 ): boolean {
   const tier = ops.tier(options.tier);

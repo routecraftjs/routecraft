@@ -55,6 +55,7 @@ type Routes = Parameters<ReturnType<typeof testContext>["routes"]>[0];
 const KEYS: Record<string, string[]> = {
   reader: ["ops:introspection"],
   operator: ["ops:introspection", "ops:dispatch"],
+  dispatcher: ["ops:routes:dispatch"],
   nobody: [],
 };
 
@@ -264,7 +265,7 @@ describe("the ops management API", () => {
   /**
    * @case A token holding only introspection may not dispatch
    * @preconditions Both tiers scope-gated, caller presents the reader key, which carries introspection and not dispatch
-   * @expectedResult Introspection answers 200 and dispatch answers 403 naming the dispatch scope. Dispatch is always its own scope and never rides along with introspection, which is the single property this tier split exists to hold
+   * @expectedResult Introspection answers 200 and dispatch answers 403 naming the dispatch capability scope and the dispatch tier scope. Dispatch is always its own scope and never rides along with introspection, which is the single property this tier split exists to hold
    */
   test("refuses dispatch to a token holding only the introspection scope", async () => {
     const port = await start({
@@ -285,7 +286,7 @@ describe("the ops management API", () => {
     );
     expect(dispatch.status).toBe(403);
     expect(dispatch.body.reason).toBe("insufficient_scope");
-    expect(dispatch.body.scope).toBe("ops:dispatch");
+    expect(dispatch.body.scope).toBe("ops:routes:dispatch ops:dispatch");
   });
 
   /**
@@ -410,7 +411,7 @@ describe("the ops management API", () => {
 
   /**
    * @case A validate hook refuses a dispatched route
-   * @preconditions An open dispatch tier; a plugin whose admitted validate hook refuses "lookup" with kind "not_found" and route "guarded" with the default kind
+   * @preconditions An open dispatch tier; a plugin whose admitted validate hook refuses "lookup" with kind "not_found" and route "guarded" with the default kind, and admits every other route, the dispatch route among them
    * @expectedResult 404 and 403 carrying the fixed error word, the RC5068 code and the hook's reason, and never the hook's name
    */
   test("answers a hook refusal with the status its kind maps to", async () => {
@@ -427,10 +428,12 @@ describe("the ops management API", () => {
             admitted: {
               id: "exists",
               phase: "validate",
-              run: (_exchange, info) =>
-                info.routeId === "lookup"
-                  ? refuse("no such record", { kind: "not_found" })
-                  : refuse("not yours"),
+              run: (_exchange, info) => {
+                if (info.routeId === "lookup")
+                  return refuse("no such record", { kind: "not_found" });
+                if (info.routeId === "guarded") return refuse("not yours");
+                return undefined;
+              },
             },
           },
         }),
@@ -1148,9 +1151,10 @@ describe("the ops management API", () => {
   /**
    * @case A route's scope refusal answers in the tier check's own shape
    * @preconditions Scope-gated dispatch tier behind jwt(); the bearer carries the tier scope and not the route's billing:write
-   * @expectedResult 403 with reason insufficient_scope naming billing:write, and an RFC 6750 insufficient_scope challenge carrying the scope and the resource_metadata hint
+   * @expectedResult 403 with reason insufficient_scope naming billing:write, an RFC 6750 insufficient_scope challenge carrying the scope and the resource_metadata hint, and one auth:rejected event with reason insufficient_scope
    */
   test("answers 403 insufficient_scope when the route's authorize lacks a scope", async () => {
+    const rejected: { reason?: string }[] = [];
     const port = await start({
       auth: jwt({
         secret: JWT_SECRET,
@@ -1165,6 +1169,9 @@ describe("the ops management API", () => {
           .from(direct())
           .to(noop()),
       ],
+    });
+    t?.ctx.on("auth:rejected", ({ details }) => {
+      rejected.push(details as { reason?: string });
     });
     const res = await fetch(
       `http://127.0.0.1:${String(port)}/ops/routes/billing/exchanges`,
@@ -1191,6 +1198,9 @@ describe("the ops management API", () => {
     expect(challenge).toContain('error="insufficient_scope"');
     expect(challenge).toContain('scope="billing:write"');
     expect(challenge).toContain("resource_metadata=");
+    expect(rejected).toEqual([
+      expect.objectContaining({ reason: "insufficient_scope" }),
+    ]);
   });
 
   /**
@@ -1223,6 +1233,58 @@ describe("the ops management API", () => {
     expect(status).toBe(401);
     expect(body).toEqual({ error: "unauthorized", reason: "missing api key" });
     expect(rejected).toHaveLength(1);
+  });
+
+  /**
+   * @case A rejected credential on an open tier reaches a route that needs an identity
+   * @preconditions Open dispatch tier on a mount with an api-key validator; the caller presents a key the validator refuses; the route authorizes on a role
+   * @expectedResult The validator's own 401 rejection, not the missing-credential answer. The caller sent a credential, so the remedy is to fix it, not to add one
+   */
+  test("answers a rejected credential's 401 when the route needs an identity", async () => {
+    const port = await start({
+      auth: keyAuth(),
+      tiers: { dispatch: true },
+      routes: [
+        craft()
+          .id("guarded")
+          .authorize({ roles: ["admin"] })
+          .from(direct())
+          .to(noop()),
+      ],
+    });
+    const { status, body } = await call<{ error: string; reason: string }>(
+      port,
+      "/ops/routes/guarded/exchanges",
+      { method: "POST", key: "stranger", body: {} },
+    );
+
+    expect(status).toBe(401);
+    expect(body).toEqual({ error: "unauthorized", reason: "invalid api key" });
+  });
+
+  /**
+   * @case The dispatch capability scope admits without the tier scope
+   * @preconditions Dispatch and introspection tiers scope-gated; the caller's key carries only ops:routes:dispatch
+   * @expectedResult Dispatch answers 200 and the route listing answers 403. The capability scope grants exactly one capability
+   */
+  test("admits the dispatch capability scope and nothing else", async () => {
+    const port = await start({
+      auth: keyAuth(),
+      tiers: {
+        introspection: "ops:introspection",
+        dispatch: "ops:dispatch",
+      },
+    });
+
+    const dispatched = await call(port, "/ops/routes/worker/exchanges", {
+      method: "POST",
+      key: "dispatcher",
+      body: { hello: "world" },
+    });
+    expect(dispatched.status).toBe(200);
+
+    const listed = await call(port, "/ops/routes", { key: "dispatcher" });
+    expect(listed.status).toBe(403);
   });
 
   /**

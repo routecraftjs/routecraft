@@ -82,6 +82,22 @@ export function http(
   return tagAdapter(adapter, http, factoryArgs(options));
 }
 
+/**
+ * An `http()` source whose route runs another route on the caller's behalf,
+ * named by the path parameter `answersFor`: the door answers that route's
+ * caller refusals as this route's own. Only the ops dispatch route uses it.
+ *
+ * @internal
+ */
+export function dispatchingHttpSource(
+  options: HttpServerOptions,
+  answersFor: string,
+): Source<HttpRequestBody> {
+  rejectStaleOptions(options, "http");
+  const adapter = new HttpSourceAdapter(options, answersFor);
+  return tagAdapter(adapter, http, factoryArgs(options));
+}
+
 // Re-export adapter classes and types for the public API surface.
 export { isRedirect, HTTP_REDIRECT_STATUSES } from "./redirect";
 export { HttpEnricherAdapter } from "./enricher";

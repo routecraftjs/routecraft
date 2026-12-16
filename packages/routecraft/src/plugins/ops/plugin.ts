@@ -33,7 +33,10 @@ import {
 } from "./indicator";
 import { createManagementApi } from "./management";
 import { createManagementHandler } from "./mount";
-import { registerManagementReads } from "./management-routes.ts";
+import {
+  registerDispatch,
+  registerManagementReads,
+} from "./management-routes.ts";
 import { createHealthHandler } from "./report";
 import { HealthState } from "./state";
 import { OPS, OpsContributions, type ContributedIndicator } from "./store";
@@ -367,9 +370,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
             source: `http:${opsMountName(serverName)}`,
           });
         },
-        ...(options.traceContext !== undefined
-          ? { traceContext: options.traceContext }
-          : {}),
       });
 
       // The scopes the RFC 9728 document may advertise: exactly the tier
@@ -394,6 +394,7 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         state,
         detailsExposure,
       );
+      registerDispatch(contributions, c.routes, api, mountAuth.configured);
       c.require(HTTP).contribute({
         name: opsMountName(serverName),
         path: "/ops",

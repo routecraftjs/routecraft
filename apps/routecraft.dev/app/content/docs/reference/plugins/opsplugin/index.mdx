@@ -179,7 +179,7 @@ Five resources on the same mount (and the [listings](#deferrals-and-agent-sessio
 | `GET /ops/routes` | `introspection` or `ops:routes:read` | List routes, filtered and paginated |
 | `GET /ops/routes/{id}` | `introspection` or `ops:routes:read` | Describe one route |
 | `GET /ops/health` | `introspection` or `ops:health:read` | [The detailed health report, as a read](#reading-the-health-report) |
-| `POST /ops/routes/{id}/exchanges` | `dispatch` | Dispatch work and return the outcome |
+| `POST /ops/routes/{id}/exchanges` | `dispatch` or `ops:routes:dispatch` | Dispatch work and return the outcome |
 | `GET /ops/events` | `events` | Tail the context event bus as Server-Sent Events |
 | `GET /ops/deferrals` and `GET /ops/deferrals/{id}` | `introspection` or `ops:deferrals:read` | [What the instance is waiting on](#deferrals-and-agent-sessions) |
 | `GET /ops/agent-sessions` and `GET /ops/agent-sessions/{session}` | `introspection` or `ops:agent-sessions:read` | [Every agent session](#deferrals-and-agent-sessions) |
@@ -363,6 +363,8 @@ A route that fails answers 500 carrying the framework's error `code` and never i
 - A body the route's [`.input()`](/docs/reference/operations/input) schema refuses answers 400 with the schema's issues, in the shape given under [RC5065](/docs/reference/errors#rc-5065).
 - A refusal by the route's own `.authorize()` answers 401 or 403, in the shapes listed under [what an HTTP caller receives](/docs/reference/operations/authorize#what-an-http-caller-receives). A route-level scope refusal reads exactly like the tier check's own `insufficient_scope`, naming the route's scope instead of the tier's.
 - A refusal by a plugin's validate hook, the route's own `.validate()` step or a plugin step declared [`refuses: true`](/docs/reference/plugins#refusing-steps) answers with the status the refusal's kind maps to and its reason, in the shape given under [RC5068](/docs/reference/errors#rc-5068).
+
+**Dispatch is an ops route too**, so it runs the route chain like any [ops route](#ops-routes): a token holding `ops:routes:dispatch` dispatches without the tier's scope, a tier token keeps working, and a refused scope answers 403 naming both. The dispatch route's own exchange is the first one a request makes, so a plugin hook that runs on every route sees it before the dispatched route's. The capability scope grants dispatch and nothing else, which keeps the rule that dispatch never rides along with a read.
 
 **No bypass, and no synthetic operator principal.** A dispatch runs the full [pre-from chain](/docs/advanced/filter-chain), and the principal is the one the mount's validator minted from the presented credential. A downstream `.authorize()` cannot distinguish an operator dispatch from any other authenticated caller, which is the point: the management door is built from the framework's own primitives rather than beside them.
 
