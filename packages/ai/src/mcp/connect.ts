@@ -429,6 +429,19 @@ const OAUTH_ONLY = [
 /** An RFC 9110 field name. */
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
+/** Headers the transport or the account lookup sets itself, which a key would collide with. */
+const TRANSPORT_HEADERS = new Set([
+  "authorization",
+  "accept",
+  "content-length",
+  "content-type",
+  "cookie",
+  "host",
+  "mcp-protocol-version",
+  "mcp-session-id",
+  "user-agent",
+]);
+
 /**
  * Refuse a `key` declaration that mixes in OAuth, shares one key, or names
  * a header no request can carry.
@@ -438,22 +451,21 @@ function assertKeyOptions(
   owner: McpConnectOwner,
 ): void {
   const key = options.key;
-  const header =
+  const header: unknown =
     key === true
-      ? undefined
+      ? true
       : typeof key === "object" && key !== null
         ? key.header
-        : null;
+        : undefined;
   if (
-    header === null ||
-    (header !== undefined &&
-      (typeof header !== "string" ||
-        !HEADER_NAME.test(header) ||
-        header.toLowerCase() === "authorization"))
+    header !== true &&
+    (typeof header !== "string" ||
+      !HEADER_NAME.test(header) ||
+      TRANSPORT_HEADERS.has(header.toLowerCase()))
   ) {
     throw rcError("RC5003", undefined, {
       message:
-        'connect({ key }) must be true, which sends "Authorization: Bearer <key>", or { header } naming another header to send the key in.',
+        'connect({ key }) must be true, which sends "Authorization: Bearer <key>", or { header } naming another header to send the key in, one the transport does not set itself.',
     });
   }
   const oauth = OAUTH_ONLY.filter((name) => options[name] !== undefined);

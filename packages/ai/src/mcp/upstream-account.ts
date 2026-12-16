@@ -85,19 +85,31 @@ function lookup(
     const chunks: Uint8Array[] = [];
     let size = 0;
     const reader = response.body?.getReader();
-    for (;;) {
-      const { done, value: chunk } = (await reader?.read()) ?? { done: true };
-      if (done || chunk === undefined) break;
-      size += chunk.byteLength;
-      if (size > ACCOUNT_LOOKUP_MAX_BYTES) {
-        await reader?.cancel().catch(() => undefined);
-        throw rcError("RC5001", undefined, {
-          message: `The account rule's lookup at "${url.origin}" answered more than the rule reads.`,
-        });
+    try {
+      for (;;) {
+        const { done, value: chunk } = (await reader?.read()) ?? {
+          done: true,
+        };
+        if (done || chunk === undefined) break;
+        size += chunk.byteLength;
+        if (size > ACCOUNT_LOOKUP_MAX_BYTES) {
+          await reader?.cancel().catch(() => undefined);
+          break;
+        }
+        chunks.push(chunk);
       }
-      chunks.push(chunk);
+      if (size <= ACCOUNT_LOOKUP_MAX_BYTES) {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      }
+    } catch {
+      // No cause: a parse error can quote the body, and a vendor may echo the key.
     }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    throw failed(
+      "unavailable",
+      rcError("RC5001", undefined, {
+        message: `The account rule's lookup at "${url.origin}" answered no JSON the rule reads.`,
+      }),
+    );
   };
 }
 

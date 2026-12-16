@@ -26,6 +26,9 @@ export function keyRemote(mcpUrl: string, header = "authorization") {
 
   function handle(request: Request): Response | undefined {
     const url = new URL(request.url);
+    if (url.origin === origin && url.pathname === "/garbled") {
+      return new Response("{not json", { status: 200 });
+    }
     if (url.origin === origin && url.pathname === "/down") {
       return new Response("Service Unavailable", { status: 503 });
     }

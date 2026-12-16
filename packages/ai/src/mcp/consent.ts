@@ -723,7 +723,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
 
 /**
  * A key one header value can carry: not blank, no longer than any vendor's,
- * and no control character that would end the header early.
+ * and printable ASCII only, since a header value is bytes and a control
+ * character would end it early.
  */
 function usableKey(key: unknown): key is string {
   return (
@@ -731,6 +732,6 @@ function usableKey(key: unknown): key is string {
     key.trim() === key &&
     key !== "" &&
     key.length <= KEY_MAX &&
-    ![...key].some((char) => char < " " || char === "\u007f")
+    /^[\x20-\x7e]+$/.test(key)
   );
 }

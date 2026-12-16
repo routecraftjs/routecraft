@@ -27,6 +27,7 @@ import {
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { PendingSignIns } from "../src/mcp/pending-sign-ins.ts";
 import { pinMcpClients } from "../src/mcp/pin-command.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { keyRemote } from "./helpers/key-remote.ts";
@@ -93,6 +94,8 @@ describe("connect({ key }): declaration", () => {
       [{ key: { header: "x key" } }, "{ header }"],
       [{ key: { header: "Authorization" } }, "Bearer"],
       [{ key: false }, "{ header }"],
+      [{ key: {} }, "{ header }"],
+      [{ key: { header: "User-Agent" } }, "{ header }"],
     ] as unknown as Array<[McpConnectOptions, string]>;
     for (const [options, named] of refused) {
       let thrown: unknown;
@@ -313,19 +316,24 @@ describe("connect({ key }): per-caller keys", () => {
   });
 
   /**
-   * @case The vendor's account lookup is down while a key is pasted
-   * @preconditions A key client whose account rule reads an endpoint answering 503
-   * @expectedResult failed, not invalid or wrong-account; nothing stored and no refusal reported
+   * @case The vendor's account lookup is down, or answers no JSON, while a key is pasted
+   * @preconditions A key client whose account rule reads an endpoint answering 503, then one answering a malformed body
+   * @expectedResult failed each time, not invalid or wrong-account; nothing stored and no refusal reported
    */
   test("a vendor outage at paste time keeps nothing and blames no key", async () => {
     server = keyRemote(URL_);
     server.issue("alice-key", "alice-at-vendor");
     const store = new MemoryCredentialStore();
+    let path = "/down";
     const service = await start(store, {
       account: async (_caller, upstream) =>
-        (await upstream.json("https://remote.test/down")) !== undefined,
+        (await upstream.json(`https://remote.test${path}`)) !== undefined,
     });
     const alice = person("alice", "alice@acme.test");
+    expect(
+      await source().enter(ALICE, await ticket(service, alice), "alice-key"),
+    ).toEqual({ status: "failed" });
+    path = "/garbled";
     expect(
       await source().enter(ALICE, await ticket(service, alice), "alice-key"),
     ).toEqual({ status: "failed" });
@@ -365,7 +373,13 @@ describe("connect({ key }): per-caller keys", () => {
     const store = new MemoryCredentialStore();
     const service = await start(store);
     const pending = await ticket(service, person("alice", "alice@acme.test"));
-    for (const bad of ["", " padded ", "line\nbreak", "x".repeat(5_000)]) {
+    for (const bad of [
+      "",
+      " padded ",
+      "line\nbreak",
+      "x".repeat(5_000),
+      "abc\u6f22",
+    ]) {
       expect(await source().enter(ALICE, pending, bad)).toEqual({
         status: "invalid",
       });
@@ -499,5 +513,30 @@ describe("connect({ key }): craft mcp pin", () => {
       "has none to list its tools with",
     );
     expect(await kept.list()).toEqual([]);
+  });
+});
+
+describe("pending tickets", () => {
+  /**
+   * @case A ticket is being used while the connections screen lists rows
+   * @preconditions A ticket spent on a use that has not settled
+   * @expectedResult It is still listed, so its row can be disconnected, and cancel reaches it; once the use settles it is gone
+   */
+  test("a ticket being used stays listed until its use settles", async () => {
+    const pending = new PendingSignIns();
+    const holder = { issuer: "https://idp.test", subject: "agent" } as never;
+    const flow = pending.open("vendor", "owner-1", holder);
+    let release: () => void = () => undefined;
+    const use = pending.spend(
+      flow,
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    expect(pending.live(flow.id)).toBeUndefined();
+    expect(pending.waiting()).toContain(flow);
+    pending.cancel("owner-1");
+    expect(flow.cancelled).toBe(true);
+    release();
+    await use;
+    expect(pending.waiting()).not.toContain(flow);
   });
 });

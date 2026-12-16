@@ -112,10 +112,16 @@ export class PendingSignIns {
     return this.live(this.#byState.get(state ?? "") ?? null);
   }
 
-  /** Every unexpired pending ticket. */
+  /**
+   * Every unexpired pending ticket, and every ticket being used, so a
+   * person can still disconnect a row whose key or sign-in is being kept.
+   */
   waiting(): Flow[] {
     const now = Date.now();
-    return [...this.#flows.values()].filter((flow) => flow.expires > now);
+    return [
+      ...[...this.#flows.values()].filter((flow) => flow.expires > now),
+      ...this.#spent,
+    ];
   }
 
   /**
