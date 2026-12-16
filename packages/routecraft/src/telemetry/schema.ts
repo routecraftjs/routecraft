@@ -8,6 +8,8 @@ import type { DeferralOutcome } from "../kernel/continuation/types.ts";
  * - routes: Route registration and lifecycle tracking
  * - exchanges: Exchange lifecycle tracking: caller, outcome, duration and failure
  * - exchange_snapshots: headers and body at an exchange's end, when captured
+ * - rollups: meter measurements per series and time bucket, kept apart
+ *   from the raw rows so a total survives their retention
  */
 
 /** Create the events table for storing all framework events. */
@@ -109,6 +111,32 @@ CREATE TABLE IF NOT EXISTS exchange_snapshots (
   captured_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (exchange_id, context_id)
 )`;
+
+/**
+ * Create the rollups table: one row per instrument, label set, resolution
+ * and bucket. `buckets` holds a histogram's per-bucket counts as JSON, with
+ * the bounds they were counted against, so a later change of bounds never
+ * merges into rows counted against others.
+ */
+export const CREATE_ROLLUPS_TABLE = `
+CREATE TABLE IF NOT EXISTS rollups (
+  instrument TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  labels TEXT NOT NULL,
+  resolution TEXT NOT NULL,
+  bucket_start INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  sum REAL NOT NULL,
+  min REAL NOT NULL,
+  max REAL NOT NULL,
+  bounds TEXT,
+  buckets TEXT,
+  PRIMARY KEY (instrument, resolution, bucket_start, labels)
+)`;
+
+/** Index on a resolution's buckets by time, for retention. */
+export const CREATE_ROLLUPS_AGE_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_rollups_age ON rollups(resolution, bucket_start)`;
 
 /** Index on exchanges.causation_id, for walking a journey's tree downwards. */
 export const CREATE_EXCHANGES_CAUSATION_INDEX = `
@@ -303,4 +331,6 @@ export const ALL_DDL = [
   CREATE_EXCHANGES_ROUTE_STARTED_INDEX,
   CREATE_EXCHANGES_CORRELATION_INDEX,
   CREATE_EXCHANGE_SNAPSHOTS_TABLE,
+  CREATE_ROLLUPS_TABLE,
+  CREATE_ROLLUPS_AGE_INDEX,
 ] as const;
