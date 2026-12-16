@@ -5,6 +5,7 @@ import {
   textRefusal,
 } from "./response.ts";
 import { callerRefusalResponse } from "./caller-refusal.ts";
+import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import {
@@ -151,6 +152,13 @@ export interface DispatcherOptions {
    * observability surface as credential failures.
    */
   onSignatureRejected?: (reason: HttpWebhookSignatureRejection) => void;
+  /**
+   * Called when a route's `.authorize()` refuses an authenticated caller
+   * for a missing scope. The plugin emits `auth:rejected` with reason
+   * `insufficient_scope`, the same event the ops tiers raise for the same
+   * refusal, so a scope-gated route is counted like a scope-gated tier.
+   */
+  onScopeRefused?: (scheme: string) => void;
   /** Where the dispatcher logs. Default `defaultLogger()`. */
   logger?: Logger;
 }
@@ -511,6 +519,21 @@ export function createDispatcher(
           (result) => result,
           () => undefined,
         );
+        // A run the responder answered never reaches the catch below, so its
+        // scope refusal is counted here; a deferred run, or a refusal the
+        // responder rethrew, is counted there.
+        const countDetachedRefusal = (rethrown?: unknown): void => {
+          finished.catch((err: unknown) => {
+            if (
+              err !== rethrown &&
+              principal !== undefined &&
+              callerRefusalOf(err, { routeId: entry.routeId, principal })
+                ?.kind === "insufficient_scope"
+            ) {
+              safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+            }
+          });
+        };
         // The response is built by the responder, so nothing will ever read
         // the exchange's body, and a stream holds its socket or file
         // descriptor until GC finalises it. Cancelling can itself reject (a
@@ -548,10 +571,12 @@ export function createDispatcher(
           // The pipeline is already running and cannot be un-started, so the
           // orphaned body still needs releasing before the 500 goes out.
           cancelUnreadBody();
+          countDetachedRefusal(error);
           throw error;
         }
         if (descriptor !== undefined) {
           cancelUnreadBody();
+          countDetachedRefusal();
           const response = serialiseDescriptor(descriptor);
           emitCompleted(opts, {
             method: reported,
@@ -667,6 +692,11 @@ export function createDispatcher(
         routeId: entry.routeId,
         requestUrl: req.url,
         principal,
+        onScopeRefused: () => {
+          if (principal !== undefined) {
+            safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+          }
+        },
         document: documentRequest,
       });
       if (refused !== undefined) {

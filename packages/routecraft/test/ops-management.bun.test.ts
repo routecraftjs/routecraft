@@ -244,7 +244,7 @@ describe("the ops management API", () => {
   /**
    * @case A valid credential lacking the scope is refused, distinguishably
    * @preconditions tiers.introspection "ops:introspection", caller presents the nobody key, which authenticates but carries no scopes
-   * @expectedResult 403 with reason insufficient_scope and the scope named. The identity is fine and the credential is not, which is a different remedy from re-authenticating
+   * @expectedResult 403 with reason insufficient_scope naming the capability scope and the tier scope, either of which admits. The identity is fine and the credential is not, which is a different remedy from re-authenticating
    */
   test("refuses an admitted principal that lacks the scope", async () => {
     const port = await start({
@@ -258,7 +258,7 @@ describe("the ops management API", () => {
     );
     expect(status).toBe(403);
     expect(body.reason).toBe("insufficient_scope");
-    expect(body.scope).toBe("ops:introspection");
+    expect(body.scope).toBe("ops:routes:read ops:introspection");
   });
 
   /**
@@ -318,7 +318,7 @@ describe("the ops management API", () => {
       { key: "nobody" },
     );
     expect(apiKeyCall.status).toBe(403);
-    expect(apiKeyCall.body.scope).toBe("ops:introspection");
+    expect(apiKeyCall.body.scope).toBe("ops:routes:read ops:introspection");
     expect(apiKeyCall.headers.get("www-authenticate")).toBeNull();
     await t?.stop();
     t = undefined;
@@ -345,25 +345,36 @@ describe("the ops management API", () => {
 
   /**
    * @case A tier refusal is counted as an auth rejection
-   * @preconditions A scope-gated tier, called once with no credential and once with a credential that authenticates but lacks the scope
-   * @expectedResult Both emit auth:rejected with a bounded reason and source "ops". The ingress emits around the validator, which cannot see either of these decisions, so without this an operator counting rejections to spot probing of the management surface sees nothing
+   * @preconditions Scope-gated introspection and events tiers; listing called with no credential and with a credential that lacks the scope, and the event tail (still served by the management handler) called with that credential
+   * @expectedResult Both emit auth:rejected with a bounded reason and source "http:ops", the ops mount's id like every other rejection on that surface. The ingress emits around the validator, which cannot see either of these decisions, so without this an operator counting rejections to spot probing of the management surface sees nothing
    */
   test("emits auth:rejected for both tier refusals", async () => {
-    const rejections: Array<{ reason: string; scheme: string }> = [];
+    const rejections: Array<{ reason: string; source: string }> = [];
     const port = await start({
       auth: keyAuth(),
-      tiers: { introspection: "ops:introspection" },
+      tiers: { introspection: "ops:introspection", events: "ops:events" },
     });
     t?.ctx.on("auth:rejected", ({ details }) => {
-      rejections.push(details as { reason: string; scheme: string });
+      rejections.push(details as { reason: string; source: string });
     });
 
     await call(port, "/ops/routes");
     await call(port, "/ops/routes", { key: "nobody" });
+    await call(port, "/ops/events", { key: "nobody" });
 
-    expect(rejections.map((r) => r.reason)).toEqual([
-      "missing api key",
-      "insufficient_scope",
+    expect(rejections).toEqual([
+      expect.objectContaining({
+        reason: "missing api key",
+        source: "http:ops",
+      }),
+      expect.objectContaining({
+        reason: "insufficient_scope",
+        source: "http:ops",
+      }),
+      expect.objectContaining({
+        reason: "insufficient_scope",
+        source: "http:ops",
+      }),
     ]);
   });
 

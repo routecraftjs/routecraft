@@ -33,6 +33,7 @@ import {
 } from "./indicator";
 import { createManagementApi } from "./management";
 import { createManagementHandler } from "./mount";
+import { registerManagementReads } from "./management-routes.ts";
 import { createHealthHandler } from "./report";
 import { HealthState } from "./state";
 import { OPS, OpsContributions, type ContributedIndicator } from "./store";
@@ -351,15 +352,20 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         details: detailsExposure,
         uptime: () => process.uptime(),
       });
+      const api = createManagementApi({
+        routes: c.routes,
+        execution: c.execution,
+        observe: c.observe,
+      });
       const management = createManagementHandler({
-        api: createManagementApi({
-          routes: c.routes,
-          execution: c.execution,
-          observe: c.observe,
-        }),
+        api,
         tiers,
         onRefused: ({ reason, scheme }) => {
-          c.emit("auth:rejected", { reason, scheme, source: "ops" });
+          c.emit("auth:rejected", {
+            reason,
+            scheme,
+            source: `http:${opsMountName(serverName)}`,
+          });
         },
         ...(options.traceContext !== undefined
           ? { traceContext: options.traceContext }
@@ -381,6 +387,13 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
       // route claims, through the same tiers as before; the mount only
       // identifies callers, because a tier decides per path who may pass.
       for (const scope of tierScopes) contributions.advertiseScope(scope);
+      registerManagementReads(
+        contributions,
+        c.routes,
+        api,
+        state,
+        detailsExposure,
+      );
       c.require(HTTP).contribute({
         name: opsMountName(serverName),
         path: "/ops",

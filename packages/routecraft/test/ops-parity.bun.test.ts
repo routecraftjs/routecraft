@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { bootServer, signHs256, type TestContext } from "@routecraft/testing";
@@ -12,6 +11,11 @@ import {
   rcCodeOf,
   type CraftConfig,
 } from "../src/index.ts";
+import {
+  expectWireSnapshot,
+  normalise,
+  observeWire,
+} from "./helpers/ops-wire.ts";
 
 /**
  * What the `/ops` deferral resource answers, pinned on the wire.
@@ -30,53 +34,6 @@ const SIGNING = "ops-parity-signing-secret-please-change-me";
 const Approval = z.object({ approved: z.boolean() });
 
 /** The response headers a client acts on. */
-const HEADERS = [
-  "content-type",
-  "cache-control",
-  "allow",
-  "www-authenticate",
-  "retry-after",
-];
-
-interface Observed {
-  status: number;
-  headers: Record<string, string>;
-  body: unknown;
-}
-
-/** Replace what differs per run (ids, times, ports, cursors) with placeholders. */
-function normalise(text: string, base: string): string {
-  return text
-    .replaceAll(base, "<base>")
-    .replaceAll(
-      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
-      "<uuid>",
-    )
-    .replaceAll(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, "<time>")
-    .replaceAll(/"(next|nextCursor|cursor)":"[^"]+"/g, '"$1":"<cursor>"');
-}
-
-async function observe(
-  base: string,
-  path: string,
-  init: RequestInit = {},
-): Promise<Observed> {
-  const res = await fetch(`${base}${path}`, init);
-  const headers: Record<string, string> = {};
-  for (const name of HEADERS) {
-    const value = res.headers.get(name);
-    if (value !== null) headers[name] = normalise(value, base);
-  }
-  const text = normalise(await res.text(), base);
-  let body: unknown = text;
-  try {
-    body = text === "" ? null : JSON.parse(text);
-  } catch {
-    // A non-JSON body is pinned as text.
-  }
-  return { status: res.status, headers, body };
-}
-
 describe("ops wire parity", () => {
   let t: TestContext | undefined;
 
@@ -136,13 +93,13 @@ describe("ops wire parity", () => {
     await t!.client.sendDirect("payout", { amountCents: 1 });
     await t!.client.sendDirect("payout", { amountCents: 2 });
 
-    observed["list"] = await observe(base, "/ops/deferrals");
-    const first = await observe(base, "/ops/deferrals?limit=1");
+    observed["list"] = await observeWire(base, "/ops/deferrals");
+    const first = await observeWire(base, "/ops/deferrals?limit=1");
     observed["first page"] = first;
     const raw = (await (
       await fetch(`${base}/ops/deferrals?limit=1`)
     ).json()) as { nextCursor?: string; items: Array<{ id: string }> };
-    observed["second page"] = await observe(
+    observed["second page"] = await observeWire(
       base,
       `/ops/deferrals?limit=1&after=${encodeURIComponent(raw.nextCursor ?? "")}`,
     );
@@ -157,32 +114,35 @@ describe("ops wire parity", () => {
     expect([...raw.items, ...second.items].map((item) => item.id)).toEqual(
       all.items.slice(0, 2).map((item) => item.id),
     );
-    observed["cursor under another filter"] = await observe(
+    observed["cursor under another filter"] = await observeWire(
       base,
       `/ops/deferrals?limit=1&state=all&after=${encodeURIComponent(raw.nextCursor ?? "")}`,
     );
-    observed["bad state"] = await observe(base, "/ops/deferrals?state=bogus");
-    observed["bad cursor"] = await observe(
+    observed["bad state"] = await observeWire(
+      base,
+      "/ops/deferrals?state=bogus",
+    );
+    observed["bad cursor"] = await observeWire(
       base,
       "/ops/deferrals?after=garbage",
     );
-    observed["bad limit"] = await observe(base, "/ops/deferrals?limit=0");
-    observed["by route"] = await observe(base, "/ops/deferrals?route=nope");
-    observed["one"] = await observe(
+    observed["bad limit"] = await observeWire(base, "/ops/deferrals?limit=0");
+    observed["by route"] = await observeWire(base, "/ops/deferrals?route=nope");
+    observed["one"] = await observeWire(
       base,
       `/ops/deferrals/${encodeURIComponent(raw.items[0]!.id)}`,
     );
-    observed["unknown id needing encoding"] = await observe(
+    observed["unknown id needing encoding"] = await observeWire(
       base,
       `/ops/deferrals/${encodeURIComponent("a/b#c%d")}`,
     );
-    observed["post"] = await observe(base, "/ops/deferrals", {
+    observed["post"] = await observeWire(base, "/ops/deferrals", {
       method: "POST",
     });
-    observed["head"] = await observe(base, "/ops/deferrals", {
+    observed["head"] = await observeWire(base, "/ops/deferrals", {
       method: "HEAD",
     });
-    observed["unknown resource"] = await observe(base, "/ops/nope");
+    observed["unknown resource"] = await observeWire(base, "/ops/nope");
 
     const client = createOpsHttpClient({ url: base });
     const page = await client.listDeferrals({ state: "all" });
@@ -199,33 +159,33 @@ describe("ops wire parity", () => {
     t = undefined;
 
     base = await boot(true);
-    observed["gated, anonymous"] = await observe(base, "/ops/deferrals");
+    observed["gated, anonymous"] = await observeWire(base, "/ops/deferrals");
     const narrow = signHs256({ secret: SIGNING, claims: { scope: "other" } });
-    observed["gated, wrong scope"] = await observe(base, "/ops/deferrals", {
+    observed["gated, wrong scope"] = await observeWire(base, "/ops/deferrals", {
       headers: { authorization: `Bearer ${narrow}` },
     });
     const operator = signHs256({
       secret: SIGNING,
       claims: { scope: "ops:introspection" },
     });
-    observed["gated, operator"] = await observe(base, "/ops/deferrals", {
+    observed["gated, operator"] = await observeWire(base, "/ops/deferrals", {
       headers: { authorization: `Bearer ${operator}` },
     });
     const capability = signHs256({
       secret: SIGNING,
       claims: { scope: "ops:deferrals:read" },
     });
-    observed["gated, capability scope"] = await observe(
+    observed["gated, capability scope"] = await observeWire(
       base,
       "/ops/deferrals",
       { headers: { authorization: `Bearer ${capability}` } },
     );
-    observed["gated, capability scope elsewhere"] = await observe(
+    observed["gated, capability scope elsewhere"] = await observeWire(
       base,
       "/ops/routes",
       { headers: { authorization: `Bearer ${capability}` } },
     );
-    observed["gated, disabled tier"] = await observe(
+    observed["gated, disabled tier"] = await observeWire(
       base,
       "/ops/routes/payout/exchanges",
       {
@@ -233,7 +193,7 @@ describe("ops wire parity", () => {
         headers: { authorization: `Bearer ${operator}` },
       },
     );
-    observed["discovery"] = await observe(
+    observed["discovery"] = await observeWire(
       base,
       "/.well-known/oauth-protected-resource/ops",
     );
@@ -246,12 +206,6 @@ describe("ops wire parity", () => {
         (error: unknown) => rcCodeOf(error) ?? String(error),
       );
 
-    if (process.env["UPDATE_OPS_PARITY"] === "1") {
-      writeFileSync(SNAPSHOT, `${JSON.stringify(observed, null, 2)}\n`);
-    }
-    expect(existsSync(SNAPSHOT)).toBe(true);
-    expect(observed).toEqual(
-      JSON.parse(readFileSync(SNAPSHOT, "utf8")) as Record<string, unknown>,
-    );
+    expectWireSnapshot(SNAPSHOT, observed);
   }, 30_000);
 });

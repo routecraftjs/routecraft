@@ -4,7 +4,7 @@ import type { HttpMethod } from "../../adapters/http/types.ts";
 import { rcError } from "../../error.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { RouteDefinition } from "../../route.ts";
-import { OPS } from "./store.ts";
+import { OPS, type OpsService } from "./store.ts";
 import { OPS_TAG } from "./tag.ts";
 import type { OpsTiers } from "./types.ts";
 
@@ -36,10 +36,11 @@ export interface OpsRouteOptions {
 export type OpsRoutePrepare = PreFromBuilder<RootState>;
 
 /**
- * The management API's own first path segments under `/ops`. A route there
- * would answer before the management handler and under another tier.
+ * First path segments under `/ops` that the ops plugin itself serves. A
+ * contributed route there would shadow or collide with the plugin's own
+ * routes and management paths under another tier.
  */
-const RESERVED_SEGMENTS = new Set(["routes", "events"]);
+const RESERVED_SEGMENTS = new Set(["routes", "events", "health"]);
 
 /**
  * The start of an ops route: `craft()` with the id, `hidden` visibility, the
@@ -98,13 +99,45 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
  * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, or `path` does not
- *   start with a literal segment or starts with `routes` or `events`
+ *   start with a literal segment, or starts with `routes`, `events` or
+ *   `health`, which the ops plugin serves itself
  */
 export function opsRoute(
   c: Pick<PluginContext, "lookup" | "routes">,
   options: OpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
 ): boolean {
+  validateOpsRoute(options, true);
+  const ops = c.lookup(OPS);
+  if (ops === undefined) return false;
+  return register(ops, c.routes, options, finish);
+}
+
+/**
+ * {@link opsRoute} over an ops service already in hand, for the ops plugin
+ * itself: it provides {@link OPS} and so cannot look it up, and it owns the
+ * first segments other contributors may not take.
+ *
+ * @internal
+ */
+export function registerOpsRoute(
+  ops: OpsService,
+  routes: PluginContext["routes"],
+  options: OpsRouteOptions,
+  finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+): boolean {
+  validateOpsRoute(options, false);
+  return register(ops, routes, options, finish);
+}
+
+/**
+ * Reject a scope or path an ops route may not take. `reserveCore` refuses
+ * the ops plugin's own first segments, for every caller but the plugin.
+ */
+function validateOpsRoute(
+  options: OpsRouteOptions,
+  reserveCore: boolean,
+): void {
   if (!OPS_SCOPE.test(options.scope)) {
     throw rcError("RC5053", undefined, {
       message: `Ops route "${options.id}": scope "${options.scope}" must read ops:<area>:<verb>, lowercase, such as "ops:deferrals:read".`,
@@ -116,13 +149,19 @@ export function opsRoute(
       message: `Ops route "${options.id}": path "${options.path}" must start with a literal segment, because /ops itself and every other first segment belong to the management API.`,
     });
   }
-  if (RESERVED_SEGMENTS.has(segment)) {
+  if (reserveCore && RESERVED_SEGMENTS.has(segment)) {
     throw rcError("RC5053", undefined, {
-      message: `Ops route "${options.id}": path "${options.path}" is under /ops/${segment}, which the management API serves. Choose another first segment.`,
+      message: `Ops route "${options.id}": path "${options.path}" is under /ops/${segment}, which the ops plugin itself serves. Choose another first segment.`,
     });
   }
-  const ops = c.lookup(OPS);
-  if (ops === undefined) return false;
+}
+
+function register(
+  ops: OpsService,
+  routes: PluginContext["routes"],
+  options: OpsRouteOptions,
+  finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+): boolean {
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
   const start = startOpsRoute(
@@ -130,7 +169,7 @@ export function opsRoute(
     tier === true ? undefined : tier,
     options,
   );
-  c.routes.register(...finish(start).build());
+  routes.register(...finish(start).build());
   if (tier !== true) ops.advertiseScope(options.scope);
   return true;
 }

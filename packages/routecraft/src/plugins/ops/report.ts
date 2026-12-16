@@ -80,8 +80,8 @@ function projectMap(
   );
 }
 
-/** Strip `details` from every component of a report. */
-function projectReport(
+/** Strip `details` from every component of a report. @internal */
+export function projectReport(
   report: HealthReport,
   withDetails: boolean,
 ): HealthReport {
