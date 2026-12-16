@@ -188,6 +188,7 @@ Five resources on the same mount (and the [listings](#deferrals-and-agent-sessio
 | `GET /ops/exchanges/{id}/snapshot` | `ops:snapshots:read` only | [The headers and body stored for an exchange](#reading-the-telemetry-store) |
 | `GET /ops/events/history` | `events` or `ops:events:read` | [Stored events, paged and polled](#reading-the-telemetry-store) |
 | `GET /ops/metrics`, `GET /ops/metrics/routes` and `GET /ops/metrics/traffic` | `introspection` or `ops:metrics:read` | [Store metrics, per-route stats and traffic](#reading-the-telemetry-store) |
+| `GET /ops/usage` | `introspection` or `ops:usage:read` | [Agent runs and tokens per bucket](#reading-the-telemetry-store) |
 
 Dispatching creates an exchange, so the exchange is a sub-resource of the route it runs on rather than a verb of its own.
 
@@ -442,12 +443,15 @@ The [telemetry plugin](/docs/introduction/monitoring) serves its store's reads a
 | `GET /ops/events/history` | `afterId`, `from`, `to`, `order` (`desc` by default), `exchangeId` (repeatable), `correlationId`, `name` (repeatable), `namePrefix`, `nameContains`, `limit`, `after` |
 | `GET /ops/metrics` and `GET /ops/metrics/routes` | `windowSeconds`, the recent window averages and percentiles cover (300 by default) |
 | `GET /ops/metrics/traffic` | `buckets` (60), `bucketSeconds` (5), `route` |
+| `GET /ops/usage` | `from`, `to`, `bucket` (`1d` by default, or `1h`), `groupBy` (repeatable: `agent`, `model`, `route`, `subject`) |
 
 The exchange list is newest first and pages like every collection (`{ items, nextCursor? }`, the cursor bound to the filters), and its first page also carries `total`, the rows the whole filter matches. Each row carries the failure's `error` text beside its `errorCode`: the store chose to keep the message, and the scope is the gate. `from` and `to` take an ISO 8601 date and time with a zone, and anything else is a 400. `GET /ops/exchanges/{id}` adds the run's `steps` in the order they started and `hasSnapshot` for that run, and an id the store never saw answers 404. The introspection tier therefore reads who ran what (`principal`) and why it failed: give a dashboard the capability scopes it needs rather than the tier when that matters.
 
 **The snapshot read opens only to `ops:snapshots:read`**, never to the tier's scope, also on an open tier, where it then refuses every caller without that scope. A snapshot is the headers and body an exchange carried, which is the caller's data, and the tier is for reading what the instance did. It answers `{ headers, body, truncated }`, `body` parsed as JSON when the stored text parses and `null` when the snapshot kept headers but no body; an exchange with no stored snapshot (`captureSnapshots` off, or an id the store never saw) answers 404. On an open tier the route still needs the scope, so with no `ops.auth` validator it answers 401 to everyone.
 
 The event history answers stored events with their `details` parsed and their `_snapshot` payloads left out, newest first, and `pollAfterId`: pass it back as `afterId` (with `order=asc`) to poll for what came after. When more pages follow, an `asc` page's `pollAfterId` is its last event's id and a `desc` page carries none, so a poller never skips the rest of a burst. The live stream is [`GET /ops/events`](#tailing-events); the history is what the store kept of it, and a history id is a store row id, not a tail's `Last-Event-ID`. `GET /ops/metrics` counts over the whole store, `GET /ops/metrics/routes` answers `{ items }` with each route's counts by outcome, and `GET /ops/metrics/traffic` answers `{ counts, failed }`, the exchanges per bucket ending now, oldest first.
+
+`GET /ops/usage` reads the [meter's](/docs/introduction/monitoring#meter) agent rollups, so its totals outlive the stored events. It answers `{ buckets }`, oldest first, one per bucket and group: `{ start, group, runs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }`. `group` holds the `groupBy` labels; a label a run did not carry (an inline agent has no name, a run with no caller has no subject) is left out. Grouping by `subject` keeps the caller's `issuer` apart too, since the same subject from two issuers is two callers. The window defaults to the last 24 hours for `1h` buckets and the last 30 days for `1d`; an hour window may span 35 days and a day window 3,660, and a wider one answers 400. The introspection tier's scope opens it, and the buckets name callers: hand out `ops:usage:read` alone to a cost dashboard that needs nothing else.
 
 ```bash
 curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/exchanges?status=failed&route=payout&limit=1'
@@ -491,6 +495,7 @@ export default defineProject({
 | `ops-metrics` | `GET /ops/metrics` | `ops:metrics:read` |
 | `ops-metrics-routes` | `GET /ops/metrics/routes` | `ops:metrics:read` |
 | `ops-metrics-traffic` | `GET /ops/metrics/traffic` | `ops:metrics:read` |
+| `ops-usage` | `GET /ops/usage` | `ops:usage:read` |
 
 A tool takes the path's query parameters and path parameters as its arguments, and the query string is read into the same types (`limit=5` is the integer 5). A tool's name is not its route id, because route ids are dotted and tool clients refuse a dot. The tools join the application's own on the MCP server, so an `mcpPlugin({ tools })` allowlist applies to them like any tool. `tools/list` shows each caller only the tools its scopes admit, and a tool of a closed tier is not served.
 

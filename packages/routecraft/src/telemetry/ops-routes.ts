@@ -5,12 +5,15 @@ import { opsInput } from "../plugins/ops/input.ts";
 import { DEFAULT_PAGE_SIZE, PAGE_FIELDS } from "../plugins/ops/pagination.ts";
 import { opsRoute, type OpsRouteStart } from "../plugins/ops/route.ts";
 import type { RouteDefinition } from "../route.ts";
+import { RoutecraftError } from "../error.ts";
+import type { MeterLabels } from "./meter.ts";
 import {
   TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryEventRecord,
   type TelemetryExchangeRecord,
   type TelemetryMetrics,
   type TelemetryQueries,
+  type TelemetryRollups,
   type TelemetryRouteSummary,
   type TelemetryStep,
   type TelemetryTraffic,
@@ -19,8 +22,9 @@ import {
 /**
  * The telemetry store's reads served as ops routes, each also an MCP tool
  * when `ops.mcp` names it: exchanges, one exchange with its steps, an
- * exchange's stored snapshot, the stored event history, and the store's
- * metrics, per-route stats and traffic.
+ * exchange's stored snapshot, the stored event history, the store's
+ * metrics, per-route stats and traffic, and agent usage from the meter's
+ * rollups.
  *
  * Registered by the telemetry plugin, so a context without it has no such
  * paths. With the plugin but no SQLite store (switched off, no driver on
@@ -178,6 +182,136 @@ const TRAFFIC_INPUT = opsInput({
   },
   route: ROUTE_FIELD,
 });
+
+const USAGE_GROUPS = ["agent", "model", "route", "subject"] as const;
+
+const USAGE_INPUT = opsInput({
+  from: {
+    type: "time",
+    description:
+      "Start of the window; 24 hours before `to` for hour buckets, 30 days for day buckets.",
+  },
+  to: { type: "time", description: "End of the window; now when left out." },
+  bucket: {
+    type: "enum",
+    values: ["1h", "1d"],
+    description:
+      "Bucket width: 1d (the default, windows up to 3,660 days) or 1h (windows up to 35 days).",
+  },
+  groupBy: {
+    type: "strings",
+    values: USAGE_GROUPS,
+    maxItems: USAGE_GROUPS.length,
+    description:
+      "Keep usage apart by agent, model, route or subject (the caller, kept apart per issuer too); all of it together when left out.",
+  },
+});
+
+type UsageQuery = StandardSchemaV1.InferOutput<typeof USAGE_INPUT>;
+
+/** One bucket of agent usage for one group, as `GET /ops/usage` answers it. */
+export interface OpsUsageBucket {
+  start: string;
+  /** The `groupBy` labels this bucket holds; a label the runs did not carry (no agent name, no caller) is left out. */
+  group: Record<string, string>;
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** Agent usage per bucket and group, oldest first, as `GET /ops/usage` answers it. */
+export interface OpsUsage {
+  buckets: OpsUsageBucket[];
+}
+
+const TOKEN_FIELDS = {
+  input: "inputTokens",
+  output: "outputTokens",
+  cache_read: "cacheReadTokens",
+  cache_write: "cacheWriteTokens",
+} as const;
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Agent runs and tokens per bucket from the `routecraft.agent.runs` and
+ * `routecraft.agent.tokens` rollups, so the totals outlive the stored
+ * events. A subject is kept apart per issuer: the same subject from two
+ * issuers is two callers.
+ */
+function agentUsage(
+  store: TelemetryQueries,
+  query: UsageQuery,
+): OpsUsage | Refusal {
+  const resolution = query.bucket ?? "1d";
+  const to = query.to ?? new Date().toISOString();
+  const from =
+    query.from ??
+    new Date(
+      Date.parse(to) - (resolution === "1h" ? 1 : 30) * DAY_MS,
+    ).toISOString();
+  const keys: string[] = [...new Set(query.groupBy ?? [])];
+  if (keys.includes("subject")) keys.push("issuer");
+  const read = (instrument: string, groupBy: string[]): TelemetryRollups =>
+    store.rollups({ instrument, from, to, resolution, groupBy });
+  let runs: TelemetryRollups;
+  let tokens: TelemetryRollups;
+  try {
+    runs = read("routecraft.agent.runs", keys);
+    tokens = read("routecraft.agent.tokens", [...keys, "kind"]);
+  } catch (err) {
+    if (err instanceof RoutecraftError && err.rc === "RC5059") {
+      return refuse(err.message, { kind: "invalid" });
+    }
+    throw err;
+  }
+  const buckets = new Map<string, OpsUsageBucket>();
+  const bucketOf = (start: string, labels: MeterLabels): OpsUsageBucket => {
+    const group: Record<string, string> = {};
+    for (const key of keys) {
+      const value = labels[key];
+      if (value !== undefined) group[key] = String(value);
+    }
+    const id = `${start}\0${JSON.stringify(group)}`;
+    let bucket = buckets.get(id);
+    if (bucket === undefined) {
+      bucket = {
+        start,
+        group,
+        runs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      };
+      buckets.set(id, bucket);
+    }
+    return bucket;
+  };
+  for (const series of runs.series) {
+    for (const point of series.points) {
+      bucketOf(point.start, series.labels).runs += point.sum;
+    }
+  }
+  for (const series of tokens.series) {
+    const kind = series.labels["kind"];
+    const field =
+      typeof kind === "string" && Object.hasOwn(TOKEN_FIELDS, kind)
+        ? TOKEN_FIELDS[kind as keyof typeof TOKEN_FIELDS]
+        : undefined;
+    if (field === undefined) continue;
+    for (const point of series.points) {
+      bucketOf(point.start, series.labels)[field] += point.sum;
+    }
+  }
+  return {
+    buckets: [...buckets.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, bucket]) => bucket),
+  };
+}
 
 /** A page of exchanges as `GET /ops/exchanges` answers it; `total` on the first page only. */
 export interface OpsExchangePage {
@@ -341,7 +475,8 @@ const NO_EXCHANGE = "No exchange with that id is recorded.";
 
 /**
  * Register the telemetry reads as ops routes: the event history under the
- * events tier beside the live tail, the rest under the introspection tier.
+ * events tier beside the live tail, the rest (agent usage included) under
+ * the introspection tier.
  *
  * Called from the telemetry plugin's `bind`; registers nothing without an
  * ops plugin or with the introspection tier off. The snapshot read holds
@@ -509,5 +644,21 @@ export function registerTelemetryRoutes(
           ...(route !== undefined ? { routeId: route } : {}),
         }),
     ),
+  );
+  opsRoute(
+    c,
+    {
+      id: "routecraft.ops.usage",
+      tier: "introspection",
+      scope: "ops:usage:read",
+      path: "/usage",
+      input: USAGE_INPUT,
+      tool: {
+        name: "ops-usage",
+        description:
+          "Agent runs and tokens (input, output, cache read, cache write) per hour or day bucket, optionally kept apart by agent, model, route or caller.",
+      },
+    },
+    readStore(reader, agentUsage),
   );
 }

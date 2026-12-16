@@ -31,17 +31,21 @@ export type OpsInputField =
       readonly type: "strings";
       readonly description: string;
       readonly maxItems?: number;
+      /** The values an item may take; any string when left out. */
+      readonly values?: readonly string[];
     };
 
 type FieldValue<F extends OpsInputField> = F extends { type: "integer" }
   ? number
   : F extends { type: "boolean" }
     ? boolean
-    : F extends { type: "strings" }
-      ? string[]
-      : F extends { type: "enum"; values: readonly (infer V)[] }
-        ? V
-        : string;
+    : F extends { type: "strings"; values: readonly (infer V)[] }
+      ? V[]
+      : F extends { type: "strings" }
+        ? string[]
+        : F extends { type: "enum"; values: readonly (infer V)[] }
+          ? V
+          : string;
 
 /**
  * What a schema built by {@link opsInput} hands the route.
@@ -86,6 +90,10 @@ function readField(
     }
     if (field.maxItems !== undefined && list.length > field.maxItems) {
       return { message: `must hold at most ${String(field.maxItems)} values` };
+    }
+    const values = field.values;
+    if (values !== undefined && list.some((v) => !values.includes(v))) {
+      return { message: `must each be one of ${values.join(", ")}` };
     }
     return { value: list };
   }
@@ -168,7 +176,10 @@ function jsonSchemaOf(field: OpsInputField): Record<string, unknown> {
     case "strings":
       return {
         type: "array",
-        items: { type: "string" },
+        items:
+          field.values !== undefined
+            ? { type: "string", enum: [...field.values] }
+            : { type: "string" },
         description,
         ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
       };

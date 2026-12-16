@@ -8,7 +8,9 @@ import { testContext, type TestContext } from "@routecraft/testing";
 import {
   apiKey,
   craft,
+  definePlugin,
   direct,
+  METER,
   noop,
   opsPlugin,
   telemetryPlugin,
@@ -30,6 +32,7 @@ const KEYS: Record<string, string[]> = {
   reader: ["ops:read"],
   exchanges: ["ops:exchanges:read"],
   snapshots: ["ops:snapshots:read"],
+  usage: ["ops:usage:read"],
   nobody: [],
 };
 
@@ -65,7 +68,11 @@ describe("the telemetry ops reads", () => {
   });
 
   async function start(
-    options: { tiers?: OpsTiers; sqlite?: boolean } = {},
+    options: {
+      tiers?: OpsTiers;
+      sqlite?: boolean;
+      plugins?: ReturnType<typeof definePlugin>[];
+    } = {},
   ): Promise<void> {
     const builder = testContext()
       .with({
@@ -87,6 +94,7 @@ describe("the telemetry ops reads", () => {
                   captureSnapshots: true,
                 },
               }),
+          ...(options.plugins ?? []),
         ],
       })
       .routes([
@@ -438,6 +446,7 @@ describe("the telemetry ops reads", () => {
       "/ops/metrics",
       "/ops/metrics/routes",
       "/ops/metrics/traffic",
+      "/ops/usage",
     ]) {
       const res = await call<{ code: string }>(path, "reader");
       expect({ path, status: res.status }).toEqual({ path, status: 503 });
@@ -446,5 +455,139 @@ describe("the telemetry ops reads", () => {
     expect((await call("/ops/exchanges/x/snapshot", "snapshots")).status).toBe(
       503,
     );
+  });
+
+  /**
+   * A plugin standing in for the agent plugin: it feeds the two agent
+   * instruments `/ops/usage` reads, so the core suite needs no AI package.
+   */
+  function agentRuns(): {
+    plugin: ReturnType<typeof definePlugin>;
+    run: (
+      labels: Record<string, string>,
+      input: number,
+      output: number,
+    ) => void;
+  } {
+    let run: (
+      labels: Record<string, string>,
+      input: number,
+      output: number,
+    ) => void = () => undefined;
+    const plugin = definePlugin({
+      id: "acme.agents",
+      optional: [METER],
+      bind(c) {
+        const meter = c.lookup(METER);
+        const runs = meter?.counter("routecraft.agent.runs");
+        const tokens = meter?.counter("routecraft.agent.tokens");
+        run = (labels, input, output) => {
+          runs?.add(1, labels);
+          tokens?.add(input, { ...labels, kind: "input" });
+          tokens?.add(output, { ...labels, kind: "output" });
+        };
+      },
+    });
+    return { plugin, run: (...args) => run(...args) };
+  }
+
+  async function usageOf<T>(path: string, key = "usage"): Promise<Fetched<T>> {
+    for (let i = 0; i < 100; i++) {
+      const res = await call<{ buckets?: unknown[] }>(path, key);
+      if (res.status !== 200 || (res.body.buckets?.length ?? 0) > 0) {
+        return res as Fetched<T>;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return call<T>(path, key);
+  }
+
+  /**
+   * @case Agent usage read from the rollups, grouped
+   * @preconditions Three runs: ada from two issuers on one model, bob on another; a caller holding only ops:usage:read
+   * @expectedResult One day bucket per model and caller, the same subject from two issuers kept apart, with runs and token sums; ungrouped, one bucket with every run
+   */
+  test("reads agent usage per model and caller", async () => {
+    const agents = agentRuns();
+    await start({ plugins: [agents.plugin] });
+    const base = { agent: "helper", route: "ask" };
+    agents.run({ ...base, model: "m1", subject: "ada", issuer: "a" }, 100, 10);
+    agents.run({ ...base, model: "m1", subject: "ada", issuer: "b" }, 50, 5);
+    agents.run({ ...base, model: "m2", subject: "bob", issuer: "a" }, 7, 1);
+
+    type Usage = {
+      buckets: Array<{
+        group: Record<string, string>;
+        runs: number;
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+      }>;
+    };
+    const grouped = await usageOf<Usage>(
+      "/ops/usage?groupBy=model&groupBy=subject",
+    );
+    expect(grouped.status).toBe(200);
+    const rows = grouped.body.buckets
+      .map(({ group, runs, inputTokens, outputTokens, cacheReadTokens }) => ({
+        group,
+        runs,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+      }))
+      .sort((a, b) =>
+        JSON.stringify(a.group).localeCompare(JSON.stringify(b.group)),
+      );
+    expect(rows).toEqual([
+      {
+        group: { model: "m1", subject: "ada", issuer: "a" },
+        runs: 1,
+        inputTokens: 100,
+        outputTokens: 10,
+        cacheReadTokens: 0,
+      },
+      {
+        group: { model: "m1", subject: "ada", issuer: "b" },
+        runs: 1,
+        inputTokens: 50,
+        outputTokens: 5,
+        cacheReadTokens: 0,
+      },
+      {
+        group: { model: "m2", subject: "bob", issuer: "a" },
+        runs: 1,
+        inputTokens: 7,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+      },
+    ]);
+
+    const all = await usageOf<Usage>("/ops/usage?bucket=1h");
+    expect(all.body.buckets).toHaveLength(1);
+    expect(all.body.buckets[0]).toMatchObject({
+      group: {},
+      runs: 3,
+      inputTokens: 157,
+      outputTokens: 16,
+    });
+    expect((await call("/ops/exchanges", "usage")).status).toBe(403);
+  });
+
+  /**
+   * @case Usage reads the store cannot answer
+   * @preconditions A store with no usage; a group that is not offered, and an hour read wider than hour rows are kept
+   * @expectedResult The unknown group and the over-wide hour window answer 400; an empty store answers an empty list
+   */
+  test("refuses usage windows it cannot answer", async () => {
+    await start();
+    expect((await call("/ops/usage?groupBy=caller", "usage")).status).toBe(400);
+    const wide = await call<{ code: string }>(
+      "/ops/usage?bucket=1h&from=2026-01-01T00:00:00Z&to=2026-03-01T00:00:00Z",
+      "usage",
+    );
+    expect(wide.status).toBe(400);
+    const empty = await call<{ buckets: unknown[] }>("/ops/usage", "usage");
+    expect(empty).toEqual({ status: 200, body: { buckets: [] } });
   });
 });
