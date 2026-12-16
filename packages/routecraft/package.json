@@ -3,26 +3,23 @@
   "version": "0.7.2",
   "description": "Open source AI automation platform: build the capabilities your agents use, or the agent itself, in TypeScript",
   "type": "module",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.js",
+  "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "default": "./dist/index.js"
     },
     "./internal": {
       "types": "./dist/internal.d.ts",
-      "import": "./dist/internal.js",
-      "require": "./dist/internal.cjs"
+      "default": "./dist/internal.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsup && bun scripts/verify-dist.mjs esm && bun scripts/verify-dist.mjs cjs && bun scripts/verify-dist.mjs mixed && bun scripts/verify-dist.mjs internal",
+    "build": "tsup && bun scripts/verify-dist.mjs esm && bun scripts/verify-dist.mjs internal && node scripts/verify-dist.mjs require",
     "test": "vitest",
     "test:coverage": "vitest --coverage",
     "prepublishOnly": "bun run build"
@@ -134,5 +131,8 @@
   },
   "optionalDependencies": {
     "pino-pretty": "^13.2.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

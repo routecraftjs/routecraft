@@ -202,7 +202,7 @@ A plugin that only closes what `bind` opened can ignore both. A plugin that stop
 
 ## Ports
 
-`port<T>(name)` declares a port. The name is `owner.capability@version` in lowercase dotted segments; anything else is `RC1103`. Call it once at module scope and export the token: the identity is the name, so two copies of the declaring module resolve as one port; two tokens with one name but different keys in one application are `RC1103`. Load one build of one install per process: ports resolve across copies, but the refusal a door answers is bound in the copy that raised it, and the context warns at build when it finds more than one copy.
+`port<T>(name)` declares a port. The name is `owner.capability@version` in lowercase dotted segments; anything else is `RC1103`. Call it once at module scope and export the token: the identity is the name, so two copies of the declaring module resolve as one port; two tokens with one name but different keys in one application are `RC1103`. Load one install per process: ports resolve across copies, but the refusal a door answers is bound in the copy that raised it, and the context warns at build when it finds more than one copy.
 
 Adapters read a port at runtime through the context they run in, with `context.require(port)` or `context.lookup(port)`.
 

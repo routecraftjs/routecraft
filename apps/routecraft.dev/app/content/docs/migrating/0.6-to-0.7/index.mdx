@@ -65,25 +65,23 @@ Existing numeric values keep working under every new name, so the migration is a
 **Before (0.6.x):**
 
 ```ts expect-error="the 0.6 option names, which 0.7 refuses at build"
-import { craft, noop, timer } from "@routecraft/routecraft";
+import { craft, timer } from "@routecraft/routecraft";
 
 craft()
   .id("poll")
   .from(timer({ intervalMs: 60_000 }))
-  .retry({ maxAttempts: 3, backoffMs: 1000, maxBackoffMs: 10_000 })
-  .to(noop());
+  .retry({ maxAttempts: 3, backoffMs: 1000, maxBackoffMs: 10_000 });
 ```
 
 **After (0.7.0):**
 
 ```ts
-import { craft, noop, timer } from "@routecraft/routecraft";
+import { craft, timer } from "@routecraft/routecraft";
 
 craft()
   .id("poll")
   .from(timer({ interval: "1m" }))
-  .retry({ maxAttempts: 3, backoff: "1s", maxBackoff: "10s" })
-  .to(noop());
+  .retry({ maxAttempts: 3, backoff: "1s", maxBackoff: "10s" });
 ```
 
 Four things beyond the rename:
@@ -245,14 +243,13 @@ Every route ingress now mints a fresh `routecraft.id` rather than inheriting one
 You are affected if a route compares extracted text to a literal, keys or hashes on it, validates it against a schema, or writes it to a line-oriented sink. Collapse in the route where you want the old shape:
 
 ```ts
-import { craft, direct, html, noop } from "@routecraft/routecraft";
+import { craft, direct, html } from "@routecraft/routecraft";
 
 craft()
   .id("card-text")
   .from(direct())
   .transform(html<unknown, string>({ selector: ".card", extract: "text" }))
-  .transform((text) => text.replace(/\s+/g, " "))
-  .to(noop());
+  .transform((text) => text.replace(/\s+/g, " "));
 ```
 
 `<style>` and `<script>` subtrees are still removed. `extract: "html"`, `"outerHtml"` and `"attr"` are unchanged.

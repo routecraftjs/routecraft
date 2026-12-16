@@ -410,13 +410,20 @@ export type OpsTier = boolean | string;
  * reshaping anything.
  */
 export interface OpsTiers {
-  /** `GET /ops/routes` and `GET /ops/routes/{id}`. */
+  /**
+   * The reads of what the app is and what it recorded: `GET /ops/routes`
+   * and `GET /ops/routes/{id}`, `GET /ops/health`, and the reads plugins
+   * register under it, such as deferrals, agent sessions and the telemetry
+   * store's exchanges (their principals and failure text included) and
+   * metrics. Never a stored snapshot, which only `ops:snapshots:read` opens.
+   */
   introspection?: OpsTier;
   /** `POST /ops/routes/{id}/exchanges`. */
   dispatch?: OpsTier;
   /**
    * `GET /ops/events`, the context event bus tailed as Server-Sent Events,
-   * resumable from `Last-Event-ID` and filterable by route.
+   * resumable from `Last-Event-ID` and filterable by route, and
+   * `GET /ops/events/history`, what the telemetry store kept of it.
    *
    * Its own tier rather than a corner of introspection: the route listing
    * describes an app's shape, while the tail carries what it is doing right

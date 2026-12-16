@@ -48,7 +48,7 @@ export default defineProject({
 
 ```ts skip="fragment: loadOrder, createOrderSchema, saveOrder are illustrative"
 // routes/orders.ts
-import { craft, http, noop, DefaultExchange } from '@routecraft/routecraft'
+import { craft, http, DefaultExchange } from '@routecraft/routecraft'
 
 // GET /api/orders/:id (walled: the api mount inherits the server validator)
 export const getOrder = craft()
@@ -59,7 +59,6 @@ export const getOrder = craft()
     const { id } = ex.headers['routecraft.http.params']!
     return DefaultExchange.rewrap(ex, { body: await loadOrder(id) })
   })
-  .to(noop())
 
 // POST /api/orders
 export const createOrder = craft()
@@ -69,7 +68,6 @@ export const createOrder = craft()
   .authorize({ scopes: ['orders.write'] })
   .from(http({ mount: 'api', path: '/orders', method: 'POST' }))
   .transform((body) => saveOrder(body))
-  .to(noop())
 
 // DELETE /api/orders/:id  -> 204 when body is undefined
 export const deleteOrder = craft()
@@ -80,7 +78,6 @@ export const deleteOrder = craft()
     await deleteOrderById(ex.headers['routecraft.http.params']!.id)
     return DefaultExchange.rewrap(ex, { body: undefined })
   })
-  .to(noop())
 
 // Public endpoint: lives on a public mount (see Mounts below), so the
 // credential is never inspected and no auth events fire.
@@ -88,7 +85,6 @@ export const health = craft()
   .id('health-extra')
   .from(http({ path: '/health-extra', method: 'GET' }))
   .transform(() => ({ status: 'ok' }))
-  .to(noop())
 
 // Identity-demanding endpoint on a public mount: .authorize() forces
 // verification through the server validator for exactly this route.
@@ -99,7 +95,6 @@ export const account = craft()
   .process(async (ex) =>
     DefaultExchange.rewrap(ex, { body: `hello, ${ex.auth.principal?.subject}` }),
   )
-  .to(noop())
 ```
 
 **Source options** (`http(options)` with `.from(...)`):
@@ -157,7 +152,7 @@ Override via the exchange before the response is built:
 A route reads the request's cookies by name from `routecraft.http.cookies`, and sets several in one response by giving `set-cookie` an array. A sign-in callback that checks the pending login, sets the session and clears the pending login in one redirect reads:
 
 ```ts
-import { craft, http, noop } from '@routecraft/routecraft'
+import { craft, http } from '@routecraft/routecraft'
 
 const session = 'session=...; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200'
 const clearPending = 'pending-login=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'
@@ -171,7 +166,6 @@ export default craft()
     'set-cookie': [session, clearPending],
   })
   .header('routecraft.http.response.status', 303)
-  .to(noop())
 ```
 
 How the `Cookie` header is parsed:
@@ -201,8 +195,7 @@ craft()
     for await (const update of watchOrder(id)) {
       yield { event: "update", id: update.sequence, data: update };
     }
-  })
-  .to(noop());
+  });
 ```
 
 What each yielded value becomes:
@@ -403,8 +396,7 @@ craft()
       pending = nextEvent();
       yield { event: "update", data: next };
     }
-  })
-  .to(noop());
+  });
 ```
 
 The interval bounds how long a disconnected client's run survives it, so pick it
@@ -639,7 +631,6 @@ export const githubHook = craft()
     },
   }))
   .transform((event) => handlePush(event))
-  .to(noop())
 
 // Stripe: Stripe-Signature = "t=<unix>,v1=<hmac-sha256-hex over `t.body`>"
 export const stripeHook = craft()
@@ -655,7 +646,6 @@ export const stripeHook = craft()
     },
   }))
   .transform((event) => handlePaymentEvent(event))
-  .to(noop())
 
 // Standard Webhooks (Resend, Bird, Svix and anything else on the spec):
 // webhook-id, webhook-timestamp and webhook-signature, signed over
@@ -766,7 +756,6 @@ export const birdHook = craft()
     await handleDelivery(ex)
     return ex
   })
-  .to(noop())
 ```
 
 The responder receives `{ request, finished }`. `request` is what the route sees: the parsed body, the lower-cased headers, the path params, the method, the matched pattern, and the principal where one was admitted. It is deliberately not the `Request`, whose body has already been read to parse it and to verify the signature and so cannot be read again. `finished` is the promise of the completed exchange, already running; the framework has claimed its rejection, so ignoring it is safe.

@@ -174,7 +174,7 @@ function warnAboutKernelCopies(log: CraftContext["logger"]): void {
   kernelCopiesWarned = true;
   log.warn(
     { copies },
-    "More than one copy of @routecraft/routecraft is loaded in this process (the ESM and CJS builds of one install, or two installs). Ports resolve across copies, but a refusal raised by one copy is answered by a door of the other as a plain failure. Load one build of one install.",
+    "More than one copy of @routecraft/routecraft is loaded in this process (two installs, or a global CLI beside a project's own). Ports resolve across copies, but a refusal raised by one copy is answered by a door of the other as a plain failure. Load one install.",
   );
 }
 

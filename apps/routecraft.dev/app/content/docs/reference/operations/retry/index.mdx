@@ -95,7 +95,6 @@ craft()
   .from(direct())
   .enrich(flakyUpstream)
   .transform(format)
-  .to(noop())
 ```
 
 Route-scope `.retry()` sits at position 7 of the [filter chain](/docs/advanced/filter-chain): outside `.timeout()` (each attempt gets its own deadline) and inside `.error()` (the handler sees the final attempt's failure, not every intermediate one). Builder call order does not matter; the framework fixes the chain order.

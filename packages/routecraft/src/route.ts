@@ -990,8 +990,8 @@ export class DefaultRoute implements Route {
    * @throws RC1111 naming the method and the missing port
    */
   private assertStepPositions(): void {
-    // By shape rather than instanceof: a wrapper from the package's other
-    // build (ESM beside CJS) is a different class with the same protocol.
+    // By shape rather than instanceof: a wrapper from another copy of the
+    // package (a second install) is a different class with the same protocol.
     const wrappedOf = (step: Step<Adapter>): Step<Adapter> | undefined => {
       const inner = (step as Partial<WrapperStep>).wrapped;
       return typeof inner === "object" && inner !== null ? inner : undefined;

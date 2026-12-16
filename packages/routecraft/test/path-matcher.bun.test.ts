@@ -3,6 +3,7 @@ import {
   compilePathMatcher,
   compareSpecificity,
   staticPathPrefix,
+  tokenisePath,
 } from "../src/plugins/http/path-matcher.ts";
 
 describe("path matcher rest segments", () => {
@@ -95,5 +96,56 @@ describe("path matcher rest segments", () => {
       compareSpecificity(compilePathMatcher("/orders"), rest),
     ).toBeLessThan(0);
     expect(compareSpecificity(param, compilePathMatcher("/orders/:x"))).toBe(0);
+  });
+});
+
+describe("path matcher over pre-split segments", () => {
+  /**
+   * @case tokenisePath drops every empty segment
+   * @preconditions the empty string, "/", repeated slashes, a trailing slash and a plain path
+   * @expectedResult the same segments the old strip-split-filter tokeniser gave
+   */
+  test("splits on / and drops empty segments", () => {
+    const old = (v: string) =>
+      v
+        .replace(/\/+$/, "")
+        .split("/")
+        .filter((s) => s !== "");
+    for (const value of [
+      "",
+      "/",
+      "//",
+      "/a",
+      "a/b",
+      "/a//b/",
+      "/a/b///",
+      "//a",
+    ]) {
+      expect(tokenisePath(value)).toEqual(old(value));
+    }
+  });
+
+  /**
+   * @case matchSegments resolves params from pre-split segments
+   * @preconditions literal, param and rest patterns against matching, missing, double-slash and malformed-escape paths
+   * @expectedResult each pair gives the expected params, or null on a miss or a malformed escape
+   */
+  test("matches pre-split segments", () => {
+    const cases: [string, string, Record<string, string> | null][] = [
+      ["/", "/", {}],
+      ["/orders", "/orders/", {}],
+      ["/orders/:id", "//orders//7/", { id: "7" }],
+      ["/orders/:id", "/orders", null],
+      ["/orders/:id", "/orders/%E0%A4%A", null],
+      ["/files/*rest", "/files", { rest: "" }],
+      ["/files/*rest", "/files/a%20b/c", { rest: "a b/c" }],
+      ["/a/:b/c/*d", "/a/x/c/y/z", { b: "x", d: "y/z" }],
+      ["/a/:b/c/*d", "/nope", null],
+    ];
+    for (const [pattern, path, expected] of cases) {
+      expect(
+        compilePathMatcher(pattern).matchSegments!(tokenisePath(path)),
+      ).toEqual(expected);
+    }
   });
 });

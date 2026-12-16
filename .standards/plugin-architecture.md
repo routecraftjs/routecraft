@@ -121,7 +121,7 @@ exchange calls `lookupOf(exchange, PORT)`. An adapter never reads the
 
 `port<T>("name@version")` returns a token. The identity is the name: the
 token's key is `Symbol.for(name)`, so two copies of a contract module in one
-process (the ESM and CJS builds of one package, a global CLI beside a
+process (two installs of one package, a global CLI beside a
 project's install) resolve as one port. The version segment carries the
 contract: a shape change ships under a new version. A token carrying a port's
 name under another key is `RC1103`, at install when a plugin declares it
@@ -560,7 +560,7 @@ Options are encoded canonically, each value under its own tag:
 | An adapter that is a class instance with methods on its prototype | Its own properties, and reported as inferred: the methods are not read |
 
 Three rules follow. Core never lets its own source text into a digest, so a
-release, a minifier and the ESM or CJS build do not move it; a helper that
+release, a minifier and the module format do not move it; a helper that
 returns a closure wraps it with `identified()` (public, for a third
 party's helper as for core's), because the closure reads the same whatever
 it was given. A core step or wrapper digests its options as they were
