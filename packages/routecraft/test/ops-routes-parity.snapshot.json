@@ -402,5 +402,5 @@
       "hooks": []
     }
   },
-  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:routes:read, ops:health:read, ops:introspection."
+  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:introspection, ops:routes:read, ops:health:read."
 }

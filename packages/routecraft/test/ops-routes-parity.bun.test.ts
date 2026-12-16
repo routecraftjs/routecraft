@@ -15,9 +15,9 @@ import {
 import { expectWireSnapshot, observeWire } from "./helpers/ops-wire.ts";
 
 /**
- * What `GET /ops/routes`, `GET /ops/routes/{id}` and `GET /ops/health`
- * answer, pinned on the wire: status, body, the headers a client acts on,
- * and the typed client's view of them.
+ * What `GET /ops/routes` and `GET /ops/routes/{id}` answer, pinned on the
+ * wire: status, body, the headers a client acts on, and the typed client's
+ * view of them.
  */
 
 const SNAPSHOT = join(import.meta.dir, "ops-routes-parity.snapshot.json");
@@ -74,7 +74,7 @@ describe("ops route listing wire parity", () => {
   }
 
   /**
-   * @case Every route-listing, describe and health-report path answers as it did before they became ops routes
+   * @case Every route-listing and describe path answers as it did before they became ops routes
    * @preconditions Two boots: one with the introspection tier open and three routes (dispatchable, not dispatchable, hidden); one with a jwt validator and the tier gated on `ops:introspection`
    * @expectedResult Status, body and client-relevant headers equal the committed snapshot, and the OpsHttpClient calls return the same values and refusal codes
    */

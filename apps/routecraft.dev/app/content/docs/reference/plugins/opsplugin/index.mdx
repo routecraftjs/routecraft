@@ -325,7 +325,7 @@ The detail adds the declared schemas, rendered to JSON Schema where the library 
 curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/health'
 ```
 
-The same object [`GET /health`](#get-health) answers a caller its details gate admits, with every component's details, whatever `health.details` says, because admission to this route is the gate. It always answers 200, with the aggregate in `status`: it is a read, and the status code that pages is the probe's. The probe stays on `/health`, outside the route chain, because it must answer before any route runs.
+The same object [`GET /health`](#get-health) answers, with component details gated by `health.details` exactly as on the probe: an anonymous caller on an open tier gets statuses only under `when-authenticated`. It always answers 200, with the aggregate in `status`: it is a read, and the status code that pages is the probe's. The probe stays on `/health`, outside the route chain, because it must answer before any route runs.
 
 ### Paging
 
@@ -605,7 +605,7 @@ Four rungs, one decision. Every rung verifies through the same `auth` options th
 
 ### Discovery on refusals (RFC 9728)
 
-A caller refused at the management door can find out what would satisfy it. Every bearer 401 carries a `resource_metadata` hint in its `WWW-Authenticate` challenge, and the `insufficient_scope` 403 carries the same hint alongside the `scope` it already names. The hint points at the server's RFC 9728 protected-resource metadata document (`/.well-known/oauth-protected-resource`, path-suffixed per resource), which names the issuer from the effective validator and, for the ops paths, lists the scope-gated tiers in `scopes_supported`. [`craft exec`](/docs/reference/cli#exec) and `craft ops` follow the hint automatically and fold scope, issuer, and remedy into their refusal message. A disabled tier still answers 404 and discloses nothing.
+A caller refused at the management door can find out what would satisfy it. Every bearer 401 carries a `resource_metadata` hint in its `WWW-Authenticate` challenge, and the `insufficient_scope` 403 carries the same hint, with the scopes that would admit the caller in its body's `scope` (`scope_mode: "any"` when either one does). The hint points at the server's RFC 9728 protected-resource metadata document (`/.well-known/oauth-protected-resource`, path-suffixed per resource), which names the issuer from the effective validator and, for the ops paths, lists the scope-gated tiers and capability scopes in `scopes_supported`. [`craft exec`](/docs/reference/cli#exec) and `craft ops` follow the hint automatically and fold scope, issuer, and remedy into their refusal message. A disabled tier still answers 404 and discloses nothing.
 
 ## Wiring the probes
 

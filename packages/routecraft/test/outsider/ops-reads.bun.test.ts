@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   craft,
+  defineIndicator,
   direct,
   http,
   jwt,
   noop,
   type CraftConfig,
+  type HealthDetailsExposure,
 } from "@routecraft/routecraft";
 import { bootServer, signHs256, type TestContext } from "@routecraft/testing";
 
@@ -162,6 +164,130 @@ describe("outsider: a route scope refusal is counted", () => {
     expect((await post("orders:write")).status).toBe(200);
     expect(rejections).toEqual([
       { reason: "insufficient_scope", scheme: "bearer", source: "http" },
+    ]);
+  });
+});
+
+describe("outsider: the health read honours health.details", () => {
+  let t: TestContext | undefined;
+
+  afterEach(async () => {
+    await t?.stop();
+    t = undefined;
+  });
+
+  async function boot(details?: HealthDetailsExposure): Promise<string> {
+    const mail = defineIndicator({ name: "mail" });
+    const booted = await bootServer((builder) =>
+      builder
+        .with({
+          servers: {
+            default: {
+              port: 0,
+              host: "127.0.0.1",
+              auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
+            },
+          },
+          ops: {
+            tiers: { introspection: true },
+            indicators: [mail],
+            ...(details !== undefined ? { health: { details } } : {}),
+          },
+        } as CraftConfig)
+        .routes([craft().id("greet").from(direct()).to(noop())]),
+    );
+    t = booted.ctx;
+    mail.down({ subsystem: "imap" });
+    return `http://127.0.0.1:${String(booted.port)}`;
+  }
+
+  const mailDetails = async (base: string, scope?: string) => {
+    const res = await fetch(`${base}/ops/health`, {
+      headers:
+        scope === undefined ? {} : { authorization: `Bearer ${token(scope)}` },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      indicators: Record<string, { status: string; details?: unknown }>;
+    };
+    expect(body.indicators["mail"]?.status).toBe("down");
+    return body.indicators["mail"]?.details;
+  };
+
+  /**
+   * @case The default gate on an open tier with a validator in scope
+   * @preconditions health.details unset (when-authenticated), a jwt validator, introspection tier true, an indicator down with details
+   * @expectedResult An anonymous caller reads statuses without details; a caller with any valid token reads the details. An open tier admits anyone to the route, so the details gate must still hold inside it
+   */
+  test("withholds details from an anonymous caller", async () => {
+    const base = await boot();
+    expect(await mailDetails(base)).toBeUndefined();
+    expect(await mailDetails(base, "anything")).toEqual({ subsystem: "imap" });
+  });
+
+  /**
+   * @case details: always on an open tier
+   * @preconditions health.details "always", introspection tier true, an indicator down with details
+   * @expectedResult An anonymous caller reads the details
+   */
+  test("serves details to everyone under always", async () => {
+    const base = await boot("always");
+    expect(await mailDetails(base)).toEqual({ subsystem: "imap" });
+  });
+});
+
+describe("outsider: refusals on a named server's ops mount", () => {
+  let t: TestContext | undefined;
+
+  afterEach(async () => {
+    await t?.stop();
+    t = undefined;
+  });
+
+  /**
+   * @case A scope refusal on the ops mount of a named server
+   * @preconditions The ops surface on server "admin", the only server, with a jwt validator and the introspection tier gated on ops:introspection
+   * @expectedResult 403, and auth:rejected with reason insufficient_scope and source "http:ops@admin", the mount's id
+   */
+  test("reports the mount's id as the source", async () => {
+    const ports = new Map<string, number>();
+    const booted = await bootServer((builder) =>
+      builder
+        .on("server:listening", ({ details }) => {
+          const { server, port } = details as { server: string; port: number };
+          ports.set(server, port);
+        })
+        .with({
+          servers: {
+            admin: {
+              port: 0,
+              host: "127.0.0.1",
+              auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
+            },
+          },
+          ops: {
+            server: "admin",
+            tiers: { introspection: "ops:introspection" },
+          },
+        } as CraftConfig)
+        .routes([]),
+    );
+    t = booted.ctx;
+    const rejections: Array<Record<string, unknown>> = [];
+    t.ctx.on("auth:rejected", ({ details }) => {
+      rejections.push(details as Record<string, unknown>);
+    });
+    const admin = `http://127.0.0.1:${String(ports.get("admin"))}`;
+
+    const res = await fetch(`${admin}/ops/routes`, {
+      headers: { authorization: `Bearer ${token("other")}` },
+    });
+    expect(res.status).toBe(403);
+    expect(rejections).toEqual([
+      expect.objectContaining({
+        reason: "insufficient_scope",
+        source: "http:ops@admin",
+      }),
     ]);
   });
 });

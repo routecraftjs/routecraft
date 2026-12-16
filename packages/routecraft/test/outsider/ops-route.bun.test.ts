@@ -155,9 +155,9 @@ describe("outsider: an ops capability as a route", () => {
       ((await discovery.json()) as { scopes_supported?: string[] })
         .scopes_supported,
     ).toEqual([
+      "ops:introspection",
       "ops:routes:read",
       "ops:health:read",
-      "ops:introspection",
       "ops:queues:read",
     ]);
   });

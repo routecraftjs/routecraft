@@ -357,13 +357,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         execution: c.execution,
         observe: c.observe,
       });
-      registerManagementReads(
-        contributions,
-        c.routes,
-        api,
-        state,
-        detailsExposure,
-      );
       const management = createManagementHandler({
         api,
         tiers,
@@ -394,6 +387,13 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
       // route claims, through the same tiers as before; the mount only
       // identifies callers, because a tier decides per path who may pass.
       for (const scope of tierScopes) contributions.advertiseScope(scope);
+      registerManagementReads(
+        contributions,
+        c.routes,
+        api,
+        state,
+        detailsExposure,
+      );
       c.require(HTTP).contribute({
         name: opsMountName(serverName),
         path: "/ops",

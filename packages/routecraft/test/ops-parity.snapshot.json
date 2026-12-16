@@ -271,12 +271,12 @@
       "bearer_methods_supported": ["header"],
       "authorization_servers": ["https://idp.test"],
       "scopes_supported": [
+        "ops:introspection",
         "ops:routes:read",
         "ops:health:read",
-        "ops:introspection",
         "ops:deferrals:read"
       ]
     }
   },
-  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:routes:read, ops:health:read, ops:introspection, ops:deferrals:read."
+  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:introspection, ops:routes:read, ops:health:read, ops:deferrals:read."
 }
