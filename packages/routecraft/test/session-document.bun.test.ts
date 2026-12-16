@@ -1,4 +1,11 @@
-import { describe, test, expect, afterEach, beforeAll } from "bun:test";
+import {
+  describe,
+  test,
+  expect,
+  afterAll,
+  afterEach,
+  beforeAll,
+} from "bun:test";
 import type { TestContext } from "@routecraft/testing";
 import {
   anyOf,
@@ -11,7 +18,15 @@ import {
   site,
   type HttpAuth,
 } from "@routecraft/routecraft";
-import { bootSite, FETCH, NAVIGATE, writeSite } from "./site/fixture";
+import {
+  bootSite,
+  FETCH,
+  NAVIGATE,
+  removeTempDirs,
+  writeSite,
+} from "./site/fixture";
+
+afterAll(removeTempDirs);
 import {
   COOKIE,
   CROSS_SITE_NAVIGATE,
