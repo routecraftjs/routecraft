@@ -170,7 +170,7 @@ describe("MCP on an opted-out mount over a secured server", () => {
       "jwks-down",
     );
     expect(res.status).toBe(500);
-    expect(res.body).toContain("Authentication unavailable");
+    expect(res.body).toContain("authentication_unavailable");
   });
 
   /**

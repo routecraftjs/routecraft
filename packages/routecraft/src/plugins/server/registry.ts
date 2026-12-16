@@ -520,7 +520,7 @@ export class HttpMountRegistry implements WebIngress {
     this.host.logger.debug(detail, "Protocol ingress request refused");
     this.host.emit("server:request:rejected", detail);
     return Response.json(
-      { error: "Forbidden" },
+      { error: "forbidden" },
       {
         status: 403,
         headers: { "cache-control": "no-store" },

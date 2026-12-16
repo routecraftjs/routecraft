@@ -916,12 +916,14 @@ export {
 // `craft connect` read and write through these.
 export {
   CREDENTIALS,
+  type CredentialRecord,
   type CredentialStore,
   type CredentialWrite,
   type StoredCredential,
 } from "./plugins/credentials/types.ts";
 export {
   callerCredentialOwner,
+  callerCredentialPrefix,
   parseCallerCredentialOwner,
 } from "./kernel/credentials.ts";
 export {

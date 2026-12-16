@@ -717,7 +717,7 @@ export class McpServer {
           corsHeaders["Access-Control-Allow-Origin"] === undefined
         ) {
           return Response.json(
-            { error: "Forbidden" },
+            { error: "forbidden" },
             { status: 403, headers: corsHeaders },
           );
         }
@@ -751,7 +751,7 @@ export class McpServer {
         }
         if (endpoint === undefined) {
           return Response.json(
-            { error: "Not Found", path: pathname },
+            { error: "not found", path: pathname },
             { status: 404, headers: corsHeaders },
           );
         }

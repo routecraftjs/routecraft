@@ -156,7 +156,7 @@ for (const protocol of ["mcp", "acp"] as const) {
           ]) {
             const bad = await send(headers);
             expect(bad.status).toBe(403);
-            expect(JSON.parse(bad.body)).toEqual({ error: "Forbidden" });
+            expect(JSON.parse(bad.body)).toEqual({ error: "forbidden" });
             expect(bad.headers["cache-control"]).toBe("no-store");
             expect(
               Object.keys(bad.headers).filter((name) =>
@@ -207,7 +207,7 @@ for (const protocol of ["mcp", "acp"] as const) {
           for (const Origin of [BROWSER, "http://localhost:6274", "null", ""]) {
             const bad = await send({ Origin });
             expect(bad.status).toBe(403);
-            expect(JSON.parse(bad.body)).toEqual({ error: "Forbidden" });
+            expect(JSON.parse(bad.body)).toEqual({ error: "forbidden" });
             expect(bad.headers["cache-control"]).toBe("no-store");
             expect(
               Object.keys(bad.headers).filter((name) =>

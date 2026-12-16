@@ -6,6 +6,8 @@ import {
 } from "../../pipeline/caller-refusal.ts";
 import {
   bearerChallengeHeaders,
+  errorLabel,
+  type RefusalStatus,
   insufficientScopeResponse,
   jsonResponse,
   textRefusal,
@@ -107,7 +109,7 @@ function refusalResponse(
     case "input":
       return jsonResponse(
         {
-          error: "bad request",
+          error: errorLabel(400),
           code: "RC5065",
           in:
             context.queryAsBody === true && refusal.in === "body"
@@ -122,7 +124,7 @@ function refusalResponse(
       return context.unauthenticated?.();
     case "expired":
       return jsonResponse(
-        { error: "unauthorized", reason: "expired" },
+        { error: errorLabel(401), reason: "expired" },
         {
           status: 401,
           headers: bearerChallengeHeaders(scheme, context.requestUrl, {
@@ -132,7 +134,7 @@ function refusalResponse(
       );
     case "insufficient_permissions":
       return jsonResponse(
-        { error: "forbidden", reason: "insufficient_permissions" },
+        { error: errorLabel(403), reason: "insufficient_permissions" },
         { status: 403 },
       );
     case "insufficient_scope":
@@ -145,7 +147,7 @@ function refusalResponse(
       return hookRefusalResponse(refusal, context);
     case "rate_limited":
       return jsonResponse(
-        { error: "too many requests", code: "RC5013" },
+        { error: errorLabel(429), code: "RC5013" },
         {
           status: 429,
           headers: {
@@ -158,16 +160,16 @@ function refusalResponse(
   }
 }
 
-/** The status and the `error` word each refusal kind answers with. */
-const REFUSAL_STATUS: Record<RefusalKind, { status: number; error: string }> = {
-  invalid: { status: 400, error: "bad request" },
-  unauthenticated: { status: 401, error: "unauthorized" },
-  forbidden: { status: 403, error: "forbidden" },
-  not_found: { status: 404, error: "not found" },
-  conflict: { status: 409, error: "conflict" },
-  gone: { status: 410, error: "gone" },
-  rate_limited: { status: 429, error: "too many requests" },
-  unavailable: { status: 503, error: "service unavailable" },
+/** The status each refusal kind answers with. */
+const REFUSAL_STATUS: Record<RefusalKind, RefusalStatus> = {
+  invalid: 400,
+  unauthenticated: 401,
+  forbidden: 403,
+  not_found: 404,
+  conflict: 409,
+  gone: 410,
+  rate_limited: 429,
+  unavailable: 503,
 };
 
 /**
@@ -183,7 +185,8 @@ function hookRefusalResponse(
   if (refusal.as === "unauthenticated" && context.unauthenticated) {
     return context.unauthenticated();
   }
-  const { status, error } = REFUSAL_STATUS[refusal.as];
+  const status = REFUSAL_STATUS[refusal.as];
+  const error = errorLabel(status);
   return jsonResponse(
     { error, code: "RC5068", reason: refusal.reason },
     { status },

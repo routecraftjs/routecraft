@@ -143,14 +143,14 @@
       "path?": "string"
     }
   },
-  "routecraft.credentials@1": {
+  "routecraft.credentials@2": {
     "export": "CREDENTIALS",
     "value": "CredentialStore",
     "members": {
       "get": "(owner: string) => Promise<StoredCredential | undefined>",
       "put": "(owner: string, value: unknown, options: { readonly ifVersion: number | null; readonly issuedAt?: number; }) => Promise<CredentialWrite>",
       "delete": "(owner: string, options?: { readonly ifVersion?: number; }) => Promise<boolean>",
-      "list": "() => Promise<Array<StoredCredential & { readonly owner: string; }>>",
+      "list": "(options?: { readonly prefix?: string; }) => Promise<readonly CredentialRecord[]>",
       "close": "() => Promise<void>"
     }
   },
