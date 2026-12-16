@@ -192,9 +192,13 @@ What this needs:
 
 - `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
-- [`pins`](#pinning-a-servers-tools) on the client: with no shared credential the application cannot list the vendor's tools at startup, so it serves the pinned definitions. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
+
+With no shared credential, the application cannot list the vendor's tools at startup. Choose how the tool list is found:
+
+- **Live**, the default when the client sets no `pins`: when a caller who holds a credential lists the tools, the gateway lists the vendor's tools on that caller's own connection, and lists them again once `toolRefreshInterval` has passed. Until the first person connects, only `connections` is listed, so that person connects from the connections tool or screen. One list serves every caller, so a vendor that shows each account different tools is better pinned.
+- **Pinned**: set [`pins`](#pinning-a-servers-tools) and the gateway serves the definitions in the lockfile and never lists the vendor's tools. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`.
 
 #### The sign-in plugin \{#the-sign-in-plugin}
 

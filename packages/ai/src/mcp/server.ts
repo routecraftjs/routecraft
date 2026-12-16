@@ -764,6 +764,16 @@ export class McpServer {
         const principal = auth?.kind === "admit" ? auth.principal : undefined;
         const token = auth?.kind === "admit" ? auth.credential : undefined;
         let grantable: readonly string[] | undefined;
+        const discover = this.service.discover;
+        if (principal !== undefined && discover !== undefined) {
+          const call = await rpcCallOf(request);
+          if (call !== undefined && call.tool === undefined) {
+            await discover({
+              principal: this.host.authority.brand(principal),
+              authority: this.host.authority,
+            });
+          }
+        }
         if (
           principal?.scheme === "bearer" &&
           this.host.stepUp?.() !== undefined

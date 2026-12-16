@@ -43,7 +43,7 @@ import {
   StoreOAuthProvider,
   type McpConnectAuth,
 } from "./connect.ts";
-import { CallerGrants } from "./consent.ts";
+import { CallerGrants, type McpCaller } from "./consent.ts";
 import { connectionsRoute } from "./connections-route.ts";
 import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
 import { MCP_STEP_UP } from "./step-up.ts";
@@ -128,7 +128,67 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         }),
         declaredProxies: declaredExactProxies(c),
         grants,
+        discover: (caller) => discoverLive(caller),
       });
+      // Per-caller clients without pins: no credential lists their tools at
+      // start, so the first signed-in caller's listing does, on their own
+      // connection.
+      const live = new Map<
+        string,
+        { listedAt: number; listing?: Promise<void> | undefined }
+      >();
+      const liveInterval = refreshInterval();
+      const discoverLive = async (caller: McpCaller): Promise<void> => {
+        if (live.size === 0 || grants === undefined) return;
+        const now = Date.now();
+        await Promise.all(
+          [...live].map(async ([serverId, state]) => {
+            const config = clients.get(serverId);
+            if (typeof config !== "object" || isStdioConfig(config)) return;
+            if (!callsAsCaller(config.auth)) return;
+            const fresh =
+              state.listedAt > 0 &&
+              (liveInterval <= 0 || now - state.listedAt < liveInterval);
+            if (fresh) return;
+            if (state.listing !== undefined) {
+              // A first listing is awaited, so the caller sees the tools; a
+              // refresh is not, so a slow vendor never slows the listing.
+              if (state.listedAt === 0) await state.listing;
+              return;
+            }
+            const owner = await grants.heldOwner(serverId, config.auth, caller);
+            if (owner === undefined) return;
+            state.listing = (async () => {
+              try {
+                const result = await service.http.listTools(
+                  serverId,
+                  config,
+                  owner,
+                );
+                if (!clients.has(serverId)) return;
+                const tools = result.tools ?? [];
+                service.tools.setToolsForSource(serverId, "http", tools);
+                state.listedAt = Date.now();
+                c.emit(
+                  `plugin:mcp:client:${serverId}:tools:listed` as EventName,
+                  { serverId, toolCount: tools.length } as Record<
+                    string,
+                    unknown
+                  >,
+                );
+              } catch (error) {
+                c.logger.warn(
+                  { err: error, serverId, operation: "listTools" },
+                  "Failed to list tools from HTTP client on a caller's credential",
+                );
+              } finally {
+                state.listing = undefined;
+              }
+            })();
+            if (state.listedAt === 0) await state.listing;
+          }),
+        );
+      };
       if (grants !== undefined) {
         c.onDispose(() => grants.clear());
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
@@ -216,14 +276,18 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             continue;
           }
           clients.set(serverId, config);
-          service.tools.setToolsForSource(
-            serverId,
-            "http",
-            // A locked definition was pinned from the tool its server listed.
-            Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
-              (locked) => locked.definition as McpTool,
-            ),
-          );
+          if (config.pins === undefined) {
+            live.set(serverId, { listedAt: 0 });
+          } else {
+            service.tools.setToolsForSource(
+              serverId,
+              "http",
+              // A locked definition was pinned from the tool its server listed.
+              Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
+                (locked) => locked.definition as McpTool,
+              ),
+            );
+          }
           c.emit(
             `plugin:mcp:client:${serverId}:registered` as EventName,
             { serverId, transport: "http" } as Record<string, unknown>,
@@ -615,20 +679,24 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     }
   }
 
+  /** How often a client's tools are listed again; 0 or less never. */
+  function refreshInterval(): number {
+    return options.toolRefreshInterval === undefined
+      ? 60_000
+      : parseDuration(
+          options.toolRefreshInterval,
+          "mcpPlugin.toolRefreshInterval",
+          0,
+        );
+  }
+
   function setupHttpToolRefresh(
     c: PluginContext,
     service: McpService,
     serverId: string,
     config: McpClientHttpConfig,
   ): void {
-    const interval =
-      options.toolRefreshInterval === undefined
-        ? 60_000
-        : parseDuration(
-            options.toolRefreshInterval,
-            "mcpPlugin.toolRefreshInterval",
-            0,
-          );
+    const interval = refreshInterval();
     if (interval <= 0) return;
 
     const timer = setInterval(() => {

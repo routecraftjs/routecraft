@@ -1201,9 +1201,9 @@ describe("connect() options for per-caller credentials", () => {
   });
 
   /**
-   * @case A per-caller client without what its sign-in needs
-   * @preconditions No http transport, then no pins
-   * @expectedResult RC5003 at plugin construction each time
+   * @case A per-caller client without what its sign-in needs, then one without pins
+   * @preconditions No http transport; then http transport and resource but no pins
+   * @expectedResult RC5003 at plugin construction for the first; the second is accepted, since its tools are listed live
    */
   test("the plugin refuses a per-caller client it cannot sign callers in for", () => {
     const auth = connect({ clientId: "a" });
@@ -1216,7 +1216,7 @@ describe("connect() options for per-caller credentials", () => {
         resource: { url: GATEWAY },
         clients: { drive: { url: URL_, auth } },
       }),
-    ).toThrow(expect.objectContaining({ rc: "RC5003" }));
+    ).not.toThrow();
   });
 
   /**
@@ -1317,7 +1317,11 @@ describe("per-caller credentials over the MCP door", () => {
   }
 
   async function start(
-    extra: { routes?: RouteDefinition[]; tools?: string[] } = {},
+    extra: {
+      routes?: RouteDefinition[];
+      tools?: string[];
+      live?: boolean;
+    } = {},
   ): Promise<{ port: number; service: McpService }> {
     const identity = fixedBrowserIdentity({
       person: () => ALICE,
@@ -1335,13 +1339,13 @@ describe("per-caller credentials over the MCP door", () => {
               transport: "http",
               auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
               resource: { url: AUDIENCE },
-              lockfile: LOCKFILE,
+              ...(extra.live === true ? {} : { lockfile: LOCKFILE }),
               ...(extra.tools !== undefined ? { tools: extra.tools } : {}),
               clients: {
                 drive: {
                   url: URL_,
                   auth: connect({ clientId: "app-1", scopes: ["drive"] }),
-                  pins: {},
+                  ...(extra.live === true ? {} : { pins: {} }),
                 },
               },
             }),
@@ -1616,6 +1620,36 @@ describe("per-caller credentials over the MCP door", () => {
     };
     return body.result.tools.map((tool) => tool.name).sort();
   }
+
+  /**
+   * @case A per-caller client without pins lists its tools live
+   * @preconditions No pins and no lockfile; Alice lists before and after connecting, then Bob, who never connected, lists
+   * @expectedResult Before any credential only the connections tool is listed; after Alice connects her listing carries the vendor's tool, read on her own credential; Bob then sees it too, and the vendor saw no inbound token
+   */
+  test("a client without pins lists its tools on the caller's credential", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start({ live: true });
+    const alice = token("alice", "alice@acme.test");
+    expect(await listed(port, alice)).toEqual(["connections"]);
+    expect(server.bearers).toEqual([]);
+
+    const [row] = await source().list(ALICE);
+    await signIn(service, (await source().ticket(ALICE, row!.id))!);
+    expect(await listed(port, alice)).toEqual([
+      "connections",
+      "drive_echo",
+      "drive_slow",
+    ]);
+    expect(server.bearers.length).toBeGreaterThan(0);
+    for (const bearer of server.bearers) expect(bearer).toStartWith("access-");
+
+    const bob = token("bob", "bob@acme.test");
+    expect(await listed(port, bob)).toEqual([
+      "connections",
+      "drive_echo",
+      "drive_slow",
+    ]);
+  });
 
   /**
    * @case The connections tool is a route the MCP plugin registers
