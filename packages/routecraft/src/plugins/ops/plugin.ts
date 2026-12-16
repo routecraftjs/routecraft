@@ -385,7 +385,11 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         credentialConfigured: mountAuth.configured,
       });
       if (tiers.events !== undefined && tiers.events !== false) {
-        const tail = createEventTail({ observe: c.observe, routes: c.routes });
+        const tail = createEventTail({
+          observe: c.observe,
+          routes: c.routes,
+          quietSources: [`http:${contributions.mount}`],
+        });
         c.onDispose(() => tail.close());
         registerEventTail(contributions, c.routes, tail);
       }

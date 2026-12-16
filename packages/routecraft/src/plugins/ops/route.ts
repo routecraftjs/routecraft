@@ -158,6 +158,45 @@ function validateOpsRoute(options: OpsRouteOptions): void {
   }
 }
 
+/** The ops routes each ops service has registered, by method. */
+const claimed = new WeakMap<
+  OpsService,
+  Array<{ id: string; method: string; segments: string[] }>
+>();
+
+/**
+ * Refuse an ops route whose path could answer a request another ops route
+ * of the same method serves. The http router ranks a literal segment over
+ * a parameter, so `GET /routes/stats` would quietly take the describe of a
+ * route whose id is `stats`, under its own tier. An identical shape is
+ * left to the http source, which refuses duplicates at boot.
+ */
+function claimPath(ops: OpsService, options: OpsRouteOptions): void {
+  const method = (options.method ?? "GET").toUpperCase();
+  const segments = options.path.replace(/^\/+|\/+$/g, "").split("/");
+  const shape = (parts: string[]) =>
+    parts.map((part) => (part.startsWith(":") ? ":" : part)).join("/");
+  const held = claimed.get(ops) ?? [];
+  for (const other of held) {
+    if (other.method !== method) continue;
+    if (other.segments.length !== segments.length) continue;
+    if (shape(other.segments) === shape(segments)) continue;
+    const overlaps = segments.every(
+      (part, i) =>
+        part === other.segments[i] ||
+        part.startsWith(":") ||
+        other.segments[i]!.startsWith(":"),
+    );
+    if (overlaps) {
+      throw rcError("RC5053", undefined, {
+        message: `Ops route "${options.id}": ${method} /ops/${segments.join("/")} overlaps ops route "${other.id}" at /ops/${other.segments.join("/")}, so one would answer requests meant for the other.`,
+      });
+    }
+  }
+  held.push({ id: options.id, method, segments });
+  claimed.set(ops, held);
+}
+
 function register(
   ops: OpsService,
   routes: PluginContext["routes"],
@@ -167,6 +206,7 @@ function register(
 ): boolean {
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
+  claimPath(ops, options);
   const start = startOpsRoute(
     ops.mount,
     tier === true ? undefined : tier,

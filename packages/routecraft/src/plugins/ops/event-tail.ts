@@ -111,6 +111,11 @@ export interface EventTail {
 export interface EventTailHost {
   observe: PluginContext["observe"];
   readonly routes: Pick<PluginRoutes, "get">;
+  /**
+   * The `source` of the mounts whose `auth:success` is the framework's own
+   * traffic, left out like the routes tagged `ops` or `site`.
+   */
+  readonly quietSources?: readonly string[];
   /** How long the ring outlives its last reader. Defaults to 15 minutes. */
   readonly idleMs?: number;
 }
@@ -120,8 +125,9 @@ export interface EventTailHost {
  *
  * The subscription is permanent, because it is also how the tail knows the
  * context's id and its latest `seq` before any reader arrives: a reader
- * resuming into a ring that was not armed must still be told how much it
- * missed. Until a reader arms the ring, that is all an event costs.
+ * resuming into a ring that was not armed must still be told whether it
+ * missed anything and whether the context it names still runs. Until a
+ * reader arms the ring, that is all an event costs.
  *
  * @internal
  */
@@ -138,15 +144,16 @@ export function createEventTail(host: EventTailHost): EventTail {
   let bytes = 0;
   const readers = new Set<Reader>();
   const exchangeRoutes = new LRUCache<string, string>({ max: EXCHANGES_HELD });
+  const quietSources = new Set(host.quietSources ?? []);
   const quietRoutes = new Map<string, boolean>();
 
   const isQuiet = (routeId: string): boolean => {
     let quiet = quietRoutes.get(routeId);
     if (quiet === undefined) {
       const definition = host.routes.get(routeId)?.definition;
-      quiet =
-        definition !== undefined &&
-        routeTags(definition).some((tag) => QUIET_TAGS.includes(tag));
+      // Not cached when unknown: the route may register after its first event.
+      if (definition === undefined) return false;
+      quiet = routeTags(definition).some((tag) => QUIET_TAGS.includes(tag));
       quietRoutes.set(routeId, quiet);
     }
     return quiet;
@@ -201,7 +208,13 @@ export function createEventTail(host: EventTailHost): EventTail {
         { dropSnapshot: true },
       ),
       routeId,
-      quiet: routeId !== undefined && isQuiet(routeId),
+      quiet:
+        routeId !== undefined
+          ? isQuiet(routeId)
+          : payload._event === "auth:success" &&
+            quietSources.has(
+              (payload.details as { source?: string }).source ?? "",
+            ),
     };
     // An oversized frame still goes on: evicting everything and then
     // refusing it would leave the readers nothing. The next push evicts it.
@@ -277,6 +290,13 @@ export function createEventTail(host: EventTailHost): EventTail {
   class Reader implements AsyncIterator<SseEvent | string> {
     position = 0;
     missed = 0;
+    /**
+     * The newest frame this reader's filter skipped since the last id it
+     * sent. Sent as a bare `id:` before the reader waits, so a filtered tail
+     * resumes from where it read to, not from the last frame it kept, and
+     * other routes' traffic cannot age its id out of the ring.
+     */
+    private skipped: number | undefined;
     readonly prelude: Array<SseEvent | string> = [RETRY_FRAME];
     private readonly filter: ReadonlySet<string> | undefined;
     private done = false;
@@ -322,7 +342,11 @@ export function createEventTail(host: EventTailHost): EventTail {
         while (this.position < base + frames.length) {
           const frame = frames[this.position - base]!;
           this.position++;
-          if (!this.keeps(frame)) continue;
+          if (!this.keeps(frame)) {
+            this.skipped = frame.seq;
+            continue;
+          }
+          this.skipped = undefined;
           // `context:stopping` is delivered, then the tail closes behind
           // it: a graceful stop would otherwise wait out the whole drain
           // window on a stream that ends the moment it is asked to.
@@ -337,6 +361,11 @@ export function createEventTail(host: EventTailHost): EventTail {
           };
         }
         if (this.ending) break;
+        if (this.skipped !== undefined) {
+          const seq = this.skipped;
+          this.skipped = undefined;
+          return { done: false, value: `id: ${contextId}:${seq}\n\n` };
+        }
         if (await this.idle()) {
           return { done: false, value: HEARTBEAT_FRAME };
         }

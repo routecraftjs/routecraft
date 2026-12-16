@@ -729,4 +729,66 @@ describe("the event tail's replay ring", () => {
     await late.return!();
     tail.close();
   });
+
+  /**
+   * @case A filtered reader's resume point moves past what it skipped
+   * @preconditions A reader filtered to route "a"; an event of "a", then three of "b"
+   * @expectedResult After the "a" frame the reader is sent a bare id naming the last "b" event, so a reconnect resumes from there
+   */
+  test("sends a filtered reader the id of what it skipped", async () => {
+    const { tail, emit } = ring();
+    const reader = await join(tail, { routes: ["a"] });
+    emit("route:exchange:started", { routeId: "a", exchangeId: "x" });
+    emit("route:exchange:started", { routeId: "b", exchangeId: "y" });
+    emit("route:exchange:started", { routeId: "b", exchangeId: "z" });
+    const last = emit("route:exchange:started", {
+      routeId: "b",
+      exchangeId: "w",
+    });
+    const [kept, mark] = await take(reader, 2);
+    expect(kept).toMatchObject({ event: "route:exchange:started" });
+    expect(mark).toBe(`id: ctx:${last}\n\n`);
+    await reader.return!();
+    tail.close();
+  });
+
+  /**
+   * @case The ops mount's own sign-ins stay out of the default tail
+   * @preconditions A tail whose quiet sources name "http:ops"; auth:success from "http:ops", auth:rejected from "http:ops", auth:success from "http:api"
+   * @expectedResult The reader sees the rejection and the other mount's success, not the ops mount's success
+   */
+  test("leaves the ops mount's auth:success out", async () => {
+    let handler: ((payload: unknown) => void) | undefined;
+    const tail = createEventTail({
+      observe: ((_event: string, h: (payload: unknown) => void) => {
+        handler = h;
+        return () => {};
+      }) as never,
+      routes: { get: (() => undefined) as never },
+      quietSources: ["http:ops"],
+    });
+    const reader = await join(tail);
+    let seq = 0;
+    for (const [event, source] of [
+      ["auth:success", "http:ops"],
+      ["auth:rejected", "http:ops"],
+      ["auth:success", "http:api"],
+    ]) {
+      seq++;
+      handler!({
+        ts: `t${seq}`,
+        contextId: "ctx",
+        seq,
+        details: { source },
+        _event: event,
+      });
+    }
+    const items = await take(reader, 2);
+    expect(items.map((item) => (item as { id: string }).id)).toEqual([
+      "ctx:2",
+      "ctx:3",
+    ]);
+    await reader.return!();
+    tail.close();
+  });
 });

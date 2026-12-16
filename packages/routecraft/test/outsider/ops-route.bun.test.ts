@@ -317,6 +317,45 @@ describe("outsider: an ops capability as a route", () => {
   });
 
   /**
+   * @case A contributed ops route whose literal would shadow a core route's parameter
+   * @preconditions A plugin registering GET /routes/stats while the introspection tier serves GET /routes/:id
+   * @expectedResult The boot fails with RC5053 naming the overlap, rather than the literal quietly answering the describe of a route whose id is stats
+   */
+  test("refuses a contributed route that overlaps a core route", async () => {
+    const shadow = definePlugin({
+      id: "acme.shadow",
+      optional: [OPS],
+      bind(c) {
+        opsRoute(
+          c,
+          {
+            id: "acme.shadow",
+            tier: "introspection",
+            scope: "ops:stats:read",
+            path: "/routes/stats",
+          },
+          (route) => route.transform(() => ({})),
+        );
+      },
+    });
+    await expect(
+      bootServer((builder) =>
+        builder
+          .with({
+            servers: { default: { port: 0, host: "127.0.0.1" } },
+            ops: { tiers: { introspection: true } },
+            plugins: [shadow],
+          } as CraftConfig)
+          .routes([]),
+      ),
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /"acme\.shadow": GET \/ops\/routes\/stats overlaps ops route/,
+      ),
+    });
+  });
+
+  /**
    * @case An ops route path whose first segment is a parameter
    * @preconditions A plugin registering an ops route at /:name
    * @expectedResult The boot fails with RC5053, because /:name would answer for every other ops path under its own tier
