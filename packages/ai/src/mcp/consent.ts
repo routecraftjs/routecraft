@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   isRoutecraftError,
+  callerCredentialPrefix,
   MemoryCredentialStore,
   parseCallerCredentialOwner,
   rcError,
@@ -32,7 +33,6 @@ import {
   callerOwner,
   chooseCaller,
   connectOwner,
-  connectOwnerClient,
   publicClientMetadata,
   StoreOAuthProvider,
   type ConnectCredential,
@@ -845,6 +845,10 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    * Everything `person` holds or may connect: their own account at each
    * client, the accounts agents hold for them, and the accounts and pending
    * sign-ins of holders the client's `mayConnect` admits them for.
+   *
+   * Only the person's own records are read, and a client's other holders
+   * only when it has a `mayConnect` rule, the one way they could be
+   * admitted. A value is read for an admitted row alone.
    */
   async #heldBy(person: McpBrowserPerson): Promise<Held[]> {
     const found = new Map<string, Held>();
@@ -862,22 +866,26 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         found.set(own.owner, own);
       }
     }
-    const candidates: Array<Omit<Held, "connected"> & { connected: boolean }> =
-      [];
+    const candidates: Held[] = [];
+    const store = this.#host.store();
     try {
-      for (const stored of (await this.#host.store()?.list()) ?? []) {
-        const parsed = parseCallerCredentialOwner(stored.owner);
-        const serverId =
-          parsed === undefined ? undefined : connectOwnerClient(parsed.base);
-        if (parsed === undefined || serverId === undefined) continue;
-        const account = asConnectCredential(stored.value)?.account;
-        candidates.push({
-          serverId,
-          owner: stored.owner,
-          holder: principalOfChain(parsed.chain),
-          connected: true,
-          ...(account !== undefined ? { account } : {}),
-        });
+      for (const serverId of store ? this.#host.callerClients() : []) {
+        const others =
+          this.#host.client(serverId)?.auth.options.mayConnect !== undefined;
+        const prefix = callerCredentialPrefix(
+          connectOwner(serverId),
+          others ? undefined : person,
+        );
+        for (const { owner } of await store!.list({ prefix })) {
+          const parsed = parseCallerCredentialOwner(owner);
+          if (parsed === undefined) continue;
+          candidates.push({
+            serverId,
+            owner,
+            holder: principalOfChain(parsed.chain),
+            connected: true,
+          });
+        }
       }
     } catch (error) {
       this.#host.logger.warn({ err: error, phase: "read" }, reasonOf(error));
@@ -902,9 +910,30 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       ) {
         continue;
       }
-      found.set(candidate.owner, candidate);
+      found.set(
+        candidate.owner,
+        candidate.connected === true
+          ? await this.#withAccount(candidate)
+          : candidate,
+      );
     }
     return [...found.values()];
+  }
+
+  /** A stored row with the vendor account kept beside its credential. */
+  async #withAccount(held: Held): Promise<Held> {
+    try {
+      const stored = await this.#requireStore(held.serverId).get(held.owner);
+      if (stored === undefined) return held;
+      const account = asConnectCredential(stored.value)?.account;
+      return account === undefined ? held : { ...held, account };
+    } catch (error) {
+      this.#host.logger.warn(
+        { err: error, serverId: held.serverId, phase: "read" },
+        reasonOf(error),
+      );
+      return held;
+    }
   }
 
   /**

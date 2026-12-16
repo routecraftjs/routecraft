@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   authorityOf,
   callerCredentialOwner,
+  callerCredentialPrefix,
   craft,
   credentialsPlugin,
   direct,
@@ -492,8 +493,10 @@ describe("connect(): per-caller credentials", () => {
         login: "alice",
       }),
     ).toBe("connected");
-    const [stored] = await store.list();
-    expect(stored?.value).toMatchObject({ account: "alice" });
+    const [listed] = await store.list();
+    expect((await store.get(listed!.owner))?.value).toMatchObject({
+      account: "alice",
+    });
   });
 
   /**
@@ -772,6 +775,60 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
+   * @case The connections screen reads only the asking person's records
+   * @preconditions Alice and Bob are connected; an agent acting for Alice holds its own grant; the client has no mayConnect rule; the store records what is listed and read
+   * @expectedResult Alice's screen shows her own row and the agent's, both connected; every listing is limited to her, and no value of Bob's is read
+   */
+  test("the screen reads only the asking person's records", async () => {
+    server = oauthRemote(URL_);
+    const inner = new MemoryCredentialStore();
+    const listed: Array<string | undefined> = [];
+    const read: string[] = [];
+    const store: CredentialStore = {
+      get: (owner) => {
+        read.push(owner);
+        return inner.get(owner);
+      },
+      put: (owner, value, options) => inner.put(owner, value, options),
+      delete: (owner, options) => inner.delete(owner, options),
+      list: (options) => {
+        listed.push(options?.prefix);
+        return inner.list(options);
+      },
+      close: () => inner.close(),
+    };
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    const bob = person("bob", "bob@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    await signIn(service, await signInLink(service, bob), BOB, {
+      email: "bob@acme.test",
+    });
+    const delegated = authorityOf(t!.ctx).brand({
+      ...alice,
+      actor: person("agent-1", "agent-1@agents.acme.test"),
+    });
+    await signIn(service, await signInLink(service, delegated), ALICE, {
+      email: "alice@acme.test",
+    });
+    listed.length = 0;
+    read.length = 0;
+    const rows = await source().list(ALICE);
+    expect(
+      rows.map((row) => [row.connected, row.via.map((hop) => hop.subject)]),
+    ).toEqual([
+      [true, []],
+      [true, ["agent-1"]],
+    ]);
+    expect(listed).toEqual([
+      callerCredentialPrefix("mcp:drive", { issuer: IDP, subject: "alice" }),
+    ]);
+    expect(read.some((owner) => owner.includes('"bob"'))).toBe(false);
+  });
+
+  /**
    * @case An agent that calls as itself with its own vendor account
    * @preconditions The agent is the caller; mayConnect admits a person with the role "admin"
    * @expectedResult Alice, without the role, cannot use the agent's ticket and does not see its row; Carol, an admin, sees the row, connects it, and can disconnect it
@@ -986,12 +1043,13 @@ describe("connect(): per-caller credentials", () => {
     await signIn(service, await signInLink(service, alice), ALICE, {
       email: "alice@acme.test",
     });
-    const [held] = await store.list();
+    const [listed] = await store.list();
+    const held = await store.get(listed!.owner);
     const value = structuredClone(held!.value) as {
       tokens: Record<string, unknown>;
     };
     delete value.tokens["refresh_token"];
-    await store.put(held!.owner, value, { ifVersion: held!.version });
+    await store.put(listed!.owner, value, { ifVersion: held!.version });
     server.expireAccess();
 
     await call(service, alice).catch(() => undefined);

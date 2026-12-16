@@ -25,6 +25,7 @@ import {
   CREDENTIALS,
   type CredentialStore,
   type CredentialWrite,
+  type CredentialRecord,
   type StoredCredential,
 } from "./types.ts";
 
@@ -182,8 +183,10 @@ class LazyCredentialStore implements CredentialStore {
   ): Promise<boolean> {
     return (await this.#store()).delete(owner, options);
   }
-  async list(): Promise<Array<StoredCredential & { readonly owner: string }>> {
-    return (await this.#store()).list();
+  async list(options?: {
+    readonly prefix?: string;
+  }): Promise<readonly CredentialRecord[]> {
+    return (await this.#store()).list(options);
   }
   async close(): Promise<void> {
     const opening = this.#opening;
