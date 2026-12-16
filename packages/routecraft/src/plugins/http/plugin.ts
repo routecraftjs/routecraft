@@ -222,6 +222,14 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           });
         };
 
+        const onScopeRefused = (scheme: string) => {
+          c.emit("auth:rejected", {
+            reason: "insufficient_scope",
+            scheme,
+            source: mountId,
+          });
+        };
+
         const isDefaultRoot = mount.name === "default" && mount.path === "/";
         const authConfigured = walled;
         const serverRoutes = routesOnServer(
@@ -275,8 +283,9 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             }
           : undefined;
 
-        const apiKeyAt = apiKeyLocationsOf(mount.auth);
-        const sessionCookie = sessionCookieOf(mount.auth);
+        const effectiveAuth = ingress.effectiveAuth(mount.auth);
+        const apiKeyAt = apiKeyLocationsOf(effectiveAuth);
+        const sessionCookie = sessionCookieOf(effectiveAuth);
         const dispatcher = createDispatcher({
           registry: runtime.registry,
           walled,
@@ -294,6 +303,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           ...(sessionCookie !== undefined ? { sessionCookie } : {}),
           onAuthAbsent,
           onSignatureRejected,
+          onScopeRefused,
           logger: c.logger,
         });
         const fallback = mount.fallback;

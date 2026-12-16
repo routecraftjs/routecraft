@@ -34,7 +34,7 @@ import { sseResponse, type SseEvent } from "../http/sse";
 import type { HttpMountContext } from "../server/types";
 import type { ManagementApi } from "./management";
 import { admitToTier, type TierVerdict } from "./tier";
-import type { OpsEventTailItem, OpsRouteQuery, OpsTiers } from "./types";
+import type { OpsEventTailItem, OpsTiers } from "./types";
 
 export interface ManagementHandlerOptions {
   api: ManagementApi;
@@ -61,9 +61,7 @@ export interface ManagementHandlerOptions {
   traceContext?: TraceContextMode;
 }
 
-/** `GET /ops/routes` and `GET /ops/routes/{id}`. */
-const ROUTES_COLLECTION = "/ops/routes";
-const ROUTE_DETAIL = /^\/ops\/routes\/([^/]+)$/;
+/** `POST /ops/routes/{id}/exchanges`. */
 const ROUTE_EXCHANGES = /^\/ops\/routes\/([^/]+)\/exchanges$/;
 /** `GET /ops/events`. */
 const EVENTS = "/ops/events";
@@ -129,22 +127,6 @@ function refuse(
   });
 }
 
-/** Parse `?dispatchable=`, refusing a value that is neither true nor false. */
-function readBoolean(raw: string | null): boolean | undefined | "invalid" {
-  if (raw === null) return undefined;
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  return "invalid";
-}
-
-/** Parse `?limit=`, leaving range validation to the pagination module. */
-function readLimit(raw: string | null): number | undefined | "invalid" {
-  if (raw === null) return undefined;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return "invalid";
-  return value;
-}
-
 /**
  * Build the `/ops` request handler.
  *
@@ -167,19 +149,7 @@ export function createManagementHandler(
       return undefined;
     }
 
-    const detailMatch = ROUTE_DETAIL.exec(pathname);
     const exchangesMatch = ROUTE_EXCHANGES.exec(pathname);
-
-    if (pathname === ROUTES_COLLECTION || detailMatch) {
-      const verdict = await admitToTier(tiers.introspection, context);
-      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        return methodNotAllowed("GET, HEAD");
-      }
-      return pathname === ROUTES_COLLECTION
-        ? listRoutes(api, url)
-        : describeRoute(api, detailMatch![1]!);
-    }
 
     if (pathname === EVENTS) {
       const verdict = await admitToTier(tiers.events, context);
@@ -245,48 +215,6 @@ export function createManagementHandler(
     if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
     return notFound();
   };
-}
-
-function listRoutes(api: ManagementApi, url: URL): Response {
-  const dispatchable = readBoolean(url.searchParams.get("dispatchable"));
-  if (dispatchable === "invalid") {
-    return badRequest('The "dispatchable" filter must be "true" or "false".');
-  }
-  const limit = readLimit(url.searchParams.get("limit"));
-  if (limit === "invalid") {
-    return badRequest("The page limit must be a positive integer.");
-  }
-  const id = url.searchParams.get("id");
-  const source = url.searchParams.get("source");
-  const after = url.searchParams.get("after");
-
-  const query: OpsRouteQuery = {
-    ...(dispatchable !== undefined ? { dispatchable } : {}),
-    ...(id !== null ? { id } : {}),
-    ...(source !== null ? { source } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(after !== null ? { after } : {}),
-  };
-
-  try {
-    return jsonResponse(api.listRoutes(query), { status: 200 });
-  } catch (error: unknown) {
-    // A malformed limit or cursor is the caller's, and its message names
-    // the way out; anything else is ours and must not be echoed.
-    if (rcCodeOf(error) === "RC5059") {
-      return badRequest((error as Error).message);
-    }
-    throw error;
-  }
-}
-
-function describeRoute(api: ManagementApi, rawId: string): Response {
-  const id = decodeSegment(rawId);
-  if (id === undefined) return notFound();
-  const route = api.describeRoute(id);
-  return route === undefined
-    ? notFound()
-    : jsonResponse(route, { status: 200 });
 }
 
 /**

@@ -172,12 +172,13 @@ One component with its own status code: 503 when it is `down`, 200 otherwise, 40
 
 ## Management API
 
-Four resources on the same mount (and the [listings](#deferrals-and-agent-sessions) packages serve beside them), under `/ops`, for driving a running instance: list its routes, describe one, dispatch work to one, and watch what it is doing. [`craft exec`](/docs/reference/cli#exec) and the route commands in [`craft ops`](/docs/reference/cli#ops) are clients of exactly this API, and so is anything you point at it with `curl`. The rest of that family (`health`, `ready`, `indicators`) reads the `/health` resources above instead, which is the group-by-task split the CLI reference explains.
+Five resources on the same mount (and the [listings](#deferrals-and-agent-sessions) packages serve beside them), under `/ops`, for driving a running instance: list its routes, describe one, read its health report, dispatch work to one, and watch what it is doing. [`craft exec`](/docs/reference/cli#exec) and the route commands in [`craft ops`](/docs/reference/cli#ops) are clients of exactly this API, and so is anything you point at it with `curl`. The rest of that family (`health`, `ready`, `indicators`) reads the `/health` probe resources above, not `GET /ops/health`, which is the group-by-task split the CLI reference explains; `GET /ops/health` is the tier-gated read of the same report for dashboards and agents.
 
 | Method and path | Tier | What |
 | --- | --- | --- |
-| `GET /ops/routes` | `introspection` | List routes, filtered and paginated |
-| `GET /ops/routes/{id}` | `introspection` | Describe one route |
+| `GET /ops/routes` | `introspection` or `ops:routes:read` | List routes, filtered and paginated |
+| `GET /ops/routes/{id}` | `introspection` or `ops:routes:read` | Describe one route |
+| `GET /ops/health` | `introspection` or `ops:health:read` | [The detailed health report, as a read](#reading-the-health-report) |
 | `POST /ops/routes/{id}/exchanges` | `dispatch` | Dispatch work and return the outcome |
 | `GET /ops/events` | `events` | Tail the context event bus as Server-Sent Events |
 | `GET /ops/deferrals` and `GET /ops/deferrals/{id}` | `introspection` or `ops:deferrals:read` | [What the instance is waiting on](#deferrals-and-agent-sessions) |
@@ -291,6 +292,8 @@ Query parameters narrow the one collection:
 | `limit` | Page size. A positive integer, at most 200. Defaults to 50 |
 | `after` | The `nextCursor` from the previous page |
 
+**Listing and describing are ops routes**, so they run the route chain like any [ops route](#ops-routes): a token holding `ops:routes:read` reads both without the whole introspection tier, a tier token keeps working, and a refused scope answers 403 naming both scopes.
+
 ### Describing a route
 
 ```bash
@@ -314,7 +317,15 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/routes/greet'
 }
 ```
 
-The detail adds the declared schemas, rendered to JSON Schema where the library exposes one, and **`hooks`: every [plugin hook](/docs/advanced/plugins#hooks) that runs on this route, in the order it runs**, slot by slot in chain order and then point by point. Nothing in a route's own code shows which plugins hook it, so when a call is refused with [`RC5068`](/docs/reference/errors#rc-5068) this is where an operator finds the hook, under the `id` that `hooks.disable` and `hooks.order` address. A `perAttempt` wrapper carries no `phase`. The field is served under the `introspection` tier, which is off by default: a hook's id is operator data, and the refused caller's door never carries it, so open the tier to a credential, never to the public `default` server. A point hook is listed on every route its `routes` or `tags` filter matches, whether or not that route's steps invoke the point.
+The detail adds the declared schemas, rendered to JSON Schema where the library exposes one, and **`hooks`: every [plugin hook](/docs/advanced/plugins#hooks) that runs on this route, in the order it runs**, slot by slot in chain order and then point by point. Nothing in a route's own code shows which plugins hook it, so when a call is refused with [`RC5068`](/docs/reference/errors#rc-5068) this is where an operator finds the hook, under the `id` that `hooks.disable` and `hooks.order` address. A `perAttempt` wrapper carries no `phase`. The field is served under the `introspection` tier, which is off by default, to a caller holding `ops:routes:read` or the tier's scope: a hook's id is operator data, and the refused caller's door never carries it, so open the tier to a credential, never to the public `default` server. A point hook is listed on every route its `routes` or `tags` filter matches, whether or not that route's steps invoke the point.
+
+### Reading the health report
+
+```bash
+curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/health'
+```
+
+The same object [`GET /health`](#get-health) answers, with component details gated by `health.details` exactly as on the probe: an anonymous caller on an open tier gets statuses only under `when-authenticated`. It always answers 200, with the aggregate in `status`: it is a read, and the status code that pages is the probe's. The probe stays on `/health`, outside the route chain, because it must answer before any route runs.
 
 ### Paging
 
@@ -433,7 +444,7 @@ opsRoute(
 )
 ```
 
-An ops route's path starts with a literal segment: a path with no first segment (such as `/`), or whose first segment is any `:param`, `routes` or `events` (the management API), fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
+An ops route's path starts with a literal segment: a path with no first segment (such as `/`), or whose first segment is any `:param`, `routes`, `events` or `health` (which the ops plugin serves itself), fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 
@@ -594,7 +605,7 @@ Four rungs, one decision. Every rung verifies through the same `auth` options th
 
 ### Discovery on refusals (RFC 9728)
 
-A caller refused at the management door can find out what would satisfy it. Every bearer 401 carries a `resource_metadata` hint in its `WWW-Authenticate` challenge, and the `insufficient_scope` 403 carries the same hint alongside the `scope` it already names. The hint points at the server's RFC 9728 protected-resource metadata document (`/.well-known/oauth-protected-resource`, path-suffixed per resource), which names the issuer from the effective validator and, for the ops paths, lists the scope-gated tiers in `scopes_supported`. [`craft exec`](/docs/reference/cli#exec) and `craft ops` follow the hint automatically and fold scope, issuer, and remedy into their refusal message. A disabled tier still answers 404 and discloses nothing.
+A caller refused at the management door can find out what would satisfy it. Every bearer 401 carries a `resource_metadata` hint in its `WWW-Authenticate` challenge, and a bearer `insufficient_scope` 403 carries the same hint; every `insufficient_scope` 403 names the scopes the caller lacks in its body's `scope` (`scope_mode: "any"` when any one of them admits). The hint points at the server's RFC 9728 protected-resource metadata document (`/.well-known/oauth-protected-resource`, path-suffixed per resource), which names the issuer from the effective validator and, for the ops paths, lists the scope-gated tiers and capability scopes in `scopes_supported`. [`craft exec`](/docs/reference/cli#exec) and `craft ops` follow the hint automatically and fold scope, issuer, and remedy into their refusal message. A disabled tier still answers 404 and discloses nothing.
 
 ## Wiring the probes
 

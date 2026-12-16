@@ -241,6 +241,12 @@ export interface WebIngress {
    */
   resolveMountAuth(auth: HttpMount["auth"]): HttpMountAuth;
   /**
+   * The auth a mount option verifies with on this server: its own when it
+   * declares one, else the server's. A surface reads it to know where an
+   * admitted credential travels, so it can keep it out of the exchange.
+   */
+  effectiveAuth(auth: HttpMount["auth"]): HttpAuth | undefined;
+  /**
    * Whether a mount with this id is registered on the same server.
    *
    * Only meaningful from inside a `claims()` thunk, which the server evaluates
