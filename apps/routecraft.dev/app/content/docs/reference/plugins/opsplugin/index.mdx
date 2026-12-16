@@ -564,7 +564,6 @@ export default craft()
   .timeout(10_000)
   .from(cron('*/5 * * * *'))
   .enrich(mail({ folder: 'INBOX', limit: 1, markSeen: false }))
-  .to(noop())
 ```
 
 The `.retry()` is the hysteresis, and it is why the binding needs no threshold of its own: a probe that fails once and succeeds on the second attempt emits `route:exchange:completed` and never touches the indicator. Only a probe that fails every attempt flips it.

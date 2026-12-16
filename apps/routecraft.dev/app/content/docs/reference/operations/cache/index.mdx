@@ -124,7 +124,6 @@ craft()
   })
   .from(http({ path: '/orders/:id', method: 'GET' }))
   .enrich(loadOrder)
-  .to(noop())
 ```
 
 ## Cache condition
@@ -142,7 +141,6 @@ craft()
   })
   .from<{ id: string; force?: boolean }>(direct())
   .enrich(loadReport)
-  .to(noop())
 ```
 
 A route that fronts a set of remote MCP tools is the other case: the writing tools and the read-only ones share one `.cache()`, and only the read-only ones may be served from it. The [`mcp()` proxy source](/docs/reference/adapters/mcp#proxying-a-remote-server) sets the remote tool's annotations on a header for exactly this predicate. An annotation is the remote's own declaration, not a guarantee: a server you do not trust to label its tools honestly gets an allowlist of tool names in `when` instead of its `readOnlyHint`.
@@ -160,7 +158,6 @@ craft()
   .from(direct())
   .enrich(weatherApi)
   .transform(formatForecast)
-  .to(noop())
 ```
 
 On a hit, **the whole pipeline is skipped** (no `.enrich`, no `.transform`, no `.to`) and the cached body is returned to the caller as the route's result. On a miss, the pipeline runs and the terminal body is stored for next time. An additional `route:exchange:restored` event fires alongside `route:cache:hit` so dashboards can count restores separately.
@@ -187,7 +184,6 @@ craft()
   .cache({ ttl: 60_000, key: e => String(e.headers[HeadersKeys.ROUTE_ID]) })
   .from(http({ path: '/employees' }))
   .enrich(loadEmployees)
-  .to(noop())
 
 // Per-user data: include the user identity in the key.
 craft()
@@ -199,7 +195,6 @@ craft()
   })
   .from(http({ path: '/me/leave' }))
   .enrich(loadLeaveForUser)
-  .to(noop())
 ```
 
 A shared entry is safe because authorization runs before the cache check: a caller who fails `.authorize()` never reaches it. The key reflects the data's identity; the chain enforces the caller's permissions.

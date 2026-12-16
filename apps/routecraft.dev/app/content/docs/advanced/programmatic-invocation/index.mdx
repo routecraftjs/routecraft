@@ -90,14 +90,13 @@ Use [Commander](https://github.com/tj/commander.js) (or any CLI framework) to pa
 
 ```ts skip="third-party: commander is not a dependency of the docs site"
 import { Command } from 'commander';
-import { direct, craft, noop, ContextBuilder } from '@routecraft/routecraft';
+import { direct, craft, ContextBuilder } from '@routecraft/routecraft';
 
 // 1. Define routes using direct() sources
 const routes = craft()
   .id('greet')
   .from(direct())
   .transform((body) => `Hello, ${(body as { name: string }).name}!`)
-  .to(noop())
 
   .id('deploy')
   .from(direct())
@@ -105,8 +104,7 @@ const routes = craft()
     const { env, dryRun } = body as { env: string; dryRun?: boolean };
     if (dryRun) return `Would deploy to ${env}`;
     return `Deployed to ${env}`;
-  })
-  .to(noop());
+  });
 
 // 2. Build context and get the client
 const contextBuilder = new ContextBuilder();
@@ -163,13 +161,12 @@ The same `direct()` + `CraftClient` pattern works inside HTTP frameworks. Start 
 
 ```ts
 // lib/routecraft.ts -- shared singleton
-import { ContextBuilder, direct, craft, noop } from '@routecraft/routecraft';
+import { ContextBuilder, direct, craft } from '@routecraft/routecraft';
 
 const routes = craft()
   .id('greet')
   .from(direct())
-  .transform((body) => `Hello, ${(body as { name: string }).name}!`)
-  .to(noop());
+  .transform((body) => `Hello, ${(body as { name: string }).name}!`);
 
 const contextBuilder = new ContextBuilder();
 contextBuilder.routes(routes);
@@ -196,13 +193,12 @@ export async function POST(request: Request) {
 
 ```ts skip="third-party: express is not a dependency of the docs site"
 import express from 'express';
-import { ContextBuilder, direct, craft, noop } from '@routecraft/routecraft';
+import { ContextBuilder, direct, craft } from '@routecraft/routecraft';
 
 const routes = craft()
   .id('greet')
   .from(direct())
-  .transform((body) => `Hello, ${(body as { name: string }).name}!`)
-  .to(noop());
+  .transform((body) => `Hello, ${(body as { name: string }).name}!`);
 
 const contextBuilder = new ContextBuilder();
 contextBuilder.routes(routes);

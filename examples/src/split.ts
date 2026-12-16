@@ -1,4 +1,4 @@
-import { craft, simple, direct, noop, recovery } from "@routecraft/routecraft";
+import { craft, simple, direct, recovery } from "@routecraft/routecraft";
 import { z } from "zod";
 
 const OrderItemSchema = z.object({
@@ -33,8 +33,7 @@ const priceCheck = craft()
       total: Math.round(item.unitPrice * item.quantity * discount * 100) / 100,
       discounted: discount < 1,
     };
-  })
-  .to(noop());
+  });
 
 const processOrder = craft()
   .id("process-order")
