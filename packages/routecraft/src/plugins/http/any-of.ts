@@ -39,6 +39,18 @@ export type AnyOfMember =
  *   shape, or two members that read the same header or query parameter
  */
 export function anyOf(...members: readonly AnyOfMember[]): AnyOfAuthOptions {
+  assertAnyOfMembers(members);
+  return { kind: "anyOf", members: Object.freeze([...members]) };
+}
+
+/**
+ * The rules {@link anyOf} enforces, run again where the auth is consumed, so
+ * an `{ kind: "anyOf" }` object built by hand gets the same checks.
+ *
+ * @throws RC5003 on the cases {@link anyOf} lists
+ * @internal
+ */
+export function assertAnyOfMembers(members: readonly unknown[]): void {
   if (members.length < 2) {
     throw rcError("RC5003", undefined, {
       message:
@@ -73,7 +85,6 @@ export function anyOf(...members: readonly AnyOfMember[]): AnyOfAuthOptions {
     }
     reads.set(read, index);
   });
-  return { kind: "anyOf", members: Object.freeze([...members]) };
 }
 
 /** Where a member reads its credential, or `undefined` for an unknown shape. */

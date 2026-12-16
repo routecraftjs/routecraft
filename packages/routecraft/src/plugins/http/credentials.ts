@@ -47,15 +47,15 @@ export function isAnyOfAuth(auth: unknown): auth is AnyOfAuthOptions {
   return kindOf(auth) === "anyOf";
 }
 
-const NOT_VALIDATOR_KINDS = new Set(["apiKey", "oauth", "session", "anyOf"]);
-
 /** @internal */
 export function isValidatorAuth(
   auth: unknown,
 ): auth is { validator: TokenVerifier } {
-  const kind = kindOf(auth);
   return (
-    (kind === undefined || !NOT_VALIDATOR_KINDS.has(kind)) &&
+    !isApiKeyAuth(auth) &&
+    !isOAuthReserved(auth) &&
+    !isSessionAuth(auth) &&
+    !isAnyOfAuth(auth) &&
     typeof (auth as { validator?: unknown } | null)?.validator === "function"
   );
 }

@@ -22,7 +22,10 @@ import {
   type CallerRefusalOrigin,
   type ProtectedResourceMetadata,
 } from "@routecraft/routecraft";
-import { isDevelopmentRuntime } from "@routecraft/routecraft/internal";
+import {
+  isDevelopmentRuntime,
+  refuseBrowserCredential,
+} from "@routecraft/routecraft/internal";
 import type { PathClaim, WebIngress } from "@routecraft/routecraft";
 import type {
   AuthInfo,
@@ -408,6 +411,7 @@ export class McpServer {
    */
 
   constructor(host: McpServerHost, options: McpPluginOptions = {}) {
+    refuseBrowserCredential(options.auth, "mcp.auth");
     this.host = host;
     this.service = host.service;
     this.context = host.ingress;

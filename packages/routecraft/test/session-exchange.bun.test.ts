@@ -58,7 +58,7 @@ describe("the session cookie stays off the exchange", () => {
     };
     expect(body.cookies).toEqual({ theme: "dark" });
     expect(body.raw).toBe("theme=dark");
-    expect(body.session).toBe(`row-${value.slice(-4)}`);
+    expect(body.session).toBe("row-1");
     expect(JSON.stringify(body)).not.toContain(value);
   });
 

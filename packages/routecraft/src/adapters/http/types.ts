@@ -496,8 +496,9 @@ export interface HttpRespondRequest {
   /** Parsed request body, by the same content-type rules the route sees. */
   body: HttpRequestBody;
   /**
-   * Raw request headers, lower-cased and unfiltered, so `authorization`
-   * arrives verbatim wherever the caller sent one. A responder that logs or
+   * Raw request headers, lower-cased, so `authorization` arrives verbatim
+   * wherever the caller sent one. The one exception: on a mount whose auth
+   * reads a `session()` cookie, that cookie is left out of `cookie`. A responder that logs or
    * echoes this map leaks the bearer; read `principal` for identity instead.
    */
   headers: Readonly<Record<string, string>>;
@@ -756,7 +757,8 @@ declare module "@routecraft/routecraft" {
      * Raw request headers as a flat lower-cased map. This is the open-ended,
      * pass-through wire-header remainder (mirrors `routecraft.mail.rawHeaders`);
      * the parsed request envelope (method, path, query, params) is promoted to
-     * its own keys above.
+     * its own keys above. On a mount whose auth reads a `session()` cookie,
+     * that cookie is left out of the `cookie` entry.
      */
     "routecraft.http.rawHeaders"?: Readonly<Record<string, string>>;
     /**

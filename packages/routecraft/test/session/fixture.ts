@@ -12,6 +12,7 @@ export const COOKIE = "sid";
 
 /** One stored session: who it is, when it ends, and its revoke switch. */
 interface Stored {
+  id: number;
   subject: string;
   scopes: string[];
   expiresAt: number;
@@ -52,7 +53,7 @@ export function memorySessions(
           expiresAt: found.expiresAt,
         },
         revoked: found.revoke.signal,
-        handle: `row-${value.slice(-4)}`,
+        handle: `row-${found.id}`,
       };
     },
     signIn: (returnTo) => `/sign-in?next=${encodeURIComponent(returnTo)}`,
@@ -64,6 +65,7 @@ export function memorySessions(
     mint(subject, options = {}) {
       const value = `secret-cookie-value-${++next}-abcd${next}`;
       store.set(value, {
+        id: next,
         subject,
         scopes: options.scopes ?? [],
         expiresAt: Math.floor(Date.now() / 1000) + (options.ttlSec ?? 3600),

@@ -137,7 +137,7 @@ describe("outsider: an app signs people in with its own session store", () => {
       redirect: "manual",
     });
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain("<");
+    expect(await page.text()).toContain('<div id="root"></div>');
 
     const logout = await fetch(`${base}/auth/logout`, {
       method: "POST",

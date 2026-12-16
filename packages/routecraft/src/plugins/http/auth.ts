@@ -16,6 +16,7 @@ import {
   reject,
 } from "./credentials.ts";
 import { sessionMember } from "./session.ts";
+import { assertAnyOfMembers } from "./any-of.ts";
 
 /** What the caller of admission knows about the matched route. */
 export interface AuthHint {
@@ -292,6 +293,7 @@ export function createAuthMiddleware(
     const member = memberFor(auth, authority, logger);
     return (req, hint) => member.run(req, hint);
   }
+  assertAnyOfMembers(auth.members);
   const members = auth.members.map((m) => memberFor(m, authority, logger));
   // Nothing presented names the first bearer member, so agents and the CLI
   // still get the RFC 9728 challenge; a browser still gets its redirect.

@@ -100,7 +100,7 @@ Routes are always `deployment`. Indicators declare their own domain, and default
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `server` | `string` | `'default'` | Named server to mount the health paths on. |
-| `auth` | `HttpAuth \| false` | inherits `servers.<name>.auth` | Validator for the details gate and for the management tiers. Never a wall over `/health`: those paths answer every probe without a credential whatever this says. Accepts [`anyOf(bearer, session(...))`](/docs/reference/adapters/http#browser-sessions), so an operator's browser and a CLI token reach the same tiers; a session revoke closes an open event tail. |
+| `auth` | `HttpAuth \| false` | inherits `servers.<name>.auth` | Validator for the details gate and for the management tiers. Never a wall over `/health`: those paths answer every probe without a credential whatever this says. Accepts [`anyOf(jwt(...), session(...))`](/docs/reference/adapters/http#browser-sessions), so an operator's browser and a CLI token reach the same tiers; a session revoke closes an open event tail. |
 | `health.details` | `'always' \| 'when-authenticated' \| 'never'` | `'when-authenticated'` | Exposure of per-component `details`. |
 | `tiers.introspection` | `false \| true \| string` | `false` | Admission to `GET /ops/routes` and `GET /ops/routes/{id}`. See [Management API](#management-api). |
 | `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`. |

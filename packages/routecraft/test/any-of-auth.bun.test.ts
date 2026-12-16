@@ -152,4 +152,16 @@ describe("anyOf()", () => {
       expect(build).toThrow(expect.objectContaining({ rc: "RC5003" }));
     }
   });
+
+  /**
+   * @case A hand-built anyOf object gets the same checks
+   * @preconditions http.auth is { kind: "anyOf", members: [session, jwt] } written without anyOf()
+   * @expectedResult starting the context fails with RC5003, so the session cannot sit ahead of the bearer
+   */
+  test("refuses a hand-built anyOf with the session first", async () => {
+    const sessions = memorySessions();
+    const raw = { kind: "anyOf", members: [sessions.auth, BEARER] } as never;
+    const boot = bootSite({ routes: me, http: { auth: raw } });
+    await expect(boot).rejects.toThrow(/session\(\) member must come last/);
+  });
 });

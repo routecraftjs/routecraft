@@ -91,6 +91,7 @@ describe("ops tiers with a session", () => {
       headers: { ...CROSS_SITE, ...cookie(sessions.mint("op")) },
     });
     expect(res.status).toBe(200);
+    expect(sessions.contexts).toHaveLength(0);
   });
 
   /**

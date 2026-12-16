@@ -181,7 +181,7 @@ How the `Cookie` header is parsed:
 - A pair with no `=`, or with an empty name, is skipped.
 - A name the request did not send reads as `undefined`, including names such as `constructor`. A request with no cookies gets an empty map.
 
-Each entry of a `set-cookie` array arrives as its own `Set-Cookie` field, on the buffered and the streaming response alike, under both Bun and Node. A single string sends one, as before. A [responder](#acknowledge-then-process) reads the same map as `request.cookies` and sets cookies the same way, through the `headers` of the descriptor it returns. Building the cookie string, with its attributes, is the route's own; the framework neither signs nor encrypts a value. On a mount whose auth is a [`session()`](#browser-sessions), that session's cookie is left out of the map.
+Each entry of a `set-cookie` array arrives as its own `Set-Cookie` field, on the buffered and the streaming response alike, under both Bun and Node. A single string sends one, as before. A [responder](#acknowledge-then-process) reads the same map as `request.cookies` and sets cookies the same way, through the `headers` of the descriptor it returns. Building the cookie string, with its attributes, is the route's own; the framework neither signs nor encrypts a value. On a mount whose auth reads a session cookie, a [`session()`](#browser-sessions) alone or inside `anyOf()`, that cookie is left out of the map.
 
 ### Streaming responses (SSE)
 
@@ -606,7 +606,7 @@ export default defineProject({
 
 **The cross-site rule.** Before `resolve` runs, the request must pass a rule bound to the credential. A page load (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) of a `site()` route is admitted from anywhere, so bookmarks and the sign-in redirect land. Any other request carrying `Sec-Fetch-Site` must be `same-origin`. Without Fetch Metadata, an unsafe method needs `Origin` equal to `origin` (no `Origin` is refused), and a safe method needs `Origin` absent or equal. A request that fails the rule answers `403 cross_site_request` on a walled mount or an `.authorize()` route. Because `SameSite=Lax` sends the cookie on every top-level GET, a GET route on a session mount must be free of side effects.
 
-**Sign-in redirect.** With `signIn`, a page load of a document route without a cookie answers `302` to the sign-in, carrying the path and query to return to. A dead cookie on a page load gets the same redirect with a `Set-Cookie` that clears it. Every other request without a live session gets the 401: `missing_session` with no `WWW-Authenticate` on a session-only mount, or the bearer challenge from the first bearer member of an `anyOf`. A browser client should treat any same-origin 401 as "session ended".
+**Sign-in redirect.** With `signIn`, a page load of a document route that presents no credential answers `302` to the sign-in, carrying the path and query to return to; in an `anyOf`, a bearer token or API key presented with it decides instead. A dead cookie on a page load gets the same redirect with a `Set-Cookie` that clears it. Any other request without a credential gets a 401: `missing_session` with no `WWW-Authenticate` on a session-only mount, or in an `anyOf` the missing-credential answer of its first bearer member, else of its first member. A dead cookie on any other request answers `401 invalid_session`. A browser client should treat any same-origin 401 as "session ended".
 
 **anyOf.** Members are tried in order by whether their credential is present (an `Authorization` header, the API key, the cookie). A present credential that fails is the answer; it never falls through to the next member. `anyOf()` refuses with `RC5003` fewer than two members, nesting, two sessions, a session that is not last, and two members reading the same header.
 
@@ -614,7 +614,7 @@ export default defineProject({
 
 **Streams.** A stream admitted on a session closes at the principal's `expiresAt`, and at once when the provider aborts `revoked`.
 
-`session()` and `anyOf()` are accepted by an http mount's `auth` and [`ops.auth`](/docs/reference/plugins/opsplugin). `servers.<name>.auth`, `mcp.auth` and `acp.auth` refuse them with `RC5003`: a cookie never admits a protocol call or a whole server. The rules are in the security standard's section on session credentials.
+`session()` and `anyOf()` are accepted by an http mount's `auth` and [`ops.auth`](/docs/reference/plugins/opsplugin). `servers.<name>.auth`, `mcp.auth` and `acp.auth` refuse `session()` and every `anyOf()` with `RC5003`: they take one bearer or API-key credential, and a cookie never admits a protocol call or a whole server. The rules are in the security standard's section on session credentials.
 
 ### Signed webhooks
 

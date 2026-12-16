@@ -36,7 +36,8 @@ export function parseCookies(
 
 /**
  * A `Cookie` header without the pairs named `name`, or `null` when nothing
- * is left. Every other pair is kept exactly as sent, in its order.
+ * is left. Every other pair keeps its text, trimmed of the whitespace
+ * around it, in its order, rejoined with `; `.
  *
  * @internal
  */
