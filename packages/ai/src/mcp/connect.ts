@@ -809,8 +809,8 @@ export interface ConnectCredential {
   /** The vendor account a caller connected, as the vendor names it. */
   readonly account?: string;
   /**
-   * The scopes the sign-in asked for, when the person chose among optional
-   * ones. A refresh asks for these, never for more.
+   * The scopes the sign-in asked for, the person's choice where there was
+   * one. A refresh asks for these, never for more.
    */
   readonly scopes?: readonly string[];
   /**
@@ -884,7 +884,7 @@ export interface StoreOAuthProviderOptions {
     readonly onAuthorizationUrl: (url: URL) => void | Promise<void>;
     /** Where this gateway serves its client metadata document, when it has a public https address. */
     readonly clientMetadataUrl?: string;
-    /** The scopes a person chose, kept beside the tokens. */
+    /** The scopes the sign-in asked for, kept beside the tokens. */
     readonly scopes?: readonly string[];
   };
   /** The stored credential is missing, revoked or refused a refresh. */

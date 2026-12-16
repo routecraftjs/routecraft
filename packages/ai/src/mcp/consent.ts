@@ -45,7 +45,6 @@ import {
 import { PendingSignIns, type Flow } from "./pending-sign-ins.ts";
 import {
   chosenScopes,
-  offersChoice,
   parseScope,
   SCOPE_TOKEN,
   scopeChoices,
@@ -351,7 +350,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    * The scopes a person could grant to clear a vendor's 403
    * `insufficient_scope`: those it named that the client declares and the
    * stored connection does not hold. `undefined` for any other failure, or
-   * when a new sign-in would be refused the same way.
+   * when a new sign-in could not clear the refusal: it names a scope the
+   * client does not declare, or the connection holds every one it names.
    */
   async #grantable(
     serverId: string,
@@ -382,10 +382,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         "The vendor refused a call for want of scopes the client does not declare in connect({ scopes }); a person can grant only declared ones",
       );
     }
+    if (undeclared.length > 0) return undefined;
     const held = await this.#held(serverId, owner);
-    const grantable = needed.filter(
-      (scope) => declared.includes(scope) && !held?.includes(scope),
-    );
+    const grantable = needed.filter((scope) => !held?.includes(scope));
     return grantable.length > 0 ? grantable : undefined;
   }
 
@@ -587,8 +586,6 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       );
       return { status: "failed" };
     }
-    // Kept beside the tokens only where there was a choice to make.
-    const chosen = offersChoice(declared) ? asked : undefined;
     let redirect: URL | undefined;
     const memory = new MemoryCredentialStore();
     const provider = new StoreOAuthProvider({
@@ -605,7 +602,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         ...(this.clientMetadataUrl !== undefined
           ? { clientMetadataUrl: this.clientMetadataUrl }
           : {}),
-        ...(chosen !== undefined ? { scopes: chosen } : {}),
+        ...(asked.length > 0 ? { scopes: asked } : {}),
       },
     });
     try {

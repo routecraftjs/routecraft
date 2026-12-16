@@ -336,21 +336,17 @@ describe("connect({ scopes }): a person picks the vendor rights", () => {
 
   /**
    * @case The vendor refuses a call for a scope no sign-in could grant
-   * @preconditions Alice connected with every declared scope; the vendor wants "admin", which the client does not declare
-   * @expectedResult No AI2006 and no link: the call fails as it did before scope choice, and no grant is asked for
+   * @preconditions Alice connected with "read"; the vendor wants "write admin", and the client does not declare "admin"
+   * @expectedResult No AI2006 and no link, though "write" alone could be granted: the call fails as it did before scope choice, and no grant is asked for
    */
   test("a refusal for an undeclared scope hands out no link", async () => {
     server = oauthRemote(URL_);
     const { service } = await start();
     expect(
-      await connectWith(service, ticketOf(await refusal(service)), [
-        "read",
-        "write",
-        "share",
-      ]),
+      await connectWith(service, ticketOf(await refusal(service)), ["read"]),
     ).toBe("connected");
     events = [];
-    server.requireScope("admin");
+    server.requireScope("write admin");
     const error = await refusal(service);
     expect(error).toBeDefined();
     expect(error).not.toMatchObject({ rc: "AI2006" });
