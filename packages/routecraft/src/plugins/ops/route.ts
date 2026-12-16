@@ -173,7 +173,7 @@ const claimed = new WeakMap<
  */
 function claimPath(ops: OpsService, options: OpsRouteOptions): void {
   const method = (options.method ?? "GET").toUpperCase();
-  const segments = options.path.replace(/^\/+|\/+$/g, "").split("/");
+  const segments = options.path.split("/").filter((part) => part !== "");
   const shape = (parts: string[]) =>
     parts.map((part) => (part.startsWith(":") ? ":" : part)).join("/");
   const held = claimed.get(ops) ?? [];
