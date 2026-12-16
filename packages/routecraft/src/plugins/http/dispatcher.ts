@@ -31,7 +31,7 @@ import type {
 } from "../../adapters/http/types";
 import type { AuthHint, AuthResult } from "./auth.ts";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
-import { compareSpecificity } from "./path-matcher";
+import { compareSpecificity, tokenisePath } from "./path-matcher";
 import { isDocumentRequest } from "./document.ts";
 import { parseCookies, withoutCookie } from "./cookies.ts";
 import {
@@ -235,8 +235,12 @@ export function createDispatcher(
     // handler never runs for HEAD.
     let bestGet: HttpRouteEntry | undefined;
     let onlyRest = true;
+    const segments = tokenisePath(pathname);
     for (const entry of opts.registry.values()) {
-      const params = entry.matcher.match(pathname);
+      const params =
+        entry.matcher.matchSegments !== undefined
+          ? entry.matcher.matchSegments(segments)
+          : entry.matcher.match(pathname);
       if (!params) continue;
       if (!pathMatchMethods.includes(entry.method)) {
         pathMatchMethods.push(entry.method);
