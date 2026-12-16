@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { testContext } from "@routecraft/testing";
+import { credentialStoreConformance, testContext } from "@routecraft/testing";
 import {
   CREDENTIALS,
   craft,
@@ -18,7 +18,6 @@ import {
   MemoryCredentialStore,
   openCredentialStore,
   SqliteCredentialStore,
-  type CredentialStore,
 } from "../src/index.ts";
 import { SQLITE_APPLICATION_IDS } from "../src/shared/sqlite/database.ts";
 import { rcError } from "../src/error.ts";
@@ -35,142 +34,26 @@ function dbPath(): string {
   return join(scratch, `credentials-${files}.db`);
 }
 
-const backends: Array<[string, () => Promise<CredentialStore>]> = [
-  ["memory", async () => new MemoryCredentialStore()],
-  ["sqlite", () => SqliteCredentialStore.open({ path: dbPath() })],
-];
-
-describe.each(backends)("credential store (%s)", (_name, open) => {
-  /**
-   * @case A first write creates the record at version 1
-   * @preconditions An empty store
-   * @expectedResult The write lands at version 1 and reads back with its value and issue time
-   */
-  test("creates at version 1", async () => {
-    const store = await open();
-    const write = await store.put(
-      "mcp:mail",
-      { tokens: { access_token: "a" } },
-      {
-        ifVersion: null,
-        issuedAt: 1_000,
-      },
-    );
-    expect(write).toEqual({ written: true, version: 1 });
-    const stored = await store.get("mcp:mail");
-    expect(stored).toMatchObject({
-      value: { tokens: { access_token: "a" } },
-      version: 1,
-      issuedAt: 1_000,
-    });
-    await store.close();
-  });
-
-  /**
-   * @case A write against a stale version is refused and reports the current record
-   * @preconditions A record at version 2, written by another process after this one read version 1
-   * @expectedResult The stale write is not applied; the result carries version 2 and its value
-   */
-  test("refuses a write against a stale version", async () => {
-    const store = await open();
-    await store.put("mcp:mail", { n: 1 }, { ifVersion: null });
-    await store.put("mcp:mail", { n: 2 }, { ifVersion: 1 });
-    const stale = await store.put("mcp:mail", { n: 3 }, { ifVersion: 1 });
-    expect(stale.written).toBe(false);
-    expect(stale.written ? undefined : stale.current).toMatchObject({
-      value: { n: 2 },
-      version: 2,
-    });
-    expect((await store.get("mcp:mail"))?.value).toEqual({ n: 2 });
-    await store.close();
-  });
-
-  /**
-   * @case A create races an existing record
-   * @preconditions A record exists; a second writer believes there is none (ifVersion null)
-   * @expectedResult The create is refused and the existing record stays
-   */
-  test("refuses a create over an existing record", async () => {
-    const store = await open();
-    await store.put("mcp:mail", { first: true }, { ifVersion: null });
-    const second = await store.put(
-      "mcp:mail",
-      { first: false },
-      {
-        ifVersion: null,
-      },
-    );
-    expect(second.written).toBe(false);
-    expect((await store.get("mcp:mail"))?.value).toEqual({ first: true });
-    await store.close();
-  });
-
-  /**
-   * @case An update without issuedAt keeps the record's issue time
-   * @preconditions A record issued at 1000, refreshed without an issue time
-   * @expectedResult issuedAt stays 1000 while the version advances
-   */
-  test("a refresh keeps the issue time", async () => {
-    const store = await open();
-    await store.put("mcp:mail", { n: 1 }, { ifVersion: null, issuedAt: 1_000 });
-    await store.put("mcp:mail", { n: 2 }, { ifVersion: 1 });
-    expect(await store.get("mcp:mail")).toMatchObject({
-      version: 2,
-      issuedAt: 1_000,
-    });
-    await store.close();
-  });
-
-  /**
-   * @case A conditional delete only removes the version it names
-   * @preconditions A record at version 2
-   * @expectedResult A delete at version 1 removes nothing; one at version 2 removes the record
-   */
-  test("deletes only the version it names", async () => {
-    const store = await open();
-    await store.put("mcp:mail", { n: 1 }, { ifVersion: null });
-    await store.put("mcp:mail", { n: 2 }, { ifVersion: 1 });
-    expect(await store.delete("mcp:mail", { ifVersion: 1 })).toBe(false);
-    expect(await store.get("mcp:mail")).toBeDefined();
-    expect(await store.delete("mcp:mail", { ifVersion: 2 })).toBe(true);
-    expect(await store.get("mcp:mail")).toBeUndefined();
-    await store.close();
-  });
-
-  /**
-   * @case A version is never issued twice for one owner
-   * @preconditions A record at version 1 is removed and the owner is written again, while another writer still holds version 1
-   * @expectedResult The new record lands at version 2, and the write and the delete that name version 1 are both refused
-   */
-  test("does not reuse a version after a delete", async () => {
-    const store = await open();
-    await store.put("mcp:mail", { n: 1 }, { ifVersion: null });
-    expect(await store.delete("mcp:mail")).toBe(true);
-    const again = await store.put("mcp:mail", { n: 2 }, { ifVersion: null });
-    expect(again).toEqual({ written: true, version: 2 });
-    const stale = await store.put("mcp:mail", { n: 3 }, { ifVersion: 1 });
-    expect(stale.written).toBe(false);
-    expect(await store.delete("mcp:mail", { ifVersion: 1 })).toBe(false);
-    expect((await store.get("mcp:mail"))?.value).toEqual({ n: 2 });
-    await store.close();
-  });
-
-  /**
-   * @case Listing returns every owner
-   * @preconditions Two records
-   * @expectedResult Both owners are listed, in owner order
-   */
-  test("lists every owner", async () => {
-    const store = await open();
-    await store.put("mcp:b", 1, { ifVersion: null });
-    await store.put("mcp:a", 2, { ifVersion: null });
-    expect((await store.list()).map((each) => each.owner)).toEqual([
-      "mcp:a",
-      "mcp:b",
-    ]);
-    await store.close();
-  });
+credentialStoreConformance("memory", () => new MemoryCredentialStore(), {
+  describe,
+  test,
+  afterEach,
+  expect,
 });
+credentialStoreConformance(
+  "sqlite",
+  () => SqliteCredentialStore.open({ path: dbPath() }),
+  { describe, test, afterEach, expect },
+);
+credentialStoreConformance(
+  "sqlite, sealed",
+  () =>
+    SqliteCredentialStore.open({
+      path: dbPath(),
+      sealer: createSealer("k".repeat(32)),
+    }),
+  { describe, test, afterEach, expect },
+);
 
 describe("sqlite credential store at rest", () => {
   /**
@@ -303,6 +186,77 @@ describe("sqlite credential store at rest", () => {
       });
     } finally {
       await reopened.close();
+    }
+  });
+
+  /**
+   * @case A removed owner leaves nothing behind in the file
+   * @preconditions A caller's grant is written and then removed
+   * @expectedResult No table in the file holds the owner key, which carries the caller's issuer and subject
+   */
+  test("keeps nothing about a removed owner", async () => {
+    const path = dbPath();
+    const store = await SqliteCredentialStore.open({ path });
+    const owner = 'caller:["mcp:drive",[["https://idp.example","alice"]]]';
+    await store.put(owner, { n: 1 }, { ifVersion: null });
+    expect(await store.delete(owner)).toBe(true);
+    await store.close();
+    const { Database } = await import("bun:sqlite");
+    const raw = new Database(path, { readonly: true });
+    try {
+      const tables = (
+        raw
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name: string }>
+      ).map((each) => each.name);
+      for (const table of tables) {
+        const rows = raw.prepare(`SELECT * FROM "${table}"`).all();
+        expect(JSON.stringify(rows)).not.toContain("alice");
+      }
+    } finally {
+      raw.close();
+    }
+  });
+
+  /**
+   * @case A store written by the schema that kept removed owners is upgraded
+   * @preconditions A version 2 file holding one credential at version 3 and a removed owner retired at version 9
+   * @expectedResult After opening, the removed owner is gone from the file, and the next write of either owner takes a version above 9
+   */
+  test("upgrades a file that kept removed owners", async () => {
+    const path = dbPath();
+    const { Database } = await import("bun:sqlite");
+    const raw = new Database(path);
+    raw.exec(`PRAGMA application_id = ${SQLITE_APPLICATION_IDS.credentials}`);
+    raw.exec(`CREATE TABLE credentials (
+      owner TEXT PRIMARY KEY, value TEXT NOT NULL, version INTEGER NOT NULL,
+      issued_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    raw.exec(
+      "CREATE TABLE retired_versions (owner TEXT PRIMARY KEY, version INTEGER NOT NULL)",
+    );
+    raw.exec(`INSERT INTO credentials VALUES ('mcp:mail', '{"n":1}', 3, 1, 1)`);
+    raw.exec("INSERT INTO retired_versions VALUES ('mcp:gone', 9)");
+    raw.exec("PRAGMA user_version = 2");
+    raw.close();
+    const store = await SqliteCredentialStore.open({ path });
+    try {
+      const again = await store.put("mcp:gone", { n: 2 }, { ifVersion: null });
+      expect(again.written && again.version > 9).toBe(true);
+      const update = await store.put("mcp:mail", { n: 2 }, { ifVersion: 3 });
+      expect(update.written && update.version > 9).toBe(true);
+    } finally {
+      await store.close();
+    }
+    const check = new Database(path, { readonly: true });
+    try {
+      const tables = (
+        check
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name: string }>
+      ).map((each) => each.name);
+      expect(tables.includes("retired_versions")).toBe(false);
+    } finally {
+      check.close();
     }
   });
 });

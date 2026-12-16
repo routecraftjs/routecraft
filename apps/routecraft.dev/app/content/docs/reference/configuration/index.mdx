@@ -305,7 +305,7 @@ export default defineProject({
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `store` | `string \| { path: string } \| "memory" \| CredentialStore` | `.routecraft/credentials.db` | Where credentials live. A path opens the SQLite backend, created readable by its owner only (mode 0600). `"memory"` keeps them in the process, lost on restart, and `craft connect` refuses it because a login there cannot reach the application. A `CredentialStore` instance plugs in a backend of your own; every write it accepts must be a compare-and-swap on the record's version. |
+| `store` | `string \| { path: string } \| "memory" \| CredentialStore` | `.routecraft/credentials.db` | Where credentials live. A path opens the SQLite backend, created readable by its owner only (mode 0600). `"memory"` keeps them in the process, lost on restart, and `craft connect` refuses it because a login there cannot reach the application. A `CredentialStore` instance plugs in a backend of your own: every write it accepts is a compare-and-swap on the record's version, a version is never issued twice for one owner (also after a delete), `list` returns owners and their versions without values. The shipped stores keep nothing about an owner once it is removed: every version comes from one counter for the whole store. Run `credentialStoreConformance` from `@routecraft/testing` against it; both shipped backends pass the same suite. |
 
 | Variable | Purpose |
 |----------|---------|
