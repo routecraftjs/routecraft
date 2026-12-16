@@ -1,20 +1,10 @@
 /**
- * The management API's HTTP door.
- *
- * The only file in this surface that knows HTTP exists: it turns a request
- * into a call on {@link ManagementApi} and that call's result into a
- * response. Resource-shaped, because dispatching creates an exchange and
- * the exchange is a sub-resource of the route it runs on, which also gives
- * the operations tier somewhere obvious to land later without inventing a
- * second grammar.
- *
- * The shape of the door is not a licence to move logic through it: every
- * decision about what a route IS lives in `management.ts`, and every
- * decision about who may act lives in `tier.ts`.
+ * What the ops mount still answers by hand: the event tail, and the tier's
+ * answer for a path no ops route claims. Every other management path is an
+ * ops route (`management-routes.ts`).
  */
 
 import { NOT_FOUND } from "./not-found.ts";
-import { isRoutecraftError, rcCodeOf } from "../../brand";
 import { missingCredentialReason } from "../http/auth";
 import {
   insufficientScopeResponse,
@@ -22,13 +12,7 @@ import {
   methodNotAllowed,
   missingCredentialResponse,
 } from "../http/response";
-import { callerRefusalResponse } from "../http/caller-refusal.ts";
 import { principalExpirySignal } from "../../auth/expiry.ts";
-import {
-  adoptTraceContext,
-  type AdoptedTraceHeaders,
-  type TraceContextMode,
-} from "../../trace-context.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { sseResponse, type SseEvent } from "../http/sse";
 import type { HttpMountContext } from "../server/types";
@@ -54,31 +38,10 @@ export interface ManagementHandlerOptions {
    * case.
    */
   onRefused?: (refusal: { reason: string; scheme: string }) => void;
-  /**
-   * Whether a dispatch request's trace context is adopted; see
-   * {@link OpsPluginOptions.traceContext}. Defaults to `"authenticated"`.
-   */
-  traceContext?: TraceContextMode;
 }
 
-/** `POST /ops/routes/{id}/exchanges`. */
-const ROUTE_EXCHANGES = /^\/ops\/routes\/([^/]+)\/exchanges$/;
 /** `GET /ops/events`. */
 const EVENTS = "/ops/events";
-
-/**
- * Percent-decode a path segment, or `undefined` when the escape is
- * malformed. `decodeURIComponent` throws on input like `%` or `%zz`, which
- * any caller can send; funnelling those into the same 404 as an unknown
- * route keeps a malformed id from reading as a server fault.
- */
-function decodeSegment(value: string): string | undefined {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return undefined;
-  }
-}
 
 const notFound = (): Response => jsonResponse(NOT_FOUND, { status: 404 });
 
@@ -149,8 +112,6 @@ export function createManagementHandler(
       return undefined;
     }
 
-    const exchangesMatch = ROUTE_EXCHANGES.exec(pathname);
-
     if (pathname === EVENTS) {
       const verdict = await admitToTier(tiers.events, context);
       if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
@@ -183,155 +144,12 @@ export function createManagementHandler(
       });
     }
 
-    if (exchangesMatch) {
-      const verdict = await admitToTier(tiers.dispatch, context);
-      if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
-      if (req.method !== "POST") {
-        return methodNotAllowed("POST");
-      }
-      return dispatchExchange(
-        api,
-        exchangesMatch[1]!,
-        req,
-        verdict.principal,
-        context,
-        onRefused,
-        adoptTraceContext(
-          {
-            traceparent: req.headers.get("traceparent"),
-            tracestate: req.headers.get("tracestate"),
-          },
-          {
-            mode: options.traceContext,
-            authenticated: verdict.principal !== undefined,
-          },
-        ),
-      );
-    }
-
     // A caller the tier refuses gets the same answer for an unknown path as
     // for a GET on a real one, rather than a 404 that maps the surface.
     const verdict = await admitToTier(tiers.introspection, context);
     if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
     return notFound();
   };
-}
-
-/**
- * What this door answers a route that needed an identity the request went
- * without, when a credential could have supplied one: an open tier admits a
- * credential-free caller, and one whose credential failed, as anonymous.
- * `undefined` when the mount has no validator or the caller was admitted
- * with a principal, since no credential would then change the outcome.
- *
- * `authenticate` is memoized per request and admission has already called
- * it wherever a validator is in scope, so this reads the verdict rather
- * than verifying a second time. A failed credential gets the canonical
- * rejection the ingress already reported; a missing one gets the same 401
- * and `auth:rejected` a scope-gated tier gives it.
- */
-async function unauthenticatedAnswer(
-  context: HttpMountContext,
-  requestUrl: string,
-  onRefused: ManagementHandlerOptions["onRefused"],
-): Promise<(() => Response) | undefined> {
-  if (!context.auth.configured) return undefined;
-  const result = await context.authenticate();
-  if (result === undefined || result.kind === "admit") return undefined;
-  if (result.kind === "reject") return () => result.response.clone();
-  return () => {
-    onRefused?.({
-      reason: missingCredentialReason(result.scheme),
-      scheme: result.scheme,
-    });
-    return missingCredentialResponse(result.scheme, requestUrl);
-  };
-}
-
-async function dispatchExchange(
-  api: ManagementApi,
-  rawId: string,
-  req: Request,
-  principal: Parameters<ManagementApi["dispatch"]>[2],
-  context: HttpMountContext,
-  onRefused: ManagementHandlerOptions["onRefused"],
-  trace: AdoptedTraceHeaders,
-): Promise<Response> {
-  const id = decodeSegment(rawId);
-  if (id === undefined) return notFound();
-
-  let body: unknown;
-  try {
-    const text = await req.text();
-    body = text.length === 0 ? undefined : JSON.parse(text);
-  } catch {
-    return badRequest("The request body must be JSON.");
-  }
-
-  let outcome: Awaited<ReturnType<ManagementApi["dispatch"]>>;
-  try {
-    outcome = await api.dispatch(
-      id,
-      body,
-      principal,
-      trace,
-      context.peerAddress,
-    );
-  } catch (error: unknown) {
-    if (!isRoutecraftError(error)) throw error;
-    const code = rcCodeOf(error);
-    const refused = callerRefusalResponse(error, {
-      routeId: id,
-      requestUrl: req.url,
-      principal,
-      unauthenticated: await unauthenticatedAnswer(context, req.url, onRefused),
-    });
-    if (refused !== undefined) return refused;
-    // The code crosses the wire and the message does not. A route failure is
-    // whatever its steps threw, and `rcError` messages routinely interpolate
-    // the cause: adapter failures carry hostnames, file paths and upstream
-    // response text. On an open dispatch tier that is reconnaissance for
-    // anyone who can reach the port, and it would contradict the health
-    // surface's rule that no response body carries an error message. That
-    // rule governs dispatch and health; the event tail is a separately
-    // scope-gated observation surface and does carry messages, on purpose,
-    // because a failure event without one is not diagnostic. The code
-    // is enough to tell one kind of failure from another; the message is in
-    // the logs, where the error policy already routes it.
-    //
-    // `RC5002` stays here on purpose. It is not only the caller's input: the
-    // same code covers `.output()` validation, a mid-pipeline `.validate()`
-    // and an empty aggregation, which are the instance's faults and would be
-    // misattributed by a 400. An `RC5004` or `RC5060` reaches this line only
-    // from the route's pipeline: the dispatch's own refusals arrive as values.
-    return jsonResponse({ error: "dispatch failed", code }, { status: 500 });
-  }
-
-  if (outcome.outcome === "refused") {
-    if (outcome.reason === "unknown") return notFound();
-    return jsonResponse(
-      {
-        error: "not dispatchable",
-        code: "RC5060",
-        message: outcome.message,
-      },
-      { status: 409 },
-    );
-  }
-  if (outcome.outcome === "deferred") {
-    // 202 for a deferral, the same answer the http() source gives: the work
-    // was accepted and is not finished, and the acknowledgment carries
-    // what is needed to finish it.
-    return jsonResponse(outcome, { status: 202 });
-  }
-  // A drop is a terminal outcome the request delivered successfully, so
-  // it is 200 with the outcome named rather than an error status: the
-  // caller asked for a dispatch and got a complete answer about one.
-  return jsonResponse(outcome, { status: 200 });
-}
-
-function badRequest(message: string): Response {
-  return jsonResponse({ error: "bad request", message }, { status: 400 });
 }
 
 /**

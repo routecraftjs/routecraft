@@ -814,7 +814,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Request validation failed",
     suggestion:
-      "The payload a caller supplied did not satisfy the route's `.input()` schema. Read the issues: each names a field (`path`) and the rule it broke (`message`); in process they are on the error's cause (`isInputValidationFailure(err.cause)`), and over HTTP the `http()` source and the ops dispatch mount answer 400 carrying them, with `in` naming the body or the headers. This is the caller's fault rather than the instance's, which is what separates it from `RC5002`. Issue messages are the schema's own text and reach the caller verbatim.",
+      "The payload a caller supplied did not satisfy the route's `.input()` schema. Read the issues: each names a field (`path`) and the rule it broke (`message`); in process they are on the error's cause (`isInputValidationFailure(err.cause)`), and over HTTP the `http()` source and the ops dispatch route answer 400 carrying them, with `in` naming the body or the headers. This is the caller's fault rather than the instance's, which is what separates it from `RC5002`. Issue messages are the schema's own text and reach the caller verbatim.",
     docs: `${DOCS_BASE}#rc-5065`,
     retryable: false,
   },

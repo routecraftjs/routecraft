@@ -137,7 +137,7 @@ export interface CallerRefusalOrigin {
  * the instance owns.
  *
  * One classification for every door that runs a route on a caller's behalf
- * (the `http()` source, the ops dispatch mount, the MCP server), so the same
+ * (the `http()` source, the ops dispatch route, the MCP server), so the same
  * refusal cannot be the caller's on one door and the instance's on another.
  * A door answers everything this returns `undefined` for with the error
  * code alone: an error message routinely interpolates the cause, and the

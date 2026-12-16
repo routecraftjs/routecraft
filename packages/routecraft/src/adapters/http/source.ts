@@ -83,7 +83,14 @@ function joinMountPath(mountPath: string, routePath: string): string {
 export class HttpSourceAdapter implements Source<HttpRequestBody> {
   readonly adapterId = "routecraft.adapter.http.source";
 
-  constructor(private readonly options: HttpServerOptions) {
+  /**
+   * @param options - The `http()` source options
+   * @param answersFor - Internal: see {@link HttpRouteEntry.answersFor}
+   */
+  constructor(
+    private readonly options: HttpServerOptions,
+    private readonly answersFor?: string,
+  ) {
     // Validate the method unconditionally so an unsupported or non-string
     // method fails here, not as a dead route at subscribe time.
     normalizeMethod(options);
@@ -137,6 +144,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
       rawBody: this.options.rawBody ?? false,
       signature: this.options.signature,
       respond: this.options.respond,
+      ...(this.answersFor !== undefined ? { answersFor: this.answersFor } : {}),
       batchRefusal:
         "http() source: respond cannot be combined with a batching route. A batched message waits in the buffer instead of running, so it is not in-flight work and a graceful shutdown discards it, while the responder has already answered. Drop .batch() from this route, or drop respond and let the framework answer with the pipeline's result.",
     });
@@ -164,6 +172,8 @@ export interface HttpEntrySpec {
   readonly batchRefusal: string;
   /** The entry serves pages a browser loads (`site()`). */
   readonly document?: boolean;
+  /** See {@link HttpRouteEntry.answersFor}. */
+  readonly answersFor?: string;
   /**
    * Runs once the mount is resolved, before the entry registers: whatever
    * the route needs before it can answer (a site reads its files here).
@@ -270,6 +280,7 @@ export async function subscribeHttpEntry<T>(
     visibility: meta?.visibility ?? "public",
     registeredBy: meta?.registeredBy ?? { kind: "app" },
     ...(spec.document === true ? { document: true } : {}),
+    ...(spec.answersFor !== undefined ? { answersFor: spec.answersFor } : {}),
     handler,
   };
   // Routes start concurrently, so another may have registered while

@@ -102,11 +102,11 @@ Routes are always `deployment`. Indicators declare their own domain, and default
 | `server` | `string` | `'default'` | Named server to mount the health paths on. |
 | `auth` | `HttpAuth \| false` | inherits `servers.<name>.auth` | Validator for the details gate and for the management tiers. Never a wall over `/health`: those paths answer every probe without a credential whatever this says. Accepts [`anyOf(jwt(...), session(...))`](/docs/reference/adapters/http#browser-sessions), so an operator's browser and a CLI token reach the same tiers; a session revoke closes an open event tail. |
 | `health.details` | `'always' \| 'when-authenticated' \| 'never'` | `'when-authenticated'` | Exposure of per-component `details`. |
-| `tiers.introspection` | `false \| true \| string` | `false` | Admission to `GET /ops/routes` and `GET /ops/routes/{id}`. See [Management API](#management-api). |
-| `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`. |
+| `tiers.introspection` | `false \| true \| string` | `false` | Admission to `GET /ops/routes`, `GET /ops/routes/{id}` and `GET /ops/health`, beside the capability scopes `ops:routes:read` and `ops:health:read`. See [Management API](#management-api). |
+| `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`, beside the capability scope `ops:routes:dispatch`. Always its own scope. |
 | `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the live event tail. See [Tailing events](#tailing-events). |
 | `indicators` | `Indicator[]` | `[]` | Indicators to register. See [`defineIndicator`](#define-indicator). |
-| `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a dispatch request's W3C trace context joins the dispatched exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a caller that propagates W3C trace context sends it. `'authenticated'` adopts it only from a caller the dispatch tier's validator verified. |
+| `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a request's W3C trace context joins an ops route's exchange, and a dispatched exchange with it, to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a caller that propagates W3C trace context sends it. `'authenticated'` adopts it only from a caller the mount's validator verified. Without adoption a dispatched exchange joins the dispatch route's own journey. |
 
 Health is a mount of its own that claims the `/health` prefix on its server, so a collision with another surface fails at start rather than being decided by dispatch order. `/ops` is an [http mount](/docs/reference/plugins/httpplugin) the ops plugin contributes (named `ops`, or `ops@<server>` on another server), which is why ops brings the http plugin along when the app configures none: routes can serve ops capabilities on it with the whole route chain (see [Ops routes](#ops-routes)), and every path no route claims is answered by the management API below. The mount identifies callers but never walls; each tier decides per path who may pass.
 
@@ -179,7 +179,7 @@ Five resources on the same mount (and the [listings](#deferrals-and-agent-sessio
 | `GET /ops/routes` | `introspection` or `ops:routes:read` | List routes, filtered and paginated |
 | `GET /ops/routes/{id}` | `introspection` or `ops:routes:read` | Describe one route |
 | `GET /ops/health` | `introspection` or `ops:health:read` | [The detailed health report, as a read](#reading-the-health-report) |
-| `POST /ops/routes/{id}/exchanges` | `dispatch` | Dispatch work and return the outcome |
+| `POST /ops/routes/{id}/exchanges` | `dispatch` or `ops:routes:dispatch` | Dispatch work and return the outcome |
 | `GET /ops/events` | `events` | Tail the context event bus as Server-Sent Events |
 | `GET /ops/deferrals` and `GET /ops/deferrals/{id}` | `introspection` or `ops:deferrals:read` | [What the instance is waiting on](#deferrals-and-agent-sessions) |
 | `GET /ops/agent-sessions` and `GET /ops/agent-sessions/{session}` | `introspection` or `ops:agent-sessions:read` | [Every agent session](#deferrals-and-agent-sessions) |
@@ -363,6 +363,8 @@ A route that fails answers 500 carrying the framework's error `code` and never i
 - A body the route's [`.input()`](/docs/reference/operations/input) schema refuses answers 400 with the schema's issues, in the shape given under [RC5065](/docs/reference/errors#rc-5065).
 - A refusal by the route's own `.authorize()` answers 401 or 403, in the shapes listed under [what an HTTP caller receives](/docs/reference/operations/authorize#what-an-http-caller-receives). A route-level scope refusal reads exactly like the tier check's own `insufficient_scope`, naming the route's scope instead of the tier's.
 - A refusal by a plugin's validate hook, the route's own `.validate()` step or a plugin step declared [`refuses: true`](/docs/reference/plugins#refusing-steps) answers with the status the refusal's kind maps to and its reason, in the shape given under [RC5068](/docs/reference/errors#rc-5068).
+
+**Dispatch is an ops route too**, so it runs the route chain like any [ops route](#ops-routes): a token holding `ops:routes:dispatch` dispatches without the tier's scope, a tier token keeps working, and a refused scope answers 403 naming both. The dispatch route's own exchange is the first one a request makes, so a plugin hook that runs on every route sees it before the dispatched route's. The capability scope grants dispatch and nothing else, which keeps the rule that dispatch never rides along with a read. The dispatch route's exchange completes whatever the dispatched route does: a refusal or failure there is counted and logged on the dispatched route alone, and the dispatch route's exchange carries only the outcome's name, so its events never hold a deferral's resume token.
 
 **No bypass, and no synthetic operator principal.** A dispatch runs the full [pre-from chain](/docs/advanced/filter-chain), and the principal is the one the mount's validator minted from the presented credential. A downstream `.authorize()` cannot distinguish an operator dispatch from any other authenticated caller, which is the point: the management door is built from the framework's own primitives rather than beside them.
 

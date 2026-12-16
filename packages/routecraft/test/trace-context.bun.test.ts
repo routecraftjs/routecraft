@@ -784,9 +784,9 @@ describe("Trace context: doors and clients", () => {
   });
 
   /**
-   * @case The ops dispatch mount adopts any caller's context under "always"
+   * @case The ops dispatch route adopts any caller's context under "always"
    * @preconditions opsPlugin with an open dispatch tier and traceContext "always"; a plugin with a beforeAuth observe hook; an anonymous dispatch carrying a trace context
-   * @expectedResult The dispatched exchange carries the caller's correlation id and cause, and the beforeAuth hook already sees both
+   * @expectedResult The dispatch route's own exchange already carries the caller's correlation id and cause at beforeAuth, and the dispatched exchange carries both
    */
   test('ops door: "always" adopts an anonymous dispatch\'s context', async () => {
     const seen: ReturnType<typeof ids>[] = [];
@@ -826,7 +826,13 @@ describe("Trace context: doors and clients", () => {
       correlationId: "journey-1",
       causationId: "exchange-9",
     });
-    expect(early).toEqual([seen[0]!]);
+    expect(early).toEqual([
+      expect.objectContaining({
+        correlationId: "journey-1",
+        causationId: "exchange-9",
+      }),
+      seen[0]!,
+    ]);
   });
 
   /**

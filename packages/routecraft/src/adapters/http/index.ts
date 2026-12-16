@@ -2,6 +2,8 @@ import type { Enricher } from "../../operations/enrich.ts";
 import type { Source } from "../../operations/from";
 import { tagAdapter, factoryArgs } from "../shared/factory-tag";
 import { rejectStaleOptions } from "../../shared/stale-options.ts";
+import { rcError } from "../../error.ts";
+import { compilePathMatcher } from "../../plugins/http/path-matcher.ts";
 import { HttpEnricherAdapter } from "./enricher";
 import { HttpSourceAdapter } from "./source";
 import type {
@@ -79,6 +81,27 @@ export function http(
     return tagAdapter(adapter, http, factoryArgs(options));
   }
   const adapter = new HttpEnricherAdapter<unknown, unknown>(options);
+  return tagAdapter(adapter, http, factoryArgs(options));
+}
+
+/**
+ * An `http()` source whose route runs another route on the caller's behalf,
+ * named by the path parameter `answersFor`: the door answers that route's
+ * caller refusals as this route's own. Only the ops dispatch route uses it.
+ *
+ * @internal
+ */
+export function dispatchingHttpSource(
+  options: HttpServerOptions,
+  answersFor: string,
+): Source<HttpRequestBody> {
+  rejectStaleOptions(options, "http");
+  if (!compilePathMatcher(options.path).paramNames.includes(answersFor)) {
+    throw rcError("RC5003", undefined, {
+      message: `http() source: answersFor "${answersFor}" names no :${answersFor} segment of "${options.path}".`,
+    });
+  }
+  const adapter = new HttpSourceAdapter(options, answersFor);
   return tagAdapter(adapter, http, factoryArgs(options));
 }
 

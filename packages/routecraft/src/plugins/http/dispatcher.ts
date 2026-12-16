@@ -740,18 +740,35 @@ export function createDispatcher(
       });
       return response;
     } catch (err) {
-      // No `unauthenticated`: a principal-less run never had its credential read.
-      const refused = callerRefusalResponse(err, {
-        routeId: entry.routeId,
+      const refusalContext = {
         requestUrl: req.url,
         principal,
+        unauthenticated: await unauthenticatedAnswer(
+          opts,
+          principal,
+          resolveAuth,
+          req.url,
+        ),
         onScopeRefused: () => {
           if (principal !== undefined) {
             safeNotify(() => opts.onScopeRefused?.(principal.scheme));
           }
         },
         document: documentRequest,
-      });
+      };
+      const dispatched =
+        entry.answersFor !== undefined ? params[entry.answersFor] : undefined;
+      const refused =
+        callerRefusalResponse(err, {
+          ...refusalContext,
+          routeId: entry.routeId,
+        }) ??
+        (dispatched !== undefined
+          ? callerRefusalResponse(err, {
+              ...refusalContext,
+              routeId: dispatched,
+            })
+          : undefined);
       if (refused !== undefined) {
         log.debug(
           { err, routeId: entry.routeId, method, path: pathname },
@@ -812,6 +829,43 @@ export function createDispatcher(
 }
 
 /**
+ * What the door answers a route that needed an identity the request went
+ * without, when a credential could have supplied one. Only an
+ * optional-identity mount runs a route principal-less after reading a
+ * credential: a walled mount or a route-entry `.authorize()` refuses before
+ * the route runs, and a mount with no validator reads none. A failed
+ * credential gets the rejection the ingress already reported; a missing one
+ * gets the 401 and the `auth:rejected` a walled route gives it.
+ */
+async function unauthenticatedAnswer(
+  opts: DispatcherOptions,
+  principal: Principal | undefined,
+  resolveAuth: () => Promise<AuthResult | undefined>,
+  requestUrl: string,
+): Promise<(() => Response) | undefined> {
+  if (opts.identifyOptionally !== true || principal !== undefined) {
+    return undefined;
+  }
+  const result = await resolveAuth();
+  if (result === undefined || result.kind === "admit") return undefined;
+  return () => credentialRefusal(opts, result, requestUrl);
+}
+
+/**
+ * The answer to a credential that failed or was never sent: the rejection
+ * the ingress already reported, or the 401 and `auth:rejected` for none.
+ */
+function credentialRefusal(
+  opts: DispatcherOptions,
+  result: Exclude<AuthResult, { kind: "admit" }>,
+  requestUrl: string,
+): Response {
+  if (result.kind === "reject") return result.response.clone();
+  safeNotify(() => opts.onAuthAbsent?.(result.scheme));
+  return missingCredentialResponse(result.scheme, requestUrl);
+}
+
+/**
  * The built-in endpoints' answer for a path, or `null` when none serves it.
  * Public built-ins (and unknown paths) bypass auth entirely: probes must
  * never pay validator work or emit auth events.
@@ -848,10 +902,8 @@ async function answerBuiltin(
     // definition `openapi.access: "authenticated"`, so a missing credential
     // is a 401 just like a bad one. The ingress emits `auth:rejected` for
     // `reject` at resolution; `absent` surfaces through `onAuthAbsent`.
-    if (result?.kind === "reject") return result.response;
-    if (result?.kind === "absent") {
-      safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-      return missingCredentialResponse(result.scheme, req.url);
+    if (result !== undefined && result.kind !== "admit") {
+      return credentialRefusal(opts, result, req.url);
     }
     const gatedRes = await opts.gatedBuiltins.handler(req, pathname);
     if (gatedRes) return gatedRes;

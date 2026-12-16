@@ -1,6 +1,6 @@
 import { craft, type PreFromBuilder, type RootState } from "../../builder.ts";
-import { http } from "../../adapters/http/index.ts";
-import type { HttpMethod } from "../../adapters/http/types.ts";
+import { dispatchingHttpSource, http } from "../../adapters/http/index.ts";
+import type { HttpMethod, HttpResponder } from "../../adapters/http/types.ts";
 import { rcError } from "../../error.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { RouteDefinition } from "../../route.ts";
@@ -32,6 +32,18 @@ export interface OpsRouteOptions {
   prepare?: (route: OpsRoutePrepare) => OpsRoutePrepare;
 }
 
+/**
+ * How the ops plugin's own dispatch route meets the door, kept apart from
+ * {@link OpsRouteOptions} so no contributed route can claim it: `answersFor`
+ * names the path parameter of the route it runs on the caller's behalf,
+ * `rawBody` keeps the request bytes, `respond` builds the answer.
+ */
+interface OpsRouteDoor {
+  answersFor: string;
+  rawBody: boolean;
+  respond: HttpResponder;
+}
+
 /** The route before its source, as {@link OpsRouteOptions.prepare} sees it. */
 export type OpsRoutePrepare = PreFromBuilder<RootState>;
 
@@ -51,6 +63,7 @@ function startOpsRoute(
   mount: string,
   tierScope: string | undefined,
   options: OpsRouteOptions,
+  door?: OpsRouteDoor,
 ) {
   const method = options.method ?? "GET";
   const verb = method.toUpperCase();
@@ -65,7 +78,15 @@ function startOpsRoute(
     tierScope === undefined
       ? prepared
       : prepared.authorize({ anyScope: [options.scope, tierScope] });
-  return gated.from(http({ mount, path: options.path, method }));
+  const source = { mount, path: options.path, method };
+  return gated.from(
+    door === undefined
+      ? http(source)
+      : dispatchingHttpSource(
+          { ...source, rawBody: door.rawBody, respond: door.respond },
+          door.answersFor,
+        ),
+  );
 }
 
 /** What {@link opsRoute} hands the plugin to finish the route with. */
@@ -125,9 +146,10 @@ export function registerOpsRoute(
   routes: PluginContext["routes"],
   options: OpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  door?: OpsRouteDoor,
 ): boolean {
   validateOpsRoute(options, false);
-  return register(ops, routes, options, finish);
+  return register(ops, routes, options, finish, door);
 }
 
 /**
@@ -161,6 +183,7 @@ function register(
   routes: PluginContext["routes"],
   options: OpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  door?: OpsRouteDoor,
 ): boolean {
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
@@ -168,6 +191,7 @@ function register(
     ops.mount,
     tier === true ? undefined : tier,
     options,
+    door,
   );
   routes.register(...finish(start).build());
   if (tier !== true) ops.advertiseScope(options.scope);

@@ -396,6 +396,33 @@ function asUuid(traceId: string): string {
   return `${traceId.slice(0, 8)}-${traceId.slice(8, 12)}-${traceId.slice(12, 16)}-${traceId.slice(16, 20)}-${traceId.slice(20)}`;
 }
 
+/** The headers {@link adoptTraceContext} writes, in the order it writes them. */
+const ADOPTED_TRACE_KEYS = [
+  HeadersKeys.CORRELATION_ID,
+  HeadersKeys.CAUSATION_ID,
+  TRACE_PARENT_HEADER,
+  JOINED_HEADER,
+] as const;
+
+/**
+ * The trace context a door adopted onto an exchange, as
+ * {@link adoptTraceContext} wrote it, for passing on to an exchange the door's
+ * route starts on the caller's behalf. Empty when the door adopted none.
+ *
+ * @internal
+ */
+export function adoptedTraceOf(
+  headers: Readonly<Record<string, unknown>>,
+): AdoptedTraceHeaders {
+  if (headers[JOINED_HEADER] === undefined) return {};
+  const adopted: Record<string, string> = {};
+  for (const key of ADOPTED_TRACE_KEYS) {
+    const value = headers[key];
+    if (typeof value === "string") adopted[key] = value;
+  }
+  return adopted;
+}
+
 /**
  * Read an inbound trace context and return the headers a door passes on
  * `emit`, or an empty object when the context is absent, malformed, or not

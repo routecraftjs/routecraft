@@ -57,6 +57,13 @@ export interface HttpRouteEntry {
    * text, and `/openapi.json` leaves it out.
    */
   readonly document?: boolean;
+  /**
+   * The path parameter naming a route this entry runs on the caller's
+   * behalf (the ops dispatch route). The door answers that route's caller
+   * refusals as it answers this route's own, so dispatching through a route
+   * changes nothing on the wire.
+   */
+  readonly answersFor?: string;
   /** Provided by the source on subscribe; the dispatcher calls it once it has a parsed body. */
   readonly handler: (
     body: unknown,

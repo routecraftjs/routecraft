@@ -20,7 +20,10 @@ export interface CallerRefusalContext {
   /**
    * The route the door dispatched. A failure raised by any other route
    * reached this one through a `direct()` call, and what that route refused
-   * was this route's doing rather than the caller's.
+   * was this route's doing rather than the caller's. The one exception is a
+   * route that runs another on the caller's behalf
+   * (`answersFor` on the route entry): the door classifies again against
+   * that route.
    */
   routeId: string;
   /** The request URL, for the RFC 9728 hint on a bearer challenge. */
@@ -57,7 +60,7 @@ export interface CallerRefusalContext {
  * `undefined` for one the instance owns.
  *
  * The http rendering of {@link callerRefusalOf}, which decides whose failure
- * it is. Shared by the `http()` source and the ops dispatch mount, so the
+ * it is. Shared by the `http()` source and the ops dispatch route, so the
  * same refusal cannot be a 403 on one and a 500 on the other. Each door
  * keeps its own fallthrough 500 and whatever codes only it answers.
  *
