@@ -8,6 +8,7 @@ interface OpenApiParameter {
   name: string;
   in: "path";
   required: true;
+  description?: string;
   schema: { type: "string" };
 }
 
@@ -101,7 +102,8 @@ export function buildOpenApiDocument(
   };
 
   for (const entry of registry.values()) {
-    if (entry.visibility !== "public") continue;
+    // A document route serves pages and assets, not an API operation.
+    if (entry.visibility !== "public" || entry.document === true) continue;
     const path = patternToOpenApi(entry.matcher.pattern);
     const method = entry.method.toLowerCase() as OpenApiMethod;
     const item = (doc.paths[path] ??= {});
@@ -131,16 +133,23 @@ export function buildOpenApiDocument(
     if (summary) op.summary = summary;
     const description = entry.discovery?.description;
     if (description) op.description = description;
-    if (entry.matcher.paramNames.length > 0) {
-      op.parameters = entry.matcher.paramNames.map<OpenApiParameter>(
-        (name) => ({
-          name,
-          in: "path",
-          required: true,
-          schema: { type: "string" },
-        }),
-      );
+    const { paramNames, rest } = entry.matcher;
+    const parameters = paramNames.map<OpenApiParameter>((name) => ({
+      name,
+      in: "path",
+      required: true,
+      schema: { type: "string" },
+    }));
+    if (rest !== undefined) {
+      parameters.push({
+        name: rest,
+        in: "path",
+        required: true,
+        description: "The rest of the path; it may span several segments.",
+        schema: { type: "string" },
+      });
     }
+    if (parameters.length > 0) op.parameters = parameters;
     item[method] = op;
   }
 
@@ -148,14 +157,16 @@ export function buildOpenApiDocument(
 }
 
 /**
- * Convert a routecraft pattern (`:param`) into the OpenAPI form (`{param}`).
+ * Convert a routecraft pattern (`:param`, `*rest`) into the OpenAPI form
+ * (`{param}`). OpenAPI has no multi-segment parameter, so a rest segment
+ * becomes an ordinary one whose description says it spans segments.
  * Trailing slashes are preserved as-is since OpenAPI treats `/x` and `/x/`
  * as distinct paths.
  */
 function patternToOpenApi(pattern: string): string {
   // Match any non-empty param name that doesn't contain `/` or `{}`; this
   // covers all names the path-matcher accepts (including hyphens etc.).
-  return pattern.replace(/:([^/{}]+)/g, "{$1}");
+  return pattern.replace(/[:*]([^/{}]+)/g, "{$1}");
 }
 
 /**

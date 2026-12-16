@@ -58,6 +58,14 @@
     "description": "HTTP client for outbound requests and an HTTP server (via defineProject({ http })) for exposing routes."
   },
   {
+    "name": "site",
+    "category": "Core",
+    "roles": [
+      "Source"
+    ],
+    "description": "Serve a built web app from a directory as one route: documents, assets, SPA deep links, ETag and cache headers, document security headers."
+  },
+  {
     "name": "noop",
     "category": "Test",
     "roles": [

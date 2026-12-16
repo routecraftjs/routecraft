@@ -51,6 +51,12 @@ export interface HttpRouteEntry {
    * author owns.
    */
   readonly registeredBy: RouteOrigin;
+  /**
+   * The route serves pages a browser loads as documents (a `site()` route).
+   * `HEAD` is answered from it, a refusal of a document request is plain
+   * text, and `/openapi.json` leaves it out.
+   */
+  readonly document?: boolean;
   /** Provided by the source on subscribe; the dispatcher calls it once it has a parsed body. */
   readonly handler: (
     body: unknown,
@@ -82,6 +88,12 @@ export interface HttpMountRuntime {
   /** Mount path prefix; `"/"` for the catch-all. */
   readonly path: string;
   readonly registry: HttpRouteRegistry;
+  /**
+   * Every route on the mount requires an admitted credential: the mount has
+   * an effective validator, did not opt out with `auth: false`, and is not
+   * an `identify: "optional"` mount. Fixed when the mount binds.
+   */
+  readonly walled: boolean;
 }
 
 /**

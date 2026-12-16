@@ -81,6 +81,10 @@ export const navigation = [
         title: 'Composing capabilities',
         href: '/docs/advanced/composing-capabilities',
       },
+      {
+        title: 'Serve a web app',
+        href: '/docs/advanced/serve-a-web-app',
+      },
       { title: 'Error handling', href: '/docs/advanced/error-handling' },
       { title: 'Filter chain', href: '/docs/advanced/filter-chain' },
       { title: 'Events', href: '/docs/advanced/events' },

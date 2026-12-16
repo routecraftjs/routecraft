@@ -50,6 +50,7 @@ import { refusedExchangeOf } from "../authorization-refusal.ts";
 import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { OPS_TAG } from "../plugins/ops/tag.ts";
+import { SITE_TAG } from "../adapters/site/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
 
 /**
@@ -1068,13 +1069,14 @@ function excludes(
 
 /**
  * The ops routes read this store, and recording their reads would fill it
- * with its own polling, so their tag is excluded unless `tags` is set: other
- * exclusions keep the default, and `tags: []` records ops routes again.
+ * with its own polling; a site route records one exchange per asset, which
+ * would bury every other route. So both tags are excluded unless `tags` is
+ * set: other exclusions keep the default, and `tags: []` records them again.
  */
 function withOpsDefault(
   exclude: TelemetryExclude | undefined,
 ): TelemetryExclude {
-  return { ...exclude, tags: exclude?.tags ?? [OPS_TAG] };
+  return { ...exclude, tags: exclude?.tags ?? [OPS_TAG, SITE_TAG] };
 }
 
 /** How many excluded exchange ids the event filter remembers. */

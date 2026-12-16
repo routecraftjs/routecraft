@@ -1,4 +1,9 @@
-import { jsonResponse, missingCredentialResponse } from "./response.ts";
+import {
+  foldResponseHeaders,
+  jsonResponse,
+  missingCredentialResponse,
+  textRefusal,
+} from "./response.ts";
 import { callerRefusalResponse } from "./caller-refusal.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { defaultLogger, type Logger } from "../../logger";
@@ -24,6 +29,8 @@ import type {
 } from "../../adapters/http/types";
 import type { AuthResult } from "./auth";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
+import { compareSpecificity } from "./path-matcher";
+import { isDocumentRequest } from "./document.ts";
 import {
   isSignatureRejection,
   parseRequestBody,
@@ -197,30 +204,61 @@ export function createDispatcher(
     const resolveAuth = async (): Promise<AuthResult | undefined> =>
       authenticate?.();
 
-    // 1. Match against the user registry first. Built-ins act as a default
-    //    when no user route claims the path, so users can override /health
-    //    et al by registering their own route.
+    // 1. Match against the user registry. Among the entries whose pattern
+    //    matches, the most specific wins whatever the registration order:
+    //    literal beats `:param` beats `*rest` (see compareSpecificity).
     let methodMatch: {
       entry: HttpRouteEntry;
       params: Readonly<Record<string, string>>;
     } | null = null;
     const pathMatchMethods: HttpMethod[] = [];
-    // HEAD is answered from GET only when the GET a redispatch would pick
-    // is a framework route: an application GET handler never runs for HEAD.
-    let firstGet: HttpRouteEntry | undefined;
+    // HEAD is answered from GET only when the GET that would answer this
+    // path is a framework route or a document route: an application GET
+    // handler never runs for HEAD.
+    let bestGet: HttpRouteEntry | undefined;
+    let onlyRest = true;
     for (const entry of opts.registry.values()) {
       const params = entry.matcher.match(pathname);
       if (!params) continue;
-      pathMatchMethods.push(entry.method);
-      if (entry.method === "GET") firstGet ??= entry;
-      if (entry.method === method) {
+      if (!pathMatchMethods.includes(entry.method)) {
+        pathMatchMethods.push(entry.method);
+      }
+      if (entry.matcher.rest === undefined) onlyRest = false;
+      if (
+        entry.method === "GET" &&
+        (bestGet === undefined ||
+          compareSpecificity(entry.matcher, bestGet.matcher) < 0)
+      ) {
+        bestGet = entry;
+      }
+      if (
+        entry.method === method &&
+        (methodMatch === null ||
+          compareSpecificity(entry.matcher, methodMatch.entry.matcher) < 0)
+      ) {
         methodMatch = { entry, params };
-        break;
       }
     }
-    const frameworkGet = firstGet?.registeredBy.kind === "plugin";
+    const headFromGet =
+      bestGet?.registeredBy.kind === "plugin" || bestGet?.document === true;
 
-    if (!methodMatch && method === "HEAD" && frameworkGet) {
+    // 2. Built-ins answer when no user route claims the path, and before a
+    //    route that claims it only through a rest segment, so a site at "/"
+    //    never shadows /health, /ready or /openapi.json. Three layers:
+    //      a) Public: bypass auth and per-request events (probe-heavy
+    //         deployments). Always-200.
+    //      b) Auth-aware: run auth without forcing 401. The handler returns
+    //         a richer response when admitted, a minimal one otherwise.
+    //         Used by /ready under `requireAuth: true` so readiness probes
+    //         keep working without a credential.
+    //      c) Gated: require admission, 401 otherwise. Used by
+    //         /openapi.json under `requireAuth: true`.
+    if (pathMatchMethods.length === 0 || onlyRest) {
+      const builtin = await answerBuiltin(opts, req, pathname, resolveAuth);
+      if (builtin !== null) return builtin;
+    }
+
+    if (!methodMatch && method === "HEAD" && headFromGet) {
       const answer = await dispatch(
         new Request(req.url, {
           method: "GET",
@@ -237,61 +275,9 @@ export function createDispatcher(
       });
     }
 
-    // 2. Built-ins answer when no user route matched. Three layers:
-    //      a) Public: bypass auth and per-request events (probe-heavy
-    //         deployments). Always-200.
-    //      b) Auth-aware: run auth without forcing 401. The handler returns
-    //         a richer response when admitted, a minimal one otherwise.
-    //         Used by /ready under `requireAuth: true` so readiness probes
-    //         keep working without a credential.
-    //      c) Gated: require admission, 401 otherwise. Used by
-    //         /openapi.json under `requireAuth: true`.
-    if (!methodMatch && pathMatchMethods.length === 0) {
-      // Public built-ins (and plain 404s) bypass auth entirely: probes and
-      // unmatched paths must never pay validator work or emit auth events.
-      const builtinRes = await opts.builtins(req, pathname);
-      if (builtinRes) return builtinRes;
-
-      if (opts.authAwareBuiltins?.paths.has(pathname)) {
-        if (req.method !== "GET") {
-          return new Response(null, {
-            status: 405,
-            headers: { Allow: "GET" },
-          });
-        }
-        let isAuthenticated = false;
-        const result = await resolveAuth();
-        isAuthenticated = result?.kind === "admit";
-        const authAwareRes = await opts.authAwareBuiltins.handler(
-          req,
-          pathname,
-          isAuthenticated,
-        );
-        if (authAwareRes) return authAwareRes;
-      }
-
-      if (opts.gatedBuiltins?.paths.has(pathname)) {
-        const result = await resolveAuth();
-        // Built-ins never produce request:completed events regardless of
-        // auth outcome; only emit for user-registered routes. Treat
-        // `absent` like `reject`: gated built-ins are by definition
-        // `openapi.access: "authenticated"`, so a missing credential is
-        // a 401 just like a bad one. The ingress emits `auth:rejected` for
-        // `reject` at resolution; `absent` surfaces through the same
-        // `onAuthAbsent` hook the user-route path uses.
-        if (result?.kind === "reject") return result.response;
-        if (result?.kind === "absent") {
-          safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-          return missingCredentialResponse(result.scheme, req.url);
-        }
-        const gatedRes = await opts.gatedBuiltins.handler(req, pathname);
-        if (gatedRes) return gatedRes;
-      }
-    }
-
     if (!methodMatch) {
       if (pathMatchMethods.length > 0) {
-        if (frameworkGet && !pathMatchMethods.includes("HEAD")) {
+        if (headFromGet && !pathMatchMethods.includes("HEAD")) {
           pathMatchMethods.push("HEAD");
         }
         const response = jsonResponse(
@@ -330,6 +316,8 @@ export function createDispatcher(
     }
 
     const { entry, params } = methodMatch;
+    // A browser loading a page gets its refusals as text, never as JSON.
+    const documentRequest = entry.document === true && isDocumentRequest(req);
 
     // 3. Admission per the mount posture. The mount is the wall: `walled`
     //    demands an admitted credential for every route. On a public mount
@@ -356,10 +344,11 @@ export function createDispatcher(
           durationMs: ms(started),
           routeId: entry.routeId,
         });
-        return result.response;
+        return documentRequest ? textRefusal(result.response) : result.response;
       } else if (result.kind === "absent") {
         safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-        const response = missingCredentialResponse(result.scheme, req.url);
+        const missing = missingCredentialResponse(result.scheme, req.url);
+        const response = documentRequest ? textRefusal(missing) : missing;
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,
@@ -678,6 +667,7 @@ export function createDispatcher(
         routeId: entry.routeId,
         requestUrl: req.url,
         principal,
+        document: documentRequest,
       });
       if (refused !== undefined) {
         log.debug(
@@ -736,6 +726,54 @@ export function createDispatcher(
       return response;
     }
   };
+}
+
+/**
+ * The built-in endpoints' answer for a path, or `null` when none serves it.
+ * Public built-ins (and unknown paths) bypass auth entirely: probes must
+ * never pay validator work or emit auth events.
+ */
+async function answerBuiltin(
+  opts: DispatcherOptions,
+  req: Request,
+  pathname: string,
+  resolveAuth: () => Promise<AuthResult | undefined>,
+): Promise<Response | null> {
+  const builtinRes = await opts.builtins(req, pathname);
+  if (builtinRes) return builtinRes;
+
+  if (opts.authAwareBuiltins?.paths.has(pathname)) {
+    if (req.method !== "GET") {
+      return new Response(null, {
+        status: 405,
+        headers: { Allow: "GET" },
+      });
+    }
+    const result = await resolveAuth();
+    const authAwareRes = await opts.authAwareBuiltins.handler(
+      req,
+      pathname,
+      result?.kind === "admit",
+    );
+    if (authAwareRes) return authAwareRes;
+  }
+
+  if (opts.gatedBuiltins?.paths.has(pathname)) {
+    const result = await resolveAuth();
+    // Built-ins never produce request:completed events regardless of auth
+    // outcome. Treat `absent` like `reject`: gated built-ins are by
+    // definition `openapi.access: "authenticated"`, so a missing credential
+    // is a 401 just like a bad one. The ingress emits `auth:rejected` for
+    // `reject` at resolution; `absent` surfaces through `onAuthAbsent`.
+    if (result?.kind === "reject") return result.response;
+    if (result?.kind === "absent") {
+      safeNotify(() => opts.onAuthAbsent?.(result.scheme));
+      return missingCredentialResponse(result.scheme, req.url);
+    }
+    const gatedRes = await opts.gatedBuiltins.handler(req, pathname);
+    if (gatedRes) return gatedRes;
+  }
+  return null;
 }
 
 /**
@@ -880,22 +918,7 @@ function withOverrides(
   overrides: HttpResponseHeaders | undefined,
 ): Headers {
   const headers = new Headers(defaults);
-  if (overrides === undefined) return headers;
-  const byName = new Map<string, string[]>();
-  for (const [name, value] of Object.entries(overrides)) {
-    const key = name.toLowerCase();
-    const entries = Array.isArray(value)
-      ? [...(value as readonly string[])]
-      : [value as string];
-    // An empty array removes, so it also clears cookies an earlier spelling
-    // of set-cookie gathered in this same override.
-    byName.set(
-      key,
-      key === "set-cookie" && entries.length > 0
-        ? [...(byName.get(key) ?? []), ...entries]
-        : entries,
-    );
-  }
+  const byName = foldResponseHeaders(new Map(), overrides);
   for (const [name, values] of byName) {
     headers.delete(name);
     for (const value of values) headers.append(name, value);
