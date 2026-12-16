@@ -82,20 +82,28 @@ describe("session() construction", () => {
 
   /**
    * @case An http origin is a development convenience only
-   * @preconditions NODE_ENV production; session() with an http origin on a public host, and one on localhost
-   * @expectedResult the public host throws RC5003; localhost constructs
+   * @preconditions NODE_ENV production, then unset; session() with an http origin on a public host and on each loopback spelling
+   * @expectedResult the public host throws RC5003 in both environments; localhost, 127.0.0.1 and [::1] construct
    */
   test("refuses an http origin outside development", () => {
     const before = process.env["NODE_ENV"];
-    process.env["NODE_ENV"] = "production";
     try {
-      expect(() =>
-        session({ cookie: "sid", origin: "http://app.example", resolve }),
-      ).toThrow(/clear text/);
-      expect(
-        session({ cookie: "sid", origin: "http://localhost:3000", resolve })
-          .origin,
-      ).toBe("http://localhost:3000");
+      for (const env of ["production", undefined]) {
+        if (env === undefined) delete process.env["NODE_ENV"];
+        else process.env["NODE_ENV"] = env;
+        expect(() =>
+          session({ cookie: "sid", origin: "http://app.example", resolve }),
+        ).toThrow(expect.objectContaining({ rc: "RC5003" }));
+        for (const origin of [
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+          "http://[::1]:3000",
+        ]) {
+          expect(session({ cookie: "sid", origin, resolve }).origin).toBe(
+            origin,
+          );
+        }
+      }
     } finally {
       if (before === undefined) delete process.env["NODE_ENV"];
       else process.env["NODE_ENV"] = before;

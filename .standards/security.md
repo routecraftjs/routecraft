@@ -144,6 +144,7 @@ When you add a new default that affects authentication, authorization, network e
 - **The provider never mints outside the authority.** `resolve` returns a principal; core brands a copy with `scheme: "session"` and requires `expiresAt`, so a stream admitted on it closes there. A `revoked` signal from the provider closes open streams and ops tails at once.
 - **The cookie is a credential.** Core never logs, emits or stores the value, and on a mount whose auth reads it the dispatcher leaves the cookie off the exchange and off a responder's request, as it does a verified API key. A route that needs "this session" reads the provider's non-secret handle on `routecraft.http.session`. Mounts that do not read the cookie (a sign-in plugin's own pages) keep it.
 - **Refusals are events, provider faults are logs.** `missing_session`, `invalid_session` and `cross_site_request` emit `auth:rejected` and write no log line: an anonymous page load and any third-party page raise them at will, so a log level would only add noise. A throwing `resolve`, a principal without `expiresAt` and an off-origin `signIn` are provider faults and log at `error` with the cookie's name, never its value.
+- **Clear text only on loopback or in development.** An http `origin` is refused unless its host is loopback or `NODE_ENV` is `development` or `test` (section 6a).
 - **A cookie never admits a protocol call or a whole server.** `servers.<name>.auth`, `mcp.auth` and `acp.auth` refuse `session()` and an `anyOf()` holding one with `RC5003`.
 
 ## 7. `authorize()` is a verification primitive
