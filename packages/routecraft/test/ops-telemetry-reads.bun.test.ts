@@ -8,7 +8,9 @@ import { testContext, type TestContext } from "@routecraft/testing";
 import {
   apiKey,
   craft,
+  definePlugin,
   direct,
+  METER,
   noop,
   opsPlugin,
   telemetryPlugin,
@@ -16,6 +18,10 @@ import {
   type OpsTiers,
   type Principal,
 } from "../src/index.ts";
+import {
+  AGENT_RUNS_INSTRUMENT,
+  AGENT_TOKEN_INSTRUMENTS,
+} from "../src/telemetry/agent-usage.ts";
 
 /**
  * The telemetry store's reads on the ops mount: exchanges, one exchange
@@ -30,6 +36,7 @@ const KEYS: Record<string, string[]> = {
   reader: ["ops:read"],
   exchanges: ["ops:exchanges:read"],
   snapshots: ["ops:snapshots:read"],
+  usage: ["ops:usage:read"],
   nobody: [],
 };
 
@@ -65,7 +72,11 @@ describe("the telemetry ops reads", () => {
   });
 
   async function start(
-    options: { tiers?: OpsTiers; sqlite?: boolean } = {},
+    options: {
+      tiers?: OpsTiers;
+      sqlite?: boolean;
+      plugins?: ReturnType<typeof definePlugin>[];
+    } = {},
   ): Promise<void> {
     const builder = testContext()
       .with({
@@ -87,6 +98,7 @@ describe("the telemetry ops reads", () => {
                   captureSnapshots: true,
                 },
               }),
+          ...(options.plugins ?? []),
         ],
       })
       .routes([
@@ -438,6 +450,7 @@ describe("the telemetry ops reads", () => {
       "/ops/metrics",
       "/ops/metrics/routes",
       "/ops/metrics/traffic",
+      "/ops/usage",
     ]) {
       const res = await call<{ code: string }>(path, "reader");
       expect({ path, status: res.status }).toEqual({ path, status: 503 });
@@ -445,6 +458,198 @@ describe("the telemetry ops reads", () => {
     }
     expect((await call("/ops/exchanges/x/snapshot", "snapshots")).status).toBe(
       503,
+    );
+  });
+
+  /**
+   * A plugin standing in for the agent plugin: it feeds the two agent
+   * instruments `/ops/usage` reads, so the core suite needs no AI package.
+   */
+  function agentRuns(): {
+    plugin: ReturnType<typeof definePlugin>;
+    run: (
+      labels: Record<string, string>,
+      input: number,
+      output: number,
+    ) => void;
+  } {
+    let run: (
+      labels: Record<string, string>,
+      input: number,
+      output: number,
+    ) => void = () => undefined;
+    const plugin = definePlugin({
+      id: "acme.agents",
+      optional: [METER],
+      bind(c) {
+        const meter = c.lookup(METER);
+        const runs = meter?.counter(AGENT_RUNS_INSTRUMENT);
+        const input = meter?.counter(AGENT_TOKEN_INSTRUMENTS.inputTokens);
+        const output = meter?.counter(AGENT_TOKEN_INSTRUMENTS.outputTokens);
+        run = (labels, inputTokens, outputTokens) => {
+          runs?.add(1, labels);
+          input?.add(inputTokens, labels);
+          output?.add(outputTokens, labels);
+        };
+      },
+    });
+    return { plugin, run: (...args) => run(...args) };
+  }
+
+  async function usageOf<T>(path: string, key = "usage"): Promise<Fetched<T>> {
+    for (let i = 0; i < 100; i++) {
+      const res = await call<{ buckets?: unknown[] }>(path, key);
+      if (res.status !== 200 || (res.body.buckets?.length ?? 0) > 0) {
+        return res as Fetched<T>;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return call<T>(path, key);
+  }
+
+  /**
+   * @case Agent usage read from the rollups, grouped
+   * @preconditions Three runs: ada from two issuers on one model, bob on another; a caller holding only ops:usage:read
+   * @expectedResult One day bucket per model and caller, the same subject from two issuers kept apart, with runs and token sums; ungrouped, one bucket with every run
+   */
+  test("reads agent usage per model and caller", async () => {
+    const agents = agentRuns();
+    await start({ plugins: [agents.plugin] });
+    const base = { agent: "helper", route: "ask" };
+    agents.run({ ...base, model: "m1", subject: "ada", issuer: "a" }, 100, 10);
+    agents.run({ ...base, model: "m1", subject: "ada", issuer: "b" }, 50, 5);
+    agents.run({ ...base, model: "m2", subject: "bob", issuer: "a" }, 7, 1);
+
+    type Usage = {
+      bucket: string;
+      buckets: Array<{
+        group: Record<string, string>;
+        runs: number;
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+      }>;
+    };
+    const grouped = await usageOf<Usage>(
+      "/ops/usage?groupBy=model&groupBy=subject",
+    );
+    expect(grouped.status).toBe(200);
+    // Summed per group across buckets, so a run on either side of midnight
+    // or the hour still lands in the same total.
+    const totals = (usage: Usage) => {
+      const byGroup = new Map<string, Usage["buckets"][number]>();
+      for (const b of usage.buckets) {
+        const id = JSON.stringify(b.group);
+        const held = byGroup.get(id);
+        if (held === undefined) {
+          byGroup.set(id, { ...b });
+          continue;
+        }
+        held.runs += b.runs;
+        held.inputTokens += b.inputTokens;
+        held.outputTokens += b.outputTokens;
+        held.cacheReadTokens += b.cacheReadTokens;
+      }
+      return [...byGroup.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([, b]) => ({
+          group: b.group,
+          runs: b.runs,
+          inputTokens: b.inputTokens,
+          outputTokens: b.outputTokens,
+          cacheReadTokens: b.cacheReadTokens,
+        }));
+    };
+    expect(grouped.body.bucket).toBe("1d");
+    expect(totals(grouped.body)).toEqual([
+      {
+        group: { model: "m1", subject: "ada", issuer: "a" },
+        runs: 1,
+        inputTokens: 100,
+        outputTokens: 10,
+        cacheReadTokens: 0,
+      },
+      {
+        group: { model: "m1", subject: "ada", issuer: "b" },
+        runs: 1,
+        inputTokens: 50,
+        outputTokens: 5,
+        cacheReadTokens: 0,
+      },
+      {
+        group: { model: "m2", subject: "bob", issuer: "a" },
+        runs: 1,
+        inputTokens: 7,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+      },
+    ]);
+
+    const all = await usageOf<Usage>("/ops/usage?bucket=1h");
+    expect(totals(all.body)).toEqual([
+      {
+        group: {},
+        runs: 3,
+        inputTokens: 157,
+        outputTokens: 16,
+        cacheReadTokens: 0,
+      },
+    ]);
+    expect((await call("/ops/exchanges", "usage")).status).toBe(403);
+  });
+
+  /**
+   * @case Usage reads the store cannot answer
+   * @preconditions A store with no usage; a group that is not offered, and an hour read wider than hour rows are kept
+   * @expectedResult The unknown group and the over-wide hour window answer 400; an empty store answers an empty list
+   */
+  test("refuses usage windows it cannot answer", async () => {
+    await start();
+    expect((await call("/ops/usage?groupBy=caller", "usage")).status).toBe(400);
+    const wide = await call<{ code: string }>(
+      "/ops/usage?bucket=1h&from=2026-01-01T00:00:00Z&to=2026-03-01T00:00:00Z",
+      "usage",
+    );
+    expect(wide.status).toBe(400);
+    const empty = await call<{ buckets: unknown[]; bucket: string }>(
+      "/ops/usage",
+      "usage",
+    );
+    expect(empty.status).toBe(200);
+    expect(empty.body).toMatchObject({ bucket: "1d", buckets: [] });
+  });
+
+  /**
+   * @case Usage past the meter's series cap
+   * @preconditions 2,001 distinct callers on one model; a read grouped by subject
+   * @expectedResult 2,000 callers keep their own group and the last run counts under group { overflow: "true" } with its tokens, never as a run with no caller
+   */
+  test("marks usage past the series cap as overflow", async () => {
+    const agents = agentRuns();
+    await start({ plugins: [agents.plugin] });
+    for (let i = 0; i <= 2_000; i++) {
+      agents.run({ model: "m1", route: "ask", subject: `u${i}` }, 3, 1);
+    }
+    type Usage = {
+      buckets: Array<{
+        group: Record<string, string>;
+        runs: number;
+        inputTokens: number;
+      }>;
+    };
+    let usage: Usage = { buckets: [] };
+    for (let i = 0; i < 100; i++) {
+      usage = (await call<Usage>("/ops/usage?groupBy=subject", "usage")).body;
+      if (usage.buckets.some((b) => b.group["overflow"] === "true")) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const overflow = usage.buckets.filter(
+      (b) => b.group["overflow"] === "true",
+    );
+    expect(overflow.reduce((n, b) => n + b.runs, 0)).toBe(1);
+    expect(overflow.reduce((n, b) => n + b.inputTokens, 0)).toBe(3);
+    expect(usage.buckets.some((b) => Object.keys(b.group).length === 0)).toBe(
+      false,
     );
   });
 });
