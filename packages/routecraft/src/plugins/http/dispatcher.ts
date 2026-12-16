@@ -28,10 +28,11 @@ import type {
   HttpResponseHeaders,
   HttpResponseHint,
 } from "../../adapters/http/types";
-import type { AuthResult } from "./auth";
+import type { AuthHint, AuthResult } from "./auth.ts";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
 import { compareSpecificity } from "./path-matcher";
 import { isDocumentRequest } from "./document.ts";
+import { parseCookies, withoutCookie } from "./cookies.ts";
 import {
   isSignatureRejection,
   parseRequestBody,
@@ -109,11 +110,20 @@ export interface DispatcherOptions {
    */
   identifyOptionally?: boolean;
   /**
-   * Where the mount's auth reads an API key. The key is left off the
-   * exchange: the wall is its only reader, and an exchange is copied into
-   * events and persisted when it defers.
+   * Where the mount's auth reads API keys. A key is left off the exchange:
+   * the wall is its only reader, and an exchange is copied into events and
+   * persisted when it defers.
    */
-  apiKeyAt?: { readonly in: "header" | "query"; readonly name: string };
+  apiKeyAt?: readonly {
+    readonly in: "header" | "query";
+    readonly name: string;
+  }[];
+  /**
+   * The session cookie the mount's auth reads. Left off the exchange and the
+   * responder's request for the same reason as an API key; a route that
+   * needs "this session" reads `routecraft.http.session`.
+   */
+  sessionCookie?: string;
   maxBodySize: number;
   builtins: BuiltinHandler;
   /** Optional gated built-ins (e.g. /openapi.json under `access: "authenticated"`). */
@@ -165,8 +175,11 @@ export interface DispatcherOptions {
 
 /** What the ingress knows about one request beyond the `Request` itself. */
 export interface DispatchRequest {
-  /** Resolves the request's credential through the mount's auth, memoized. */
-  authenticate?: () => Promise<AuthResult | undefined>;
+  /**
+   * Resolves the request's credential through the mount's auth, memoized on
+   * the first call, hint included.
+   */
+  authenticate?: (hint?: AuthHint) => Promise<AuthResult | undefined>;
   /** Claims a streaming slot; `undefined` back means the listener is full. */
   claimStreamingSlot?: () => (() => void) | undefined;
   /**
@@ -209,8 +222,9 @@ export function createDispatcher(
     // The ingress-supplied thunk memoizes per request and emits the auth
     // events at its single resolution, so calling it from more than one
     // branch below never verifies twice.
-    const resolveAuth = async (): Promise<AuthResult | undefined> =>
-      authenticate?.();
+    const resolveAuth = async (
+      hint?: AuthHint,
+    ): Promise<AuthResult | undefined> => authenticate?.(hint);
 
     // 1. Match against the user registry. Among the entries whose pattern
     //    matches, the most specific wins whatever the registration order:
@@ -337,26 +351,40 @@ export function createDispatcher(
     // stream expiry check below re-examines this very credential, and the
     // boundary it applies has to be the one that admitted it.
     let clockToleranceSec = 0;
+    let revoked: AbortSignal | undefined;
+    let sessionHandle: string | undefined;
+    const hint: AuthHint = { document: documentRequest };
     if (opts.walled || entry.requiresPrincipal) {
-      const result = await resolveAuth();
+      const result = await resolveAuth(hint);
       if (!result) {
         // No validator anywhere. Unreachable for `walled` (a wall implies
         // a validator) and for `requiresPrincipal` (refused at bind); kept
         // as a served fallthrough so a future gap fails open loudly in
         // authorize() (RC5012) rather than silently 500ing here.
       } else if (result.kind === "reject") {
+        const response =
+          result.signIn !== undefined
+            ? signInRedirect(result.signIn, result.clearCookie)
+            : documentRequest
+              ? textRefusal(result.response)
+              : result.response;
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,
-          status: result.response.status,
+          status: response.status,
           durationMs: ms(started),
           routeId: entry.routeId,
         });
-        return documentRequest ? textRefusal(result.response) : result.response;
+        return response;
       } else if (result.kind === "absent") {
         safeNotify(() => opts.onAuthAbsent?.(result.scheme));
         const missing = missingCredentialResponse(result.scheme, req.url);
-        const response = documentRequest ? textRefusal(missing) : missing;
+        const response =
+          result.signIn !== undefined
+            ? signInRedirect(result.signIn)
+            : documentRequest
+              ? textRefusal(missing)
+              : missing;
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,
@@ -368,12 +396,18 @@ export function createDispatcher(
       } else {
         principal = result.principal;
         clockToleranceSec = result.clockToleranceSec;
+        revoked = result.revoked;
+        sessionHandle = result.handle;
       }
     } else if (opts.identifyOptionally) {
-      const result = await resolveAuth();
+      // A missing or refused credential leaves the caller anonymous here, so
+      // a sign-in redirect on the result is never followed.
+      const result = await resolveAuth(hint);
       if (result?.kind === "admit") {
         principal = result.principal;
         clockToleranceSec = result.clockToleranceSec;
+        revoked = result.revoked;
+        sessionHandle = result.handle;
       }
     }
 
@@ -440,24 +474,35 @@ export function createDispatcher(
     //    envelope (method, path, url) is promoted to its own dotted keys, with
     //    typed nested maps for params and query; the open-ended pass-through
     //    wire headers go into the single `routecraft.http.rawHeaders` map.
-    const keyAt = opts.apiKeyAt;
+    const keysAt = opts.apiKeyAt ?? [];
+    const queryKeys = new Set(
+      keysAt.filter((at) => at.in === "query").map((at) => at.name),
+    );
+    const headerKeys = new Set(
+      keysAt.filter((at) => at.in === "header").map((at) => at.name),
+    );
     let requestUrl = req.url;
-    if (keyAt?.in === "query" && url.searchParams.has(keyAt.name)) {
+    if ([...queryKeys].some((name) => url.searchParams.has(name))) {
       const withoutKey = new URL(url);
-      withoutKey.searchParams.delete(keyAt.name);
+      for (const name of queryKeys) withoutKey.searchParams.delete(name);
       requestUrl = withoutKey.href;
     }
     const queryObject: Record<string, string> = {};
     for (const [k, v] of url.searchParams) {
-      if (keyAt?.in === "query" && k === keyAt.name) continue;
+      if (queryKeys.has(k)) continue;
       queryObject[k] = v;
     }
     const reqHeaders: Record<string, string> = {};
     req.headers.forEach((value, key) => {
-      if (keyAt?.in === "header" && key === keyAt.name) return;
+      if (headerKeys.has(key)) return;
+      if (key === "cookie" && opts.sessionCookie !== undefined) {
+        const kept = withoutCookie(value, opts.sessionCookie);
+        if (kept !== null) reqHeaders[key] = kept;
+        return;
+      }
       reqHeaders[key] = value;
     });
-    const cookies = parseCookies(req.headers.get("cookie"));
+    const cookies = parseCookies(reqHeaders["cookie"] ?? null);
 
     const handlerHeaders: ExchangeHeaders = {
       "routecraft.http.method": method,
@@ -467,6 +512,9 @@ export function createDispatcher(
       "routecraft.http.query": Object.freeze(queryObject),
       "routecraft.http.rawHeaders": Object.freeze(reqHeaders),
       "routecraft.http.cookies": cookies,
+      ...(sessionHandle !== undefined
+        ? { "routecraft.http.session": sessionHandle }
+        : {}),
       ...(entry.rawBody && rawBytes !== undefined
         ? { "routecraft.http.rawBody": rawBytes }
         : {}),
@@ -635,7 +683,12 @@ export function createDispatcher(
           },
         });
         const body = streamResponseBody(plan.body, {
-          signal: anySignal(req.signal, opts.shutdownSignal, expiry?.signal),
+          signal: anySignal(
+            req.signal,
+            opts.shutdownSignal,
+            expiry?.signal,
+            revoked,
+          ),
           preamble: plan.preamble,
           onCleanupError: (error) => {
             log.error(
@@ -891,40 +944,6 @@ function planStream(
 }
 
 /**
- * A request's `Cookie` header as a map by name, parsed once so no route
- * hand-rolls the split.
- *
- * Each `;`-separated pair splits on its first `=` only, because a value may
- * hold `=` (base64 padding, a nested query). Names and values are trimmed of
- * the whitespace around them, and the value is kept exactly as sent: neither
- * percent-decoded nor unquoted, since a cookie's value is the issuer's to
- * interpret. A pair with no `=` or an empty name carries no name to read and
- * is skipped. A name sent twice keeps its first value: browsers order the
- * cookies of overlapping paths most specific first, and the most specific is
- * the one the issuer meant for this path.
- *
- * A prototype-free object, so a name nobody sent (`constructor`, `toString`)
- * reads as `undefined` rather than as an inherited function, and `__proto__`
- * is an ordinary name. Frozen, as `rawHeaders` is.
- */
-function parseCookies(header: string | null): Readonly<Record<string, string>> {
-  const cookies: Record<string, string> = Object.create(null) as Record<
-    string,
-    string
-  >;
-  if (header !== null) {
-    for (const pair of header.split(";")) {
-      const at = pair.indexOf("=");
-      if (at === -1) continue;
-      const name = pair.slice(0, at).trim();
-      if (name === "" || Object.hasOwn(cookies, name)) continue;
-      cookies[name] = pair.slice(at + 1).trim();
-    }
-  }
-  return Object.freeze(cookies);
-}
-
-/**
  * The framework's own response headers with a route's overrides applied.
  *
  * Each overridden name replaces the framework's value outright, matched
@@ -1110,4 +1129,19 @@ function readResponseHint(headers: ExchangeHeaders): HttpResponseHint {
     ...(typeof contentType === "string" ? { contentType } : {}),
     ...(responseHeaders ? { headers: responseHeaders } : {}),
   };
+}
+
+/**
+ * The redirect a page load without a live session gets: to the provider's
+ * sign-in, never cached, clearing a dead cookie when one was presented.
+ */
+function signInRedirect(location: string, clearCookie?: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location,
+      "cache-control": "no-store",
+      ...(clearCookie !== undefined ? { "set-cookie": clearCookie } : {}),
+    },
+  });
 }

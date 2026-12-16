@@ -51,7 +51,7 @@ export default defineProject({
 |--------|------|---------|-------------|
 | `path` | `string` | `'/acp'` | HTTP path the protocol is mounted on |
 | `server` | `string` | `'default'` | Named entry under `defineProject({ servers })` to mount on |
-| `auth` | `HttpAuth \| false` | inherits `servers.<name>.auth` | Auth for the mount, the same union `mcpPlugin` takes. `false` removes the wall while keeping the inherited validator reachable |
+| `auth` | `HttpAuth \| false` | inherits `servers.<name>.auth` | Auth for the mount, the same union `mcpPlugin` takes. `false` removes the wall while keeping the inherited validator reachable. `session()` and `anyOf()` are refused with `RC5003` |
 | `agent` | `string` | the only registered agent | The agent a harness serves when it names none |
 | `cors` | `HttpCorsOptions \| false` | loopback-only | Response-header policy and additional Origin refusal. `false` delegates CORS handling to the proxy; Host and browser-admission checks remain enforced. |
 | `browserOrigins` | `readonly string[]` | `[]` | Exact HTTP(S) origins allowed to send requests, including port. Required for local browser tools too; independent of CORS. |

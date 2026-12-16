@@ -176,7 +176,7 @@ export function createManagementHandler(
       const expiry = principalExpirySignal(verdict.principal, {
         clockToleranceSec: verdict.clockToleranceSec,
       });
-      const closes = anySignal(req.signal, expiry?.signal);
+      const closes = anySignal(req.signal, expiry?.signal, verdict.revoked);
       return sseResponse(tailEvents(api, closes), closes, () => {
         expiry?.cancel();
         release();

@@ -181,7 +181,7 @@ How the `Cookie` header is parsed:
 - A pair with no `=`, or with an empty name, is skipped.
 - A name the request did not send reads as `undefined`, including names such as `constructor`. A request with no cookies gets an empty map.
 
-Each entry of a `set-cookie` array arrives as its own `Set-Cookie` field, on the buffered and the streaming response alike, under both Bun and Node. A single string sends one, as before. A [responder](#acknowledge-then-process) reads the same map as `request.cookies` and sets cookies the same way, through the `headers` of the descriptor it returns. Building the cookie string, with its attributes, is the route's own; the framework neither signs nor encrypts a value.
+Each entry of a `set-cookie` array arrives as its own `Set-Cookie` field, on the buffered and the streaming response alike, under both Bun and Node. A single string sends one, as before. A [responder](#acknowledge-then-process) reads the same map as `request.cookies` and sets cookies the same way, through the `headers` of the descriptor it returns. Building the cookie string, with its attributes, is the route's own; the framework neither signs nor encrypts a value. On a mount whose auth reads a session cookie, a [`session()`](#browser-sessions) alone or inside `anyOf()`, that cookie is left out of the map.
 
 ### Streaming responses (SSE)
 
@@ -324,9 +324,11 @@ expire is the operator's choice honoured rather than a gap.
 
 #### Authenticating a browser client
 
-`EventSource` cannot set an `Authorization` header, so a browser consumer
-authenticates with [`apiKey`](/docs/reference/plugins/httpplugin) in query
-mode:
+`EventSource` cannot set an `Authorization` header. A same-origin browser
+app authenticates with its sign-in cookie through
+[`session()`](#browser-sessions), which also closes the stream when the
+session is revoked. A consumer without a session uses
+[`apiKey`](/docs/reference/plugins/httpplugin) in query mode:
 
 ```ts
 http: { auth: apiKey({ in: "query", name: "api_key" }) }
@@ -488,6 +490,8 @@ Workspace containers are excluded from auto-detection. If the nearest `package.j
 - `apiKey({ keys: [...] })` -- static allowlist. Reads from a header (default `x-api-key`) or, with `in: "query"`, a query parameter (default `api_key`).
 - `apiKey({ verify: (key) => Principal | null })` -- custom verifier that resolves to a per-user principal.
 - `apiKey({ keys: [...], scopes: [...] })` -- scopes granted to every caller the static allowlist admits, so a scope check (an [ops management tier](/docs/reference/plugins/opsplugin#exposure-tiers), or a route's `.authorize({ scopes })`) can pass without an identity provider. Every listed key carries the same scopes; a flat allowlist has nowhere to hang per-key authority. Refused alongside `verify` with `RC5003`, because a verifier's returned principal already declares what it carries.
+- `session({...})` -- a browser session cookie resolved by the sign-in plugin that issued it. See [Browser sessions](#browser-sessions).
+- `anyOf(a, b, ...)` -- several of the above on one mount; the first credential present on the request decides. See [Browser sessions](#browser-sessions).
 
 Verification runs at most once per incoming request, and only when the mount posture demands it (see [Mounts and authentication](#mounts-and-authentication) below). When admitted, the resolved `Principal` lands on the exchange (`routecraft.auth.principal`), and per-route guards via the existing `.authorize({ roles, scopes, predicate })` builder take it from there. A route's refusal answers the caller with 401 or 403 (a missing role is `403 insufficient_permissions`, a missing scope `403 insufficient_scope` with a challenge naming it); the full mapping is under [what an HTTP caller receives](/docs/reference/operations/authorize#what-an-http-caller-receives).
 
@@ -551,6 +555,66 @@ defineProject({
 ```
 
 Two mounts may claim the same path on different listeners; the same path on one listener is refused at construction. The built-ins (`/health`, `/ready`, `/openapi.json`) serve from the mount named `default` at `/` and describe only routes on that mount's server, so an internal listener's inventory never leaks through the public OpenAPI document. The `/health` and `/ready` built-ins also stand down for an ops mount on the same listener only, and ops answers both; an ops surface on another listener leaves this mount's built-ins serving their own bodies.
+
+### Browser sessions
+
+A same-origin browser app keeps its sign-in in an `HttpOnly` cookie, not in page script, where an injected script could steal it. `session()` lets a mount admit that cookie, and `anyOf()` lets the same mount admit an agent's or a CLI's bearer token beside it, so one route serves both with the same `.authorize()` rules:
+
+```ts
+import {
+  anyOf,
+  defineProject,
+  jwks,
+  session,
+  type SessionResolution,
+} from '@routecraft/routecraft'
+
+// The app's own session store; any lookup by cookie value will do.
+declare const sessions: { lookup(value: string): Promise<SessionResolution | null> }
+
+const browser = session({
+  cookie: '__Host-sid',
+  origin: 'https://shop.example',
+  resolve: (value) => sessions.lookup(value),
+  signIn: (returnTo) => `/login?next=${encodeURIComponent(returnTo)}`,
+})
+
+export default defineProject({
+  http: {
+    mounts: {
+      app: {
+        path: '/',
+        auth: anyOf(
+          jwks({ jwksUrl: 'https://idp.example/.well-known/jwks.json', issuer: 'https://idp.example', audience: 'https://shop.example' }),
+          browser,
+        ),
+      },
+      login: { path: '/login', auth: false },
+    },
+  },
+})
+```
+
+`resolve` receives the cookie value and answers `{ principal, revoked?, handle? }`, or `null` for an unknown, expired or revoked session. The principal must carry `expiresAt`; core brands a copy with `scheme: "session"`. Issuing, storing and ending sessions stay with the provider.
+
+| Option | Meaning |
+| --- | --- |
+| `cookie` | The cookie name, exactly as the provider sets it. Must start with `__Host-` exactly when `origin` is https (`RC5003` otherwise). |
+| `origin` | The origin browsers use, compared with the `Origin` header. Never derived from `Host` or forwarded headers. An http origin is refused (`RC5003`) unless its host is loopback or `NODE_ENV` is `development` or `test`. |
+| `resolve(value, request, { document })` | Resolve the cookie. `document` is true for a page load of a [`site()`](/docs/reference/adapters/site) route, so a provider can slide an idle timeout only on real page loads. Throwing answers 500. |
+| `signIn(returnTo, request)` | Optional. Where a page load without a live session is redirected. Returns a same-origin path or a URL on `origin`. |
+
+**The cross-site rule.** Before `resolve` runs, the request must pass a rule bound to the credential. A page load (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) of a `site()` route is admitted from anywhere, so bookmarks and the sign-in redirect land. Any other request carrying `Sec-Fetch-Site` must be `same-origin`. Without Fetch Metadata, an unsafe method needs `Origin` equal to `origin` (no `Origin` is refused), and a safe method needs `Origin` absent or equal. A request that fails the rule answers `403 cross_site_request` on a walled mount or an `.authorize()` route. Because `SameSite=Lax` sends the cookie on every top-level GET, a GET route on a session mount must be free of side effects.
+
+**Sign-in redirect.** With `signIn`, a page load of a document route that presents no credential answers `302` to the sign-in, carrying the path and query to return to; in an `anyOf`, a bearer token or API key presented with it decides instead. A dead cookie on a page load gets the same redirect with a `Set-Cookie` that clears it. Any other request without a credential gets a 401: `missing_session` with no `WWW-Authenticate` on a session-only mount, or in an `anyOf` the missing-credential answer of its first bearer member, else of its first member. A dead cookie on any other request answers `401 invalid_session`. A browser client should treat any same-origin 401 as "session ended".
+
+**anyOf.** Members are tried in order by whether their credential is present (an `Authorization` header, the API key, the cookie). A present credential that fails is the answer; it never falls through to the next member. `anyOf()` refuses with `RC5003` fewer than two members, nesting, two sessions, a session that is not last, and two members reading the same header.
+
+**On the exchange.** On a mount whose auth reads the cookie, the cookie is left out of `routecraft.http.cookies`, `routecraft.http.rawHeaders` and a responder's request. A route that needs "this session" reads the provider's non-secret `handle` from `routecraft.http.session`. A mount that does not read the cookie (the sign-in pages themselves) keeps it.
+
+**Streams.** A stream admitted on a session closes at the principal's `expiresAt`, and at once when the provider aborts `revoked`.
+
+`session()` and `anyOf()` are accepted by an http mount's `auth` and [`ops.auth`](/docs/reference/plugins/opsplugin). `servers.<name>.auth`, `mcp.auth` and `acp.auth` refuse `session()` and every `anyOf()` with `RC5003`: they take one bearer or API-key credential, and a cookie never admits a protocol call or a whole server. The rules are in the security standard's section on session credentials.
 
 ### Signed webhooks
 

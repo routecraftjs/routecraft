@@ -17,6 +17,7 @@ import {
   type PluginContext,
   type RouteDefinition,
 } from "@routecraft/routecraft";
+import { refuseBrowserCredential } from "@routecraft/routecraft/internal";
 import { agent } from "../agent/agent.ts";
 import { agentRuntimePlugin } from "../agent/plugin.ts";
 import { AGENTS } from "../agent/port.ts";
@@ -53,6 +54,7 @@ export function acpPlugin(options: AcpPluginOptions = {}): Plugin {
   // Validated at construction, so a bad path fails where it was written
   // rather than at the first request.
   if (options.path !== undefined) normalizeAcpPath(options.path);
+  refuseBrowserCredential(options.auth, "acp.auth");
   if (options.server !== undefined && options.server.length === 0) {
     throw new TypeError("acpPlugin: server name must not be empty");
   }
