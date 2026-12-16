@@ -1,4 +1,4 @@
-import { refuse } from "../../kernel/hooks.ts";
+import { refuse } from "../../kernel/refusal.ts";
 import type { RouteDefinition } from "../../route.ts";
 import type { OpsRouteStart } from "./route.ts";
 

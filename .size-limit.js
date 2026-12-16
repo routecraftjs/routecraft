@@ -51,12 +51,12 @@ export default [
     "200 kb",
     "packages/routecraft/package.json",
   ),
-  // A second bundle of the modules it reaches, nearly all of it the error
-  // table. Growth here means a heavier module was re-exported.
+  // A second bundle of the modules it reaches, mostly the error table and
+  // the ops input schema. Growth here means a heavier module was re-exported.
   makeNodeEsmConfig(
     "@routecraft/routecraft/internal",
     "packages/routecraft/dist/internal.js",
-    "16 kb",
+    "17 kb",
     "packages/routecraft/package.json",
   ),
   // Most of this budget is the Vercel `ai` SDK and the zod it requires, not
