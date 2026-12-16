@@ -238,41 +238,44 @@ describe("outsider: an ops capability as a route", () => {
 
   /**
    * @case An ops route path under a segment the ops plugin serves itself
-   * @preconditions A plugin registering an ops route at /routes/mine
-   * @expectedResult The boot fails with RC5053 naming the segment, rather than the route shadowing the plugin's own route describe under its own tier
+   * @preconditions A plugin registering an ops route at /routes/mine, /events/mine or /health/mine
+   * @expectedResult Each boot fails with RC5053 naming the segment, rather than the route shadowing one the ops plugin serves under its own tier
    */
-  test("refuses a path under routes, events or health", async () => {
-    const squatter = definePlugin({
-      id: "acme.squatter",
-      optional: [OPS],
-      bind(c) {
-        opsRoute(
-          c,
-          {
-            id: "acme.squatter",
-            tier: "events",
-            scope: "ops:squat:read",
-            path: "/routes/mine",
-          },
-          (route) => route.transform(() => ({})),
-        );
-      },
-    });
-    await expect(
-      bootServer((builder) =>
-        builder
-          .with({
-            servers: { default: { port: 0, host: "127.0.0.1" } },
-            ops: { tiers: { events: true } },
-            plugins: [squatter],
-          } as CraftConfig)
-          .routes([]),
-      ),
-    ).rejects.toMatchObject({
-      rc: "RC5053",
-      message: expect.stringMatching(/ops plugin itself serves/),
-    });
-  });
+  test.each(["/routes/mine", "/events/mine", "/health/mine"])(
+    "refuses a path under a segment the plugin serves: %s",
+    async (path) => {
+      const squatter = definePlugin({
+        id: "acme.squatter",
+        optional: [OPS],
+        bind(c) {
+          opsRoute(
+            c,
+            {
+              id: "acme.squatter",
+              tier: "events",
+              scope: "ops:squat:read",
+              path,
+            },
+            (route) => route.transform(() => ({})),
+          );
+        },
+      });
+      await expect(
+        bootServer((builder) =>
+          builder
+            .with({
+              servers: { default: { port: 0, host: "127.0.0.1" } },
+              ops: { tiers: { events: true } },
+              plugins: [squatter],
+            } as CraftConfig)
+            .routes([]),
+        ),
+      ).rejects.toMatchObject({
+        rc: "RC5053",
+        message: expect.stringMatching(/ops plugin itself serves/),
+      });
+    },
+  );
 
   /**
    * @case An ops route path whose first segment is a parameter

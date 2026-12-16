@@ -172,7 +172,7 @@ One component with its own status code: 503 when it is `down`, 200 otherwise, 40
 
 ## Management API
 
-Five resources on the same mount (and the [listings](#deferrals-and-agent-sessions) packages serve beside them), under `/ops`, for driving a running instance: list its routes, describe one, read its health report, dispatch work to one, and watch what it is doing. [`craft exec`](/docs/reference/cli#exec) and the route commands in [`craft ops`](/docs/reference/cli#ops) are clients of exactly this API, and so is anything you point at it with `curl`. The rest of that family (`health`, `ready`, `indicators`) reads the `/health` resources above instead, which is the group-by-task split the CLI reference explains.
+Five resources on the same mount (and the [listings](#deferrals-and-agent-sessions) packages serve beside them), under `/ops`, for driving a running instance: list its routes, describe one, read its health report, dispatch work to one, and watch what it is doing. [`craft exec`](/docs/reference/cli#exec) and the route commands in [`craft ops`](/docs/reference/cli#ops) are clients of exactly this API, and so is anything you point at it with `curl`. The rest of that family (`health`, `ready`, `indicators`) reads the `/health` probe resources above, not `GET /ops/health`, which is the group-by-task split the CLI reference explains; `GET /ops/health` is the tier-gated read of the same report for dashboards and agents.
 
 | Method and path | Tier | What |
 | --- | --- | --- |
@@ -605,7 +605,7 @@ Four rungs, one decision. Every rung verifies through the same `auth` options th
 
 ### Discovery on refusals (RFC 9728)
 
-A caller refused at the management door can find out what would satisfy it. Every bearer 401 carries a `resource_metadata` hint in its `WWW-Authenticate` challenge, and the `insufficient_scope` 403 carries the same hint, with the scopes that would admit the caller in its body's `scope` (`scope_mode: "any"` when either one does). The hint points at the server's RFC 9728 protected-resource metadata document (`/.well-known/oauth-protected-resource`, path-suffixed per resource), which names the issuer from the effective validator and, for the ops paths, lists the scope-gated tiers and capability scopes in `scopes_supported`. [`craft exec`](/docs/reference/cli#exec) and `craft ops` follow the hint automatically and fold scope, issuer, and remedy into their refusal message. A disabled tier still answers 404 and discloses nothing.
+A caller refused at the management door can find out what would satisfy it. Every bearer 401 carries a `resource_metadata` hint in its `WWW-Authenticate` challenge, and a bearer `insufficient_scope` 403 carries the same hint; every `insufficient_scope` 403 names the scopes the caller lacks in its body's `scope` (`scope_mode: "any"` when any one of them admits). The hint points at the server's RFC 9728 protected-resource metadata document (`/.well-known/oauth-protected-resource`, path-suffixed per resource), which names the issuer from the effective validator and, for the ops paths, lists the scope-gated tiers and capability scopes in `scopes_supported`. [`craft exec`](/docs/reference/cli#exec) and `craft ops` follow the hint automatically and fold scope, issuer, and remedy into their refusal message. A disabled tier still answers 404 and discloses nothing.
 
 ## Wiring the probes
 

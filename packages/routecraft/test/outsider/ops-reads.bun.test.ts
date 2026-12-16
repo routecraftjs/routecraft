@@ -15,6 +15,12 @@ const SECRET = "ops-reads-outsider-secret-please-change-me";
 const ISSUER = "https://idp.test";
 const AUDIENCE = "https://api.test";
 
+/** Drop every `ageMs`, which moves between two reads of the same state. */
+const withoutAge = (value: unknown): unknown =>
+  JSON.parse(JSON.stringify(value), (key, v: unknown) =>
+    key === "ageMs" ? undefined : v,
+  );
+
 const token = (scope: string): string =>
   signHs256({ secret: SECRET, claims: { scope } });
 
@@ -97,8 +103,10 @@ describe("outsider: the route listing and the health report as ops routes", () =
     ).json()) as Record<string, unknown>;
     expect(read["view"]).toBe("all");
     expect(read["status"]).toBe(probe["status"]);
-    expect(read["context"]).toEqual(probe["context"]);
-    expect(read["indicators"]).toEqual(probe["indicators"]);
+    expect(withoutAge(read["context"])).toEqual(withoutAge(probe["context"]));
+    expect(withoutAge(read["indicators"])).toEqual(
+      withoutAge(probe["indicators"]),
+    );
   });
 
   /**
