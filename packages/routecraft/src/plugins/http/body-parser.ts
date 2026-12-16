@@ -1,6 +1,7 @@
 import { isRoutecraftError } from "../../brand";
 import { rcError, type RCCode, type RoutecraftError } from "../../error";
 import { declaredLengthOver } from "./max-body-size.ts";
+import type { RefusalStatus } from "./response.ts";
 import {
   verifyWebhookSignature,
   type HttpWebhookSignatureOptions,
@@ -23,7 +24,7 @@ export interface ParsedRequestBody {
 }
 
 /** Body-stage error carrying the HTTP status the dispatcher should return. */
-export type HttpBodyError = RoutecraftError & { httpStatus: number };
+export type HttpBodyError = RoutecraftError & { httpStatus: RefusalStatus };
 
 /**
  * RC5039 signature rejection thrown by the pre-parse gate. Carries the
@@ -49,7 +50,7 @@ export function isSignatureRejection(
  * oversized body); the signature gate passes RC5039.
  */
 function bodyError(
-  httpStatus: number,
+  httpStatus: RefusalStatus,
   message: string,
   cause?: unknown,
   rc: RCCode = "RC5018",

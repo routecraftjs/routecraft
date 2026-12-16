@@ -38,7 +38,7 @@ export function missingCredentialResponse(
   requestUrl: string,
 ): Response {
   return jsonResponse(
-    { error: "unauthorized", reason: missingCredentialReason(scheme) },
+    { error: errorLabel(401), reason: missingCredentialReason(scheme) },
     { status: 401, headers: bearerChallengeHeaders(scheme, requestUrl) },
   );
 }
@@ -84,7 +84,7 @@ export function insufficientScopeResponse(
   const { scope, anyOf = false } = refusal;
   return jsonResponse(
     {
-      error: "forbidden",
+      error: errorLabel(403),
       reason: "insufficient_scope",
       scope,
       ...(anyOf ? { scope_mode: "any" } : {}),
@@ -110,8 +110,8 @@ export function methodNotAllowed(allow: string): Response {
   return new Response(null, { status: 405, headers: { Allow: allow } });
 }
 
-/** Reason phrases for the statuses a door refuses with. */
-const STATUS_TEXT: Readonly<Record<number, string>> = {
+/** Reason phrases for the statuses a door refuses with (RFC 9110 names). */
+const STATUS_TEXT = {
   400: "Bad Request",
   401: "Unauthorized",
   403: "Forbidden",
@@ -119,10 +119,22 @@ const STATUS_TEXT: Readonly<Record<number, string>> = {
   405: "Method Not Allowed",
   409: "Conflict",
   410: "Gone",
+  413: "Content Too Large",
   429: "Too Many Requests",
   500: "Internal Server Error",
   503: "Service Unavailable",
-};
+} as const satisfies Readonly<Record<number, string>>;
+
+/** A status a door refuses with; {@link errorLabel} only accepts these. */
+export type RefusalStatus = keyof typeof STATUS_TEXT;
+
+/**
+ * The `error` word a JSON refusal carries for its status: the reason phrase in
+ * lower case. One table, so a status and the word sent with it cannot drift.
+ */
+export function errorLabel(status: RefusalStatus): string {
+  return STATUS_TEXT[status].toLowerCase();
+}
 
 /**
  * A refusal re-rendered for a browser loading a page: the same status as
@@ -140,7 +152,10 @@ export function textRefusal(response: Response): Response {
     if (value !== null) headers.set(name, value);
   }
   void response.body?.cancel();
-  return new Response(STATUS_TEXT[response.status] ?? String(response.status), {
+  const text = (STATUS_TEXT as Readonly<Record<number, string>>)[
+    response.status
+  ];
+  return new Response(text ?? String(response.status), {
     status: response.status,
     headers,
   });

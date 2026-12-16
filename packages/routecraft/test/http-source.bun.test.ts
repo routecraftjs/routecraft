@@ -1300,7 +1300,7 @@ describe("HTTP Source Adapter", () => {
   /**
    * @case Maximum body size enforces 413
    * @preconditions http.maxBodySize is small; POST sends a larger body
-   * @expectedResult Server responds 413
+   * @expectedResult Server responds 413 labelled "content too large", not "bad request"
    */
   test("body exceeding maxBodySize returns 413", async () => {
     const bound = await bootHttp({
@@ -1319,6 +1319,9 @@ describe("HTTP Source Adapter", () => {
       body: new Uint8Array(64),
     });
     expect(res.status).toBe(413);
+    expect(((await res.json()) as { error: string }).error).toBe(
+      "content too large",
+    );
   });
 
   /**
