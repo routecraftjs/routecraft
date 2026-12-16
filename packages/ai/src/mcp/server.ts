@@ -1777,8 +1777,13 @@ export class McpServer {
           served.set(name, { entry: proxied.entry, proxied });
         }
       }
-      // The built-in, or the application route that replaced it.
-      const connections = this.service.local.get(CONNECTIONS_TOOL);
+      // The built-in, or the application route that replaced it; without
+      // per-caller clients there is no built-in, so a client mount stays
+      // that client's tools only.
+      const connections =
+        this.service.grants === undefined
+          ? undefined
+          : this.service.local.get(CONNECTIONS_TOOL);
       if (
         connections !== undefined &&
         !served.has(CONNECTIONS_TOOL) &&

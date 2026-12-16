@@ -239,8 +239,8 @@ export function createManagementHandler(
       );
     }
 
-    // An unknown path answers as a known one would to a caller the tier
-    // refuses, so a probe cannot tell which ops routes exist.
+    // A caller the tier refuses gets the same answer for an unknown path as
+    // for a GET on a real one, rather than a 404 that maps the surface.
     const verdict = await admitToTier(tiers.introspection, context);
     if (verdict.kind !== "admit") return refuse(verdict, onRefused, req.url);
     return notFound();
