@@ -143,7 +143,7 @@ describe("outsider: a route scope refusal is counted", () => {
   /**
    * @case An http() route's authorize() refuses an authenticated caller for a missing scope
    * @preconditions A walled default server with a jwt validator and a route requiring scope orders:write
-   * @expectedResult 403, and one auth:rejected with reason insufficient_scope, scheme bearer and source http; a caller holding the scope emits none; a route that answers 202 before its pipeline runs still reports the refusal once the pipeline refuses
+   * @expectedResult 403, and one auth:rejected with reason insufficient_scope, scheme bearer and source http; a caller holding the scope emits none; a route that answers 202 before its pipeline runs still reports the refusal once the pipeline refuses, and a responder that defers to the pipeline reports it exactly once
    */
   test("emits auth:rejected with insufficient_scope", async () => {
     const booted = await bootServer((builder) =>
@@ -175,6 +175,17 @@ describe("outsider: a route scope refusal is counted", () => {
               }),
             )
             .transform(() => ({ ok: true })),
+          craft()
+            .id("orders-deferred")
+            .authorize({ scopes: ["orders:write"] })
+            .from(
+              http({
+                path: "/orders/deferred",
+                method: "POST",
+                respond: () => undefined,
+              }),
+            )
+            .transform(() => ({ ok: true })),
         ]),
     );
     t = booted.ctx;
@@ -201,6 +212,14 @@ describe("outsider: a route scope refusal is counted", () => {
     });
     expect(detached.status).toBe(202);
     expect(await waitFor(() => rejections.length === 2)).toBe(true);
+
+    const deferred = await fetch(`${base}/orders/deferred`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token("other")}` },
+    });
+    expect(deferred.status).toBe(403);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rejections).toHaveLength(3);
   });
 });
 

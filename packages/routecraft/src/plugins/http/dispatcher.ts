@@ -528,7 +528,12 @@ export function createDispatcher(
         // boundary has already logged it; logging again would duplicate.
         const settled = finished.then(
           (result) => result,
-          (err: unknown) => {
+          () => undefined,
+        );
+        // A run the responder answered never reaches the catch below, so its
+        // scope refusal is counted here; a deferred run is counted there.
+        const countDetachedRefusal = (): void => {
+          finished.catch((err: unknown) => {
             if (
               principal !== undefined &&
               callerRefusalOf(err, { routeId: entry.routeId, principal })
@@ -536,9 +541,8 @@ export function createDispatcher(
             ) {
               safeNotify(() => opts.onScopeRefused?.(principal.scheme));
             }
-            return undefined;
-          },
-        );
+          });
+        };
         // The response is built by the responder, so nothing will ever read
         // the exchange's body, and a stream holds its socket or file
         // descriptor until GC finalises it. Cancelling can itself reject (a
@@ -576,10 +580,12 @@ export function createDispatcher(
           // The pipeline is already running and cannot be un-started, so the
           // orphaned body still needs releasing before the 500 goes out.
           cancelUnreadBody();
+          countDetachedRefusal();
           throw error;
         }
         if (descriptor !== undefined) {
           cancelUnreadBody();
+          countDetachedRefusal();
           const response = serialiseDescriptor(descriptor);
           emitCompleted(opts, {
             method: reported,
