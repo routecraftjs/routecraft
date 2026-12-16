@@ -244,7 +244,7 @@ describe("the ops management API", () => {
   /**
    * @case A valid credential lacking the scope is refused, distinguishably
    * @preconditions tiers.introspection "ops:introspection", caller presents the nobody key, which authenticates but carries no scopes
-   * @expectedResult 403 with reason insufficient_scope and the scope named. The identity is fine and the credential is not, which is a different remedy from re-authenticating
+   * @expectedResult 403 with reason insufficient_scope naming the capability scope and the tier scope, either of which admits. The identity is fine and the credential is not, which is a different remedy from re-authenticating
    */
   test("refuses an admitted principal that lacks the scope", async () => {
     const port = await start({
@@ -258,7 +258,7 @@ describe("the ops management API", () => {
     );
     expect(status).toBe(403);
     expect(body.reason).toBe("insufficient_scope");
-    expect(body.scope).toBe("ops:introspection");
+    expect(body.scope).toBe("ops:routes:read ops:introspection");
   });
 
   /**
@@ -318,7 +318,7 @@ describe("the ops management API", () => {
       { key: "nobody" },
     );
     expect(apiKeyCall.status).toBe(403);
-    expect(apiKeyCall.body.scope).toBe("ops:introspection");
+    expect(apiKeyCall.body.scope).toBe("ops:routes:read ops:introspection");
     expect(apiKeyCall.headers.get("www-authenticate")).toBeNull();
     await t?.stop();
     t = undefined;

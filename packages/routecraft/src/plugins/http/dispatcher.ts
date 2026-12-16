@@ -1,5 +1,6 @@
 import { jsonResponse, missingCredentialResponse } from "./response.ts";
 import { callerRefusalResponse } from "./caller-refusal.ts";
+import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import {
@@ -144,6 +145,13 @@ export interface DispatcherOptions {
    * observability surface as credential failures.
    */
   onSignatureRejected?: (reason: HttpWebhookSignatureRejection) => void;
+  /**
+   * Called when a route's `.authorize()` refuses an authenticated caller
+   * for a missing scope. The plugin emits `auth:rejected` with reason
+   * `insufficient_scope`, the same event the ops tiers raise for the same
+   * refusal, so a scope-gated route is counted like a scope-gated tier.
+   */
+  onScopeRefused?: (scheme: string) => void;
   /** Where the dispatcher logs. Default `defaultLogger()`. */
   logger?: Logger;
 }
@@ -684,6 +692,13 @@ export function createDispatcher(
           { err, routeId: entry.routeId, method, path: pathname },
           "http source: route refused the caller",
         );
+        if (
+          principal !== undefined &&
+          callerRefusalOf(err, { routeId: entry.routeId, principal })?.kind ===
+            "insufficient_scope"
+        ) {
+          safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+        }
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,

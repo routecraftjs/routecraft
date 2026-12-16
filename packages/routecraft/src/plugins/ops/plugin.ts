@@ -33,6 +33,7 @@ import {
 } from "./indicator";
 import { createManagementApi } from "./management";
 import { createManagementHandler } from "./mount";
+import { registerManagementReads } from "./management-routes.ts";
 import { createHealthHandler } from "./report";
 import { HealthState } from "./state";
 import { OPS, OpsContributions, type ContributedIndicator } from "./store";
@@ -351,12 +352,14 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         details: detailsExposure,
         uptime: () => process.uptime(),
       });
+      const api = createManagementApi({
+        routes: c.routes,
+        execution: c.execution,
+        observe: c.observe,
+      });
+      registerManagementReads(contributions, c.routes, api, state);
       const management = createManagementHandler({
-        api: createManagementApi({
-          routes: c.routes,
-          execution: c.execution,
-          observe: c.observe,
-        }),
+        api,
         tiers,
         onRefused: ({ reason, scheme }) => {
           c.emit("auth:rejected", { reason, scheme, source: "ops" });

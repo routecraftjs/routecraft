@@ -242,9 +242,13 @@
   "post list": {
     "status": 405,
     "headers": {
+      "content-type": "application/json; charset=utf-8",
       "allow": "GET, HEAD"
     },
-    "body": null
+    "body": {
+      "error": "method not allowed",
+      "allowed": ["GET", "HEAD"]
+    }
   },
   "head list": {
     "status": 200,
@@ -256,9 +260,13 @@
   "delete describe": {
     "status": 405,
     "headers": {
+      "content-type": "application/json; charset=utf-8",
       "allow": "GET, HEAD"
     },
-    "body": null
+    "body": {
+      "error": "method not allowed",
+      "allowed": ["GET", "HEAD"]
+    }
   },
   "client list": [
     {
@@ -329,12 +337,13 @@
     "status": 403,
     "headers": {
       "content-type": "application/json; charset=utf-8",
-      "www-authenticate": "Bearer realm=\"routecraft\", error=\"insufficient_scope\", scope=\"ops:introspection\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/routes\""
+      "www-authenticate": "Bearer realm=\"routecraft\", error=\"insufficient_scope\", resource_metadata=\"<base>/.well-known/oauth-protected-resource/ops/routes\""
     },
     "body": {
       "error": "forbidden",
       "reason": "insufficient_scope",
-      "scope": "ops:introspection"
+      "scope": "ops:routes:read ops:introspection",
+      "scope_mode": "any"
     }
   },
   "gated, operator": {
@@ -393,5 +402,5 @@
       "hooks": []
     }
   },
-  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:introspection."
+  "client gated, anonymous": "OpsClientError: Refused: this surface requires a credential and none was presented.\nTokens are issued by https://idp.test.\nScopes this surface understands: ops:routes:read, ops:health:read, ops:introspection."
 }

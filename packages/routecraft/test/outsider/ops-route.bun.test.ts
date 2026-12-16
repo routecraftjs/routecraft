@@ -154,7 +154,12 @@ describe("outsider: an ops capability as a route", () => {
     expect(
       ((await discovery.json()) as { scopes_supported?: string[] })
         .scopes_supported,
-    ).toEqual(["ops:introspection", "ops:queues:read"]);
+    ).toEqual([
+      "ops:routes:read",
+      "ops:health:read",
+      "ops:introspection",
+      "ops:queues:read",
+    ]);
   });
 
   /**
@@ -232,11 +237,11 @@ describe("outsider: an ops capability as a route", () => {
   });
 
   /**
-   * @case An ops route path under a segment the management API serves
+   * @case An ops route path under a segment the ops plugin serves itself
    * @preconditions A plugin registering an ops route at /routes/mine
-   * @expectedResult The boot fails with RC5053 naming the segment, rather than the route answering a management path under its own tier
+   * @expectedResult The boot fails with RC5053 naming the segment, rather than the route shadowing the plugin's own route describe under its own tier
    */
-  test("refuses a path under routes or events", async () => {
+  test("refuses a path under routes, events or health", async () => {
     const squatter = definePlugin({
       id: "acme.squatter",
       optional: [OPS],
@@ -265,7 +270,7 @@ describe("outsider: an ops capability as a route", () => {
       ),
     ).rejects.toMatchObject({
       rc: "RC5053",
-      message: expect.stringMatching(/management API/),
+      message: expect.stringMatching(/ops plugin itself serves/),
     });
   });
 

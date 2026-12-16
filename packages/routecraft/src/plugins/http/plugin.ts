@@ -212,6 +212,14 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           });
         };
 
+        const onScopeRefused = (scheme: string) => {
+          c.emit("auth:rejected", {
+            reason: "insufficient_scope",
+            scheme,
+            source: mountId,
+          });
+        };
+
         // The effective-auth rule lives in the registry; these are facts.
         const mountAuth = ingress.resolveMountAuth(mount.auth);
         // An optional-identity mount keeps its validator and drops the wall.
@@ -287,6 +295,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           ...(apiKeyAt !== undefined ? { apiKeyAt } : {}),
           onAuthAbsent,
           onSignatureRejected,
+          onScopeRefused,
           logger: c.logger,
         });
         const fallback = mount.fallback;

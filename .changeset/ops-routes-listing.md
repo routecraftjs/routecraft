@@ -1,0 +1,5 @@
+---
+"@routecraft/routecraft": minor
+---
+
+`GET /ops/routes` and `GET /ops/routes/{id}` are ops routes now, and `GET /ops/health` is new beside them. Listing and describing admit `ops:routes:read` beside the introspection tier, so a dashboard can list routes without the whole tier; the health read admits `ops:health:read` and answers the detailed report with 200 whatever its status, while the `/health` probe stays where it is. What a client sees is unchanged apart from what every ops route already answers: a wrong method gets a 405 with `{ error, allowed }`, a missing scope a 403 that names both the capability scope and the tier's, and both new scopes are listed in the discovery document. `opsRoute` now refuses `health` as a first segment beside `routes` and `events`. An `http()` route whose `.authorize()` refuses an authenticated caller for a missing scope now emits `auth:rejected` with `insufficient_scope` under its mount's source, which is how the listing keeps the event the tier raised (refs #1023).
