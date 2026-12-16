@@ -298,7 +298,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    * @throws RC5003 when a hop of the caller has no issuer, or no credential
    *   store is installed
    */
-  async ownerFor(
+  async grantFor(
     serverId: string,
     auth: McpConnectAuth,
     caller: McpCaller | undefined,
@@ -909,18 +909,21 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         });
       }
     }
-    for (const candidate of candidates) {
-      if (found.get(candidate.owner)?.connected === true) continue;
-      const client = this.#host.client(candidate.serverId);
-      if (
-        client === undefined ||
-        !this.#host.callerClients().includes(candidate.serverId) ||
-        !(await this.#mayConnect(person, candidate.holder, client.auth))
-      ) {
-        continue;
-      }
-      found.set(candidate.owner, candidate);
-    }
+    // Asked at once, so a slow rule holds the screen for one rule time, not one per row.
+    const admitted = await Promise.all(
+      candidates.map(async (candidate) => {
+        if (found.get(candidate.owner)?.connected === true) return false;
+        const client = this.#host.client(candidate.serverId);
+        return (
+          client !== undefined &&
+          this.#host.callerClients().includes(candidate.serverId) &&
+          (await this.#mayConnect(person, candidate.holder, client.auth))
+        );
+      }),
+    );
+    candidates.forEach((candidate, index) => {
+      if (admitted[index] === true) found.set(candidate.owner, candidate);
+    });
     return [...found.values()];
   }
 
@@ -1152,10 +1155,10 @@ function principalOfChain(
 }
 
 /**
- * `holder` with its first hop replaced by `person` (who has no actor of
- * their own) when that hop is them:
- * an owner key keeps an issuer and subject only, and an account rule reads
- * the person's email. Another holder keeps its bare identity.
+ * An owner key keeps an issuer and subject only, and an account rule reads
+ * the person's email. So a holder whose first hop is `person` is returned
+ * as `person` (who has no actor of their own), keeping its actor; another
+ * holder keeps its bare identity.
  */
 function asPerson(holder: Principal, person: Principal): Principal {
   if (holder.issuer !== person.issuer || holder.subject !== person.subject) {
@@ -1293,7 +1296,7 @@ async function withinRuleTime<T>(
           () =>
             reject(
               new Error(
-                `${rule} did not answer within ${RULE_TIMEOUT_MS / 1000}s, so it counts as a refusal.`,
+                `${rule} did not answer within ${RULE_TIMEOUT_MS / 1000}s.`,
               ),
             ),
           RULE_TIMEOUT_MS,

@@ -805,6 +805,33 @@ describe("connect(): per-caller credentials", () => {
   });
 
   /**
+   * @case An account rule that never answers on the vendor's return
+   * @preconditions account never settles; Alice confirmed her ticket and consented at the vendor; timers are faked before the return
+   * @expectedResult Once the rule time has passed the return ends as wrong-account and nothing is stored
+   */
+  test("an account rule that never answers refuses the sign-in", async () => {
+    server = oauthRemote(URL_);
+    const store = new MemoryCredentialStore();
+    const service = await start(store, {
+      account: () => new Promise<boolean>(() => undefined),
+    });
+    const link = await signInLink(service, person("alice", "alice@acme.test"));
+    browser = ALICE;
+    const started = await begin(link, ALICE);
+    const clock = FakeTimers.install({
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+    try {
+      const status = comeBack(service, started, { email: "alice@acme.test" });
+      await clock.tickAsync(15_000);
+      expect(await status).toBe("wrong-account");
+    } finally {
+      clock.uninstall();
+    }
+    expect(await store.list()).toEqual([]);
+  });
+
+  /**
    * @case A strict sameEmail rule from the connections screen
    * @preconditions account: sameEmail({ strict: true }); Alice has never called; the sign-in plugin says her email is verified, or does not say so
    * @expectedResult Her own row connects with her verified vendor account when the plugin says verified, and is refused as wrong-account when it does not

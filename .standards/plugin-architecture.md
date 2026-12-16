@@ -132,9 +132,7 @@ capability, never a plugin.
 reads under `name@N` keeps its shape for as long as that name exists.
 Removing or retyping a member, adding a member a provider must implement, or
 changing what a member means ships as `name@N+1`, declared as a new token
-beside or instead of the old one. An optional member no provider has to
-set, which every consumer reads as possibly absent, is an addition and
-keeps `name@N`; the snapshot still records it. Two versions of one port are two ports: a
+beside or instead of the old one. Two versions of one port are two ports: a
 `replaces` naming a version nobody provides while a sibling version is
 installed is `RC1119`, and an unmet `requires` names the installed sibling
 in `RC1104`. `test/port-contracts.bun.test.ts` holds every port exported

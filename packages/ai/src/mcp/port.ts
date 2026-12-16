@@ -29,6 +29,10 @@ export type McpClientConfig =
  * clients it calls. The `mcp()` source registers its routes here, and the
  * agent tool selection, the `mcp()` client and the proxy read the clients'
  * tools from here.
+ *
+ * `grants` and `discover` joined `routecraft.ai.mcp@1` before 0.8.0 as
+ * optional members no provider has to set: a consumer reads each as
+ * possibly absent.
  */
 export interface McpService {
   /**
@@ -113,7 +117,11 @@ export interface McpService {
     | undefined;
 }
 
-/** The grant one call to a per-caller client runs on. */
+/**
+ * The grant one call to a per-caller client runs on.
+ *
+ * @internal
+ */
 export interface McpCallerGrant {
   /** The store owner of the credential. */
   readonly owner: string;
@@ -124,6 +132,8 @@ export interface McpCallerGrant {
 /**
  * The per-caller credentials as the rest of the MCP plugin uses them: the
  * store owner a call runs on, and the vendor's redirect back.
+ *
+ * @internal
  */
 export interface McpCallerGrants {
   /** The path and method {@link McpCallerGrants.handle} answers. */
@@ -135,7 +145,7 @@ export interface McpCallerGrants {
    * @throws AI2005 when the call has no admitted caller, or the caller
    *   holds no credential (with a sign-in link bound to the error)
    */
-  ownerFor(
+  grantFor(
     serverId: string,
     auth: McpConnectAuth,
     caller: McpCaller | undefined,

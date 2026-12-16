@@ -354,7 +354,7 @@ export async function dispatchMcpCallRaw(
         message: `mcp dispatch: client "${serverId}" calls with each caller's own credential, and the MCP plugin serves no sign-in for it.`,
       });
     }
-    grant = await grants.ownerFor(serverId, auth, caller);
+    grant = await grants.grantFor(serverId, auth, caller);
   }
   try {
     return await connections.callTool(
