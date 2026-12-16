@@ -457,7 +457,10 @@ export function createDispatcher(
       const message =
         err instanceof Error ? err.message : "request body could not be parsed";
       const response = jsonResponse(
-        { error: "bad request", message },
+        {
+          error: status === 413 ? "content too large" : "bad request",
+          message,
+        },
         { status },
       );
       emitCompleted(opts, {
