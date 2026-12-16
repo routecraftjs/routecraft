@@ -71,7 +71,7 @@ import {
 } from "./cors.ts";
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
-import { consentFor } from "./consent.ts";
+import { consentFor, type ConsentKind } from "./consent.ts";
 import { openHopResult, unalteredHopResult } from "./dispatch.ts";
 import {
   loadUiHtml,
@@ -149,7 +149,7 @@ type McpToolCallResult = {
    * The sign-in the call needs, when it failed for want of the caller's own
    * credential: raised as a URL elicitation to a client that declared it.
    */
-  signIn?: { readonly url: string; readonly kind: "sign-in" | "more-access" };
+  signIn?: { readonly url: string; readonly kind: ConsentKind };
 };
 
 /**

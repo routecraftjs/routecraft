@@ -708,6 +708,12 @@
     "retryable": false
   },
   {
+    "code": "AI2006",
+    "category": "Adapter",
+    "message": "MCP client needs more access for this caller",
+    "retryable": false
+  },
+  {
     "code": "OS1001",
     "category": "Adapter",
     "message": "Isolation tier unavailable",

@@ -608,6 +608,7 @@ declare module "@routecraft/routecraft" {
     AI2004: RCMeta;
     /** MCP client has no credential for this caller: they sign in first */
     AI2005: RCMeta;
+    /** MCP client needs more access for this caller: the vendor refused a scope */
     AI2006: RCMeta;
   }
 }

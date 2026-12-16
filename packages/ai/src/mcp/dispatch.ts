@@ -20,6 +20,7 @@ import {
   type McpClientHttpConfig,
   type McpRawToolResult,
 } from "./types.ts";
+import { firstInCauses } from "./cause-chain.ts";
 
 /**
  * The trace context a tool call may carry, and what has a say over whether
@@ -211,13 +212,7 @@ export function relayRemoteError(error: unknown, routeId: string): void {
  * ```
  */
 export function remoteErrorTextOf(error: unknown): string | undefined {
-  let current = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    const text = REMOTE_TEXT.get(current);
-    if (text !== undefined) return text;
-    current = current.cause;
-  }
-  return undefined;
+  return firstInCauses(error, (link) => REMOTE_TEXT.get(link));
 }
 
 /**

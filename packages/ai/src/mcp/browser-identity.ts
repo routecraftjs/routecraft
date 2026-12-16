@@ -68,6 +68,12 @@ export interface McpConnectionRow {
   readonly scopes?: readonly string[];
 }
 
+/** What a person chose on the confirm screen, handed to {@link McpConnectionSource.begin}. */
+export interface McpSignInChoice {
+  /** The scopes the person switched on. */
+  readonly scopes?: readonly string[];
+}
+
 /** One scope a confirm screen offers before a person leaves for the vendor. */
 export interface McpScopeChoice {
   /** The scope as the vendor names it, and as {@link McpConnectionSource.begin} takes it. */
@@ -124,15 +130,15 @@ export interface McpConnectionSource {
    *
    * `choice.scopes` is the set the person switched on, from the ticket's
    * {@link McpConnectView.scopes}; the vendor is asked for exactly these. A
-   * set that leaves out a required scope or names one the client does not
-   * declare is refused with `failed`. Left out, every declared scope is
-   * asked for. Until the new sign-in is stored, the row keeps the
+   * set that leaves out a required scope, names one the client does not
+   * declare, or is empty is refused with `failed`. Left out, every declared
+   * scope is asked for. Until the new sign-in is stored, the row keeps the
    * connection it had.
    */
   begin(
     person: McpBrowserPerson,
     ticket: string,
-    choice?: { readonly scopes?: readonly string[] },
+    choice?: McpSignInChoice,
   ): Promise<
     | { readonly location: URL; readonly setCookie: string }
     | { readonly status: McpConnectStatus }

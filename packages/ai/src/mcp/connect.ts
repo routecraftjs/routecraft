@@ -17,6 +17,14 @@ import type {
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
+import {
+  parseScope,
+  requiredScopes,
+  SCOPE_TOKEN,
+  scopeNames,
+  scopeOption,
+  scopeParam,
+} from "./scope-choice.ts";
 
 /** Brands a {@link connect} declaration, so it is told apart from `{ token }`. */
 const CONNECT = Symbol.for("routecraft.ai.mcp.connect");
@@ -529,16 +537,13 @@ function withScopes(
   needed: readonly string[],
 ): (string | McpScopeOption)[] {
   const held = scopes.map((entry) =>
-    typeof entry !== "string" && needed.includes(entry.scope)
-      ? { ...entry, optional: false }
+    needed.includes(scopeOption(entry).scope)
+      ? { ...scopeOption(entry), optional: false }
       : entry,
   );
   const names = scopeNames(held);
   return [...held, ...needed.filter((scope) => !names.includes(scope))];
 }
-
-/** An RFC 6749 scope-token. */
-const SCOPE_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
 
 /**
  * Refuse a `scopes` entry the vendor could not be asked for, a scope named
@@ -585,32 +590,6 @@ function assertScopes(
       });
     }
   }
-}
-
-/**
- * The scope names a `scopes` declaration asks for.
- *
- * @internal
- */
-export function scopeNames(
-  scopes: readonly (string | McpScopeOption)[] | undefined,
-): string[] {
-  return (scopes ?? []).map((entry) =>
-    typeof entry === "string" ? entry : entry.scope,
-  );
-}
-
-/**
- * The scope names a person cannot leave out of their sign-in.
- *
- * @internal
- */
-export function requiredScopes(
-  scopes: readonly (string | McpScopeOption)[] | undefined,
-): string[] {
-  return (scopes ?? [])
-    .filter((entry) => typeof entry === "string" || entry.optional !== true)
-    .map((entry) => (typeof entry === "string" ? entry : entry.scope));
 }
 
 /**
@@ -844,16 +823,22 @@ export interface ConnectCredential {
 /**
  * The scopes a stored sign-in holds: as the vendor granted them, or as the
  * sign-in asked for them when the token response named none.
+ */
+function grantedScopes(
+  credential: ConnectCredential,
+): readonly string[] | undefined {
+  const granted = parseScope(credential.tokens.scope);
+  return granted.length > 0 ? granted : credential.scopes;
+}
+
+/**
+ * The scopes a stored value holds, or `undefined` when it is not a sign-in.
  *
  * @internal
  */
-export function grantedScopes(
-  credential: ConnectCredential,
-): readonly string[] | undefined {
-  const granted = credential.tokens.scope?.split(/\s+/).filter(Boolean);
-  return granted !== undefined && granted.length > 0
-    ? granted
-    : credential.scopes;
+export function storedScopes(value: unknown): readonly string[] | undefined {
+  const credential = asConnectCredential(value);
+  return credential === undefined ? undefined : grantedScopes(credential);
 }
 
 /**
@@ -995,7 +980,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       ...(clientSecret !== undefined
         ? { token_endpoint_auth_method: "client_secret_post" }
         : {}),
-      ...(scopes.length > 0 ? { scope: scopes.join(" ") } : {}),
+      ...scopeParam(scopes),
     };
   }
 
@@ -1013,12 +998,16 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    * The scope a refresh asks for: what the login asked for, so a server
    * that wants the scope repeated on refresh gets it, plus `offline_access`
    * when the grant holds it, so the refresh still returns a refresh token.
-   * A person who left optional scopes out is never asked for them here.
+   * A person who left optional scopes out is never asked for them here,
+   * nor is one whose sign-in recorded no choice asked for scopes made
+   * optional since.
    */
   scopeForRefresh(tokens: StoredOAuthTokens): string | undefined {
-    const asked = [...(this.#asked ?? scopeNames(this.#config.options.scopes))];
+    const asked = [
+      ...(this.#asked ?? requiredScopes(this.#config.options.scopes)),
+    ];
     if (asked.length === 0) return undefined;
-    const granted = tokens.scope?.split(/\s+/) ?? [];
+    const granted = parseScope(tokens.scope);
     if (
       granted.includes("offline_access") &&
       !asked.includes("offline_access")
@@ -1438,8 +1427,7 @@ export function connectLogin(
         options.allowHttp === true,
         `mcpPlugin: clients.${serverId}.url`,
       );
-      const asked = scopeNames(auth.options.scopes);
-      const scope = asked.length > 0 ? { scope: asked.join(" ") } : {};
+      const scope = scopeParam(scopeNames(auth.options.scopes));
       if ((await sdk.auth(provider, { serverUrl, ...scope })) === "AUTHORIZED")
         return;
       const callback = await io.waitForCallback();

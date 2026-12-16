@@ -93,7 +93,10 @@ describe("connect({ scopes }): a person picks the vendor rights", () => {
     return sources[0]!;
   }
 
-  async function start(store = new MemoryCredentialStore()): Promise<{
+  async function start(
+    store = new MemoryCredentialStore(),
+    scopes: readonly (string | McpScopeOption)[] = SCOPES,
+  ): Promise<{
     service: McpService;
     store: MemoryCredentialStore;
   }> {
@@ -112,7 +115,7 @@ describe("connect({ scopes }): a person picks the vendor rights", () => {
             clients: {
               drive: {
                 url: URL_,
-                auth: connect({ clientId: "app-1", scopes: SCOPES }),
+                auth: connect({ clientId: "app-1", scopes }),
                 pins: {},
               },
             },
@@ -311,5 +314,71 @@ describe("connect({ scopes }): a person picks the vendor rights", () => {
       "connected",
     );
     await call(service);
+  });
+
+  /**
+   * @case A person switches off every scope of a client whose scopes are all optional
+   * @preconditions A client declaring only optional "write" and "share"; Alice confirms with none
+   * @expectedResult failed, so no sign-in without a scope asks the vendor for its defaults; the ticket still works for a real choice
+   */
+  test("a choice of no scope at all is refused", async () => {
+    server = oauthRemote(URL_);
+    const { service } = await start(undefined, [
+      { scope: "write", optional: true },
+      { scope: "share", optional: true },
+    ]);
+    const ticket = ticketOf(await refusal(service));
+    expect(await source().begin(ALICE, ticket, { scopes: [] })).toEqual({
+      status: "failed",
+    });
+    expect(await connectWith(service, ticket, ["share"])).toBe("connected");
+  });
+
+  /**
+   * @case The vendor refuses a call for a scope no sign-in could grant
+   * @preconditions Alice connected with every declared scope; the vendor wants "admin", which the client does not declare
+   * @expectedResult No AI2006 and no link: the call fails as it did before scope choice, and no grant is asked for
+   */
+  test("a refusal for an undeclared scope hands out no link", async () => {
+    server = oauthRemote(URL_);
+    const { service } = await start();
+    expect(
+      await connectWith(service, ticketOf(await refusal(service)), [
+        "read",
+        "write",
+        "share",
+      ]),
+    ).toBe("connected");
+    events = [];
+    server.requireScope("admin");
+    const error = await refusal(service);
+    expect(error).toBeDefined();
+    expect(error).not.toMatchObject({ rc: "AI2006" });
+    expect(consentUrlOf(error)).toBeUndefined();
+    expect(events).toHaveLength(0);
+  });
+
+  /**
+   * @case A refresh of a credential stored with no recorded choice
+   * @preconditions Alice's stored credential has no scopes kept beside its tokens, as one stored before scope choice
+   * @expectedResult The refresh asks for the required scope only, never for one made optional since
+   */
+  test("a refresh with no recorded choice asks for the required scopes", async () => {
+    server = oauthRemote(URL_);
+    const { service, store } = await start();
+    expect(
+      await connectWith(service, ticketOf(await refusal(service)), ["read"]),
+    ).toBe("connected");
+    const owner = callerCredentialOwner("mcp:drive", alice());
+    const stored = (await store.get(owner))!;
+    const legacy = { ...(stored.value as Record<string, unknown>) };
+    delete legacy["scopes"];
+    await store.put(owner, legacy, { ifVersion: stored.version });
+    server.expireAccess();
+    await call(service);
+    const refresh = server.tokenRequests.find(
+      (form) => form.get("grant_type") === "refresh_token",
+    );
+    expect(refresh?.get("scope")).toBe("read");
   });
 });

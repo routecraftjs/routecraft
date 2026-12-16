@@ -144,6 +144,7 @@ export {
   type McpConnectStatus,
   type McpConnectView,
   type McpScopeChoice,
+  type McpSignInChoice,
   type McpAccountRule,
   type McpConnectApprover,
   type McpConnectAuth,

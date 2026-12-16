@@ -1420,13 +1420,13 @@ See [each caller their own account](/docs/advanced/call-an-mcp#each-caller-their
 MCP client needs more access for this caller
 
 **Why it happens**  
-The vendor refused a tool call with `403 insufficient_scope`: the caller's connected account does not grant a scope the tool needs, often one they switched off when they connected. The call did not run at the vendor.
+The vendor refused a tool call with `403 insufficient_scope`: the caller's connected account does not grant a scope the tool needs, often one they switched off when they connected.
 
-Over MCP the caller is handed a link, as for [`AI2005`](#ai-2005): it opens the sign-in plugin's confirm screen with the scopes the vendor named switched on. Their connection keeps working until the new sign-in is stored. `consentUrlOf(error)` from `@routecraft/ai` returns the link.
+It is raised only when the vendor names a scope the client declares and the connection does not hold, so a new sign-in can grant it; any other `insufficient_scope` fails the call as a remote failure. Over MCP the caller is handed a link, as for [`AI2005`](#ai-2005): it opens the sign-in plugin's confirm screen with those scopes switched on. Their connection keeps working until the new sign-in is stored. `consentUrlOf(error)` from `@routecraft/ai` returns the link.
 
 **Suggestion**  
 - Open the link, allow the access the call needs, and run the call again.
-- When the vendor names a scope the client does not declare in `connect({ scopes })`, the gateway logs a warning naming it and the screen cannot offer it: add the scope to the client's `scopes`.
+- When the vendor names a scope the client does not declare in `connect({ scopes })`, the gateway logs a warning naming it and no screen can offer it: add the scope to the client's `scopes`.
 
 See [which rights a person grants](/docs/advanced/call-an-mcp#which-rights-a-person-grants).
 

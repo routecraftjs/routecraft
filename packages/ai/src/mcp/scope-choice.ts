@@ -1,7 +1,62 @@
 import type { McpScopeChoice } from "./browser-identity.ts";
-import { requiredScopes, scopeNames, type McpScopeOption } from "./connect.ts";
+import type { McpScopeOption } from "./connect.ts";
 
-type Declared = readonly (string | McpScopeOption)[] | undefined;
+/** One `connect({ scopes })` entry. */
+type ScopeEntry = string | McpScopeOption;
+type Declared = readonly ScopeEntry[] | undefined;
+
+/** An RFC 6749 scope-token. @internal */
+export const SCOPE_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
+
+/**
+ * An entry in its object form: a plain string is a required scope labelled
+ * with its own name.
+ *
+ * @internal
+ */
+export function scopeOption(entry: ScopeEntry): McpScopeOption {
+  return typeof entry === "string" ? { scope: entry } : entry;
+}
+
+/**
+ * The scope names a `scopes` declaration asks for.
+ *
+ * @internal
+ */
+export function scopeNames(declared: Declared): string[] {
+  return (declared ?? []).map((entry) => scopeOption(entry).scope);
+}
+
+/**
+ * The scope names a person cannot leave out of their sign-in.
+ *
+ * @internal
+ */
+export function requiredScopes(declared: Declared): string[] {
+  return (declared ?? [])
+    .map(scopeOption)
+    .filter((option) => option.optional !== true)
+    .map((option) => option.scope);
+}
+
+/**
+ * The scopes in an RFC 6749 space-separated `scope` value.
+ *
+ * @internal
+ */
+export function parseScope(value: string | undefined): string[] {
+  return value?.split(/\s+/).filter(Boolean) ?? [];
+}
+
+/**
+ * The `scope` parameter that asks for `scopes`, left out when there are
+ * none.
+ *
+ * @internal
+ */
+export function scopeParam(scopes: readonly string[]): { scope?: string } {
+  return scopes.length > 0 ? { scope: scopes.join(" ") } : {};
+}
 
 /**
  * The scopes a confirm screen offers for a client's declaration, or
@@ -15,8 +70,7 @@ export function scopeChoices(
   needed: readonly string[] | undefined,
 ): readonly McpScopeChoice[] | undefined {
   if (declared === undefined || !offersChoice(declared)) return undefined;
-  return declared.map((entry) => {
-    const option = typeof entry === "string" ? { scope: entry } : entry;
+  return declared.map(scopeOption).map((option) => {
     return {
       scope: option.scope,
       label: option.label ?? option.scope,
@@ -31,8 +85,10 @@ export function scopeChoices(
  * The scopes a sign-in asks the vendor for: every declared one when the
  * person made no choice, else the chosen set in declaration order.
  *
- * @returns `undefined` when the choice leaves out a required scope or names
- *   one the client does not declare
+ * @returns `undefined` when the choice leaves out a required scope, names
+ *   one the client does not declare, or is empty where the client declares
+ *   scopes: no `scope` parameter would ask the vendor for its defaults,
+ *   which are wider than nothing
  *
  * @internal
  */
@@ -51,7 +107,8 @@ export function chosenScopes(
   if (requiredScopes(declared).some((scope) => !choice.includes(scope))) {
     return undefined;
   }
-  return names.filter((scope) => choice.includes(scope));
+  const asked = names.filter((scope) => choice.includes(scope));
+  return asked.length === 0 && names.length > 0 ? undefined : asked;
 }
 
 /**

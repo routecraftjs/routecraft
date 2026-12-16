@@ -15,8 +15,7 @@ import {
   connectOwner,
   isKeyAuth,
   storedAccount,
-  asConnectCredential,
-  grantedScopes,
+  storedScopes,
 } from "./connect.ts";
 import {
   mayConnect,
@@ -253,9 +252,7 @@ function rowOf(held: Held, method: string): McpConnectionRow {
 /** The vendor account and the scopes kept beside a stored credential. */
 function detailsOf(value: unknown): Pick<Held, "account" | "scopes"> {
   const account = storedAccount(value);
-  const credential = asConnectCredential(value);
-  const scopes =
-    credential === undefined ? undefined : grantedScopes(credential);
+  const scopes = storedScopes(value);
   return {
     ...(account !== undefined ? { account } : {}),
     ...(scopes !== undefined ? { scopes } : {}),
