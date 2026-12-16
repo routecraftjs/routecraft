@@ -432,7 +432,12 @@ export class TelemetryDb {
           startedAt: m.timestamp,
           completedAt: null,
           durationMs: null,
+          principal: null,
+          deferralId: null,
           error: null,
+          errorCode: null,
+          errorStep: null,
+          errorAttempt: null,
         },
     );
   }

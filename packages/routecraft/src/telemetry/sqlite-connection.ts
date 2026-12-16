@@ -6,7 +6,12 @@ import {
 } from "../shared/sqlite/driver.ts";
 import type { SqliteDatabase } from "../shared/sqlite/types.ts";
 import { resolveDatabasePath } from "../shared/sqlite/database.ts";
-import { ADDED_COLUMNS, ALL_DDL, POST_MIGRATION_DDL } from "./schema.ts";
+import {
+  ADDED_COLUMNS,
+  ALL_DDL,
+  POST_MIGRATION_DDL,
+  SETTLE_PARKED,
+} from "./schema.ts";
 import type { Logger } from "../logger.ts";
 
 /**
@@ -23,17 +28,18 @@ export interface SqliteConnectionOptions {
   /** Enable WAL mode (defaults to `true`). */
   walMode?: boolean;
   /**
-   * Maximum number of exchange rows to retain.
-   * Older rows are pruned on startup and periodically.
-   * Set to `0` to disable exchange pruning. Defaults to `0` (disabled).
+   * How long rows are kept, in milliseconds, per kind; absent or `0` keeps
+   * that kind for good. Removing an exchange removes its events and
+   * snapshot with it.
    */
-  maxExchanges?: number;
-  /**
-   * Maximum number of event rows to retain.
-   * Older rows are pruned on startup and periodically.
-   * Set to `0` to disable event pruning. Defaults to `0` (disabled).
-   */
-  maxEvents?: number;
+  retention?: RetentionMs;
+}
+
+/** Row ages in milliseconds, per kind. */
+export interface RetentionMs {
+  readonly exchanges?: number;
+  readonly events?: number;
+  readonly snapshots?: number;
 }
 
 /**
@@ -42,10 +48,26 @@ export interface SqliteConnectionOptions {
  */
 const SQLITE_CONSUMER = "telemetry (sqlite)";
 
+/** How long a write waits on another connection's lock. */
+const BUSY_TIMEOUT_MS = 5_000;
+
+/** Rows one prune statement removes before it yields the write lock. */
+const PRUNE_BATCH = 5_000;
+
 /**
  * Default prune interval in milliseconds (60 seconds).
  */
 const PRUNE_INTERVAL_MS = 60_000;
+
+/**
+ * Contexts running in this process, per database file. Shared across
+ * connections so one connection's prune never takes a row another
+ * connection to the same file is still writing.
+ */
+const LIVE_CONTEXTS = new Map<
+  string,
+  { readonly contexts: Set<string>; connections: number }
+>();
 
 /**
  * Shared SQLite connection for telemetry.
@@ -67,20 +89,37 @@ export class SqliteConnection {
   readonly db: TelemetryDatabase;
   readonly logger: Pick<Logger, "warn"> | undefined;
   private pruneTimer: ReturnType<typeof setInterval> | undefined;
+  /** Contexts in this process writing to the same file, whose unfinished rows stay. */
+  private readonly live: Set<string>;
+  private readonly dbPath: string;
+  /** The contexts this connection marked, released from {@link live} on close. */
+  private readonly marked = new Set<string>();
 
-  private constructor(db: TelemetryDatabase, logger?: Pick<Logger, "warn">) {
+  private constructor(
+    db: TelemetryDatabase,
+    dbPath: string,
+    logger?: Pick<Logger, "warn">,
+  ) {
     this.db = db;
     this.logger = logger;
+    this.dbPath = dbPath;
+    let shared = LIVE_CONTEXTS.get(dbPath);
+    if (shared === undefined) {
+      shared = { contexts: new Set(), connections: 0 };
+      LIVE_CONTEXTS.set(dbPath, shared);
+    }
+    shared.connections++;
+    this.live = shared.contexts;
   }
 
   /**
    * Open (or create) the telemetry database.
    *
-   * When `maxExchanges` or `maxEvents` are greater than 0, the connection
-   * prunes on startup and schedules periodic pruning automatically.
+   * When any retention age is set, the connection prunes on startup and
+   * schedules periodic pruning automatically.
    * The timer is stopped when {@link close} is called.
    *
-   * @param options - Database path and retention limits.
+   * @param options - Database path and retention ages.
    * @param logger - Optional telemetry logger for the failure paths.
    * @param loaders - Driver loader injection point for tests.
    * @returns A connection, or `null` when no driver resolved or the
@@ -121,6 +160,9 @@ export class SqliteConnection {
       if (walMode) {
         db.exec("PRAGMA journal_mode = WAL");
       }
+      // A second process migrating or pruning the same file waits for the
+      // lock instead of losing its sink.
+      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
 
       for (const ddl of ALL_DDL) {
         db.exec(ddl);
@@ -130,8 +172,8 @@ export class SqliteConnection {
         db.exec(ddl);
       }
 
-      const conn = new SqliteConnection(db, logger);
-      conn.startPruning(options?.maxExchanges ?? 0, options?.maxEvents ?? 0);
+      const conn = new SqliteConnection(db, dbPath, logger);
+      conn.startPruning(options?.retention ?? {});
       return conn;
     } catch (err) {
       logger?.warn({ err }, "Failed to open telemetry SQLite database");
@@ -146,55 +188,186 @@ export class SqliteConnection {
   }
 
   /**
-   * Run an initial prune and schedule periodic pruning if limits are set.
+   * Note a context this process runs. Its unfinished exchanges are still
+   * being written, so pruning by any connection in this process to the same
+   * file leaves them however long ago they started. Another process's
+   * contexts are not known here.
+   *
+   * @internal
    */
-  private startPruning(maxExchanges: number, maxEvents: number): void {
-    if (maxExchanges <= 0 && maxEvents <= 0) return;
+  markLive(contextId: string): void {
+    this.live.add(contextId);
+    this.marked.add(contextId);
+  }
 
-    this.prune(maxExchanges, maxEvents);
+  /**
+   * Run an initial prune and schedule periodic pruning if any age is set.
+   */
+  private startPruning(retention: RetentionMs): void {
+    if (!(retention.exchanges || retention.events || retention.snapshots)) {
+      return;
+    }
+    this.prune(retention, Date.now());
     this.pruneTimer = setInterval(
-      () => this.prune(maxExchanges, maxEvents),
+      () => this.prune(retention, Date.now()),
       PRUNE_INTERVAL_MS,
     );
     this.pruneTimer.unref();
   }
 
   /**
-   * Delete old rows beyond the configured retention limits.
-   * Uses ROWID ordering for efficient deletion without scanning timestamps.
+   * Delete rows older than their kind's age, in batches of
+   * {@link PRUNE_BATCH} so the writer never waits on one long transaction.
+   *
+   * An exchange's age runs from when it ended, so a long run is not dropped
+   * while it still writes, and a parked (`deferred`) exchange stays until it
+   * settles. One that never ended is counted from its start unless its
+   * context is running in this process (on any connection to the file): a crash leaves such rows behind,
+   * and nothing else would ever remove them.
+   *
+   * An exchange's events go together, once its newest is past the age, and
+   * stay while it is parked or still running here: a trace with its first
+   * steps cut would renumber the rest and break the row's step reference. It takes its events and snapshot with it, matched on the
+   * context too because exchange ids repeat across contexts. Capture times
+   * are compared with `julianday` since the column holds either the ISO form
+   * or SQLite's own `datetime()` form.
+   *
+   * @param retention - Ages in milliseconds; absent or `0` keeps that kind
+   * @param nowMs - The moment ages are measured from
+   *
+   * @internal
    */
-  private prune(maxExchanges: number, maxEvents: number): void {
+  prune(retention: RetentionMs, nowMs: number): void {
+    const cutoff = (ms: number | undefined): string | undefined =>
+      ms ? new Date(nowMs - ms).toISOString() : undefined;
+    const exchanges = cutoff(retention.exchanges);
+    const events = cutoff(retention.events);
+    const snapshots = cutoff(retention.snapshots);
     try {
-      if (maxExchanges > 0) {
-        this.db
-          .prepare(
-            `DELETE FROM exchanges WHERE ROWID <= (
-              SELECT ROWID FROM exchanges ORDER BY ROWID DESC LIMIT 1 OFFSET ?
-            )`,
-          )
-          .run(maxExchanges);
-
-        // Remove orphaned snapshots whose exchange was pruned
-        this.db.exec(
-          `DELETE FROM exchange_snapshots
-           WHERE exchange_id NOT IN (SELECT id FROM exchanges)`,
+      if (exchanges !== undefined) this.pruneExchanges(exchanges);
+      if (events !== undefined) {
+        this.pruneBatches(
+          `DELETE FROM events WHERE id IN (
+             SELECT id FROM events WHERE exchange_id IS NULL AND timestamp < ?
+             LIMIT ${PRUNE_BATCH})`,
+          [events],
+        );
+        this.pruneTraces(events);
+      }
+      if (snapshots !== undefined) {
+        this.pruneBatches(
+          `DELETE FROM exchange_snapshots WHERE rowid IN (
+             SELECT rowid FROM exchange_snapshots
+             WHERE julianday(captured_at) < julianday(?) LIMIT ${PRUNE_BATCH})`,
+          [snapshots],
         );
       }
-      if (maxEvents > 0) {
-        this.db
-          .prepare(
-            `DELETE FROM events WHERE id <= (
-              SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?
-            )`,
-          )
-          .run(maxEvents);
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Nothing open to roll back.
       }
-    } catch {
-      // Pruning is best-effort; do not disrupt the running application
+      this.logger?.warn({ err }, "Telemetry retention prune failed");
+    }
+  }
+
+  private pruneExchanges(cutoff: string): void {
+    this.db.exec(
+      "CREATE TEMP TABLE IF NOT EXISTS prune_exchanges (id TEXT NOT NULL, context_id TEXT NOT NULL)",
+    );
+    const pick = this.db.prepare(
+      `INSERT INTO prune_exchanges (id, context_id)
+       SELECT id, context_id FROM exchanges
+       WHERE started_at < ? AND status != 'deferred'
+         AND (completed_at < ? OR (completed_at IS NULL
+           AND context_id NOT IN (SELECT value FROM json_each(?))))
+       LIMIT ${PRUNE_BATCH}`,
+    );
+    const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_exchanges");
+    const batch = "SELECT id, context_id FROM prune_exchanges";
+    const live = JSON.stringify([...this.live]);
+    for (;;) {
+      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("DELETE FROM prune_exchanges");
+      pick.run(cutoff, cutoff, live);
+      const { n } = picked.get() as { n: number };
+      this.db.exec(
+        `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
+         DELETE FROM exchange_snapshots WHERE (exchange_id, context_id) IN (${batch});
+         DELETE FROM exchanges WHERE (id, context_id) IN (${batch});`,
+      );
+      this.db.exec("COMMIT");
+      if (n < PRUNE_BATCH) return;
+    }
+  }
+
+  /**
+   * Remove whole traces: each batch picks exchanges whose newest event is
+   * past the cutoff and deletes all their events in one statement, so no
+   * reader or crash ever sees a trace with its front cut off.
+   */
+  private pruneTraces(cutoff: string): void {
+    this.db.exec(
+      "CREATE TEMP TABLE IF NOT EXISTS prune_traces (exchange_id TEXT NOT NULL, context_id TEXT NOT NULL)",
+    );
+    const pick = this.db.prepare(
+      `INSERT INTO prune_traces (exchange_id, context_id)
+       SELECT DISTINCT e.exchange_id, e.context_id FROM events e
+       WHERE e.exchange_id IS NOT NULL AND e.timestamp < ?
+         AND NOT EXISTS (SELECT 1 FROM events n
+           WHERE n.exchange_id = e.exchange_id
+             AND n.context_id = e.context_id AND n.timestamp >= ?)
+         AND NOT EXISTS (SELECT 1 FROM exchanges x
+           WHERE x.id = e.exchange_id AND x.context_id = e.context_id
+             AND (x.status = 'deferred' OR (x.completed_at IS NULL
+               AND x.context_id IN (SELECT value FROM json_each(?)))))
+       LIMIT ${PRUNE_BATCH}`,
+    );
+    const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_traces");
+    const live = JSON.stringify([...this.live]);
+    for (;;) {
+      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("DELETE FROM prune_traces");
+      pick.run(cutoff, cutoff, live);
+      const { n } = picked.get() as { n: number };
+      this.db.exec(
+        `DELETE FROM events WHERE (exchange_id, context_id) IN (
+           SELECT exchange_id, context_id FROM prune_traces)`,
+      );
+      this.db.exec("COMMIT");
+      if (n < PRUNE_BATCH) return;
+    }
+  }
+
+  private pruneBatches(sql: string, params: readonly string[]): void {
+    const remove = this.db.prepare(sql);
+    const changed = this.db.prepare("SELECT changes() AS n");
+    for (;;) {
+      this.db.exec("BEGIN IMMEDIATE");
+      remove.run(...params);
+      const { n } = changed.get() as { n: number };
+      this.db.exec("COMMIT");
+      if (n < PRUNE_BATCH) return;
+    }
+  }
+
+  private released = false;
+
+  /** Give back this connection's contexts, and the file's entry with the last connection. */
+  private release(): void {
+    if (this.released) return;
+    this.released = true;
+    for (const contextId of this.marked) this.live.delete(contextId);
+    this.marked.clear();
+    const shared = LIVE_CONTEXTS.get(this.dbPath);
+    if (shared !== undefined && --shared.connections === 0) {
+      LIVE_CONTEXTS.delete(this.dbPath);
     }
   }
 
   close(): void {
+    this.release();
     if (this.pruneTimer) {
       clearInterval(this.pruneTimer);
       this.pruneTimer = undefined;
@@ -234,14 +407,17 @@ function addMissingColumns(db: TelemetryDatabase): void {
   // second ALTER would fail with a duplicate column and lose its sink.
   db.exec("BEGIN IMMEDIATE");
   try {
+    const backfills: string[] = [];
     for (const { table, column, definition, backfill } of ADDED_COLUMNS) {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
         name?: unknown;
       }>;
       if (columns.some((c) => c.name === column)) continue;
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-      if (backfill) db.exec(backfill);
+      if (backfill) backfills.push(backfill);
     }
+    for (const backfill of backfills) db.exec(backfill);
+    db.exec(SETTLE_PARKED);
     db.exec("COMMIT");
   } catch (err) {
     try {

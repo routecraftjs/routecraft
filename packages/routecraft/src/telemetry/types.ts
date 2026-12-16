@@ -18,6 +18,29 @@ export interface TelemetryExclude {
 }
 
 /**
+ * Age limits for the SQLite store, per kind of row. Each takes a
+ * {@link Duration} (`"30d"`, `"12h"`, or milliseconds), or `false` to keep
+ * that kind for good.
+ */
+export interface TelemetryRetention {
+  /**
+   * Exchange rows, by when the exchange ended; a row that never ended by when
+   * it started, unless its context is running in this process, and a parked
+   * run not until it settles.
+   * Defaults to `"30d"`.
+   */
+  readonly exchanges?: Duration | false;
+  /**
+   * Event rows, by their timestamp. An exchange's events go together once
+   * the newest is past the age, and stay while it is parked or still
+   * running in this process. Defaults to `"30d"`.
+   */
+  readonly events?: Duration | false;
+  /** Exchange snapshots, by when they were captured. Defaults to `"7d"`. */
+  readonly snapshots?: Duration | false;
+}
+
+/**
  * SQLite-specific options for the telemetry plugin.
  *
  * These settings only apply when the SQLite backend is active.
@@ -42,18 +65,15 @@ export interface TelemetrySqliteOptions {
   eventFlushInterval?: Duration;
 
   /**
-   * Maximum number of exchange rows to keep in the database.
-   * Older exchanges are pruned periodically. Set to `0` to disable pruning.
-   * Defaults to `50000`.
+   * How long rows are kept, by age, per kind. A row older than its kind's
+   * age is removed on start and then every minute; removing an exchange
+   * removes its events and its snapshot with it, so neither `events` nor
+   * `snapshots` may be longer than `exchanges`. `false` keeps that kind
+   * for good.
+   *
+   * Defaults to 30 days of exchanges and events and 7 days of snapshots.
    */
-  maxExchanges?: number;
-
-  /**
-   * Maximum number of event rows to keep in the database.
-   * Older events are pruned periodically. Set to `0` to disable pruning.
-   * Defaults to `100000`.
-   */
-  maxEvents?: number;
+  retention?: TelemetryRetention;
 
   /**
    * Capture exchange headers and body at terminal lifecycle events

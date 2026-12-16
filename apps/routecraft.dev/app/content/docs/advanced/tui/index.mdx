@@ -78,7 +78,7 @@ A chronological list of all exchanges across all routes, ordered most recent fir
 | Column | Description |
 | --- | --- |
 | ID | Unique exchange identifier |
-| Status | `started`, `completed`, `failed`, or `dropped` |
+| Status | `started`, `completed`, `failed`, `refused`, `dropped`, `deferred`, `resumed`, `expired` or `denied` (see [Monitoring](/docs/introduction/monitoring)) |
 | Duration | Processing time |
 | Time | Timestamp of the exchange |
 
@@ -86,7 +86,7 @@ Press `Enter` on any exchange to see its detail view with related events grouped
 
 ### Errors (5)
 
-Same layout as Exchanges but filtered to show only failed exchanges. Useful for quickly spotting and investigating failures.
+Same layout as Exchanges but filtered to show only failed exchanges. Useful for quickly spotting and investigating failures. A caller refused at a route's own `authorize()` gate reads `refused` and shows only under Exchanges.
 
 ### Events (6)
 

@@ -216,7 +216,7 @@
       "concurrency": "(options: ResolvedConcurrencyOptions) => Position"
     }
   },
-  "routecraft.telemetry@1": {
+  "routecraft.telemetry@2": {
     "export": "TELEMETRY",
     "value": "TelemetryStore",
     "members": {
