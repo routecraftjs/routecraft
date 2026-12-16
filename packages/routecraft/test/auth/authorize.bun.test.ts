@@ -1299,7 +1299,7 @@ describe("authorize() anyScope", () => {
   /**
    * @case missingScopes keeps AND semantics and reads the subject's ring only
    * @preconditions The shared helper called with two required scopes of which one is held, then with a delegated principal whose actor holds the absent scope
-   * @expectedResult Both absent entries are reported and the actor's ring is ignored, which is what the scope-gated ops tier at plugins/ops/tier.ts depends on
+   * @expectedResult Both absent entries are reported and the actor's ring is ignored, which is what the scope-gated ops routes in plugins/ops/route.ts depend on
    */
   test("missingScopes stays an AND over the subject's own scopes", () => {
     const principal = authenticate({

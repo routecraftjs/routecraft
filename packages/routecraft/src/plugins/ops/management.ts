@@ -3,10 +3,10 @@
  *
  * Every function here takes decoded arguments and returns decoded results.
  * The ops routes (`management-routes.ts`) are the doors that turn a request
- * into these calls and their results into a response. That separation is what lets the console's control API
- * (#494) grow over the same handlers later without protocol rework, and it
- * is why a resource-shaped door did not become a licence to move logic
- * into it.
+ * into these calls and their results into a response. That separation is
+ * what lets the console's control API (#494) grow over the same handlers
+ * later without protocol rework, and it is why a resource-shaped door did
+ * not become a licence to move logic into it.
  */
 
 import type { AdoptedTraceHeaders } from "../../trace-context.ts";

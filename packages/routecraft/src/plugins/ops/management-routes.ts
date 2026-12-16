@@ -355,7 +355,7 @@ export function registerEventTail(
     (route) =>
       route.transform((_body, exchange) => {
         const { headers } = exchange;
-        const url = new URL(headers["routecraft.http.url"] ?? "http://ops/");
+        const url = new URL(headers["routecraft.http.url"] as string);
         return tail.open({
           lastEventId:
             headers["routecraft.http.rawHeaders"]?.["last-event-id"] ??

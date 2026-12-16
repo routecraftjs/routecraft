@@ -15,13 +15,13 @@
  * nobody is tailing renders nothing and holds nothing.
  */
 
+import { LRUCache } from "lru-cache";
 import { routeTags } from "../../kernel/hooks.ts";
 import type { PluginContext, PluginRoutes } from "../../kernel/plugin.ts";
 import { safeStringify } from "../../shared/safe-json.ts";
 import type { EventName, EventPayload } from "../../types.ts";
-import { SITE_TAG } from "../../adapters/site/tag.ts";
 import type { SseEvent } from "../http/sse.ts";
-import { OPS_TAG } from "./tag.ts";
+import { QUIET_TAGS } from "./tag.ts";
 
 /** How many frames the ring holds. */
 const RING_FRAMES = 2048;
@@ -68,10 +68,16 @@ interface Frame {
   readonly seq: number;
   readonly name: string;
   readonly ts: string;
+  /**
+   * Rendered at emit time, because a payload's body is mutable and a
+   * reference held until a reader catches up would report a value that
+   * never existed. `_snapshot` is dropped: a tail is not a subscription
+   * that asked to capture payloads.
+   */
   readonly data: string;
   /** The route the event belongs to, when it names one or its exchange's. */
   readonly routeId: string | undefined;
-  /** The route is tagged `ops` or `site`. */
+  /** The route carries one of the {@link QUIET_TAGS}. */
   readonly quiet: boolean;
 }
 
@@ -91,7 +97,11 @@ export interface EventTailRequest {
 
 /** The tail every `GET /ops/events` reads. */
 export interface EventTail {
-  /** Open a reader. Its iterator ends when the context stops or the tail closes. */
+  /**
+   * Open a reader. It joins the ring on its first `next()`, so a stream the
+   * door never starts holds nothing. Its iterator ends when the context
+   * stops or the tail closes.
+   */
   open(request: EventTailRequest): AsyncIterable<SseEvent | string>;
   /** End every reader and drop the ring. */
   close(): void;
@@ -101,6 +111,8 @@ export interface EventTail {
 export interface EventTailHost {
   observe: PluginContext["observe"];
   readonly routes: Pick<PluginRoutes, "get">;
+  /** How long the ring outlives its last reader. Defaults to 15 minutes. */
+  readonly idleMs?: number;
 }
 
 /**
@@ -125,7 +137,7 @@ export function createEventTail(host: EventTailHost): EventTail {
   let base = 0;
   let bytes = 0;
   const readers = new Set<Reader>();
-  const exchangeRoutes = new Map<string, string>();
+  const exchangeRoutes = new LRUCache<string, string>({ max: EXCHANGES_HELD });
   const quietRoutes = new Map<string, boolean>();
 
   const isQuiet = (routeId: string): boolean => {
@@ -134,9 +146,7 @@ export function createEventTail(host: EventTailHost): EventTail {
       const definition = host.routes.get(routeId)?.definition;
       quiet =
         definition !== undefined &&
-        routeTags(definition).some(
-          (tag) => tag === OPS_TAG || tag === SITE_TAG,
-        );
+        routeTags(definition).some((tag) => QUIET_TAGS.includes(tag));
       quietRoutes.set(routeId, quiet);
     }
     return quiet;
@@ -150,12 +160,8 @@ export function createEventTail(host: EventTailHost): EventTail {
     if (typeof details !== "object" || details === null) return undefined;
     const { routeId, exchangeId } = details as Record<string, unknown>;
     if (typeof routeId === "string") {
-      if (typeof exchangeId === "string" && !exchangeRoutes.has(exchangeId)) {
+      if (typeof exchangeId === "string") {
         exchangeRoutes.set(exchangeId, routeId);
-        if (exchangeRoutes.size > EXCHANGES_HELD) {
-          const oldest = exchangeRoutes.keys().next().value;
-          if (oldest !== undefined) exchangeRoutes.delete(oldest);
-        }
       }
       return routeId;
     }
@@ -169,7 +175,7 @@ export function createEventTail(host: EventTailHost): EventTail {
     bytes -= frame.data.length;
     for (const reader of readers) {
       if (reader.position !== base) continue;
-      if (reader.keeps(frame)) reader.dropped++;
+      if (reader.keeps(frame)) reader.missed++;
       reader.position++;
     }
     base++;
@@ -184,11 +190,6 @@ export function createEventTail(host: EventTailHost): EventTail {
       seq: payload.seq,
       name: payload._event,
       ts: payload.ts,
-      // Rendered now rather than held by reference: a payload may carry a
-      // mutable body, and a reference held until a reader catches up would
-      // report a value that never existed when the event was emitted.
-      // `_snapshot` goes, because it exists so a surface not asked to
-      // capture payloads does not, and a tail is not that asking.
       data: safeStringify(
         {
           event: payload._event,
@@ -229,7 +230,7 @@ export function createEventTail(host: EventTailHost): EventTail {
   const release = (reader: Reader): void => {
     readers.delete(reader);
     if (readers.size > 0 || closed) return;
-    idleTimer = setTimeout(disarm, RING_IDLE_MS);
+    idleTimer = setTimeout(disarm, host.idleMs ?? RING_IDLE_MS);
     idleTimer.unref?.();
   };
 
@@ -240,7 +241,9 @@ export function createEventTail(host: EventTailHost): EventTail {
    * Where a resuming reader starts, and what it is told first. A reader
    * that names an id the ring holds misses nothing. One that names an
    * older id, or one from before a restart, is told so, then replayed
-   * whatever the ring holds.
+   * whatever the ring holds. The resume carries no count: the ring keeps
+   * no record of events it never held, so it cannot say how many of them
+   * this reader's filter would have kept.
    */
   const resume = (reader: Reader, lastEventId: string | undefined): void => {
     reader.position = base + frames.length;
@@ -248,7 +251,7 @@ export function createEventTail(host: EventTailHost): EventTail {
     if (last === undefined || contextId === undefined) return;
     if (last.contextId !== contextId) {
       reader.prelude.push(
-        dropped({ reason: "restarted", ...oldestAvailable() }),
+        droppedFrame({ reason: "restarted", ...oldestAvailable() }),
       );
       reader.position = base;
       return;
@@ -262,11 +265,9 @@ export function createEventTail(host: EventTailHost): EventTail {
       return;
     }
     if (last.seq >= latestSeq) return;
-    const resumesAt = frames[0]?.seq ?? latestSeq + 1;
-    const count = resumesAt - last.seq - 1;
-    if (count > 0) {
+    if ((frames[0]?.seq ?? latestSeq + 1) > last.seq + 1) {
       reader.prelude.push(
-        dropped({ reason: "evicted", count, ...oldestAvailable() }),
+        droppedFrame({ reason: "evicted", ...oldestAvailable() }),
       );
     }
     reader.position = base;
@@ -275,15 +276,18 @@ export function createEventTail(host: EventTailHost): EventTail {
   /** One open tail, walking the ring from its own position. */
   class Reader implements AsyncIterator<SseEvent | string> {
     position = 0;
-    dropped = 0;
+    missed = 0;
     readonly prelude: Array<SseEvent | string> = [RETRY_FRAME];
     private readonly filter: ReadonlySet<string> | undefined;
     private done = false;
     private ending = false;
     private wakeUp: (() => void) | undefined;
 
-    constructor(routes: readonly string[]) {
-      this.filter = routes.length > 0 ? new Set(routes) : undefined;
+    private started = false;
+
+    constructor(private readonly request: EventTailRequest) {
+      this.filter =
+        request.routes.length > 0 ? new Set(request.routes) : undefined;
     }
 
     keeps(frame: Frame): boolean {
@@ -299,15 +303,20 @@ export function createEventTail(host: EventTailHost): EventTail {
     }
 
     async next(): Promise<IteratorResult<SseEvent | string>> {
+      if (!this.started && !this.done && !closed) this.start();
       while (!this.done && !closed) {
         const first = this.prelude.shift();
         if (first !== undefined) return { done: false, value: first };
-        if (this.dropped > 0) {
-          const count = this.dropped;
-          this.dropped = 0;
+        if (this.missed > 0) {
+          const count = this.missed;
+          this.missed = 0;
           return {
             done: false,
-            value: dropped({ reason: "evicted", count, ...oldestAvailable() }),
+            value: droppedFrame({
+              reason: "evicted",
+              count,
+              ...oldestAvailable(),
+            }),
           };
         }
         while (this.position < base + frames.length) {
@@ -363,22 +372,26 @@ export function createEventTail(host: EventTailHost): EventTail {
       return beat && !this.done && this.position >= base + frames.length;
     }
 
+    private start(): void {
+      this.started = true;
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
+      armed = true;
+      resume(this, this.request.lastEventId);
+      readers.add(this);
+    }
+
     private finish(): void {
       if (this.done) return;
       this.done = true;
-      release(this);
+      if (this.started) release(this);
     }
   }
 
   return {
     open(request) {
       if (closed) return emptyTail();
-      if (idleTimer !== undefined) clearTimeout(idleTimer);
-      idleTimer = undefined;
-      armed = true;
-      const reader = new Reader(request.routes);
-      resume(reader, request.lastEventId);
-      readers.add(reader);
+      const reader = new Reader(request);
       return { [Symbol.asyncIterator]: () => reader };
     },
 
@@ -404,7 +417,7 @@ function parseEventId(
   return { contextId: id.slice(0, colon), seq: Number(digits) };
 }
 
-function dropped(data: {
+function droppedFrame(data: {
   reason: "evicted" | "restarted";
   count?: number;
   oldestAvailable?: string;

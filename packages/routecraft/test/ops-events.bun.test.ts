@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   bootServer,
+  readUntil,
   readUntilClosed,
   signHs256,
   type TestContext,
@@ -49,46 +50,59 @@ interface Frame {
 }
 
 /**
- * Read SSE frames off a live response until one names `wanted`, then stop.
- * Comment blocks (the tail's heartbeat) carry no event field and are
- * skipped rather than counted.
+ * Read the next `count` event frames off a live response, keeping only those
+ * `keep` accepts. Comments and the opening `retry:` frame carry no event and
+ * are skipped.
  */
-async function readUntil(
+async function readFrames(
   res: Response,
-  wanted: string,
-  timeoutMs = 5000,
-): Promise<Frame | undefined> {
+  count: number,
+  options: { timeoutMs?: number; keep?: (frame: Frame) => boolean } = {},
+): Promise<Frame[]> {
+  const { timeoutMs = 5000, keep = () => true } = options;
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
+  const frames: Frame[] = [];
   let buffer = "";
   const deadline = Date.now() + timeoutMs;
-
   try {
-    while (Date.now() < deadline) {
+    while (frames.length < count && Date.now() < deadline) {
       const step = await reader.read();
-      if (step.done) return undefined;
+      if (step.done) break;
       buffer += decoder.decode(step.value, { stream: true });
       let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1) {
+      while (boundary !== -1 && frames.length < count) {
         const block = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
         const event = /^event: (.*)$/m.exec(block)?.[1];
         const id = /^id: (.*)$/m.exec(block)?.[1];
         const data = /^data: (.*)$/m.exec(block)?.[1];
-        if (event === wanted && data !== undefined) {
-          return {
+        if (event !== undefined && data !== undefined) {
+          const frame: Frame = {
             event,
             ...(id !== undefined ? { id } : {}),
             data: JSON.parse(data),
           };
+          if (keep(frame)) frames.push(frame);
         }
         boundary = buffer.indexOf("\n\n");
       }
     }
-    return undefined;
+    return frames;
   } finally {
     await reader.cancel();
   }
+}
+
+/** The first frame named `wanted`, or undefined when none came in time. */
+async function readEvent(
+  res: Response,
+  wanted: string,
+): Promise<Frame | undefined> {
+  const [frame] = await readFrames(res, 1, {
+    keep: (candidate) => candidate.event === wanted,
+  });
+  return frame;
 }
 
 describe("the ops event tail", () => {
@@ -171,7 +185,7 @@ describe("the ops event tail", () => {
     );
     expect(res.headers.get("cache-control")).toBe("no-cache");
 
-    const wanted = readUntil(res, "context:error");
+    const wanted = readEvent(res, "context:error");
     t!.ctx.emit("context:error", { error: new Error("watch me") });
 
     const frame = await wanted;
@@ -296,48 +310,6 @@ describe("the ops event tail", () => {
   });
 });
 
-/**
- * Read the next `count` event frames off a live response. Comments and the
- * opening `retry:` frame carry no event and are skipped.
- */
-async function readFrames(
-  res: Response,
-  count: number,
-  timeoutMs = 5000,
-): Promise<Frame[]> {
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  const frames: Frame[] = [];
-  let buffer = "";
-  const deadline = Date.now() + timeoutMs;
-  try {
-    while (frames.length < count && Date.now() < deadline) {
-      const step = await reader.read();
-      if (step.done) break;
-      buffer += decoder.decode(step.value, { stream: true });
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1 && frames.length < count) {
-        const block = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const event = /^event: (.*)$/m.exec(block)?.[1];
-        const id = /^id: (.*)$/m.exec(block)?.[1];
-        const data = /^data: (.*)$/m.exec(block)?.[1];
-        if (event !== undefined && data !== undefined) {
-          frames.push({
-            event,
-            ...(id !== undefined ? { id } : {}),
-            data: JSON.parse(data),
-          });
-        }
-        boundary = buffer.indexOf("\n\n");
-      }
-    }
-    return frames;
-  } finally {
-    await reader.cancel();
-  }
-}
-
 describe("the ops event tail over http", () => {
   let t: TestContext | undefined;
 
@@ -379,15 +351,7 @@ describe("the ops event tail over http", () => {
   test("opens with retry: 500", async () => {
     const port = await start();
     const res = await fetch(`http://127.0.0.1:${port}/ops/events`);
-    const reader = res.body!.getReader();
-    let text = "";
-    while (!text.includes("retry:")) {
-      const step = await reader.read();
-      if (step.done) break;
-      text += new TextDecoder().decode(step.value);
-    }
-    await reader.cancel();
-    expect(text).toContain("retry: 500\n\n");
+    expect(await readUntil(res, "retry:")).toContain("retry: 500\n\n");
   });
 
   /**
@@ -519,7 +483,7 @@ describe("the event tail's replay ring", () => {
     _event: string;
   };
 
-  function ring(tags: Record<string, string[]> = {}) {
+  function ring(tags: Record<string, string[]> = {}, idleMs?: number) {
     let handler: ((payload: Pushed) => void) | undefined;
     let seq = 0;
     const tail = createEventTail({
@@ -533,6 +497,7 @@ describe("the event tail's replay ring", () => {
             ? undefined
             : { definition: { discovery: { tags: tags[id] } } }) as never,
       },
+      ...(idleMs !== undefined ? { idleMs } : {}),
     });
     const emit = (
       event: string,
@@ -570,17 +535,26 @@ describe("the event tail's replay ring", () => {
       [Symbol.asyncIterator]();
   }
 
+  /** Open a reader and read its retry frame, which joins it to the ring. */
+  async function join(
+    tail: ReturnType<typeof createEventTail>,
+    request: { lastEventId?: string; routes?: string[] } = {},
+  ): Promise<AsyncIterator<unknown>> {
+    const reader = open(tail, request);
+    expect((await reader.next()).value).toBe("retry: 500\n\n");
+    return reader;
+  }
+
   /**
    * @case A reader that falls behind is told how many frames it lost
    * @preconditions One reader that reads nothing while 2,100 events are emitted, more than the 2,048-frame ring
-   * @expectedResult After the retry frame, an evicted dropped frame counting the 52 lost events, then the oldest frame still held
+   * @expectedResult An evicted dropped frame counting the 52 lost events, then the oldest frame still held
    */
   test("a lagging reader gets an evicted count", async () => {
     const { tail, emit } = ring();
-    const reader = open(tail);
+    const reader = await join(tail);
     for (let i = 0; i < 2100; i++) emit("context:error");
-    const [retry, notice, next] = await take(reader, 3);
-    expect(retry).toBe("retry: 500\n\n");
+    const [notice, next] = await take(reader, 2);
     expect(notice).toEqual({
       event: "ops:events:dropped",
       data: { reason: "evicted", count: 52, oldestAvailable: "t53" },
@@ -597,11 +571,11 @@ describe("the event tail's replay ring", () => {
    */
   test("evicts on its byte budget", async () => {
     const { tail, emit } = ring();
-    const reader = open(tail);
+    const reader = await join(tail);
     for (let i = 0; i < 10; i++) {
       emit("context:error", { path: "x".repeat(1024 * 1024) });
     }
-    const [, notice] = await take(reader, 2);
+    const [notice] = await take(reader, 1);
     const { reason, count } = (
       notice as { data: { reason: string; count: number } }
     ).data;
@@ -614,17 +588,18 @@ describe("the event tail's replay ring", () => {
   /**
    * @case A reader resuming from an id older than the ring holds is told the gap
    * @preconditions Five events emitted before any reader armed the ring, then one more with a reader open; a new reader resumes from the second event
-   * @expectedResult A dropped frame counting the four events the ring never held, then the one it did
+   * @expectedResult An evicted dropped frame with no count, since the ring never held the missed events, then the one it did
    */
-  test("counts events the ring never held", async () => {
+  test("tells a resume about events the ring never held", async () => {
     const { tail, emit } = ring();
     for (let i = 0; i < 5; i++) emit("context:error");
-    const armer = open(tail);
+    const armer = await join(tail);
     const sixth = emit("context:error");
     const reader = open(tail, { lastEventId: "ctx:2" });
     const [, notice, replayed] = await take(reader, 3);
-    expect(notice).toMatchObject({
-      data: { reason: "evicted", count: 3, oldestAvailable: "t6" },
+    expect(notice).toEqual({
+      event: "ops:events:dropped",
+      data: { reason: "evicted", oldestAvailable: "t6" },
     });
     expect(replayed).toMatchObject({ id: `ctx:${sixth}` });
     await reader.return!();
@@ -639,12 +614,12 @@ describe("the event tail's replay ring", () => {
    */
   test("ignores a malformed id", async () => {
     const { tail, emit } = ring();
-    const armer = open(tail);
+    const armer = await join(tail);
     emit("context:error");
     emit("context:error");
-    const reader = open(tail, { lastEventId: "nonsense" });
+    const reader = await join(tail, { lastEventId: "nonsense" });
     const live = emit("context:error");
-    const [, first] = await take(reader, 2);
+    const [first] = await take(reader, 1);
     expect(first).toMatchObject({ id: `ctx:${live}` });
     await reader.return!();
     await armer.return!();
@@ -658,15 +633,13 @@ describe("the event tail's replay ring", () => {
    */
   test("attributes exchange-only events to their route", async () => {
     const { tail, emit } = ring();
-    const reader = open(tail, { routes: ["a"] });
+    const reader = await join(tail, { routes: ["a"] });
     emit("route:exchange:started", { routeId: "a", exchangeId: "x" });
     emit("exchange:dropped", { exchangeId: "x" });
     emit("route:exchange:started", { routeId: "b", exchangeId: "y" });
     emit("context:stopping");
     const items = await take(reader, 10);
-    expect(
-      items.slice(1).map((item) => (item as { event: string }).event),
-    ).toEqual([
+    expect(items.map((item) => (item as { event: string }).event)).toEqual([
       "route:exchange:started",
       "exchange:dropped",
       "context:stopping",
@@ -681,12 +654,11 @@ describe("the event tail's replay ring", () => {
    */
   test("leaves site-tagged routes out by default", async () => {
     const { tail, emit } = ring({ assets: ["site"] });
-    const reader = open(tail);
+    const reader = await join(tail);
     emit("route:exchange:started", { routeId: "assets", exchangeId: "x" });
     emit("context:stopping");
     const items = await take(reader, 10);
     expect(items.map((item) => (item as { event?: string }).event)).toEqual([
-      undefined,
       "context:stopping",
     ]);
     tail.close();
@@ -699,11 +671,62 @@ describe("the event tail's replay ring", () => {
    */
   test("return() settles a waiting next()", async () => {
     const { tail } = ring();
-    const reader = open(tail);
-    await reader.next();
+    const reader = await join(tail);
     const pending = reader.next();
     await reader.return!();
     expect(await pending).toEqual({ done: true, value: undefined });
+    tail.close();
+  });
+
+  /**
+   * @case A tail the door never starts holds nothing
+   * @preconditions A reader opened and never read, as on a 503 for a full listener; three events; then a reader resumes from the first
+   * @expectedResult The resume finds no ring to replay from: an evicted dropped frame with no oldestAvailable, then live
+   */
+  test("an unread tail does not arm the ring", async () => {
+    const { tail, emit } = ring();
+    open(tail);
+    const first = emit("context:error");
+    emit("context:error");
+    emit("context:error");
+    const reader = await join(tail, { lastEventId: `ctx:${first}` });
+    const live = emit("context:error");
+    const [notice, next] = await take(reader, 2);
+    expect(notice).toEqual({
+      event: "ops:events:dropped",
+      data: { reason: "evicted" },
+    });
+    expect(next).toMatchObject({ id: `ctx:${live}` });
+    await reader.return!();
+    tail.close();
+  });
+
+  /**
+   * @case The ring outlives its last reader by the idle window, then drops
+   * @preconditions A 20 ms idle window; a reader reads two events and leaves; one reconnects within the window, another after it
+   * @expectedResult Within the window the reconnect replays without a gap; after it the reconnect is told it was evicted
+   */
+  test("drops the ring an idle window after the last reader", async () => {
+    const { tail, emit } = ring({}, 20);
+    const first = await join(tail);
+    const seen = emit("context:error");
+    const missed = emit("context:error");
+    await take(first, 2);
+    await first.return!();
+
+    const soon = await join(tail, { lastEventId: `ctx:${seen}` });
+    expect(await take(soon, 1)).toEqual([
+      expect.objectContaining({ id: `ctx:${missed}` }),
+    ]);
+    await soon.return!();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const late = await join(tail, { lastEventId: `ctx:${seen}` });
+    const live = emit("context:error");
+    const [notice, next] = await take(late, 2);
+    expect(notice).toMatchObject({ data: { reason: "evicted" } });
+    expect(next).toMatchObject({ id: `ctx:${live}` });
+    await late.return!();
     tail.close();
   });
 });
