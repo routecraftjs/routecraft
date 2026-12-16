@@ -257,7 +257,7 @@ connect({
 
 Some vendors offer no OAuth, only an API key, and others offer a fine-grained personal token as the one way to limit access to a few repositories or projects. Declare such a client with `connect({ key })`, and each person pastes their own key instead of signing in at the vendor:
 
-```ts skip="fragment: the client entry of mcp.clients"
+```ts
 import { connect } from '@routecraft/ai'
 
 connect({
