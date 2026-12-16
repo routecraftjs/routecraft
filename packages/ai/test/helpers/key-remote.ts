@@ -17,6 +17,8 @@ export function keyRemote(mcpUrl: string, header = "authorization") {
   const keys = new Map<string, string>();
   /** The key of every MCP request that carried one it accepts, in order. */
   const used: string[] = [];
+  /** The redirect mode of every MCP request, in order. */
+  const redirects: RequestRedirect[] = [];
 
   function keyOf(request: Request): string | undefined {
     const value = request.headers.get(header);
@@ -40,6 +42,7 @@ export function keyRemote(mcpUrl: string, header = "authorization") {
         : Response.json({ name });
     }
     if (request.url.startsWith(mcpUrl)) {
+      redirects.push(request.redirect);
       const key = keyOf(request);
       if (key === undefined || !keys.has(key)) {
         return new Response("Unauthorized", { status: 401 });
@@ -57,6 +60,7 @@ export function keyRemote(mcpUrl: string, header = "authorization") {
   return {
     remote,
     used,
+    redirects,
     /** Accept `key` from now on, as the account `name`. */
     issue(key: string, name: string): void {
       keys.set(key, name);

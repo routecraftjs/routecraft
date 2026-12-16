@@ -450,15 +450,13 @@ function assertKeyOptions(
   options: McpConnectOptions,
   owner: McpConnectOwner,
 ): void {
-  const key = options.key;
+  const key: unknown = options.key;
   const header: unknown =
-    key === true
-      ? true
-      : typeof key === "object" && key !== null
-        ? key.header
-        : undefined;
+    typeof key === "object" && key !== null
+      ? (key as { header?: unknown }).header
+      : undefined;
   if (
-    header !== true &&
+    key !== true &&
     (typeof header !== "string" ||
       !HEADER_NAME.test(header) ||
       TRANSPORT_HEADERS.has(header.toLowerCase()))

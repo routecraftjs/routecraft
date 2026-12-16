@@ -193,7 +193,15 @@ export async function connectMcpHttpClient(
             for (const [name, value] of Object.entries(headers)) {
               merged.set(name, value);
             }
-            return fetch(input, { ...init, headers: merged });
+            // Fetch drops only Authorization on a cross-origin redirect, so a key in another header would follow it.
+            const custom = Object.keys(headers).some(
+              (name) => name.toLowerCase() !== "authorization",
+            );
+            return fetch(input, {
+              ...init,
+              headers: merged,
+              ...(custom ? { redirect: "error" as const } : {}),
+            });
           },
         },
   );

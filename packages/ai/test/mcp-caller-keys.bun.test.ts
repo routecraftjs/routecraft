@@ -95,6 +95,7 @@ describe("connect({ key }): declaration", () => {
       [{ key: { header: "Authorization" } }, "Bearer"],
       [{ key: false }, "{ header }"],
       [{ key: {} }, "{ header }"],
+      [{ key: { header: true } }, "{ header }"],
       [{ key: { header: "User-Agent" } }, "{ header }"],
     ] as unknown as Array<[McpConnectOptions, string]>;
     for (const [options, named] of refused) {
@@ -272,7 +273,7 @@ describe("connect({ key }): per-caller keys", () => {
   /**
    * @case A key client sends the key in its own header
    * @preconditions key: { header: "x-api-key" }; Alice pasted a key
-   * @expectedResult The vendor reads the key from x-api-key
+   * @expectedResult The vendor reads the key from x-api-key, and no request follows a redirect, since fetch would carry that header to another origin
    */
   test("the key travels in the declared header", async () => {
     server = keyRemote(URL_, "x-api-key");
@@ -284,6 +285,7 @@ describe("connect({ key }): per-caller keys", () => {
     await source().enter(ALICE, await ticket(service, alice), "alice-key");
     await call(service, alice);
     expect(server.used.at(-1)).toBe("alice-key");
+    expect(new Set(server.redirects)).toEqual(new Set(["error"]));
   });
 
   /**
