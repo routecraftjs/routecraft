@@ -531,10 +531,12 @@ export function createDispatcher(
           () => undefined,
         );
         // A run the responder answered never reaches the catch below, so its
-        // scope refusal is counted here; a deferred run is counted there.
-        const countDetachedRefusal = (): void => {
+        // scope refusal is counted here; a deferred run, or a refusal the
+        // responder rethrew, is counted there.
+        const countDetachedRefusal = (rethrown?: unknown): void => {
           finished.catch((err: unknown) => {
             if (
+              err !== rethrown &&
               principal !== undefined &&
               callerRefusalOf(err, { routeId: entry.routeId, principal })
                 ?.kind === "insufficient_scope"
@@ -580,7 +582,7 @@ export function createDispatcher(
           // The pipeline is already running and cannot be un-started, so the
           // orphaned body still needs releasing before the 500 goes out.
           cancelUnreadBody();
-          countDetachedRefusal();
+          countDetachedRefusal(error);
           throw error;
         }
         if (descriptor !== undefined) {
