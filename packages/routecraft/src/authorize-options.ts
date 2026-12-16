@@ -120,9 +120,10 @@ export interface AuthorizeOptions {
    * Matches the semantics of `jwt({ clockToleranceSec })` and
    * `jwks({ clockToleranceSec })`: a token whose `expiresAt` is less than
    * `clockToleranceSec` seconds in the past is still accepted. Defaults to
-   * `0` (strict). Set to the same value used on the source-side verifier so
-   * a token accepted at the route boundary is not rejected mid-pipeline by
-   * a fraction of a second.
+   * the tolerance the door that admitted the principal applied (the
+   * `jwt()` / `jwks()` / `oauth()` verifier behind an http, MCP or ACP
+   * mount), and to `0` for a principal no door admitted, such as one minted
+   * with `.authenticate()`. Set it to override that for this route.
    */
   clockToleranceSec?: number;
   /**

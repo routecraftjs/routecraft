@@ -493,7 +493,7 @@ The check is distinct from `RC5012` (no principal at all) and `RC5015` (principa
 **Suggestion**  
 - The client should refresh the bearer and retry the request. The `http()` source and the ops dispatch door say so on the wire: `401 { "error": "unauthorized", "reason": "expired" }` with an RFC 6750 `invalid_token` challenge.
 - To recover server-side, restructure the pipeline so `authorize()` runs before the slow step, or attach a fresh principal in a `.process()` step before the validator.
-- If your source-side verifier (`jwt()` / `jwks()`) sets a `clockToleranceSec`, pass the same value to `authorize({ clockToleranceSec })` so the boundary and mid-pipeline checks agree on a token's validity window.
+- `authorize()` already applies the `clockToleranceSec` of the verifier that admitted the token at the door, so the boundary and mid-pipeline checks agree on a token's validity window. Pass `authorize({ clockToleranceSec })` only to override it for one route.
 - If the principal genuinely has no expiry (e.g. an API key with infinite lifetime), leave `expiresAt` unset on the `Principal` so the check is skipped.
 
 ## RC5021

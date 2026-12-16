@@ -30,6 +30,7 @@ import {
 } from "../../src/index.ts";
 import { delegate } from "../helpers/authority.ts";
 import { missingScopes } from "../../src/auth/authorize.ts";
+import { admitWithin, carryAdmission } from "../../src/auth/expiry.ts";
 
 type FailedEventDetails = { details: { error: unknown } };
 
@@ -949,6 +950,90 @@ describe("authorize() expiresAt enforcement", () => {
     await t.test();
 
     expect(s.receivedBodies()).toEqual(["hello"]);
+  });
+
+  /**
+   * @case A door's admission tolerance reaches authorize() by default; any other principal keeps 0
+   * @preconditions Principals expired 60s ago: one admitted with 300s, a re-branded copy of it, a copy carried across with carryAdmission(), a delegation of it, one admitted with 300s then again with 0, one admitted with 5s behind authorize({ clockToleranceSec: 120 }); plus one admitted with 300s that expired 400s ago
+   * @expectedResult The admitted, carried, delegated and overridden ones pass; the plain copy (no door admitted it), the twice-admitted one (the smaller tolerance holds) and the one past the door's window are refused with RC5020
+   */
+  test("applies the admitting door's tolerance unless the route sets one", async () => {
+    const expired: Principal = {
+      kind: "custom",
+      scheme: "bearer",
+      subject: "user-1",
+      expiresAt: Math.floor(Date.now() / 1000) - 60,
+    };
+    const admitted = admitWithin(defaultAuthority.brand(expired), 300);
+    const now = Math.floor(Date.now() / 1000);
+    const cases = [
+      { id: "admitted", principal: admitted, options: {} },
+      {
+        id: "copy",
+        principal: defaultAuthority.brand({ ...admitted }),
+        options: {},
+      },
+      {
+        id: "carried",
+        principal: carryAdmission(
+          admitted,
+          defaultAuthority.brand({ ...admitted }),
+        ),
+        options: {},
+      },
+      {
+        id: "delegated",
+        principal: delegate(admitted, { kind: "custom", subject: "agent" }),
+        options: { actor: { subject: "agent" } },
+      },
+      {
+        id: "twice",
+        principal: admitWithin(
+          admitWithin(defaultAuthority.brand({ ...expired }), 300),
+          0,
+        ),
+        options: {},
+      },
+      {
+        id: "beyond",
+        principal: admitWithin(
+          defaultAuthority.brand({ ...expired, expiresAt: now - 400 }),
+          300,
+        ),
+        options: {},
+      },
+      {
+        id: "override",
+        principal: admitWithin(defaultAuthority.brand({ ...expired }), 5),
+        options: { clockToleranceSec: 120 },
+      },
+    ];
+    const s = spy<string>();
+    t = await testContext()
+      .routes(
+        cases.map(({ id, principal, options }) =>
+          craft()
+            .id(`tolerance-${id}`)
+            .from(principalSource(id, principal))
+            .validate(authorize(options))
+            .to(s),
+        ),
+      )
+      .build();
+    const failures: unknown[] = [];
+    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+      failures.push(payload.details.error);
+    }) as Parameters<typeof t.ctx.on>[1]);
+    await t.test();
+
+    expect(s.receivedBodies().sort()).toEqual([
+      "admitted",
+      "carried",
+      "delegated",
+      "override",
+    ]);
+    expect(failures).toHaveLength(3);
+    for (const failure of failures) expect(String(failure)).toContain("RC5020");
   });
 
   /**

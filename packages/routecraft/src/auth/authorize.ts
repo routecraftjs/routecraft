@@ -2,7 +2,7 @@ import type { Exchange } from "../exchange.ts";
 import { identified } from "../kernel/continuation/identity.ts";
 import { rcError, type RoutecraftError } from "../error.ts";
 import type { CallableValidator } from "../operations/validate.ts";
-import { isPrincipalExpired } from "./expiry.ts";
+import { admittedToleranceOf, isPrincipalExpired } from "./expiry.ts";
 import { authorityOf, type Authority } from "../kernel/authority.ts";
 import { actorMatches } from "./delegate.ts";
 import type { Principal, PrincipalProfile } from "../principal.ts";
@@ -224,7 +224,7 @@ function decisionFor(options: AuthorizeOptions): Decision {
     anyScope,
     effective = false,
     predicate,
-    clockToleranceSec = 0,
+    clockToleranceSec,
     subject: subjectSpec,
     actor: actorSpec = "none",
     maxDelegationDepth = 1,
@@ -283,7 +283,12 @@ function decisionFor(options: AuthorizeOptions): Decision {
     // Boundary semantics (floored, inclusive, fail-closed on non-finite) live
     // on the shared predicate so this gate and the HTTP bearer middleware can
     // never disagree by a second.
-    if (isPrincipalExpired(principal, clockToleranceSec)) {
+    if (
+      isPrincipalExpired(
+        principal,
+        clockToleranceSec ?? admittedToleranceOf(principal),
+      )
+    ) {
       return () =>
         rcError("RC5020", new Error("Token expired"), {
           message: "Authorization failed: token expired during processing",

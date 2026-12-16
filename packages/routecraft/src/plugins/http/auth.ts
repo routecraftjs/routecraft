@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { rcError } from "../../error";
 import { classifyRejectionReason } from "../../auth/error-classification";
-import { isPrincipalExpired } from "../../auth/expiry";
+import { admitWithin, isPrincipalExpired } from "../../auth/expiry";
 import type { Authority } from "../../kernel/authority.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import type { Principal, TokenVerifier } from "../../principal";
@@ -274,7 +274,7 @@ export function createAuthMiddleware(
   if (auth === undefined) return undefined;
   if (!isAnyOfAuth(auth)) {
     const member = memberFor(auth, authority, logger);
-    return (req, hint) => member.run(req, hint);
+    return (req, hint) => admitThrough(member, req, hint);
   }
   assertAnyOfMembers(auth.members);
   const members = auth.members.map((m) => memberFor(m, authority, logger));
@@ -284,7 +284,7 @@ export function createAuthMiddleware(
   const session = members.find((m) => m.signInFor !== undefined);
   return async (req, hint) => {
     for (const member of members) {
-      if (member.present(req)) return member.run(req, hint);
+      if (member.present(req)) return admitThrough(member, req, hint);
     }
     const signIn = session?.signInFor?.(req, hint);
     return {
@@ -293,6 +293,22 @@ export function createAuthMiddleware(
       ...(signIn !== undefined ? { signIn } : {}),
     };
   };
+}
+
+/**
+ * Run one member and record on an admitted principal the clock tolerance its
+ * verification applied, so `authorize()` re-checks expiry on the boundary
+ * that let the credential in. The single writer for every member kind.
+ */
+async function admitThrough(
+  member: CredentialMember,
+  req: Request,
+  hint: AuthHint | undefined,
+): Promise<AuthResult> {
+  const result = await member.run(req, hint);
+  if (result.kind === "admit")
+    admitWithin(result.principal, result.clockToleranceSec);
+  return result;
 }
 
 function memberFor(
