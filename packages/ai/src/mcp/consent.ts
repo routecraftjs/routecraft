@@ -319,22 +319,14 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
    */
   async heldOwner(
     serverId: string,
-    auth: McpConnectAuth,
     caller: McpCaller | undefined,
   ): Promise<string | undefined> {
     const principal = caller?.principal;
     if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
       return undefined;
     }
-    const store = this.#host.store();
-    if (store === undefined) return undefined;
-    let owner: string;
-    try {
-      owner = callerOwner(serverId, chooseCaller(serverId, auth, principal));
-    } catch {
-      return undefined;
-    }
-    return (await store.get(owner)) === undefined ? undefined : owner;
+    const held = await this.#own(serverId, principal);
+    return held?.connected === true ? held.owner : undefined;
   }
 
   /**

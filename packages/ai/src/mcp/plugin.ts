@@ -52,6 +52,7 @@ import { createMcpHttpConnections } from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
+import { LiveToolLists } from "./live-tools.ts";
 import { mcpTooling } from "./tooling.ts";
 import { isStdioConfig, stdioManagerOptions } from "./client-config.ts";
 import {
@@ -102,6 +103,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       const authProviders = new Map<string, AuthProvider>();
       const lockfile = await pinnedLockfile();
       const grants = callerGrants(c, () => service);
+      const live =
+        grants === undefined
+          ? undefined
+          : new LiveToolLists({
+              grants,
+              interval: refreshInterval(),
+              list: (serverId, config, owner) =>
+                listHttpClientTools(c, service, serverId, config, owner),
+            });
       // The maps are shared, so the disposer that removes a manager removes what dispatch sees.
       const service: McpService = createMcpService({
         tools: new McpToolRegistry({
@@ -128,67 +138,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         }),
         declaredProxies: declaredExactProxies(c),
         grants,
-        discover: (caller) => discoverLive(caller),
-      });
-      // Per-caller clients without pins: no credential lists their tools at
-      // start, so the first signed-in caller's listing does, on their own
-      // connection.
-      const live = new Map<
-        string,
-        { listedAt: number; listing?: Promise<void> | undefined }
-      >();
-      const liveInterval = refreshInterval();
-      const discoverLive = async (caller: McpCaller): Promise<void> => {
-        if (live.size === 0 || grants === undefined) return;
-        const now = Date.now();
-        await Promise.all(
-          [...live].map(async ([serverId, state]) => {
-            const config = clients.get(serverId);
-            if (typeof config !== "object" || isStdioConfig(config)) return;
-            if (!callsAsCaller(config.auth)) return;
-            const fresh =
-              state.listedAt > 0 &&
-              (liveInterval <= 0 || now - state.listedAt < liveInterval);
-            if (fresh) return;
-            if (state.listing !== undefined) {
-              // A first listing is awaited, so the caller sees the tools; a
-              // refresh is not, so a slow vendor never slows the listing.
-              if (state.listedAt === 0) await state.listing;
-              return;
+        ...(live !== undefined
+          ? {
+              discover: (caller: McpCaller, serverIds?: readonly string[]) =>
+                live.size === 0
+                  ? Promise.resolve()
+                  : live.discover(caller, serverIds),
             }
-            const owner = await grants.heldOwner(serverId, config.auth, caller);
-            if (owner === undefined) return;
-            state.listing = (async () => {
-              try {
-                const result = await service.http.listTools(
-                  serverId,
-                  config,
-                  owner,
-                );
-                if (!clients.has(serverId)) return;
-                const tools = result.tools ?? [];
-                service.tools.setToolsForSource(serverId, "http", tools);
-                state.listedAt = Date.now();
-                c.emit(
-                  `plugin:mcp:client:${serverId}:tools:listed` as EventName,
-                  { serverId, toolCount: tools.length } as Record<
-                    string,
-                    unknown
-                  >,
-                );
-              } catch (error) {
-                c.logger.warn(
-                  { err: error, serverId, operation: "listTools" },
-                  "Failed to list tools from HTTP client on a caller's credential",
-                );
-              } finally {
-                state.listing = undefined;
-              }
-            })();
-            if (state.listedAt === 0) await state.listing;
-          }),
-        );
-      };
+          : {}),
+      });
       if (grants !== undefined) {
         c.onDispose(() => grants.clear());
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
@@ -277,7 +235,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           }
           clients.set(serverId, config);
           if (config.pins === undefined) {
-            live.set(serverId, { listedAt: 0 });
+            live?.add(serverId, config);
           } else {
             service.tools.setToolsForSource(
               serverId,
@@ -647,20 +605,25 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     }
   }
 
+  /**
+   * List a client's tools and publish them: on its own connection, or with
+   * `owner` on that caller's. Resolves whether the listing succeeded.
+   */
   async function listHttpClientTools(
     c: PluginContext,
     service: McpService,
     serverId: string,
     config: McpClientHttpConfig,
-  ): Promise<void> {
+    owner?: string,
+  ): Promise<boolean> {
     // Switched off since the last listing: its login was refused.
-    if (!service.clients.has(serverId)) return;
+    if (!service.clients.has(serverId)) return false;
     try {
-      // On the client's shared connection. A failure the remote did not
-      // answer evicts it, so the next refresh reconnects.
-      const result = await service.http.listTools(serverId, config);
+      // A failure the remote did not answer evicts the connection, so the
+      // next refresh reconnects.
+      const result = await service.http.listTools(serverId, config, owner);
       // Disabled while the listing was in flight.
-      if (!service.clients.has(serverId)) return;
+      if (!service.clients.has(serverId)) return false;
       const tools = result.tools ?? [];
       service.tools.setToolsForSource(serverId, "http", tools);
 
@@ -671,11 +634,19 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           toolCount: tools.length,
         } as Record<string, unknown>,
       );
+      return true;
     } catch (error) {
       c.logger.warn(
-        { err: error, serverId, url: config.url, operation: "listTools" },
+        {
+          err: error,
+          serverId,
+          url: config.url,
+          operation: "listTools",
+          ...(owner !== undefined ? { onCaller: true } : {}),
+        },
         "Failed to list tools from HTTP client",
       );
+      return false;
     }
   }
 
