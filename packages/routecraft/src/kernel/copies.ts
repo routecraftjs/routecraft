@@ -2,8 +2,8 @@
  * How many copies of this package have loaded in the process.
  *
  * Each copy registers a symbol of its own under one registered key when it
- * loads, so the count is per module instance: the ESM and CJS builds of one
- * install count as two, as do two installs. Ports resolve across copies,
+ * loads, so the count is per module instance: two installs count as two,
+ * as do a global CLI and a project's own copy. Ports resolve across copies,
  * since a port's key is the registered symbol for its name, but the
  * bindings a door trusts for a refusal (`RC5068`, `RC5065`, `RC5049`,
  * `RC5038`) are module-local, so a refusal raised by one copy is answered

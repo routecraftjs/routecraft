@@ -135,7 +135,7 @@ describe("the kernel host", () => {
 
   /**
    * @case Two port tokens share a name
-   * @preconditions A second port("test.store@1") call, as the ESM and CJS builds of one contract module would make; a provider declares STORE and a consumer requires the copy
+   * @preconditions A second port("test.store@1") call, as two installs of one contract module would make; a provider declares STORE and a consumer requires the copy
    * @expectedResult The copy resolves as the same port: the consumer binds after the provider and reads its value, and the context answers through either token
    */
   test("resolves two tokens of one port name as one port", async () => {
