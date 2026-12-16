@@ -64,7 +64,10 @@ const PRUNE_INTERVAL_MS = 60_000;
  * connections so one connection's prune never takes a row another
  * connection to the same file is still writing.
  */
-const LIVE_CONTEXTS = new Map<string, Set<string>>();
+const LIVE_CONTEXTS = new Map<
+  string,
+  { readonly contexts: Set<string>; connections: number }
+>();
 
 /**
  * Shared SQLite connection for telemetry.
@@ -88,6 +91,7 @@ export class SqliteConnection {
   private pruneTimer: ReturnType<typeof setInterval> | undefined;
   /** Contexts in this process writing to the same file, whose unfinished rows stay. */
   private readonly live: Set<string>;
+  private readonly dbPath: string;
   /** The contexts this connection marked, released from {@link live} on close. */
   private readonly marked = new Set<string>();
 
@@ -98,12 +102,14 @@ export class SqliteConnection {
   ) {
     this.db = db;
     this.logger = logger;
-    let live = LIVE_CONTEXTS.get(dbPath);
-    if (live === undefined) {
-      live = new Set();
-      LIVE_CONTEXTS.set(dbPath, live);
+    this.dbPath = dbPath;
+    let shared = LIVE_CONTEXTS.get(dbPath);
+    if (shared === undefined) {
+      shared = { contexts: new Set(), connections: 0 };
+      LIVE_CONTEXTS.set(dbPath, shared);
     }
-    this.live = live;
+    shared.connections++;
+    this.live = shared.contexts;
   }
 
   /**
@@ -346,9 +352,22 @@ export class SqliteConnection {
     }
   }
 
-  close(): void {
+  private released = false;
+
+  /** Give back this connection's contexts, and the file's entry with the last connection. */
+  private release(): void {
+    if (this.released) return;
+    this.released = true;
     for (const contextId of this.marked) this.live.delete(contextId);
     this.marked.clear();
+    const shared = LIVE_CONTEXTS.get(this.dbPath);
+    if (shared !== undefined && --shared.connections === 0) {
+      LIVE_CONTEXTS.delete(this.dbPath);
+    }
+  }
+
+  close(): void {
+    this.release();
     if (this.pruneTimer) {
       clearInterval(this.pruneTimer);
       this.pruneTimer = undefined;
