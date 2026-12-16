@@ -37,7 +37,7 @@ describe("agent token meter", () => {
   /**
    * @case An agent run reports its usage
    * @preconditions A run with input, output and cache-read tokens, no cache writes, run for a principal
-   * @expectedResult One run counted, and one token add per reported kind, labelled by agent, model, route, kind and caller; no add for the missing kind
+   * @expectedResult One run counted, and one add per reported kind on its own counter, labelled by agent, model, route and caller; input counts the tokens not read from the cache (the provider's input total holds them); no add for the missing kind
    */
   test("counts the run and adds each reported kind with the caller", () => {
     const taken: Taken = [];
@@ -63,9 +63,9 @@ describe("agent token meter", () => {
     };
     expect(taken).toEqual([
       ["routecraft.agent.runs", 1, base],
-      ["routecraft.agent.tokens", 120, { ...base, kind: "input" }],
-      ["routecraft.agent.tokens", 30, { ...base, kind: "output" }],
-      ["routecraft.agent.tokens", 5, { ...base, kind: "cache_read" }],
+      ["routecraft.agent.tokens.input", 115, base],
+      ["routecraft.agent.tokens.output", 30, base],
+      ["routecraft.agent.tokens.cache_read", 5, base],
     ]);
   });
 });
