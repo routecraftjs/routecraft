@@ -480,11 +480,13 @@ declare module "@routecraft/routecraft" {
     /**
      * A sign-in ended without storing a credential: the vendor or the
      * person declined (`denied`), the code exchange failed (`exchange`), or
-     * the account rule refused the vendor account (`account`), or someone
-     * other than the holder's own person tried to connect it (`other-person`).
+     * the account rule refused the vendor account (`account`), a pasted key
+     * was unusable or the vendor refused it to the account rule (`key`), or
+     * someone other than the holder's own person tried to connect it
+     * (`other-person`).
      */
     "plugin:mcp:grant:refused": McpGrantEvent & {
-      reason: "denied" | "exchange" | "account" | "other-person";
+      reason: "denied" | "exchange" | "account" | "key" | "other-person";
     };
     /**
      * A caller's stored credential stopped working (refused or revoked), so
@@ -806,7 +808,7 @@ registerErrorCodes(
       category: "Adapter",
       message: "MCP client has no credential for this caller",
       suggestion:
-        'The client is declared with connect() and calls with each caller\'s own credential (owner: "caller" or a function), and this caller has not signed in at the vendor yet, or their grant was refused or removed. Over MCP, the caller is handed a sign-in link, as a URL elicitation where their client supports one; consentUrlOf(error) returns it in a route\'s .error(). The call is not retried: it runs again once they signed in. A call with no admitted caller cannot sign in at all: run it with a caller, or declare the client owner: "client" for a shared account.',
+        'The client is declared with connect() and calls with each caller\'s own credential (owner: "caller" or a function), and this caller has not signed in at the vendor yet, or their grant was refused or removed. For a client declared with connect({ key }), the caller has pasted no key yet, or the vendor answered theirs with 401 and it was removed; the link asks for a key. Over MCP, the caller is handed a sign-in link, as a URL elicitation where their client supports one; consentUrlOf(error) returns it in a route\'s .error(). The call is not retried: it runs again once they signed in or pasted a key. A call with no admitted caller cannot sign in at all: run it with a caller, or declare the client owner: "client" for a shared account.',
       docs: `${DOCS_BASE}#ai-2005`,
       retryable: false,
     },

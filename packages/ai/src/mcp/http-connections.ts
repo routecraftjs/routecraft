@@ -14,6 +14,22 @@ import type {
   McpTool,
 } from "./types.ts";
 
+/**
+ * How a connection on one caller's credential authenticates: the OAuth
+ * provider over their grant, or the headers their pasted key travels in.
+ * `refused` is told when the vendor answers that key with 401, and settles
+ * before the failure is thrown, so the call that failed already finds the
+ * key gone.
+ *
+ * @internal
+ */
+export type CallerConnectionAuth =
+  | { readonly authProvider: AuthProvider }
+  | {
+      readonly headers: Readonly<Record<string, string>>;
+      readonly refused: () => Promise<void>;
+    };
+
 /** What one cached connection can do: the two requests the plugin makes. */
 interface HttpConnection extends DisposableEntry {
   listTools(): Promise<{ tools: McpTool[] }>;
@@ -104,10 +120,13 @@ export function createMcpHttpConnections(
      */
     readonly disabledClients?: ReadonlyMap<string, string>;
     /**
-     * The OAuth provider of one caller's credential for a per-caller
-     * client, made for each connection opened on it.
+     * How one caller's credential for a per-caller client authenticates,
+     * read for each connection opened on it.
      */
-    readonly callerAuth?: (serverId: string, owner: string) => AuthProvider;
+    readonly callerAuth?: (
+      serverId: string,
+      owner: string,
+    ) => Promise<CallerConnectionAuth>;
   } = {},
 ): McpHttpConnections {
   const cache = createConnectionCache<HttpConnection>();
@@ -174,8 +193,8 @@ export function createMcpHttpConnections(
         );
       }
       touch(serverId, owner);
-      return cache.getOrCreate(owner, () =>
-        openConnection(config, callerAuth(serverId, owner), true),
+      return cache.getOrCreate(owner, async () =>
+        openConnection(config, await callerAuth(serverId, owner)),
       );
     }
     const authProvider = options.authProviders?.get(serverId);
@@ -191,24 +210,43 @@ export function createMcpHttpConnections(
       );
     }
     return cache.getOrCreate(serverId, () =>
-      openConnection(config, authProvider, login),
+      openConnection(
+        config,
+        login
+          ? { authProvider: authProvider! }
+          : (config.auth as McpClientAuthOptions | undefined),
+      ),
     );
   }
 
   async function openConnection(
     config: McpClientHttpConfig,
-    authProvider: AuthProvider | undefined,
-    login: boolean,
+    auth: CallerConnectionAuth | McpClientAuthOptions | undefined,
   ): Promise<HttpConnection> {
-    const { client, transport } = await connectMcpHttpClient(
-      new URL(config.url),
-      {
-        auth: login
-          ? undefined
-          : (config.auth as McpClientAuthOptions | undefined),
-        authProvider,
+    const refused =
+      auth !== undefined && "refused" in auth ? auth.refused : undefined;
+    // A pasted key the vendor refuses is that caller's alone to replace.
+    const watch = <T>(request: Promise<T>): Promise<T> =>
+      refused === undefined
+        ? request
+        : request.catch(async (error: unknown) => {
+            if (httpStatusOf(error) === 401) await refused();
+            throw error;
+          });
+    const { client, transport } = await watch(
+      connectMcpHttpClient(new URL(config.url), {
+        auth:
+          auth === undefined || "authProvider" in auth
+            ? undefined
+            : "refused" in auth
+              ? { headers: { ...auth.headers } }
+              : auth,
+        authProvider:
+          auth !== undefined && "authProvider" in auth
+            ? auth.authProvider
+            : undefined,
         allowHttp: config.allowHttp,
-      },
+      }),
     );
     let inFlight = 0;
     let retired = false;
@@ -237,9 +275,13 @@ export function createMcpHttpConnections(
     };
     return {
       listTools: () =>
-        tracked(() => client.listTools() as Promise<{ tools: McpTool[] }>),
+        tracked(() =>
+          watch(client.listTools() as Promise<{ tools: McpTool[] }>),
+        ),
       callTool: (params) =>
-        tracked(() => client.callTool(params) as Promise<McpRawToolResult>),
+        tracked(() =>
+          watch(client.callTool(params) as Promise<McpRawToolResult>),
+        ),
       get sessionId() {
         return transport.sessionId;
       },

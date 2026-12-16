@@ -8,6 +8,7 @@ import {
   type PluginContext,
   type EventName,
   parseDuration,
+  rcError,
   WEB_INGRESS,
   CREDENTIALS_KEY_ENV,
   TOOL_SOURCE,
@@ -37,12 +38,15 @@ import {
 import { StdioClientManager } from "./stdio-client-manager.ts";
 import type { AuthProvider } from "@modelcontextprotocol/client";
 import {
+  asKeyCredential,
   callsAsCaller,
   coalescedAuthProvider,
   connectHint,
   connectOwner,
   gatewayClientName,
   isConnectAuth,
+  isKeyAuth,
+  keyHeaders,
   storedAuthProvider,
   StoreOAuthProvider,
   type McpConnectAuth,
@@ -52,7 +56,10 @@ import { connectionsRoute } from "./connections-route.ts";
 import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
 import { MCP_STEP_UP } from "./step-up.ts";
 import { assertRemoteUrl } from "./sdk.ts";
-import { createMcpHttpConnections } from "./http-connections.ts";
+import {
+  createMcpHttpConnections,
+  type CallerConnectionAuth,
+} from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
@@ -139,7 +146,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           ...(grants !== undefined
             ? {
                 callerAuth: (serverId: string, owner: string) =>
-                  callerAuthProvider(c, grants, serverId, owner),
+                  callerAuth(c, grants, serverId, owner),
               }
             : {}),
         }),
@@ -418,13 +425,16 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     );
   }
 
-  /** The OAuth provider over one caller's stored credential, for one connection. */
-  function callerAuthProvider(
+  /**
+   * How one caller's stored credential authenticates, for one connection:
+   * the OAuth provider over their grant, or the headers of their pasted key.
+   */
+  async function callerAuth(
     c: PluginContext,
     grants: CallerGrants,
     serverId: string,
     owner: string,
-  ): AuthProvider {
+  ): Promise<CallerConnectionAuth> {
     const client = options.clients?.[serverId];
     if (
       client === undefined ||
@@ -435,15 +445,36 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         `MCP client "${serverId}" does not log in with connect()`,
       );
     }
-    return coalescedAuthProvider(
-      new StoreOAuthProvider({
-        serverId,
-        owner,
-        options: client.auth.options,
-        store: c.require(CREDENTIALS),
-        onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
-      }),
-    );
+    const store = c.require(CREDENTIALS);
+    if (isKeyAuth(client.auth)) {
+      const stored = await store.get(owner);
+      const key = asKeyCredential(stored?.value)?.key;
+      if (stored === undefined || key === undefined) {
+        // A record that is no key (the client took OAuth sign-ins before) is
+        // removed, so the caller is handed a link to paste one.
+        if (stored !== undefined) {
+          await grants.keyRefused(serverId, owner, stored.version);
+        }
+        throw rcError("AI2005", undefined, {
+          message: `MCP client "${serverId}" holds no key for this caller.`,
+        });
+      }
+      return {
+        headers: keyHeaders(client.auth, key),
+        refused: () => grants.keyRefused(serverId, owner, stored.version),
+      };
+    }
+    return {
+      authProvider: coalescedAuthProvider(
+        new StoreOAuthProvider({
+          serverId,
+          owner,
+          options: client.auth.options,
+          store,
+          onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
+        }),
+      ),
+    };
   }
 
   /** Say that a pinned tool left the state the lockfile approved. */

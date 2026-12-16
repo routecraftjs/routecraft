@@ -21,7 +21,7 @@ import {
   mcpPlugin,
   type McpBrowserPerson,
   type McpConnectionSource,
-  type McpConnectOptions,
+  type McpOAuthConnectOptions,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCall, dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
@@ -89,7 +89,7 @@ describe("connect() without a clientId: per-caller clients", () => {
 
   async function start(
     store: CredentialStore,
-    options: McpConnectOptions = {},
+    options: McpOAuthConnectOptions = {},
     gateway = GATEWAY,
   ): Promise<McpService> {
     const identity = fixedBrowserIdentity({

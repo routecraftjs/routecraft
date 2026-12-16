@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Declare such a client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -189,7 +189,7 @@ A call is never served on another credential. A call with no admitted caller (a 
 
 What this needs:
 
-- `transport: 'http'` and `resource.url`. Register the callback as a redirect URI of the OAuth client: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
+- `transport: 'http'` and `resource.url`. For an OAuth client, register the callback as a redirect URI: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
 - A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
@@ -197,13 +197,13 @@ What this needs:
 With no shared credential, the application cannot list the vendor's tools at startup. Choose how the tool list is found:
 
 - **Live**, the default when the client sets no `pins`: when a caller who holds a credential lists the tools, the gateway lists the vendor's tools on that caller's own connection, and lists them again once `toolRefreshInterval` has passed. Until the first person connects, only `connections` is listed, so that person connects from the connections tool or screen. One list serves every caller, so a vendor that shows each account different tools is better pinned.
-- **Pinned**: set [`pins`](#pinning-a-servers-tools) and the gateway serves the definitions in the lockfile and never lists the vendor's tools. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`.
+- **Pinned**: set [`pins`](#pinning-a-servers-tools) and the gateway serves the definitions in the lockfile and never lists the vendor's tools. `craft mcp pin <client>` signs you in once to read them and keeps nothing. It signs in on your own machine, as `craft connect` does, so register `http://127.0.0.1/callback` as a redirect URI too when the client has a `clientId`. A client that takes a [pasted key](#a-key-each-person-pastes) cannot be pinned, so its tools are listed live.
 
 #### The sign-in plugin \{#the-sign-in-plugin}
 
 A browser carries no bearer token, so something has to say who is in it. That is the job of a plugin that provides the `routecraft.ai.mcp.browser-identity@1` port (`MCP_BROWSER_IDENTITY`): usually the plugin that already signs people in to your gateway. It answers who a browser request is signed in as, and gives the addresses of three screens it serves: the confirm screen for one sign-in, the result screen, and the person's connections screen.
 
-In return the gateway hands that plugin a `McpConnectionSource`: `list` a person's rows, get a `ticket` for a row, `describe` what a ticket would connect, `begin` the vendor sign-in once the person confirmed, and `disconnect` a row. Every method takes the person the plugin proved, and reaches only what that person holds or may connect. The identity it reports must carry the same issuer and subject the MCP door admits that person under. Set `emailVerified` on it when your identity provider verified the email, or a `sameEmail({ strict: true })` rule refuses every sign-in begun from a screen.
+In return the gateway hands that plugin a `McpConnectionSource`: `list` a person's rows, get a `ticket` for a row, `describe` what a ticket would connect, `begin` the vendor sign-in once the person confirmed, `enter` the key a person pasted for a client that takes [one](#a-key-each-person-pastes), and `disconnect` a row. A row's and a ticket's `method` tells the two apart: `oauth` is a sign-in to `begin`, `secret` a key to `enter`. Every method takes the person the plugin proved, and reaches only what that person holds or may connect. The identity it reports must carry the same issuer and subject the MCP door admits that person under. Set `emailVerified` on it when your identity provider verified the email, or a `sameEmail({ strict: true })` rule refuses every sign-in begun from a screen.
 
 `fixedBrowserIdentity({ person, origin })` is a stand-in for tests and for a demo on your own machine. It names one fixed person for every browser and proves nothing, so it refuses to start unless `NODE_ENV` is `development` or `test`.
 
@@ -253,6 +253,30 @@ connect({
 
 `sameEmail()` reads the vendor's ID token, so the vendor must issue one: `connect()` then adds `openid` and `email` to the `scopes` you set. When you set no `scopes`, the vendor's own defaults are asked for, and a vendor that returns no ID token has every sign-in refused. The caller's own email is taken as your identity provider gave it. `sameEmail({ strict: true })` also requires the caller's token to say `email_verified: true`, which is safer and fails with a provider that never sends that claim. For a sign-in begun from a connections screen the claim comes from the [sign-in plugin](#the-sign-in-plugin), which must set `emailVerified` on the person it proves.
 
+#### A key each person pastes \{#a-key-each-person-pastes}
+
+Some vendors offer no OAuth, only an API key, and others offer a fine-grained personal token as the one way to limit access to a few repositories or projects. Declare such a client with `connect({ key })`, and each person pastes their own key instead of signing in at the vendor:
+
+```ts
+import { connect } from '@routecraft/ai'
+
+connect({
+  // true sends "Authorization: Bearer <key>"; { header } sends the key as that header's value.
+  key: { header: 'x-api-key' },
+  // Checked once, when the key is pasted: a lookup the vendor refuses refuses the key.
+  account: async (caller, upstream) =>
+    ((await upstream.json('https://api.vendor.example/me')) as { email?: string }).email === caller.email,
+  accountName: async (upstream) =>
+    ((await upstream.json('https://api.vendor.example/me')) as { name?: string }).name,
+})
+```
+
+Everything else works as for a sign-in. A caller with no key gets the same `AI2005` and link on their first call, and the link opens your sign-in plugin's confirm screen, which shows a field for the key instead of sending the browser to the vendor and hands what the person pasted to `enter`. The key is kept in the credential store under the caller's identity, sealed when `ROUTECRAFT_CREDENTIALS_KEY` is set, and no API, event, log line or screen returns it. `owner`, `mayConnect`, `account` and `accountName` apply as above, so the person who looks after an agent can paste the agent's own key. A person replaces a key by entering a new one from their connections screen, and disconnect removes it. A key pasted before `ROUTECRAFT_CREDENTIALS_KEY` was set stays plain until it is replaced, since a key is never refreshed.
+
+`account` and `accountName` call the vendor with the pasted key through `upstream.json()`. There is no ID token, so `sameEmail()` cannot be used. A key the `account` rule refuses is not stored, and the screen is told `wrong-account`; a lookup the vendor answers 401 or 403 tells it `invalid`, and a lookup the vendor does not answer usefully (a timeout, a 5xx) tells it `failed` and keeps nothing, so the person tries again. Without an `account` rule any key is kept. When the vendor later answers a call with 401, whatever the reason, the gateway removes that person's key, and only if it is still the key the call was made with and the failing call hands them a link to paste a new one; nobody else is affected and the client stays enabled.
+
+The OAuth options (`clientId`, `clientSecret`, `scopes`, `authorizationServer`, `resourceIndicator`, `authorizationParams`) do not apply to a key, and neither does `owner: 'client'`: one key shared by every caller is `auth: { token }`. `craft mcp pin` has no key to list the tools with, so leave `pins` unset and the tools are listed on a caller's key.
+
 #### Operating it
 
 `craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. `--subject` matches the subject at any issuer and at any hop of an actor chain, so it also removes the grants of an agent acting for that person and of a same-named subject from another issuer. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.
@@ -295,6 +319,7 @@ With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a p
 | Option | What it does |
 |---|---|
 | `owner` | `'caller'` (default), `'client'`, or a function from the caller to the identity whose credential to use. See the table above. |
+| `key` | Each caller [pastes a key or token](#a-key-each-person-pastes) instead of signing in: `true` sends it as a bearer token, `{ header }` as that header's value. |
 | `account` | Per-caller owners only: a rule a new sign-in's vendor account must pass, such as `sameEmail()`. Default none: any account is kept and its name is shown. |
 | `accountName` | Per-caller owners only: reads the connected account's name for the person's connections screen, for a vendor whose ID token does not carry one. |
 | `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
