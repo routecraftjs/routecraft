@@ -725,7 +725,7 @@ describe("retention by age", () => {
   /**
    * @case A trace with more events than one prune batch holds
    * @preconditions Exchange "big" with 6,000 events all past the age, exchange "spans" with 6,000 old events and one recent one; event age 30d
-   * @expectedResult Every event of "big" goes and every event of "spans" stays: a trace is removed whole or not at all
+   * @expectedResult Every event of "big" goes and every event of "spans" stays, and no commit along the way leaves "big" partly removed: a trace is removed whole or not at all
    */
   test("removes a trace larger than a batch whole", async () => {
     const now = Date.parse("2026-03-01T00:00:00.000Z");
@@ -741,12 +741,23 @@ describe("retention by age", () => {
     }
     insert.run(ago(1 * DAY), "spans");
     conn!.db.exec("COMMIT");
-
-    conn!.prune({ events: 30 * DAY }, now);
-
     const count = conn!.db.prepare(
       "SELECT COUNT(*) AS n FROM events WHERE exchange_id = ?",
     );
+    const db = conn!.db;
+    const exec = db.exec.bind(db);
+    const committed: number[] = [];
+    db.exec = (sql: string) => {
+      const result = exec(sql);
+      if (sql === "COMMIT")
+        committed.push((count.get("big") as { n: number }).n);
+      return result;
+    };
+
+    conn!.prune({ events: 30 * DAY }, now);
+
+    db.exec = exec;
+    expect(committed.every((n) => n === 0 || n === 6000)).toBe(true);
     expect((count.get("big") as { n: number }).n).toBe(0);
     expect((count.get("spans") as { n: number }).n).toBe(6001);
   });
