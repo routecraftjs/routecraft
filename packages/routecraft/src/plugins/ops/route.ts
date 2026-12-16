@@ -1,6 +1,6 @@
 import { craft, type PreFromBuilder, type RootState } from "../../builder.ts";
 import { dispatchingHttpSource, http } from "../../adapters/http/index.ts";
-import type { HttpMethod } from "../../adapters/http/types.ts";
+import type { HttpMethod, HttpResponder } from "../../adapters/http/types.ts";
 import { rcError } from "../../error.ts";
 import type { PluginContext } from "../../kernel/plugin.ts";
 import type { RouteDefinition } from "../../route.ts";
@@ -33,13 +33,15 @@ export interface OpsRouteOptions {
 }
 
 /**
- * The ops plugin's own route options: `answersFor` names the path parameter
- * of a route this one runs on the caller's behalf (dispatch), and `rawBody`
- * keeps the request bytes on the exchange.
+ * How the ops plugin's own dispatch route meets the door, kept apart from
+ * {@link OpsRouteOptions} so no contributed route can claim it: `answersFor`
+ * names the path parameter of the route it runs on the caller's behalf,
+ * `rawBody` keeps the request bytes, `respond` builds the answer.
  */
-interface CoreOpsRouteOptions extends OpsRouteOptions {
-  answersFor?: string;
-  rawBody?: boolean;
+interface OpsRouteDoor {
+  answersFor: string;
+  rawBody: boolean;
+  respond: HttpResponder;
 }
 
 /** The route before its source, as {@link OpsRouteOptions.prepare} sees it. */
@@ -60,7 +62,8 @@ const RESERVED_SEGMENTS = new Set(["routes", "events", "health"]);
 function startOpsRoute(
   mount: string,
   tierScope: string | undefined,
-  options: CoreOpsRouteOptions,
+  options: OpsRouteOptions,
+  door?: OpsRouteDoor,
 ) {
   const method = options.method ?? "GET";
   const verb = method.toUpperCase();
@@ -75,16 +78,14 @@ function startOpsRoute(
     tierScope === undefined
       ? prepared
       : prepared.authorize({ anyScope: [options.scope, tierScope] });
-  const source = {
-    mount,
-    path: options.path,
-    method,
-    ...(options.rawBody === true ? { rawBody: true } : {}),
-  };
+  const source = { mount, path: options.path, method };
   return gated.from(
-    options.answersFor === undefined
+    door === undefined
       ? http(source)
-      : dispatchingHttpSource(source, options.answersFor),
+      : dispatchingHttpSource(
+          { ...source, rawBody: door.rawBody, respond: door.respond },
+          door.answersFor,
+        ),
   );
 }
 
@@ -143,11 +144,12 @@ export function opsRoute(
 export function registerOpsRoute(
   ops: OpsService,
   routes: PluginContext["routes"],
-  options: CoreOpsRouteOptions,
+  options: OpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  door?: OpsRouteDoor,
 ): boolean {
   validateOpsRoute(options, false);
-  return register(ops, routes, options, finish);
+  return register(ops, routes, options, finish, door);
 }
 
 /**
@@ -179,8 +181,9 @@ function validateOpsRoute(
 function register(
   ops: OpsService,
   routes: PluginContext["routes"],
-  options: CoreOpsRouteOptions,
+  options: OpsRouteOptions,
   finish: (route: OpsRouteStart) => { build(): RouteDefinition[] },
+  door?: OpsRouteDoor,
 ): boolean {
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
@@ -188,6 +191,7 @@ function register(
     ops.mount,
     tier === true ? undefined : tier,
     options,
+    door,
   );
   routes.register(...finish(start).build());
   if (tier !== true) ops.advertiseScope(options.scope);

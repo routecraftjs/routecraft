@@ -34,6 +34,7 @@ import {
 import { createManagementApi } from "./management";
 import { createManagementHandler } from "./mount";
 import {
+  DISPATCH_RESULT_HEADER,
   registerDispatch,
   registerManagementReads,
 } from "./management-routes.ts";
@@ -144,6 +145,7 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
     requires: [WEB_INGRESS, DIRECT, HTTP],
     provides: [OPS],
     installs: [OPS_HTTP],
+    secretHeaders: [DISPATCH_RESULT_HEADER],
 
     async bind(c: PluginContext) {
       // Everything below is resolved and validated before anything with a
@@ -394,7 +396,9 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         state,
         detailsExposure,
       );
-      registerDispatch(contributions, c.routes, api, mountAuth.configured);
+      registerDispatch(contributions, c.routes, api, {
+        credentialConfigured: mountAuth.configured,
+      });
       c.require(HTTP).contribute({
         name: opsMountName(serverName),
         path: "/ops",

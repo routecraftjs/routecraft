@@ -22,6 +22,7 @@ import {
   type Plugin,
   type Principal,
 } from "../src/index.ts";
+import { dispatchingHttpSource } from "../src/adapters/http/index.ts";
 
 /**
  * The management API on the ops server: the three resources, the tiers that
@@ -1238,9 +1239,10 @@ describe("the ops management API", () => {
   /**
    * @case A rejected credential on an open tier reaches a route that needs an identity
    * @preconditions Open dispatch tier on a mount with an api-key validator; the caller presents a key the validator refuses; the route authorizes on a role
-   * @expectedResult The validator's own 401 rejection, not the missing-credential answer. The caller sent a credential, so the remedy is to fix it, not to add one
+   * @expectedResult The validator's own 401 rejection, not the missing-credential answer, and one auth:rejected event. The caller sent a credential, so the remedy is to fix it, not to add one
    */
   test("answers a rejected credential's 401 when the route needs an identity", async () => {
+    const rejected: unknown[] = [];
     const port = await start({
       auth: keyAuth(),
       tiers: { dispatch: true },
@@ -1252,6 +1254,9 @@ describe("the ops management API", () => {
           .to(noop()),
       ],
     });
+    t?.ctx.on("auth:rejected", ({ details }) => {
+      rejected.push(details);
+    });
     const { status, body } = await call<{ error: string; reason: string }>(
       port,
       "/ops/routes/guarded/exchanges",
@@ -1259,6 +1264,7 @@ describe("the ops management API", () => {
     );
 
     expect(status).toBe(401);
+    expect(rejected).toHaveLength(1);
     expect(body).toEqual({ error: "unauthorized", reason: "invalid api key" });
   });
 
@@ -1478,6 +1484,141 @@ describe("the ops management API", () => {
   });
 
   /**
+   * @case A deferred dispatch keeps its resume token out of the dispatch route's snapshot
+   * @preconditions A deferrable route, dispatch open, a subscriber to route:exchange:completed made with snapshots: true
+   * @expectedResult 202 with the token on the wire, and the dispatch route's completed snapshot carries the outcome without the token. The deferred event withholds its body for this token, and the dispatch route must not hand it out instead
+   */
+  test("keeps a deferral's resume token out of the dispatch route's snapshot", async () => {
+    const port = await start({
+      tiers: { dispatch: true },
+      deferral: true,
+      routes: [
+        craft()
+          .id("payout")
+          .from(direct())
+          .defer({ input: z.object({ approved: z.boolean() }) })
+          .to(noop()),
+      ],
+    });
+    const snapshots: unknown[] = [];
+    t?.ctx.on(
+      "route:exchange:completed",
+      ({ details }) => {
+        if (details.routeId === "routecraft.ops.routes.dispatch") {
+          snapshots.push(details._snapshot?.exchange);
+        }
+      },
+      { snapshots: true },
+    );
+
+    const { status, body } = await call<{ deferral: { token: string } }>(
+      port,
+      "/ops/routes/payout/exchanges",
+      { method: "POST", body: {} },
+    );
+
+    expect(status).toBe(202);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]).toMatchObject({ body: { outcome: "deferred" } });
+    expect(JSON.stringify(snapshots[0])).not.toContain(body.deferral.token);
+  });
+
+  /**
+   * @case The target's refusal and failure are the target's, not the dispatch route's
+   * @preconditions Open dispatch tier behind an api-key validator; route "guarded" demands a role the caller lacks, route "broken" throws
+   * @expectedResult 403 and 500 on the wire, and the dispatch route's own exchange completes both times: no route:exchange:failed and no route:error names it. The target logged its failure at its own boundary, and counting it again against the dispatch route would double every alert
+   */
+  test("completes the dispatch route's exchange when the target refuses or fails", async () => {
+    const port = await start({
+      auth: keyAuth(),
+      tiers: { dispatch: true },
+      routes: [
+        craft()
+          .id("guarded")
+          .authorize({ roles: ["admin"] })
+          .from(direct())
+          .to(noop()),
+        craft()
+          .id("broken")
+          .from(direct())
+          .transform(() => {
+            throw new Error("broken");
+          })
+          .to(noop()),
+      ],
+    });
+    const failed: string[] = [];
+    t?.ctx.on("route:exchange:failed", ({ details }) => {
+      failed.push(details.routeId);
+    });
+    t?.ctx.on("route:error", ({ details }) => {
+      failed.push(details.routeId);
+    });
+
+    const refused = await call(port, "/ops/routes/guarded/exchanges", {
+      method: "POST",
+      key: "reader",
+      body: {},
+    });
+    const broken = await call(port, "/ops/routes/broken/exchanges", {
+      method: "POST",
+      body: {},
+    });
+
+    expect(refused.status).toBe(403);
+    expect(broken.status).toBe(500);
+    expect(failed).not.toContain("routecraft.ops.routes.dispatch");
+    expect(failed).toContain("broken");
+  });
+
+  /**
+   * @case A dispatch with no adopted trace context joins the dispatch route's journey
+   * @preconditions Open dispatch tier; a route that records its correlation and causation; a request carrying no trace context
+   * @expectedResult The dispatched exchange shares the dispatch route exchange's correlation id and names that exchange as its cause, as a direct() call would, so one request is one journey
+   */
+  test("joins the dispatched exchange to the dispatch route's journey", async () => {
+    const seen: { correlationId: unknown; causationId: unknown }[] = [];
+    const port = await start({
+      tiers: { dispatch: true },
+      routes: [
+        craft()
+          .id("recorded")
+          .from(direct())
+          .process((exchange) => {
+            seen.push({
+              correlationId: exchange.headers["routecraft.correlation_id"],
+              causationId: exchange.headers["routecraft.causation_id"],
+            });
+            return exchange;
+          })
+          .to(noop()),
+      ],
+    });
+    const dispatch: { exchangeId: string; correlationId: string }[] = [];
+    t?.ctx.on("route:exchange:started", ({ details }) => {
+      if (details.routeId === "routecraft.ops.routes.dispatch") {
+        dispatch.push({
+          exchangeId: details.exchangeId,
+          correlationId: details.correlationId,
+        });
+      }
+    });
+
+    const { status } = await call(port, "/ops/routes/recorded/exchanges", {
+      method: "POST",
+      body: {},
+    });
+
+    expect(status).toBe(200);
+    expect(seen).toEqual([
+      {
+        correlationId: dispatch[0]!.correlationId,
+        causationId: dispatch[0]!.exchangeId,
+      },
+    ]);
+  });
+
+  /**
    * @case A dropped exchange is reported as a drop, not a failure
    * @preconditions A route whose filter rejects the message, dispatch open
    * @expectedResult 200 with outcome dropped. A drop means a filter said no and there is no response body; reporting it as a failure would send an operator looking for a broken step
@@ -1529,5 +1670,20 @@ describe("the ops management API", () => {
     });
     const { status } = await call(port, "/ops/nothing/here");
     expect(status).toBe(404);
+  });
+});
+
+describe("the dispatching http source", () => {
+  /**
+   * @case answersFor must name a path parameter of the route
+   * @preconditions dispatchingHttpSource with answersFor "id" on a path with :id, and with "target" on the same path
+   * @expectedResult The first builds; the second throws RC5003 at construction. A name that matches no parameter would silently stop the door answering for the target, turning every target refusal into a 500
+   */
+  test("refuses an answersFor naming no path parameter", () => {
+    const options = { path: "/routes/:id/exchanges", method: "POST" } as const;
+    expect(() => dispatchingHttpSource(options, "id")).not.toThrow();
+    expect(() => dispatchingHttpSource(options, "target")).toThrow(
+      expect.objectContaining({ rc: "RC5003" }),
+    );
   });
 });

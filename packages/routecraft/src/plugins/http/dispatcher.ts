@@ -848,11 +848,21 @@ async function unauthenticatedAnswer(
   }
   const result = await resolveAuth();
   if (result === undefined || result.kind === "admit") return undefined;
-  if (result.kind === "reject") return () => result.response.clone();
-  return () => {
-    safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-    return missingCredentialResponse(result.scheme, requestUrl);
-  };
+  return () => credentialRefusal(opts, result, requestUrl);
+}
+
+/**
+ * The answer to a credential that failed or was never sent: the rejection
+ * the ingress already reported, or the 401 and `auth:rejected` for none.
+ */
+function credentialRefusal(
+  opts: DispatcherOptions,
+  result: Exclude<AuthResult, { kind: "admit" }>,
+  requestUrl: string,
+): Response {
+  if (result.kind === "reject") return result.response.clone();
+  safeNotify(() => opts.onAuthAbsent?.(result.scheme));
+  return missingCredentialResponse(result.scheme, requestUrl);
 }
 
 /**
@@ -892,10 +902,8 @@ async function answerBuiltin(
     // definition `openapi.access: "authenticated"`, so a missing credential
     // is a 401 just like a bad one. The ingress emits `auth:rejected` for
     // `reject` at resolution; `absent` surfaces through `onAuthAbsent`.
-    if (result?.kind === "reject") return result.response;
-    if (result?.kind === "absent") {
-      safeNotify(() => opts.onAuthAbsent?.(result.scheme));
-      return missingCredentialResponse(result.scheme, req.url);
+    if (result !== undefined && result.kind !== "admit") {
+      return credentialRefusal(opts, result, req.url);
     }
     const gatedRes = await opts.gatedBuiltins.handler(req, pathname);
     if (gatedRes) return gatedRes;

@@ -193,7 +193,7 @@ export async function applyOutputStage<
  * }
  * ```
  *
- * The http doors (the `http()` source and the ops dispatch mount) send
+ * The http doors (the `http()` source and the ops dispatch route) send
  * `in` and each issue's path and message to the caller, so issue messages
  * are client-facing: a schema author's custom message reaches the wire
  * verbatim.

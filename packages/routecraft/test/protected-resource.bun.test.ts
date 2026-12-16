@@ -238,9 +238,9 @@ describe("discovery on refusals", () => {
   });
 
   /**
-   * @case A scope refusal on the ops dispatch tier hints too, and the document names the tier scope
-   * @preconditions Dispatch tier gated on ops:dispatch, a verified token without that scope
-   * @expectedResult 403 whose challenge carries scope and resource_metadata; the document lists ops:dispatch in scopes_supported and the issuer to go back to
+   * @case A scope refusal on the ops dispatch route hints too, and the document names both scopes
+   * @preconditions Dispatch tier gated on ops:dispatch, a verified token without that scope or ops:routes:dispatch
+   * @expectedResult 403 whose challenge carries resource_metadata and no scope parameter, whose body names both scopes either of which admits; the document lists both in scopes_supported and the issuer to go back to
    */
   test("ops scope refusal hints at a document naming the missing scope", async () => {
     const base = await boot();
@@ -254,13 +254,21 @@ describe("discovery on refusals", () => {
     });
     expect(refused.status).toBe(403);
     const challenge = refused.headers.get("www-authenticate") ?? "";
-    expect(challenge).toContain('scope="ops:dispatch"');
+    expect(challenge).toContain('error="insufficient_scope"');
+    expect(challenge).not.toContain("scope=");
+    expect(await refused.json()).toMatchObject({
+      scope: "ops:routes:dispatch ops:dispatch",
+      scope_mode: "any",
+    });
     const match = /resource_metadata="([^"]+)"/.exec(challenge);
     expect(match?.[1]).toBeDefined();
     const doc = await fetch(match![1]!);
     expect(doc.status).toBe(200);
     const body = (await doc.json()) as ProtectedResourceMetadata;
     expect(body.authorization_servers).toEqual([ISSUER]);
-    expect(body.scopes_supported).toEqual(["ops:dispatch"]);
+    expect([...(body.scopes_supported ?? [])].sort()).toEqual([
+      "ops:dispatch",
+      "ops:routes:dispatch",
+    ]);
   });
 });

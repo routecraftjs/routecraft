@@ -242,7 +242,7 @@ export default defineProject({
 | `tiers.dispatch` | `false \| true \| string` | `false` | Admission to `POST /ops/routes/{id}/exchanges`, beside the capability scope `ops:routes:dispatch`. Always its own scope. |
 | `tiers.events` | `false \| true \| string` | `false` | Admission to `GET /ops/events`, the [live event tail](/docs/reference/plugins/opsplugin#tailing-events). |
 | `indicators` | `Indicator[]` | `[]` | Indicators to register, declared with [`defineIndicator`](/docs/reference/plugins/opsplugin#define-indicator). |
-| `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a dispatch request's W3C trace context joins the dispatched exchange to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a remote sends it. |
+| `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a request's W3C trace context joins an ops route's exchange, and a dispatched exchange with it, to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a remote sends it. |
 
 Route lifecycle, circuit-breaker position, and the serving state are derived from events the framework already emits, so `ops: {}` alone gives a truthful surface. Indicators cover the dependencies the framework cannot see.
 

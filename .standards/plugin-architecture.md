@@ -146,10 +146,14 @@ see [API Stability](./api-stability.md#port-versions).
 **Known equal-reach exception.** The shipped throttle and authorize
 providers return raw `Step`s and read route and context internals
 (`pipeline/synthetic-steps.ts`), which a third-party provider cannot do with
-public exports. This is the one place a first-party plugin has more reach
+public exports. This is one place a first-party plugin has more reach
 than an outsider, it is why the two ports are provisional, and it closes when
 they are reshaped. The kernel's own cache policy reads exchange internals
 too; that is kernel code, not a provider.
+The ops plugin's dispatch route is the other: it reaches the http door
+through an internal source (`dispatchingHttpSource`) that lets the door answer
+the dispatched route's caller refusals as its own. No public option sets it,
+because naming which route's refusals a door answers is a trust decision.
 
 **`@routecraft/routecraft/internal` is not part of equal reach.** It holds
 what sibling `@routecraft/*` packages share (the adapter-override hooks
