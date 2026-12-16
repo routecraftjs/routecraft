@@ -252,7 +252,7 @@ export interface TelemetryTraffic {
 
 /** A query over the meter's rollups. */
 export interface TelemetryRollupQuery {
-  /** The instrument, such as `routecraft.agent.tokens`. */
+  /** The instrument, such as `routecraft.agent.runs`. */
   readonly instrument: string;
   /** Start of the window, ISO 8601; defaults to 24 hours before `to`. */
   readonly from?: string;
@@ -875,21 +875,18 @@ export class SqliteTelemetryReader implements TelemetryReader {
     };
     if (!this.shape.rollups) return empty;
     const where = Object.entries(query.where ?? {});
-    for (const [key] of where) {
+    const groupBy = [...new Set(query.groupBy ?? [])];
+    for (const key of [...where.map(([key]) => key), ...groupBy]) {
       if (!LABEL_KEY.test(key)) {
         throw rcError("RC5059", undefined, {
-          message: `Rollup filter label "${key}" is not a lowercase word`,
+          message: `Rollup label "${key}" is not a lowercase word`,
         });
       }
     }
-    const rows = this.statement(
-      `rollups:${where.map(([key]) => key).join(",")}`,
-      `SELECT kind, labels, bucket_start AS start, count, sum, min, max, bounds, buckets
-       FROM rollups WHERE instrument = ? AND resolution = ?
-         AND bucket_start >= ? AND bucket_start < ?
-         ${where.map(([key]) => `AND json_extract(labels, '$.${key}') = ?`).join(" ")}
-       ORDER BY bucket_start ASC LIMIT ${MAX_ROLLUP_ROWS + 1}`,
-    ).all(
+    const filter = where
+      .map(([key]) => `AND json_extract(labels, '$.${key}') = ?`)
+      .join(" ");
+    const params = [
       query.instrument,
       window.resolution,
       window.from,
@@ -897,14 +894,86 @@ export class SqliteTelemetryReader implements TelemetryReader {
       ...where.map(([, value]) =>
         typeof value === "boolean" ? Number(value) : value,
       ),
-    ) as RollupRow[];
+    ];
+    const shape = `${where.map(([key]) => key).join(",")}|${groupBy.join(",")}`;
+    const latest = this.statement(
+      `rollups-kind:${shape}`,
+      `SELECT kind FROM rollups WHERE instrument = ? AND resolution = ?
+         AND bucket_start >= ? AND bucket_start < ? ${filter}
+       ORDER BY bucket_start DESC LIMIT 1`,
+    ).get(...params) as { kind: RollupRow["kind"] } | null | undefined;
+    if (!latest) return empty;
+    // A counter sums in SQL per group, so the row cap counts the answer's
+    // points, not every label set the instrument holds.
+    const rows =
+      latest.kind === "counter"
+        ? this.counterRows(shape, groupBy, filter, params)
+        : (this.statement(
+            `rollups:${shape}`,
+            `SELECT kind, labels, bucket_start AS start, count, sum, min, max, bounds, buckets
+             FROM rollups WHERE instrument = ? AND resolution = ?
+               AND bucket_start >= ? AND bucket_start < ? ${filter}
+             ORDER BY bucket_start ASC LIMIT ${MAX_ROLLUP_ROWS + 1}`,
+          ).all(...params) as RollupRow[]);
     if (rows.length > MAX_ROLLUP_ROWS) {
       throw rcError("RC5059", undefined, {
-        message: `A rollup read holds at most ${MAX_ROLLUP_ROWS} rows; narrow the window, widen the resolution or filter with where`,
+        message: `A rollup read holds at most ${MAX_ROLLUP_ROWS} points; narrow the window, widen the resolution or group by fewer labels`,
       });
     }
     if (rows.length === 0) return empty;
-    return groupRollups(query, window.resolution, rows);
+    return groupRollups(
+      latest.kind === "counter" ? { ...query, where: {} } : query,
+      window.resolution,
+      rows,
+    );
+  }
+
+  /** A counter's rows summed per bucket and `groupBy` label values. */
+  private counterRows(
+    shape: string,
+    groupBy: readonly string[],
+    filter: string,
+    params: ReadonlyArray<string | number | boolean>,
+  ): RollupRow[] {
+    const columns = groupBy
+      .map(
+        (key, i) =>
+          `, json_extract(labels, '$.${key}') AS g${i}, json_type(labels, '$.${key}') AS t${i}`,
+      )
+      .join("");
+    const grouping = groupBy.map((_, i) => `, g${i}, t${i}`).join("");
+    const rows = this.statement(
+      `rollups-counter:${shape}`,
+      `SELECT bucket_start AS start, SUM(count) AS count, SUM(sum) AS sum,
+         MIN(min) AS min, MAX(max) AS max${columns}
+       FROM rollups WHERE instrument = ? AND resolution = ? AND kind = 'counter'
+         AND bucket_start >= ? AND bucket_start < ? ${filter}
+       GROUP BY bucket_start${grouping}
+       ORDER BY bucket_start ASC LIMIT ${MAX_ROLLUP_ROWS + 1}`,
+    ).all(...params) as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const labels: Record<string, string | number | boolean> = {};
+      groupBy.forEach((key, i) => {
+        const type = row[`t${i}`];
+        const value = row[`g${i}`];
+        if (type === "true") labels[key] = true;
+        else if (type === "false") labels[key] = false;
+        else if (typeof value === "string" || typeof value === "number") {
+          labels[key] = value;
+        }
+      });
+      return {
+        kind: "counter",
+        labels: JSON.stringify(labels),
+        start: row["start"] as number,
+        count: row["count"] as number,
+        sum: row["sum"] as number,
+        min: row["min"] as number,
+        max: row["max"] as number,
+        bounds: null,
+        buckets: null,
+      };
+    });
   }
 
   close(): void {

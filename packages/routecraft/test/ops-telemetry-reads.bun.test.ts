@@ -18,6 +18,10 @@ import {
   type OpsTiers,
   type Principal,
 } from "../src/index.ts";
+import {
+  AGENT_RUNS_INSTRUMENT,
+  AGENT_TOKEN_INSTRUMENTS,
+} from "../src/telemetry/agent-usage.ts";
 
 /**
  * The telemetry store's reads on the ops mount: exchanges, one exchange
@@ -479,12 +483,13 @@ describe("the telemetry ops reads", () => {
       optional: [METER],
       bind(c) {
         const meter = c.lookup(METER);
-        const runs = meter?.counter("routecraft.agent.runs");
-        const tokens = meter?.counter("routecraft.agent.tokens");
-        run = (labels, input, output) => {
+        const runs = meter?.counter(AGENT_RUNS_INSTRUMENT);
+        const input = meter?.counter(AGENT_TOKEN_INSTRUMENTS.inputTokens);
+        const output = meter?.counter(AGENT_TOKEN_INSTRUMENTS.outputTokens);
+        run = (labels, inputTokens, outputTokens) => {
           runs?.add(1, labels);
-          tokens?.add(input, { ...labels, kind: "input" });
-          tokens?.add(output, { ...labels, kind: "output" });
+          input?.add(inputTokens, labels);
+          output?.add(outputTokens, labels);
         };
       },
     });
@@ -516,6 +521,7 @@ describe("the telemetry ops reads", () => {
     agents.run({ ...base, model: "m2", subject: "bob", issuer: "a" }, 7, 1);
 
     type Usage = {
+      bucket: string;
       buckets: Array<{
         group: Record<string, string>;
         runs: number;
@@ -528,18 +534,34 @@ describe("the telemetry ops reads", () => {
       "/ops/usage?groupBy=model&groupBy=subject",
     );
     expect(grouped.status).toBe(200);
-    const rows = grouped.body.buckets
-      .map(({ group, runs, inputTokens, outputTokens, cacheReadTokens }) => ({
-        group,
-        runs,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-      }))
-      .sort((a, b) =>
-        JSON.stringify(a.group).localeCompare(JSON.stringify(b.group)),
-      );
-    expect(rows).toEqual([
+    // Summed per group across buckets, so a run on either side of midnight
+    // or the hour still lands in the same total.
+    const totals = (usage: Usage) => {
+      const byGroup = new Map<string, Usage["buckets"][number]>();
+      for (const b of usage.buckets) {
+        const id = JSON.stringify(b.group);
+        const held = byGroup.get(id);
+        if (held === undefined) {
+          byGroup.set(id, { ...b });
+          continue;
+        }
+        held.runs += b.runs;
+        held.inputTokens += b.inputTokens;
+        held.outputTokens += b.outputTokens;
+        held.cacheReadTokens += b.cacheReadTokens;
+      }
+      return [...byGroup.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([, b]) => ({
+          group: b.group,
+          runs: b.runs,
+          inputTokens: b.inputTokens,
+          outputTokens: b.outputTokens,
+          cacheReadTokens: b.cacheReadTokens,
+        }));
+    };
+    expect(grouped.body.bucket).toBe("1d");
+    expect(totals(grouped.body)).toEqual([
       {
         group: { model: "m1", subject: "ada", issuer: "a" },
         runs: 1,
@@ -564,13 +586,15 @@ describe("the telemetry ops reads", () => {
     ]);
 
     const all = await usageOf<Usage>("/ops/usage?bucket=1h");
-    expect(all.body.buckets).toHaveLength(1);
-    expect(all.body.buckets[0]).toMatchObject({
-      group: {},
-      runs: 3,
-      inputTokens: 157,
-      outputTokens: 16,
-    });
+    expect(totals(all.body)).toEqual([
+      {
+        group: {},
+        runs: 3,
+        inputTokens: 157,
+        outputTokens: 16,
+        cacheReadTokens: 0,
+      },
+    ]);
     expect((await call("/ops/exchanges", "usage")).status).toBe(403);
   });
 
@@ -587,7 +611,45 @@ describe("the telemetry ops reads", () => {
       "usage",
     );
     expect(wide.status).toBe(400);
-    const empty = await call<{ buckets: unknown[] }>("/ops/usage", "usage");
-    expect(empty).toEqual({ status: 200, body: { buckets: [] } });
+    const empty = await call<{ buckets: unknown[]; bucket: string }>(
+      "/ops/usage",
+      "usage",
+    );
+    expect(empty.status).toBe(200);
+    expect(empty.body).toMatchObject({ bucket: "1d", buckets: [] });
+  });
+
+  /**
+   * @case Usage past the meter's series cap
+   * @preconditions 2,001 distinct callers on one model; a read grouped by subject
+   * @expectedResult 2,000 callers keep their own group and the last run counts under group { overflow: "true" } with its tokens, never as a run with no caller
+   */
+  test("marks usage past the series cap as overflow", async () => {
+    const agents = agentRuns();
+    await start({ plugins: [agents.plugin] });
+    for (let i = 0; i <= 2_000; i++) {
+      agents.run({ model: "m1", route: "ask", subject: `u${i}` }, 3, 1);
+    }
+    type Usage = {
+      buckets: Array<{
+        group: Record<string, string>;
+        runs: number;
+        inputTokens: number;
+      }>;
+    };
+    let usage: Usage = { buckets: [] };
+    for (let i = 0; i < 100; i++) {
+      usage = (await call<Usage>("/ops/usage?groupBy=subject", "usage")).body;
+      if (usage.buckets.some((b) => b.group["overflow"] === "true")) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const overflow = usage.buckets.filter(
+      (b) => b.group["overflow"] === "true",
+    );
+    expect(overflow.reduce((n, b) => n + b.runs, 0)).toBe(1);
+    expect(overflow.reduce((n, b) => n + b.inputTokens, 0)).toBe(3);
+    expect(usage.buckets.some((b) => Object.keys(b.group).length === 0)).toBe(
+      false,
+    );
   });
 });

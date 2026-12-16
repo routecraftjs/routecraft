@@ -5,8 +5,12 @@ import { opsInput } from "../plugins/ops/input.ts";
 import { DEFAULT_PAGE_SIZE, PAGE_FIELDS } from "../plugins/ops/pagination.ts";
 import { opsRoute, type OpsRouteStart } from "../plugins/ops/route.ts";
 import type { RouteDefinition } from "../route.ts";
-import { RoutecraftError } from "../error.ts";
-import type { MeterLabels } from "./meter.ts";
+import { rcCodeOf } from "../brand.ts";
+import {
+  AGENT_RUNS_INSTRUMENT,
+  AGENT_TOKEN_INSTRUMENTS,
+} from "./agent-usage.ts";
+import { DAY_MS, ROLLUP_RESOLUTIONS } from "./meter.ts";
 import {
   TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryEventRecord,
@@ -189,14 +193,14 @@ const USAGE_INPUT = opsInput({
   from: {
     type: "time",
     description:
-      "Start of the window; 24 hours before `to` for hour buckets, 30 days for day buckets.",
+      "Start of the window, rounded down to its bucket; 24 hours before `to` for hour buckets, 30 days for day buckets.",
   },
   to: { type: "time", description: "End of the window; now when left out." },
   bucket: {
     type: "enum",
     values: ["1h", "1d"],
     description:
-      "Bucket width: 1d (the default, windows up to 3,660 days) or 1h (windows up to 35 days).",
+      "Bucket width: 1d (the default) or 1h. An hour window spans at most 35 days.",
   },
   groupBy: {
     type: "strings",
@@ -209,12 +213,22 @@ const USAGE_INPUT = opsInput({
 
 type UsageQuery = StandardSchemaV1.InferOutput<typeof USAGE_INPUT>;
 
+/** A label a usage bucket can be kept apart by. */
+export type OpsUsageGroupKey =
+  (typeof USAGE_GROUPS)[number] | "issuer" | "overflow";
+
 /** One bucket of agent usage for one group, as `GET /ops/usage` answers it. */
 export interface OpsUsageBucket {
   start: string;
-  /** The `groupBy` labels this bucket holds; a label the runs did not carry (no agent name, no caller) is left out. */
-  group: Record<string, string>;
+  /**
+   * The `groupBy` labels this bucket holds. Grouping by `subject` adds
+   * `issuer`, since a caller is the two together. A label the runs did not
+   * carry (no agent name, no caller) is left out, and `overflow: "true"`
+   * marks usage the meter could no longer keep apart past its series cap.
+   */
+  group: Partial<Record<OpsUsageGroupKey, string>>;
   runs: number;
+  /** Input tokens neither read from nor written to the cache; the four token fields sum to every token spent. */
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -223,93 +237,73 @@ export interface OpsUsageBucket {
 
 /** Agent usage per bucket and group, oldest first, as `GET /ops/usage` answers it. */
 export interface OpsUsage {
+  /** The window read: `from` rounded down to its bucket, `to` as asked or now. */
+  from: string;
+  to: string;
+  bucket: "1h" | "1d";
+  /** Only buckets with usage; a bucket with none is absent rather than zero. */
   buckets: OpsUsageBucket[];
 }
 
-const TOKEN_FIELDS = {
-  input: "inputTokens",
-  output: "outputTokens",
-  cache_read: "cacheReadTokens",
-  cache_write: "cacheWriteTokens",
-} as const;
-
-const DAY_MS = 86_400_000;
-
 /**
- * Agent runs and tokens per bucket from the `routecraft.agent.runs` and
- * `routecraft.agent.tokens` rollups, so the totals outlive the stored
- * events. A subject is kept apart per issuer: the same subject from two
- * issuers is two callers.
+ * Agent runs and tokens per bucket from the meter's agent rollups, so the
+ * totals outlive the stored events.
  */
-function agentUsage(
-  store: TelemetryQueries,
-  query: UsageQuery,
-): OpsUsage | Refusal {
-  const resolution = query.bucket ?? "1d";
+function agentUsage(store: TelemetryQueries, query: UsageQuery): OpsUsage {
+  const bucket = query.bucket ?? "1d";
+  const width = ROLLUP_RESOLUTIONS[bucket].width * 1000;
   const to = query.to ?? new Date().toISOString();
-  const from =
-    query.from ??
-    new Date(
-      Date.parse(to) - (resolution === "1h" ? 1 : 30) * DAY_MS,
-    ).toISOString();
-  const keys: string[] = [...new Set(query.groupBy ?? [])];
+  const asked =
+    query.from !== undefined
+      ? Date.parse(query.from)
+      : Date.parse(to) - (bucket === "1h" ? 1 : 30) * DAY_MS;
+  const from = new Date(Math.floor(asked / width) * width).toISOString();
+  const keys: OpsUsageGroupKey[] = [...new Set(query.groupBy ?? [])];
   if (keys.includes("subject")) keys.push("issuer");
-  const read = (instrument: string, groupBy: string[]): TelemetryRollups =>
-    store.rollups({ instrument, from, to, resolution, groupBy });
-  let runs: TelemetryRollups;
-  let tokens: TelemetryRollups;
-  try {
-    runs = read("routecraft.agent.runs", keys);
-    tokens = read("routecraft.agent.tokens", [...keys, "kind"]);
-  } catch (err) {
-    if (err instanceof RoutecraftError && err.rc === "RC5059") {
-      return refuse(err.message, { kind: "invalid" });
-    }
-    throw err;
-  }
+  keys.push("overflow");
+  const read = (instrument: string): TelemetryRollups =>
+    store.rollups({ instrument, from, to, resolution: bucket, groupBy: keys });
   const buckets = new Map<string, OpsUsageBucket>();
-  const bucketOf = (start: string, labels: MeterLabels): OpsUsageBucket => {
-    const group: Record<string, string> = {};
-    for (const key of keys) {
-      const value = labels[key];
-      if (value !== undefined) group[key] = String(value);
+  const add = (
+    rollups: TelemetryRollups,
+    field: "runs" | keyof typeof AGENT_TOKEN_INSTRUMENTS,
+  ): void => {
+    for (const series of rollups.series) {
+      const group: OpsUsageBucket["group"] = {};
+      for (const key of keys) {
+        const value = series.labels[key];
+        if (value !== undefined) group[key] = String(value);
+      }
+      for (const point of series.points) {
+        const id = `${point.start}\0${JSON.stringify(group)}`;
+        let entry = buckets.get(id);
+        if (entry === undefined) {
+          entry = {
+            start: point.start,
+            group,
+            runs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          };
+          buckets.set(id, entry);
+        }
+        entry[field] += point.sum;
+      }
     }
-    const id = `${start}\0${JSON.stringify(group)}`;
-    let bucket = buckets.get(id);
-    if (bucket === undefined) {
-      bucket = {
-        start,
-        group,
-        runs: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-      };
-      buckets.set(id, bucket);
-    }
-    return bucket;
   };
-  for (const series of runs.series) {
-    for (const point of series.points) {
-      bucketOf(point.start, series.labels).runs += point.sum;
-    }
-  }
-  for (const series of tokens.series) {
-    const kind = series.labels["kind"];
-    const field =
-      typeof kind === "string" && Object.hasOwn(TOKEN_FIELDS, kind)
-        ? TOKEN_FIELDS[kind as keyof typeof TOKEN_FIELDS]
-        : undefined;
-    if (field === undefined) continue;
-    for (const point of series.points) {
-      bucketOf(point.start, series.labels)[field] += point.sum;
-    }
+  add(read(AGENT_RUNS_INSTRUMENT), "runs");
+  for (const [field, instrument] of Object.entries(AGENT_TOKEN_INSTRUMENTS)) {
+    add(read(instrument), field as keyof typeof AGENT_TOKEN_INSTRUMENTS);
   }
   return {
+    from,
+    to,
+    bucket,
     buckets: [...buckets.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([, bucket]) => bucket),
+      .map(([, entry]) => entry),
   };
 }
 
@@ -456,7 +450,9 @@ function withoutSnapshots(text: string): unknown {
 /**
  * Finish a telemetry read: run it against the store, or refuse as
  * `unavailable` when the store is off. A read may refuse on its own, such
- * as `not_found` for an exchange that is not recorded.
+ * as `not_found` for an exchange that is not recorded, and a query the
+ * store refuses (`RC5059`: a cursor, window or rollup read it cannot
+ * answer) is the caller's to fix, so both doors answer it as `invalid`.
  */
 function readStore<B, T>(
   reader: () => TelemetryQueries | undefined,
@@ -465,9 +461,16 @@ function readStore<B, T>(
   return (route) =>
     route.validate((exchange) => {
       const store = reader();
-      return store === undefined
-        ? refuse(STORE_OFF, { kind: "unavailable" })
-        : read(store, exchange.body);
+      if (store === undefined)
+        return refuse(STORE_OFF, { kind: "unavailable" });
+      try {
+        return read(store, exchange.body);
+      } catch (err) {
+        if (rcCodeOf(err) === "RC5059" && err instanceof Error) {
+          return refuse(err.message, { kind: "invalid" });
+        }
+        throw err;
+      }
     });
 }
 

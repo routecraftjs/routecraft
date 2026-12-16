@@ -56,7 +56,8 @@ const DEFAULT_HISTOGRAM_BOUNDS: readonly number[] = [
   5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000,
 ];
 
-const DAY_MS = 86_400_000;
+/** @internal */
+export const DAY_MS = 86_400_000;
 
 /**
  * The resolutions a rollup is kept at: the bucket width in seconds and how
@@ -200,7 +201,7 @@ export class MeterRecorder implements Meter {
   ): Counter | Histogram {
     if (!NAME.test(name)) {
       throw rcError("RC5074", undefined, {
-        message: `Instrument name "${name}" must be lowercase dotted words, such as "routecraft.agent.tokens"`,
+        message: `Instrument name "${name}" must be lowercase dotted words, such as "routecraft.agent.runs"`,
       });
     }
     const existing = this.declared.get(name);
