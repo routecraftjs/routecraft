@@ -97,9 +97,8 @@ export type OpsRouteStart = ReturnType<typeof startOpsRoute>;
  * @param options - Id, tier, scope, path and method
  * @param finish - Completes the route from its start
  * @returns Whether the route was registered
- * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, `path` does not
- *   start with a literal segment, starts with `routes` or `events`, or names
- *   a contributed management resource
+ * @throws RC5053 when `scope` is not `ops:<area>:<verb>`, or `path` does not
+ *   start with a literal segment or starts with `routes` or `events`
  */
 export function opsRoute(
   c: Pick<PluginContext, "lookup" | "routes">,
@@ -126,7 +125,6 @@ export function opsRoute(
   if (ops === undefined) return false;
   const tier = ops.tier(options.tier);
   if (tier === undefined || tier === false) return false;
-  ops.claimRouteSegment(segment, options.id);
   const start = startOpsRoute(
     ops.mount,
     tier === true ? undefined : tier,

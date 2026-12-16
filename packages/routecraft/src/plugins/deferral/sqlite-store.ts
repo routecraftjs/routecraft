@@ -94,6 +94,21 @@ const CLAIMED_BY =
   "state = 'waiting' AND claimed_at IS NOT NULL AND claim_id = ?";
 
 /**
+ * The listing's view of who and what a deferral belongs to, read from the
+ * stored exchange inside SQLite so the exchange never leaves the database
+ * on a listing. Only string values are taken, matching `originOf`, and a
+ * row whose exchange is not valid JSON lists without them rather than
+ * failing the page.
+ */
+const ORIGIN_COLUMNS = `
+  CASE WHEN json_valid(exchange) AND json_type(exchange, '$.headers."routecraft.id"') = 'text'
+    THEN json_extract(exchange, '$.headers."routecraft.id"') END AS exchange_id,
+  CASE WHEN json_valid(exchange) AND json_type(exchange, '$.headers."routecraft.auth.principal".subject') = 'text'
+    THEN json_extract(exchange, '$.headers."routecraft.auth.principal".subject') END AS principal_subject,
+  CASE WHEN json_valid(exchange) AND json_type(exchange, '$.headers."routecraft.auth.principal".issuer') = 'text'
+    THEN json_extract(exchange, '$.headers."routecraft.auth.principal".issuer') END AS principal_issuer`;
+
+/**
  * Forward-only migrations, applied in order from the database's current
  * `PRAGMA user_version` to {@link SCHEMA_VERSION}. Index `n` migrates from
  * version `n` to `n + 1`, so a fresh file (version 0) runs all of them and
@@ -518,8 +533,10 @@ export class SqliteDeferralStore implements DeferralStore {
     assertSweepLimit(query.limit);
     assertListCursor(query.after);
     return guard("list deferrals", () => {
-      // Only the summary's own columns, so a page never reads a serialized
-      // exchange out of the database to then drop it.
+      // The summary's own columns, plus the exchange id and principal read
+      // from the stored exchange in SQL (ORIGIN_COLUMNS): each row on the
+      // page parses its exchange once there, but the exchange never leaves
+      // the database.
       const where: string[] = [];
       const params: Array<string | number> = [];
       if (query.state !== undefined) {
@@ -543,7 +560,8 @@ export class SqliteDeferralStore implements DeferralStore {
       const rows = this.#db
         .prepare(
           `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
-                  claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by
+                  claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
+                  ${ORIGIN_COLUMNS}
              FROM deferrals
              ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
              ORDER BY deferred_at ASC, id ASC
@@ -757,13 +775,18 @@ interface DeferralRow {
   outcome_reason: string | null;
   outcome_by: string | null;
   continuation: string | null;
+  // Projected only by the list() query (ORIGIN_COLUMNS); absent from SELECT * rows.
+  exchange_id?: string | null;
+  principal_subject?: string | null;
+  principal_issuer?: string | null;
 }
 
 /**
  * The columns the management listing selects. Derived from
  * {@link DeferralRow} rather than re-typed, so the column-to-type mapping
- * for this table lives once: the query names these so the exchange, the
- * step state and the schema are never read at all.
+ * for this table lives once. The exchange's id and principal are projected
+ * from the stored exchange at query time; the exchange itself, the step
+ * state and the schema are never returned.
  */
 type DeferralSummaryRow = Pick<
   DeferralRow,
@@ -778,6 +801,9 @@ type DeferralSummaryRow = Pick<
   | "outcome_at"
   | "outcome_reason"
   | "outcome_by"
+  | "exchange_id"
+  | "principal_subject"
+  | "principal_issuer"
 >;
 
 /**
@@ -827,6 +853,17 @@ function toSummary(row: DeferralSummaryRow): DeferralSummary {
     deferredAt: new Date(row.deferred_at),
     ...(row.expires_at !== null ? { expiresAt: new Date(row.expires_at) } : {}),
     ...toOutcome(row),
+    ...(row.exchange_id != null ? { exchangeId: row.exchange_id } : {}),
+    ...(row.principal_subject != null
+      ? {
+          principal: {
+            subject: row.principal_subject,
+            ...(row.principal_issuer != null
+              ? { issuer: row.principal_issuer }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 

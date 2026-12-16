@@ -1,3 +1,4 @@
+import { HeadersKeys } from "../../exchange.ts";
 /**
  * Whether a deferred exchange is still waiting or has settled.
  *
@@ -49,7 +50,7 @@ export interface ExpiredScanCursor {
 /**
  * Keyset cursor for {@link DeferralStore.list}.
  *
- * A deferral id is `{exchangeId}#{sequence}` and an exchange id is a uuid,
+ * A deferral id is `{exchangeId}~{sequence}` and an exchange id is a uuid,
  * so id order says nothing about time. The listing is ordered by
  * `(deferredAt, id)` instead, which is the order an operator reads it in:
  * what has been waiting longest is what they are looking for.
@@ -104,6 +105,52 @@ export interface DeferralSummary {
   readonly expiresAt?: Date;
   /** How it settled. Absent while it is waiting. */
   readonly outcome?: DeferralOutcome;
+  /**
+   * The deferred exchange's own id, which its telemetry rows carry, so
+   * waiting work links to the exchange that parked it. Absent on a record
+   * whose stored exchange holds no id.
+   */
+  readonly exchangeId?: string;
+  /**
+   * Who the deferred exchange ran as when it parked: the principal's issuer
+   * and subject, nothing else of the token. Absent when it ran with none.
+   */
+  readonly principal?: DeferralPrincipal;
+}
+
+/** Who a deferral summary names as having parked the work: issuer and subject only. */
+export type DeferralPrincipal = Pick<PrincipalRef, "subject" | "issuer">;
+
+/**
+ * The exchange id and principal a stored exchange carries, read from its
+ * headers. The memory store's summary reads it; the sqlite store repeats the
+ * same header reads in SQL (`ORIGIN_COLUMNS`), so change both together.
+ *
+ * @internal
+ */
+export function originOf(exchange: SerializedExchange): {
+  exchangeId?: string;
+  principal?: DeferralPrincipal;
+} {
+  const id = exchange.headers[HeadersKeys.ID];
+  const raw = exchange.headers[HeadersKeys.AUTH_PRINCIPAL];
+  const principal =
+    raw !== null && typeof raw === "object"
+      ? (raw as { subject?: unknown; issuer?: unknown })
+      : undefined;
+  const subject = principal?.subject;
+  const issuer = principal?.issuer;
+  return {
+    ...(typeof id === "string" ? { exchangeId: id } : {}),
+    ...(typeof subject === "string"
+      ? {
+          principal: {
+            subject,
+            ...(typeof issuer === "string" ? { issuer } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -141,6 +188,7 @@ export function summariseDeferral(deferral: Deferral): DeferralSummary {
       ? { expiresAt: deferral.expiresAt }
       : {}),
     ...(deferral.outcome !== undefined ? { outcome: deferral.outcome } : {}),
+    ...originOf(deferral.exchange),
   };
 }
 
@@ -879,7 +927,7 @@ export interface DeferralStore {
    * {@link DeferralListQuery.after} when one is given.
    *
    * Ordered by time rather than by id because a deferral id is
-   * `{exchangeId}#{sequence}` over a uuid, so id order is arbitrary and a
+   * `{exchangeId}~{sequence}` over a uuid, so id order is arbitrary and a
    * listing in it answers no question anyone asks. Oldest first is the
    * question: what has been waiting longest.
    *

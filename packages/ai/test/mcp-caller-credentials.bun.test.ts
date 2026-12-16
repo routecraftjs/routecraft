@@ -14,6 +14,7 @@ import {
   pluginTooling,
   type CredentialStore,
   type Principal,
+  type RouteDefinition,
 } from "@routecraft/routecraft";
 import {
   bootServer,
@@ -1315,7 +1316,9 @@ describe("per-caller credentials over the MCP door", () => {
     });
   }
 
-  async function start(): Promise<{ port: number; service: McpService }> {
+  async function start(
+    extra: { routes?: RouteDefinition[]; tools?: string[] } = {},
+  ): Promise<{ port: number; service: McpService }> {
     const identity = fixedBrowserIdentity({
       person: () => ALICE,
       origin: ORIGIN,
@@ -1333,6 +1336,7 @@ describe("per-caller credentials over the MCP door", () => {
               auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
               resource: { url: AUDIENCE },
               lockfile: LOCKFILE,
+              ...(extra.tools !== undefined ? { tools: extra.tools } : {}),
               clients: {
                 drive: {
                   url: URL_,
@@ -1348,6 +1352,7 @@ describe("per-caller credentials over the MCP door", () => {
             .id("drive")
             .from(mcp({ proxy: "drive:*" }))
             .to(mcp("drive:*")),
+          ...(extra.routes ?? []),
         ]),
     );
     t = booted.ctx;
@@ -1572,6 +1577,122 @@ describe("per-caller credentials over the MCP door", () => {
     expect(listed.result.tools.map((tool) => tool.name).sort()).toEqual([
       "connections",
       "drive_echo",
+    ]);
+  });
+
+  /** The tool names a mount lists to a caller. */
+  async function listed(
+    port: number,
+    bearer: string,
+    path = "/mcp",
+  ): Promise<string[]> {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${bearer}`,
+        "mcp-method": "tools/list",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {
+              name: "test",
+              version: "1",
+            },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+    const body = JSON.parse(rpcBody(await response.text())) as {
+      result: { tools: Array<{ name: string }> };
+    };
+    return body.result.tools.map((tool) => tool.name).sort();
+  }
+
+  /**
+   * @case The connections tool is a route the MCP plugin registers
+   * @preconditions A per-caller client and no route of the application's named "connections"
+   * @expectedResult The context holds a hidden route "connections" registered by the MCP plugin, so the route chain (authorize, throttle, telemetry) applies to it like any tool
+   */
+  test("the connections tool is a plugin route", async () => {
+    server = oauthRemote(URL_);
+    await start();
+    const route = t!.ctx
+      .getRoutes()
+      .find((candidate) => candidate.definition.id === "connections");
+    expect(route?.definition.registeredBy).toEqual({
+      kind: "plugin",
+      plugin: "routecraft.ai.mcp",
+    });
+    expect(route?.definition.visibility).toBe("hidden");
+  });
+
+  /**
+   * @case An application route named "connections" replaces the built-in tool
+   * @preconditions A per-caller client and an application mcp() route with id "connections"
+   * @expectedResult The tool is listed once on the root and on the client mount, and a call answers the application's text, not the built-in report
+   */
+  test("an application route named connections replaces it", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start({
+      routes: craft()
+        .id("connections")
+        .description("The application's own connections tool")
+        .from(mcp())
+        .transform(() => "the application's answer")
+        .build(),
+    });
+    const bearer = token("alice", "alice@acme.test");
+    expect(await listed(port, bearer)).toEqual(["connections", "drive_echo"]);
+    expect(await listed(port, bearer, "/mcp/drive")).toEqual([
+      "connections",
+      "echo",
+    ]);
+    expect(await connections(port, bearer)).toBe("the application's answer");
+  });
+
+  /**
+   * @case The tools filter hides an application replacement on every mount
+   * @preconditions A per-caller client, an application mcp() route with id "connections", and a tools filter naming only the proxied tool
+   * @expectedResult Neither the root nor the client mount lists "connections": the filter exempts only the plugin's own tool, so a mount cannot serve what the root hides
+   */
+  test("the tools filter hides an application replacement", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start({
+      tools: ["drive_echo"],
+      routes: craft()
+        .id("connections")
+        .description("The application's own connections tool")
+        .from(mcp())
+        .transform(() => "the application's answer")
+        .build(),
+    });
+    const bearer = token("alice", "alice@acme.test");
+    expect(await listed(port, bearer)).toEqual(["drive_echo"]);
+    expect(await listed(port, bearer, "/mcp/drive")).toEqual(["echo"]);
+  });
+
+  /**
+   * @case The tools filter and a client mount still carry the connections tool
+   * @preconditions A per-caller client, a tools filter naming only the proxied tool, and a listing on the client's own mount
+   * @expectedResult Both the root and the client mount list "connections" beside the proxied tool: it belongs to per-caller sign-in, not to the capabilities the filter selects
+   */
+  test("the tools filter and a client mount keep the connections tool", async () => {
+    server = oauthRemote(URL_);
+    const { port } = await start({ tools: ["drive_echo"] });
+    const bearer = token("alice", "alice@acme.test");
+    expect(await listed(port, bearer)).toEqual(["connections", "drive_echo"]);
+    expect(await listed(port, bearer, "/mcp/drive")).toEqual([
+      "connections",
+      "echo",
     ]);
   });
 

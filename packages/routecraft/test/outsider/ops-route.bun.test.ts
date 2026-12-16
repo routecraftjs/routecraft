@@ -7,7 +7,6 @@ import {
   jwt,
   opsRoute,
   rcError,
-  registerOpsResource,
   type CraftConfig,
   type OpsTier,
 } from "@routecraft/routecraft";
@@ -306,60 +305,6 @@ describe("outsider: an ops capability as a route", () => {
       rc: "RC5053",
       message: expect.stringMatching(/literal segment/),
     });
-  });
-
-  /**
-   * @case An ops route and a contributed management resource take the same first segment
-   * @preconditions A plugin contributing the resource "widgets" and one registering an ops route at /widgets, bound in each order
-   * @expectedResult The boot fails with RC5053 both ways, so neither silently shadows the other
-   */
-  test("refuses an ops route and a resource on the same segment, in either order", async () => {
-    const resource = definePlugin({
-      id: "acme.widgets-resource",
-      optional: [OPS],
-      bind(c) {
-        registerOpsResource(c, {
-          name: "widgets",
-          list: async () => ({ items: [] }),
-          describe: async () => undefined,
-        });
-      },
-    });
-    const route = definePlugin({
-      id: "acme.widgets-route",
-      optional: [OPS],
-      bind(c) {
-        opsRoute(
-          c,
-          {
-            id: "acme.widgets",
-            tier: "introspection",
-            scope: "ops:widgets:read",
-            path: "/widgets",
-          },
-          (r) => r.transform(() => ({})),
-        );
-      },
-    });
-    for (const plugins of [
-      [resource, route],
-      [route, resource],
-    ]) {
-      await expect(
-        bootServer((builder) =>
-          builder
-            .with({
-              servers: { default: { port: 0, host: "127.0.0.1" } },
-              ops: { tiers: { introspection: true } },
-              plugins,
-            } as CraftConfig)
-            .routes([]),
-        ),
-      ).rejects.toMatchObject({
-        rc: "RC5053",
-        message: expect.stringMatching(/widgets/),
-      });
-    }
   });
 
   /**

@@ -143,9 +143,12 @@ describe("MCP mounts", () => {
     if (t) await t.stop();
   });
 
-  async function serve(options: McpPluginOptions = {}): Promise<void> {
+  async function serve(
+    options: McpPluginOptions = {},
+    extra: AnyRouteBuilder[] = [],
+  ): Promise<void> {
     t = await testContext()
-      .routes(ROUTES)
+      .routes([...ROUTES, ...extra])
       .with({ plugins: [mcpPort(seed())] })
       .build();
     await t.startAndWaitReady();
@@ -195,6 +198,26 @@ describe("MCP mounts", () => {
       { serverId: "docs", toolName: "search", args: {} },
     ]);
     const missing = await call(DOCS_MOUNT, "ping");
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toContain("Tool not found");
+  });
+
+  /**
+   * @case A local route named connections stays off client mounts without per-caller clients
+   * @preconditions The same routes plus an application mcp() route with id "connections", and no per-caller client
+   * @expectedResult /mcp/docs carries only the client's tools and a call to connections there is not found: the stand-in only replaces the built-in tool, which exists only with per-caller clients
+   */
+  test("a local connections route is not served on a client mount", async () => {
+    await serve({}, [
+      craft()
+        .id("connections")
+        .description("The application's own connections tool")
+        .from(mcp())
+        .transform(() => "app"),
+    ]);
+    expect(names()).toContain("connections");
+    expect(names("docs")).toEqual(["get_document", "search"]);
+    const missing = await call(DOCS_MOUNT, "connections");
     expect(missing.isError).toBe(true);
     expect(missing.content[0]?.text).toContain("Tool not found");
   });

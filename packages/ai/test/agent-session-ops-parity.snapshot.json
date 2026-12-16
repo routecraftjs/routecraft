@@ -170,8 +170,12 @@
   "post": {
     "status": 405,
     "headers": {
+      "content-type": "application/json; charset=utf-8",
       "allow": "GET, HEAD"
     },
-    "body": null
+    "body": {
+      "error": "method not allowed",
+      "allowed": ["GET", "HEAD"]
+    }
   }
 }

@@ -11,6 +11,7 @@
  * plugin.
  */
 
+import { NOT_FOUND } from "./not-found.ts";
 import {
   TRACE_CONTEXT_MODES,
   isTraceContextMode,
@@ -72,8 +73,7 @@ export function opsMountName(server: string): string {
   return server === "default" ? "ops" : `ops@${server}`;
 }
 
-const notFound = (): Response =>
-  Response.json({ error: "not found" }, { status: 404 });
+const notFound = (): Response => Response.json(NOT_FOUND, { status: 404 });
 
 /** Per-application state. One plugin instance may serve several applications. */
 interface Runtime {
@@ -356,7 +356,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           routes: c.routes,
           execution: c.execution,
           observe: c.observe,
-          resource: (name) => contributions.resources.get(name),
         }),
         tiers,
         onRefused: ({ reason, scheme }) => {

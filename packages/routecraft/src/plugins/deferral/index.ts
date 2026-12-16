@@ -14,7 +14,7 @@ import {
   CONTINUATIONS_REMEDY,
   type DeferralRuntime,
 } from "../../kernel/continuation/port.ts";
-import { registerDeferralsResource } from "./ops-resource.ts";
+import { registerDeferralRoutes } from "./ops-routes.ts";
 import { OPS } from "../ops/store.ts";
 import { MemoryDeferralStore } from "./memory-store.ts";
 import {
@@ -423,9 +423,7 @@ export function deferralPlugin(config: DeferralConfig = {}): DeferralPlugin {
     steps: deferralSteps,
     facet: deferralOf,
     async bind(c: PluginContext) {
-      // Registration first: it throws on a name collision, and a bind that
-      // throws after opening the store would leave its handle to the unwind.
-      registerDeferralsResource(c, () => runs.get(c)?.resolved.runtime);
+      registerDeferralRoutes(c, () => runs.get(c)?.resolved.runtime);
       const resolved = await createDeferralRuntime(c, config);
       runs.set(c, { resolved });
       c.provide(CONTINUATIONS, resolved.runtime);

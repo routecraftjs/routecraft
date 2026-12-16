@@ -43,7 +43,7 @@ import type {
 } from "@routecraft/routecraft";
 import { McpHeadersKeys } from "./types.ts";
 import type { McpToolMount, McpToolProvenance } from "../errors.ts";
-import type { McpService } from "./port.ts";
+import { MCP_PLUGIN_ID, type McpService } from "./port.ts";
 import type { McpStepUp } from "./step-up.ts";
 import type {
   McpIcon,
@@ -76,6 +76,7 @@ import {
   uiResourceUri,
 } from "./ui-resource.ts";
 import { buildEnrichedVerifier } from "./userinfo.ts";
+import { CONNECTIONS_TOOL } from "./connections-route.ts";
 import { loadMcpServerSdk, loadMcpServerStdioSdk } from "./sdk.ts";
 import {
   advertisedOutputArms,
@@ -160,18 +161,17 @@ function toolErrorLogMessage(error: unknown): string {
 }
 
 /**
- * The tool a server with per-caller clients adds: a caller's connections
- * and the link to the page that manages them. A route or proxied tool of
- * the same name takes its place.
+ * Whether an entry is the plugin's own connections tool. It is part of
+ * per-caller sign-in rather than a capability, so the `tools` filter does
+ * not hide it.
  */
-const CONNECTIONS_TOOL: McpTool = Object.freeze({
-  name: "connections",
-  title: "Connections",
-  description:
-    "List the services this gateway calls with the caller's own account, whether the caller is signed in to each, and the address of the page where they sign in or out. Use it when a tool asks the caller to sign in, or to connect every service ahead of use.",
-  inputSchema: { type: "object" as const, properties: {} },
-  annotations: { readOnlyHint: true },
-});
+function isConnectionsTool(entry: McpLocalToolEntry): boolean {
+  return (
+    entry.endpoint === CONNECTIONS_TOOL &&
+    entry.registeredBy?.kind === "plugin" &&
+    entry.registeredBy.plugin === MCP_PLUGIN_ID
+  );
+}
 
 /** The wire result for a tool call that did not answer, a decline or a failure. */
 function toolErrorResult(text: string): McpToolCallResult {
@@ -1587,13 +1587,6 @@ export class McpServer {
       }
       tools.push(this.entryToMcpTool(entry));
     }
-    if (
-      this.service.grants !== undefined &&
-      caller?.principal !== undefined &&
-      !served.has(CONNECTIONS_TOOL.name)
-    ) {
-      tools.push(CONNECTIONS_TOOL);
-    }
     return tools;
   }
 
@@ -1784,6 +1777,20 @@ export class McpServer {
           served.set(name, { entry: proxied.entry, proxied });
         }
       }
+      // The built-in, or the application route that replaced it; without
+      // per-caller clients there is no built-in, so a client mount stays
+      // that client's tools only.
+      const connections =
+        this.service.grants === undefined
+          ? undefined
+          : this.service.local.get(CONNECTIONS_TOOL);
+      if (
+        connections !== undefined &&
+        !served.has(CONNECTIONS_TOOL) &&
+        this.passesToolsFilter(connections)
+      ) {
+        served.set(CONNECTIONS_TOOL, { entry: connections });
+      }
       return served;
     }
     for (const entry of this.getExposedLocalEntries()) {
@@ -1843,7 +1850,7 @@ export class McpServer {
    */
   private passesToolsFilter(entry: McpLocalToolEntry): boolean {
     const toolsFilter = this.options.tools;
-    if (!toolsFilter) return true;
+    if (!toolsFilter || isConnectionsTool(entry)) return true;
     if (Array.isArray(toolsFilter)) return toolsFilter.includes(entry.endpoint);
     return toolsFilter(entry);
   }
@@ -2050,41 +2057,6 @@ export class McpServer {
   }
 
   /**
-   * The answer of the built-in connections tool: where the caller stands
-   * with each per-caller client, and the address of the sign-in plugin's
-   * connections screen. `undefined` when the server has no such client.
-   */
-  private async connectionsResult(
-    principal: Principal | undefined,
-  ): Promise<McpToolCallResult | undefined> {
-    const grants = this.service.grants;
-    if (grants === undefined) return undefined;
-    const authority = this.host.authority;
-    const found = await grants.connections({
-      principal:
-        principal === undefined ? undefined : authority.brand(principal),
-      authority,
-    });
-    if (found === undefined) {
-      return toolErrorResult(
-        "Connections belong to a signed-in caller, and this call has none.",
-      );
-    }
-    const lines = found.clients.map(
-      ({ serverId, connected }) =>
-        `- ${serverId}: ${connected === undefined ? "not available" : connected ? "signed in" : "not signed in"}`,
-    );
-    return {
-      content: [
-        {
-          type: "text",
-          text: `${lines.join("\n")}\n\nTo sign in or out, the person opens their connections screen: ${found.url}`,
-        },
-      ],
-    };
-  }
-
-  /**
    * Handle a tool call from MCP client. Resolves local route tools first
    * (after the `tools` filter, so a filtered-out tool is not callable),
    * then tools proxied from registered clients.
@@ -2113,10 +2085,6 @@ export class McpServer {
       const body = normalizeToolArgs(args);
 
       const found = this.lookupTool(toolName, mount);
-      if (!found && toolName === CONNECTIONS_TOOL.name) {
-        const connections = await this.connectionsResult(principal);
-        if (connections !== undefined) return connections;
-      }
       if (!found) {
         const err = new Error(`Tool not found: ${toolName}`);
         this.host.emit(`plugin:mcp:tool:failed`, {

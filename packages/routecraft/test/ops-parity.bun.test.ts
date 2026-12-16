@@ -211,6 +211,20 @@ describe("ops wire parity", () => {
     observed["gated, operator"] = await observe(base, "/ops/deferrals", {
       headers: { authorization: `Bearer ${operator}` },
     });
+    const capability = signHs256({
+      secret: SIGNING,
+      claims: { scope: "ops:deferrals:read" },
+    });
+    observed["gated, capability scope"] = await observe(
+      base,
+      "/ops/deferrals",
+      { headers: { authorization: `Bearer ${capability}` } },
+    );
+    observed["gated, capability scope elsewhere"] = await observe(
+      base,
+      "/ops/routes",
+      { headers: { authorization: `Bearer ${capability}` } },
+    );
     observed["gated, disabled tier"] = await observe(
       base,
       "/ops/routes/payout/exchanges",

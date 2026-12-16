@@ -22,7 +22,7 @@ import type { OpsRouteFilter } from "./types";
 /**
  * Page size when the caller names none.
  *
- * Exported so a contributed resource defaults to the same number rather
+ * Exported so an ops route's collection defaults to the same number rather
  * than picking its own: two independent defaults that happen to agree
  * drift the moment one is changed, and the collections would then page
  * differently for no reason a reader could see.
@@ -43,7 +43,7 @@ interface DecodedCursor {
 
 /**
  * The result set a cursor pages, for a collection the mount does not own:
- * a contributed resource renders its own filter canonically (fixed field
+ * an ops route's collection renders its own filter canonically (fixed field
  * order, absent fields as `null`) and hands the string here, so its
  * cursors are bound to its filters exactly as the route listing's are.
  */
@@ -58,7 +58,7 @@ export type PageFilter = OpsRouteFilter | CursorScope;
  * The one refusal for a cursor this API cannot use.
  *
  * Named once because it is thrown from three places: both arms of
- * {@link decodeCursor} and any contributed resource decoding a keyset of
+ * {@link decodeCursor} and any ops route decoding a keyset of
  * its own. Three copies of the sentence meant the same failure answered
  * differently depending on which half rejected it.
  *
@@ -72,7 +72,7 @@ export function malformedCursor(): never {
 }
 
 /**
- * Build a cursor scope for a contributed collection: the resource name,
+ * Build a cursor scope for an ops route's collection: its name,
  * then its filter fields in a fixed order.
  *
  * A function rather than a paragraph a contributor re-reads and re-types.
@@ -107,7 +107,7 @@ function fingerprintFilter(filter: PageFilter): string {
 }
 
 /**
- * Read `limit` and `after` off a resource's raw query, as the mount reads
+ * Read `limit` and `after` off an ops route's raw query, as the mount reads
  * them for the route listing: a `limit` that is not a positive integer is
  * `RC5059`, which the mount answers as a 400 naming the rule.
  */

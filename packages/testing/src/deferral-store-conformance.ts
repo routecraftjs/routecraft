@@ -889,7 +889,7 @@ export function deferralStoreConformance(
      * @expectedResult Oldest first, and each page resumes strictly past
      *   the last row of the one before, so no record is seen twice or
      *   skipped. Ordered by time rather than by id because a deferral id
-     *   is `{uuid}#{sequence}` and says nothing about when it was made
+     *   is `{uuid}~{sequence}` and says nothing about when it was made
      */
     test("list pages oldest first", async () => {
       store = await open();
@@ -991,7 +991,9 @@ export function deferralStoreConformance(
      *   step state and a TTL, then a second one denied with a reason
      * @expectedResult The summary carries what a reader needs and nothing
      *   the listing may not show: no exchange, no schema, no step state,
-     *   no meta. The claim is a boolean rather than its timestamp, because
+     *   no meta. Of the exchange it names only the id and who it ran as
+     *   (subject and issuer, never scopes or claims), and a record whose
+     *   exchange carried no principal names none. The claim is a boolean rather than its timestamp, because
      *   the question is whether anything already owns telling the route
      */
     test("list summarises without the stored exchange", async () => {
@@ -1001,6 +1003,17 @@ export function deferralStoreConformance(
           id: "waiting-1",
           expiresAt: new Date("2026-09-01T09:00:00.000Z"),
           stepState: { thread: ["hello"] },
+          exchange: {
+            body: { amountCents: 75_000 },
+            headers: {
+              "routecraft.id": "ex-1",
+              "routecraft.auth.principal": {
+                subject: "user-7",
+                issuer: "https://idp.example",
+                scopes: ["payouts:approve"],
+              },
+            },
+          },
         }),
       );
       await store.create(
@@ -1025,7 +1038,11 @@ export function deferralStoreConformance(
         claimed: false,
         deferredAt: new Date("2026-08-10T09:00:00.000Z"),
         expiresAt: new Date("2026-09-01T09:00:00.000Z"),
+        exchangeId: "ex-1",
+        principal: { subject: "user-7", issuer: "https://idp.example" },
       });
+      expect(denied?.exchangeId).toBe("ex-1");
+      expect(denied?.principal).toBeUndefined();
       expect(denied?.state).toBe("settled");
       expect(denied?.outcome?.kind).toBe("denied");
       expect(denied?.outcome?.reason).toBe("cancelled by the operator");

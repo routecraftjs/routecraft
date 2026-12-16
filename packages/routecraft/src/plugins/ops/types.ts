@@ -423,48 +423,6 @@ export const OPS_SCOPE_DISPATCH = "ops:dispatch";
 export const OPS_SCOPE_EVENTS = "ops:events";
 
 /**
- * A read-only resource another package contributes to the management API,
- * served under the introspection tier at `GET /ops/{name}` and
- * `GET /ops/{name}/{segment...}`.
- *
- * The ops plugin lives in core and knows routes, exchanges and events.
- * What an ecosystem package keeps alongside them (an agent's sessions) is
- * listable through the same door and the same tier without core learning
- * what it is: the contributor answers the two reads, and the mount owns
- * admission, method handling and the wire.
- *
- * Read-only by contract. A resource that needs to act on something is the
- * operations tier's business and slots in there when it ships.
- *
- * A throw from either read is answered as a 500 carrying the error's code
- * and never its message; `RC5059` (a malformed limit or cursor) is the one
- * the caller owns and is answered as a 400 with the message.
- *
- * @template TItem - What the collection lists and the item view describes;
- *   plain JSON, since it goes on the wire as the mount serialises it
- */
-export interface OpsResource<TItem = unknown> {
-  /**
-   * The path segment under `/ops`. `routes` and `events` are the mount's
-   * own and refused.
-   */
-  readonly name: string;
-  /**
-   * The collection, filtered by the request's query parameters. The
-   * contributor pages, with `parsePageQuery()`, `takePage()` and
-   * `decodeCursor()` from core: a present `nextCursor` means there is
-   * more, exactly as for the route collection, and a resource whose whole
-   * collection fits one page returns it without one.
-   */
-  list(query: Readonly<Record<string, string>>): Promise<OpsPage<TItem>>;
-  /**
-   * One item, addressed by the decoded path segments after the resource
-   * name. `undefined` answers 404.
-   */
-  describe(segments: readonly string[]): Promise<TItem | undefined>;
-}
-
-/**
  * A collection response. Never a bare array, from the first release: a
  * present `nextCursor` means there is more, and a correct client follows
  * it even against a collection that does not produce one today.
@@ -489,8 +447,8 @@ export interface OpsPage<T> {
  * What is absent is as deliberate as what is here. Never the resume
  * token, which is the credential; never the stored exchange, which is the
  * caller's data and can be anything; never the step state or the
- * resume-payload schema. A listing answers what is waiting, on what, and
- * for how long.
+ * resume-payload schema. A listing answers what is waiting, on what, for
+ * how long, which exchange parked it and who that exchange ran as.
  */
 export interface OpsDeferralSummary {
   /** Deferral id, distinct from the deferred exchange's own id. */
@@ -519,6 +477,13 @@ export interface OpsDeferralSummary {
     /** Who resumed it. Only ever set on a `resumed` outcome. */
     by?: { subject: string; issuer?: string; clientId?: string };
   };
+  /**
+   * The deferred exchange's own id, which its telemetry rows carry. Absent
+   * on a record whose stored exchange holds no id.
+   */
+  exchangeId?: string;
+  /** Who the deferred exchange ran as when it parked. Absent when it ran as nobody. */
+  principal?: { subject: string; issuer?: string };
 }
 
 /**

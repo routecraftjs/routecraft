@@ -1,4 +1,4 @@
-import type { PortLookup } from "../../kernel/port.ts";
+import type { PluginContext } from "../../kernel/plugin.ts";
 import { rcError } from "../../error.ts";
 import {
   DEFAULT_PAGE_SIZE,
@@ -8,9 +8,10 @@ import {
   malformedCursor,
   parsePageQuery,
 } from "../ops/pagination.ts";
-import { registerOpsResource } from "../ops/store.ts";
+import { opsRoute } from "../ops/route.ts";
 import type { CursorScope } from "../ops/pagination.ts";
 import type { OpsDeferralSummary, OpsPage } from "../ops/types.ts";
+import { opsItem } from "../ops/not-found.ts";
 import type { DeferralRuntime } from "./index.ts";
 import { summariseDeferral } from "../../kernel/continuation/types.ts";
 import type {
@@ -21,22 +22,18 @@ import type {
 } from "../../kernel/continuation/types.ts";
 
 /**
- * The management listing of what an instance is waiting on.
+ * The management listing of what an instance is waiting on, served as two
+ * ops routes: `GET /ops/deferrals` and `GET /ops/deferrals/{id}`.
  *
  * Everything a reader needs is already on the record: what the work waits
  * for, when it was deferred, when it comes due, whether a delivery claim
- * is outstanding, and how a settled one ended. What was missing until now
- * is a surface that renders it, so a deferral could only be seen by
- * invoking the route that produced it.
- *
- * Contributed through the same seam `@routecraft/ai` uses for
- * `agent-sessions`, rather than served by the ops mount itself, because
- * the mount owns `routes` and `events` and nothing else. Registration is
- * inert until an ops mount exists.
+ * is outstanding, how a settled one ended, the exchange that parked it and
+ * who it ran as. Registered by the deferral plugin, so a context without
+ * deferral has no such routes, and only while the introspection tier is on.
  */
 
-/** The path segment under `/ops`. */
-const DEFERRALS_RESOURCE = "deferrals";
+/** The name a deferral cursor is bound to, beside its filters. */
+const DEFERRALS_SCOPE = "deferrals";
 
 /**
  * What a bare listing shows.
@@ -52,9 +49,8 @@ const DEFAULT_STATE: DeferralState = "waiting";
  * the opaque string the shared helpers page on.
  *
  * `deferredAt` is an epoch millisecond count rather than an ISO string so
- * the key cannot carry a second rendering of the same instant, and the
- * separator is a character no deferral id contains, since an id is
- * `{uuid}#{sequence}`.
+ * the key cannot carry a second rendering of the same instant. The id is
+ * read back as everything after the first separator, so an id may hold one.
  */
 const KEY_SEPARATOR = "|";
 
@@ -106,6 +102,19 @@ function onWire(summary: DeferralSummary): OpsDeferralSummary {
           },
         }
       : {}),
+    ...(summary.exchangeId !== undefined
+      ? { exchangeId: summary.exchangeId }
+      : {}),
+    ...(summary.principal !== undefined
+      ? {
+          principal: {
+            subject: summary.principal.subject,
+            ...(summary.principal.issuer !== undefined
+              ? { issuer: summary.principal.issuer }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -139,7 +148,7 @@ function decodeKey(key: string): DeferralListCursor {
  * one state or route filter is refused under another.
  */
 function scopeOf(state: DeferralState | "all", routeId?: string): CursorScope {
-  return cursorScope(DEFERRALS_RESOURCE, state, routeId);
+  return cursorScope(DEFERRALS_SCOPE, state, routeId);
 }
 
 /**
@@ -179,35 +188,37 @@ function listingOf(store: DeferralStore): DeferralStore["list"] {
 }
 
 /**
- * Contribute `GET /ops/deferrals` to the management API.
+ * The deferral store's reads as the ops routes answer them: one page of
+ * summaries under the listing's filters, and one summary by id.
  *
- * Called from the deferral plugin's `bind`, so a context that configured
- * deferral has the listing and one that did not has no resource at all
- * rather than an empty one. A second registration of the name is refused by
- * the seam, which is what a context carrying two deferral plugins deserves.
+ * @throws RC5066 when no runtime is bound or its store does not implement `list`
+ * @throws RC5059 on a malformed state, limit or cursor
+ */
+interface DeferralReads {
+  list(
+    query: Readonly<Record<string, string>>,
+  ): Promise<OpsPage<OpsDeferralSummary>>;
+  get(id: string): Promise<OpsDeferralSummary | undefined>;
+}
+
+/**
+ * Read deferrals through the runtime the plugin resolved, looked up per
+ * call because the routes are registered before the runtime exists.
  *
- * @param c - The deferral plugin's context, which declares `optional: [OPS]`
- * @param continuations - The application's selected continuations provider,
- *   read per request
  * @internal
  */
-export function registerDeferralsResource(
-  c: PortLookup,
+function deferralReads(
   continuations: () => DeferralRuntime | undefined,
-): void {
-  registerOpsResource<OpsDeferralSummary>(c, {
-    name: DEFERRALS_RESOURCE,
-    async list(query): Promise<OpsPage<OpsDeferralSummary>> {
+): DeferralReads {
+  return {
+    async list(query) {
       const runtime = continuations();
-      // Not an empty page. This resource is registered by the deferral
-      // plugin's own `bind`, immediately before it provides the runtime, so
-      // there is no state in which it is served without one; and an empty
-      // listing is exactly the lie RC5066 exists to refuse, whatever the
-      // reason the store cannot answer.
+      // Never an empty page: an empty listing is exactly the lie RC5066
+      // exists to refuse, whatever the reason the store cannot answer.
       if (runtime === undefined) {
         throw rcError("RC5066", undefined, {
           message:
-            "The deferrals resource is registered but this context holds no deferral runtime, so there is no store to list.",
+            "The deferral routes are registered but this context holds no deferral runtime, so there is no store to list.",
         });
       }
       const list = listingOf(runtime.store);
@@ -220,10 +231,8 @@ export function registerDeferralsResource(
         page.after === undefined
           ? undefined
           : decodeKey(decodeCursor(page.after, scope));
-
       // One more than the page, so "is there another page" is answered by
-      // the read rather than by a second query or by a count that a
-      // concurrent defer would invalidate between the two.
+      // the read rather than by a count a concurrent defer would invalidate.
       const rows = await list({
         ...(state === "all" ? {} : { state }),
         ...(routeId !== undefined ? { routeId } : {}),
@@ -239,23 +248,54 @@ export function registerDeferralsResource(
           }
         : { items: items.map(onWire) };
     },
-    async describe(segments): Promise<OpsDeferralSummary | undefined> {
-      // One segment: a deferral is named by its id alone. The id contains
-      // a `#`, which the mount has already decoded out of the path.
-      if (segments.length !== 1) return undefined;
+    async get(id) {
       const runtime = continuations();
-      // Undefined here is a 404, which is the right answer for an id
-      // lookup and is why this arm diverges from the collection's throw:
-      // "no such deferral" is what a reader asked about, and it is true.
       if (runtime === undefined) return undefined;
-      // Through `get` rather than the listing, because addressing one
-      // record by id is what `get` is, and the summary projection is the
-      // same either way. The stored exchange is dropped here rather than
-      // rendered, as it is for the collection.
-      const deferral = await runtime.store.get(segments[0]!);
+      const deferral = await runtime.store.get(id);
       return deferral === undefined
         ? undefined
         : onWire(summariseDeferral(deferral));
     },
-  });
+  };
+}
+
+/**
+ * Register `GET /ops/deferrals` and `GET /ops/deferrals/{id}` as ops routes
+ * under the introspection tier and the `ops:deferrals:read` scope.
+ *
+ * Called from the deferral plugin's `bind`; registers nothing without an ops
+ * plugin or with the introspection tier off.
+ *
+ * @param c - The deferral plugin's context, which declares `optional: [OPS]`
+ * @param continuations - The plugin's runtime, read per request
+ * @internal
+ */
+export function registerDeferralRoutes(
+  c: Pick<PluginContext, "lookup" | "routes">,
+  continuations: () => DeferralRuntime | undefined,
+): void {
+  const reads = deferralReads(continuations);
+  opsRoute(
+    c,
+    {
+      id: "routecraft.ops.deferrals.list",
+      tier: "introspection",
+      scope: "ops:deferrals:read",
+      path: "/deferrals",
+    },
+    (route) =>
+      route.transform((_body, ex) =>
+        reads.list(ex.headers["routecraft.http.query"] ?? {}),
+      ),
+  );
+  opsRoute(
+    c,
+    {
+      id: "routecraft.ops.deferrals.get",
+      tier: "introspection",
+      scope: "ops:deferrals:read",
+      path: "/deferrals/:id",
+    },
+    opsItem("id", (id) => reads.get(id)),
+  );
 }

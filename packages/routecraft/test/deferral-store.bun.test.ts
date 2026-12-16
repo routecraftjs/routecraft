@@ -166,6 +166,70 @@ describe("SqliteDeferralStore durability", () => {
   });
 
   /**
+   * @case The listing reads the exchange id and principal from the stored exchange
+   * @preconditions One row whose stored exchange has a string id and a principal with subject and issuer, one whose principal subject is not a string, and one whose stored exchange is not valid JSON
+   * @expectedResult The listing names the first row's exchange id and principal, leaves the second row's principal out rather than rendering a non-string value, and lists the third without either instead of failing the page
+   */
+  test("the listing projects exchange id and principal from the stored exchange", async () => {
+    const path = join(scratch, "origin.db");
+    const seed = await SqliteDeferralStore.open({ path });
+    await seed.create(
+      record({
+        id: "signed",
+        exchange: {
+          body: {},
+          headers: {
+            "routecraft.id": "ex-signed",
+            "routecraft.auth.principal": {
+              subject: "u-1",
+              issuer: "https://idp",
+            },
+          },
+        },
+      }),
+    );
+    await seed.create(
+      record({
+        id: "odd",
+        deferredAt: new Date("2026-08-10T10:00:00.000Z"),
+        exchange: {
+          body: {},
+          headers: {
+            "routecraft.id": "ex-odd",
+            "routecraft.auth.principal": { subject: 7 },
+          },
+        },
+      }),
+    );
+    await seed.create(
+      record({ id: "torn", deferredAt: new Date("2026-08-10T11:00:00.000Z") }),
+    );
+    await seed.close();
+
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(path);
+    db.exec("UPDATE deferrals SET exchange = '{not json' WHERE id = 'torn'");
+    db.close();
+
+    const store = await SqliteDeferralStore.open({ path });
+    const rows = await store.list({ limit: 10 });
+    await store.close();
+
+    const signed = rows.find((row) => row.id === "signed");
+    const odd = rows.find((row) => row.id === "odd");
+    expect(signed?.exchangeId).toBe("ex-signed");
+    expect(signed?.principal).toEqual({
+      subject: "u-1",
+      issuer: "https://idp",
+    });
+    expect(odd?.exchangeId).toBe("ex-odd");
+    expect(odd?.principal).toBeUndefined();
+    const torn = rows.find((row) => row.id === "torn");
+    expect(torn?.exchangeId).toBeUndefined();
+    expect(torn?.principal).toBeUndefined();
+  });
+
+  /**
    * @case A claim a 0.7 build wrote into a file a 0.8 build already migrated
    * @preconditions A version 3 file holding a waiting row whose claimed_at was set by raw SQL with claim_id and claim_renewed_at left NULL, as a 0.7 process still holding the file open writes a claim
    * @expectedResult The row reads back as claimed, with a synthesised identity starting "legacy:" and a renewal time equal to its claim time; no holder can renew or settle it, not even one presenting the identity it reads back; a release before the claim time leaves it and one at the claim time releases it, after which a 0.8 claim on it wins. Refusing the read, or comparing the lease on claim_renewed_at alone, would leave a waiting row nothing could ever read or release

@@ -16,6 +16,7 @@ const INTERNAL_NAMES = [
   "describeSteps",
   "isDevelopmentRuntime",
   "isSourceFixture",
+  "opsItem",
   "parseRuntimeVersion",
   "principalIdentity",
   "rejectStaleOptions",

@@ -184,7 +184,7 @@
       "contribute": "(mount: HttpMountContribution) => void"
     }
   },
-  "routecraft.ops@3": {
+  "routecraft.ops@4": {
     "export": "OPS",
     "value": "OpsService",
     "members": {
@@ -192,9 +192,6 @@
       "mount": "string",
       "tier": "(name: keyof OpsTiers) => OpsTier | undefined",
       "advertiseScope": "(scope: string) => void",
-      "claimRouteSegment": "(segment: string, routeId: string) => void",
-      "registerResource": "<TItem>(resource: OpsResource<TItem>) => void",
-      "hasResource": "(name: string) => boolean",
       "contributeIndicator": "(definition: IndicatorContribution) => (health: Health) => void"
     }
   },
