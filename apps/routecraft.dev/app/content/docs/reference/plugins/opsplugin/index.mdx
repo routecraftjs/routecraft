@@ -108,7 +108,7 @@ Routes are always `deployment`. Indicators declare their own domain, and default
 | `indicators` | `Indicator[]` | `[]` | Indicators to register. See [`defineIndicator`](#define-indicator). |
 | `traceContext` | `'authenticated' \| 'always' \| 'never'` | `'authenticated'` | Whether a request's W3C trace context joins an ops route's exchange, and a dispatched exchange with it, to the caller's [journey](/docs/introduction/exchange#journeys-correlation-and-causation), as a caller that propagates W3C trace context sends it. `'authenticated'` adopts it only from a caller the mount's validator verified. Without adoption a dispatched exchange joins the dispatch route's own journey. |
 
-Health is a mount of its own that claims the `/health` prefix on its server, so a collision with another surface fails at start rather than being decided by dispatch order. `/ops` is an [http mount](/docs/reference/plugins/httpplugin) the ops plugin contributes (named `ops`, or `ops@<server>` on another server), which is why ops brings the http plugin along when the app configures none: routes can serve ops capabilities on it with the whole route chain (see [Ops routes](#ops-routes)), and every path no route claims is answered by the management API below. The mount identifies callers but never walls; each tier decides per path who may pass.
+Health is a mount of its own that claims the `/health` prefix on its server, so a collision with another surface fails at start rather than being decided by dispatch order. `/ops` is an [http mount](/docs/reference/plugins/httpplugin) the ops plugin contributes (named `ops`, or `ops@<server>` on another server), which is why ops brings the http plugin along when the app configures none: every management path below is a route on it, served with the whole route chain, and plugins add their own (see [Ops routes](#ops-routes)). A path no route serves is the mount's 404. The mount identifies callers but never walls; each tier decides per route who may pass.
 
 Do not bind that server to `127.0.0.1` and expect probes to reach it. A Kubernetes `httpGet` probe comes from the kubelet against the pod IP and a reverse-proxy check comes from the proxy, so neither reaches loopback. Only a Docker `HEALTHCHECK`, which runs inside the container, does. Bind `0.0.0.0` and keep the port private at the network layer.
 
@@ -180,7 +180,7 @@ Five resources on the same mount (and the [listings](#deferrals-and-agent-sessio
 | `GET /ops/routes/{id}` | `introspection` or `ops:routes:read` | Describe one route |
 | `GET /ops/health` | `introspection` or `ops:health:read` | [The detailed health report, as a read](#reading-the-health-report) |
 | `POST /ops/routes/{id}/exchanges` | `dispatch` or `ops:routes:dispatch` | Dispatch work and return the outcome |
-| `GET /ops/events` | `events` | Tail the context event bus as Server-Sent Events |
+| `GET /ops/events` | `events` or `ops:events:read` | [Tail the context event bus](#tailing-events) as Server-Sent Events, resumable and filterable by route |
 | `GET /ops/deferrals` and `GET /ops/deferrals/{id}` | `introspection` or `ops:deferrals:read` | [What the instance is waiting on](#deferrals-and-agent-sessions) |
 | `GET /ops/agent-sessions` and `GET /ops/agent-sessions/{session}` | `introspection` or `ops:agent-sessions:read` | [Every agent session](#deferrals-and-agent-sessions) |
 
@@ -232,8 +232,11 @@ curl -N -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/events'
 ```
 : open
 
+retry: 500
+
 event: route:exchange:failed
-data: {"event":"route:exchange:failed","ts":"2026-08-27T21:04:11.522Z","contextId":"...","details":{"routeId":"orders","error":{"name":"Error","message":"upstream refused"}}}
+id: 3f9c2b1e-...:1842
+data: {"event":"route:exchange:failed","seq":1842,"ts":"2026-08-27T21:04:11.522Z","contextId":"3f9c2b1e-...","details":{"routeId":"orders","error":{"name":"Error","message":"upstream refused"}}}
 
 : keep-alive
 ```
@@ -242,7 +245,19 @@ The bus event name rides the SSE `event` field, so an `EventSource` can subscrib
 
 **The tail omits `_snapshot` payloads.** Several events, the [agent events](/docs/reference/events#agent-operations) among them, carry request and response bodies under that key; the telemetry sink already gates them behind `captureSnapshots` because they are payload data rather than metadata. Opening a tail is not that opt-in, so a watcher of `route:agent:tool:result` sees the event without `_snapshot.output`. Read payloads through telemetry, which was asked for them.
 
-Two frames are the tail's own and not bus events. `: keep-alive` is an SSE comment sent when the app has been quiet, so an intermediary does not reap a healthy connection. `ops:events:dropped` reports how many events a reader missed: the bus emits on the route's own hot path and can never wait for a network, so the tail buffers a bounded backlog and drops the oldest past that, then says so rather than leaving a silent gap. The backlog is bounded twice, by count (256 events) and by size (1 MiB of rendered frames), because one event carrying a large error or body is worth many small ones.
+Every frame's `id` is `<contextId>:<seq>`: the context it came from and the event's place in it, counting every event the context emitted. **A reconnecting tail resumes from it.** An `EventSource` sends the last id it saw as `Last-Event-ID` on its own; a client reconnecting by hand passes `?lastEventId=`, and the header wins when both are sent. The tail replays what came after that event, then goes live, so a dropped connection or a renewed credential leaves no gap. Every tail opens with `retry: 500` for the same reason: a tail closes when the credential that opened it expires, and the client is back half a second later.
+
+```bash
+curl -N -H "authorization: Bearer $TOKEN" \
+  'http://127.0.0.1:8080/ops/events?route=orders&route=payments&lastEventId=3f9c2b1e-...:1842'
+```
+
+The replay comes from an in-memory ring of the latest 2,048 events (at most 4 MiB of rendered frames) that the first tail arms and that is dropped 15 minutes after the last one closes, so an app nobody tails holds nothing. Two frames are the tail's own and not bus events:
+
+- `: keep-alive` is an SSE comment sent when the app has been quiet, so an intermediary does not reap a healthy connection.
+- `ops:events:dropped` says the tail could not deliver everything, rather than leaving a silent gap. It carries no `id`, so it never moves a client's resume point. `{"reason":"evicted","count":n,"oldestAvailable":"<ts>"}` means `n` events fell out of the ring before this tail read them: the bus emits on the route's own hot path and never waits for a network, so a reader that falls behind loses the oldest. On a resume, `count` is every event in the gap, since the tail cannot know which of them a `?route=` filter would have kept. `{"reason":"restarted","oldestAvailable":"<ts>"}` means the id names a context that no longer runs, so the count is unknown. Either way the tail then replays what the ring holds and goes live. An id that does not parse is ignored and the tail starts live.
+
+**`?route=` narrows the tail to named routes**, and repeats: `?route=orders&route=payments`. An event belongs to a route when it names one, or names an exchange of one. With a filter, events that belong to no route are left out. It narrows what a caller sees; it is not authorization, which the tier decides. **Routes tagged `ops` or `site` are left out unless named**, the same default the [telemetry store](/docs/introduction/monitoring) applies, so a console reading ops routes and loading its own pages does not flood the tail it is showing. `context:stopping` always passes.
 
 The tail closes when the context begins stopping, so a shutdown is not held open by a watcher.
 
@@ -446,7 +461,7 @@ opsRoute(
 )
 ```
 
-An ops route's path starts with a literal segment: a path with no first segment (such as `/`), or whose first segment is any `:param`, `routes`, `events` or `health` (which the ops plugin serves itself), fails the boot with [`RC5053`](/docs/reference/errors#rc-5053) rather than shadowing it. Ops routes may share a first segment.
+An ops route's path starts with a literal segment: a path with no first segment (such as `/`), or whose first segment is a `:param`, which would answer for every other ops path, fails the boot with [`RC5053`](/docs/reference/errors#rc-5053). Ops routes may share a first segment, the ops plugin's own included, so a plugin can add `/routes/:id/notes` beside the route describe. A route on a method and path another route already serves fails the boot naming both.
 
 An ops route is a plugin route, so an application route with the same id replaces it with a warning while the context starts, and fails with [`RC1002`](/docs/reference/errors#rc-1002) once routes compile.
 

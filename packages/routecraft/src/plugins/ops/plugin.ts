@@ -11,7 +11,6 @@
  * plugin.
  */
 
-import { NOT_FOUND } from "./not-found.ts";
 import {
   TRACE_CONTEXT_MODES,
   isTraceContextMode,
@@ -32,10 +31,11 @@ import {
   unboundIndicators,
 } from "./indicator";
 import { createManagementApi } from "./management";
-import { createManagementHandler } from "./mount";
+import { createEventTail } from "./event-tail.ts";
 import {
   DISPATCH_RESULT_HEADER,
   registerDispatch,
+  registerEventTail,
   registerManagementReads,
 } from "./management-routes.ts";
 import { createHealthHandler } from "./report";
@@ -77,8 +77,6 @@ const OPS_HTTP = httpPlugin({
 export function opsMountName(server: string): string {
   return server === "default" ? "ops" : `ops@${server}`;
 }
-
-const notFound = (): Response => Response.json(NOT_FOUND, { status: 404 });
 
 /** Per-application state. One plugin instance may serve several applications. */
 interface Runtime {
@@ -360,18 +358,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
       const api = createManagementApi({
         routes: c.routes,
         execution: c.execution,
-        observe: c.observe,
-      });
-      const management = createManagementHandler({
-        api,
-        tiers,
-        onRefused: ({ reason, scheme }) => {
-          c.emit("auth:rejected", {
-            reason,
-            scheme,
-            source: `http:${opsMountName(serverName)}`,
-          });
-        },
       });
 
       // The scopes the RFC 9728 document may advertise: exactly the tier
@@ -384,10 +370,9 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           ),
         ),
       ];
-      // `/ops` is an http mount, so routes can serve ops capabilities with
-      // the whole route chain. The management API answers every path no
-      // route claims, through the same tiers as before; the mount only
-      // identifies callers, because a tier decides per path who may pass.
+      // `/ops` is an http mount and every management path on it is a route,
+      // so each runs the whole route chain. The mount only identifies
+      // callers, because a tier decides per route who may pass.
       for (const scope of tierScopes) contributions.advertiseScope(scope);
       registerManagementReads(
         contributions,
@@ -399,6 +384,11 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
       registerDispatch(contributions, c.routes, api, {
         credentialConfigured: mountAuth.configured,
       });
+      if (tiers.events !== undefined && tiers.events !== false) {
+        const tail = createEventTail({ observe: c.observe, routes: c.routes });
+        c.onDispose(() => tail.close());
+        registerEventTail(contributions, c.routes, tail);
+      }
       c.require(HTTP).contribute({
         name: opsMountName(serverName),
         path: "/ops",
@@ -409,8 +399,6 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
         ...(options.traceContext !== undefined
           ? { traceContext: options.traceContext }
           : {}),
-        fallback: async (req, mountContext) =>
-          (await management(req, mountContext)) ?? notFound(),
       });
       // Health never walls: a probe without a credential gets every status.
       runtime.unmount = ingress.mountHttp({

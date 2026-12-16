@@ -211,17 +211,17 @@ describe("the ops management API", () => {
   });
 
   /**
-   * @case An unknown ops path answers a refused caller as a known one does
-   * @preconditions tiers.introspection set to a scope, apiKey validator on the mount, request sends no key to a path nothing serves
-   * @expectedResult 401, the same as a GET on /ops/routes, rather than a 404 that tells a credential-free caller which paths are unserved
+   * @case An unknown ops path is the mount's 404
+   * @preconditions tiers.introspection set to a scope, apiKey validator on the mount, request sends no key to a path no route serves
+   * @expectedResult 404: every ops path is a route, and a path no route serves is not found for every caller, as on any other mount
    */
-  test("refuses a credential-free caller on an unknown path", async () => {
+  test("answers 404 on a path no ops route serves", async () => {
     const port = await start({
       auth: keyAuth(),
       tiers: { introspection: "ops:introspection" },
     });
     const { status } = await call(port, "/ops/nope");
-    expect(status).toBe(401);
+    expect(status).toBe(404);
   });
 
   /**

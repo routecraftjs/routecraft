@@ -1,0 +1,5 @@
+---
+"@routecraft/routecraft": minor
+---
+
+`GET /ops/events` is an ops route now, admitting `ops:events:read` beside the events tier, and the ops plugin's hand-written fallback is gone: every `/ops` path is a route, and a path no route serves is the mount's 404 for every caller. The tail resumes: each frame's SSE `id` is `<contextId>:<seq>`, and a client that reconnects with `Last-Event-ID` (or `?lastEventId=`; the header wins) is replayed what it missed from an in-memory ring of the latest 2,048 events (4 MiB), armed by the first tail and dropped 15 minutes after the last. `ops:events:dropped` now says why (`evicted` with a `count`, or `restarted`) and the oldest event still held. `?route=` (repeatable) narrows the tail to named routes, and routes tagged `ops` or `site` are left out unless named. Every event payload carries `seq`, the event's place in its context. `opsRoute()` may now use the `routes`, `events` and `health` first segments; a method and path another route serves still fails the boot. The `OpsEventTailItem` type is removed (closes #1023).
