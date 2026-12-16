@@ -1484,6 +1484,44 @@ describe("the ops management API", () => {
   });
 
   /**
+   * @case A body that is not JSON is the caller's fault whatever its content type
+   * @preconditions Open dispatch tier; a POST whose body is "{nope", sent as text/plain and as application/json
+   * @expectedResult 400 { error: "bad request", message: "request body is not valid JSON" } both times, and the dispatched route never runs
+   */
+  test("answers a body that is not JSON with 400", async () => {
+    let ran = false;
+    const port = await start({
+      tiers: { dispatch: true },
+      routes: [
+        craft()
+          .id("worker")
+          .from(direct())
+          .process((exchange) => {
+            ran = true;
+            return exchange;
+          })
+          .to(noop()),
+      ],
+    });
+    for (const contentType of ["text/plain", "application/json"]) {
+      const res = await fetch(
+        `http://127.0.0.1:${String(port)}/ops/routes/worker/exchanges`,
+        {
+          method: "POST",
+          headers: { "content-type": contentType },
+          body: "{nope",
+        },
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "bad request",
+        message: "request body is not valid JSON",
+      });
+    }
+    expect(ran).toBe(false);
+  });
+
+  /**
    * @case A deferred dispatch keeps its resume token out of the dispatch route's snapshot
    * @preconditions A deferrable route, dispatch open, a subscriber to route:exchange:completed made with snapshots: true
    * @expectedResult 202 with the token on the wire, and the dispatch route's completed snapshot carries the outcome without the token. The deferred event withholds its body for this token, and the dispatch route must not hand it out instead

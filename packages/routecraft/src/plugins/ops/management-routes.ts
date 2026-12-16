@@ -157,6 +157,7 @@ type DispatchResult =
   | OpsDispatchOutcome
   | OpsDispatchRefusal
   | { outcome: "failed"; code: string | undefined }
+  | { outcome: "bad-request"; message: string }
   | { outcome: "caller-refused"; error: unknown };
 
 /**
@@ -168,6 +169,7 @@ function dispatchStatus(
   result: Exclude<DispatchResult, { outcome: "caller-refused" }>,
 ): number {
   if (result.outcome === "failed") return 500;
+  if (result.outcome === "bad-request") return 400;
   if (result.outcome === "refused") {
     return result.reason === "unknown" ? 404 : 409;
   }
@@ -179,6 +181,9 @@ function dispatchBody(
 ): unknown {
   if (result.outcome === "failed") {
     return { error: "dispatch failed", code: result.code };
+  }
+  if (result.outcome === "bad-request") {
+    return { error: "bad request", message: result.message };
   }
   if (result.outcome !== "refused") return result;
   if (result.reason === "unknown") return NOT_FOUND;
@@ -197,26 +202,30 @@ function dispatchBody(
 async function respondWithDispatch({
   finished,
 }: HttpRespondContext): Promise<HttpResponseDescriptor> {
-  const result = (await finished).headers[
-    DISPATCH_RESULT_HEADER
-  ] as DispatchResult;
+  const result = (await finished).headers[DISPATCH_RESULT_HEADER] as
+    DispatchResult | undefined;
+  // A plugin hook that ends the dispatch route's exchange early skips the step that sets it.
+  if (result === undefined) {
+    return { status: 500, body: { error: "dispatch failed" } };
+  }
   if (result.outcome === "caller-refused") throw result.error;
   return { status: dispatchStatus(result), body: dispatchBody(result) };
 }
 
 /**
  * The request body read as JSON whatever its content type, as the CLI and a
- * plain `curl -d` both send it; empty is no body.
+ * plain `curl -d` both send it; empty is no body, and text that is not JSON
+ * is `undefined`.
  */
-function jsonBodyOf(raw: Uint8Array | undefined): unknown {
+function jsonBodyOf(
+  raw: Uint8Array | undefined,
+): { body: unknown } | undefined {
   const text = raw === undefined ? "" : new TextDecoder().decode(raw);
-  if (text.length === 0) return undefined;
+  if (text.length === 0) return { body: undefined };
   try {
-    return JSON.parse(text);
+    return { body: JSON.parse(text) };
   } catch {
-    throw rcError("RC5059", undefined, {
-      message: "request body is not valid JSON",
-    });
+    return undefined;
   }
 }
 
@@ -242,10 +251,17 @@ async function dispatchResultOf(
 ): Promise<DispatchResult> {
   const id = exchange.headers["routecraft.http.params"]?.["id"] ?? "";
   const principal = principalOf(exchange);
+  const parsed = jsonBodyOf(exchange.headers["routecraft.http.rawBody"]);
+  if (parsed === undefined) {
+    return {
+      outcome: "bad-request",
+      message: "request body is not valid JSON",
+    };
+  }
   try {
     return await api.dispatch(
       id,
-      jsonBodyOf(exchange.headers["routecraft.http.rawBody"]),
+      parsed.body,
       principal,
       journeyOf(exchange),
       exchange.headers[HeadersKeys.PEER_ADDRESS],

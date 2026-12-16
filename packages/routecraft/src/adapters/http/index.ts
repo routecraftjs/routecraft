@@ -3,6 +3,7 @@ import type { Source } from "../../operations/from";
 import { tagAdapter, factoryArgs } from "../shared/factory-tag";
 import { rejectStaleOptions } from "../../shared/stale-options.ts";
 import { rcError } from "../../error.ts";
+import { compilePathMatcher } from "../../plugins/http/path-matcher.ts";
 import { HttpEnricherAdapter } from "./enricher";
 import { HttpSourceAdapter } from "./source";
 import type {
@@ -95,7 +96,7 @@ export function dispatchingHttpSource(
   answersFor: string,
 ): Source<HttpRequestBody> {
   rejectStaleOptions(options, "http");
-  if (!options.path.split("/").includes(`:${answersFor}`)) {
+  if (!compilePathMatcher(options.path).paramNames.includes(answersFor)) {
     throw rcError("RC5003", undefined, {
       message: `http() source: answersFor "${answersFor}" names no :${answersFor} segment of "${options.path}".`,
     });
