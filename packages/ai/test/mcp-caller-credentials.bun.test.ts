@@ -1202,21 +1202,30 @@ describe("connect() options for per-caller credentials", () => {
 
   /**
    * @case A per-caller client without what its sign-in needs
-   * @preconditions No http transport, then no pins
-   * @expectedResult RC5003 at plugin construction each time
+   * @preconditions No http transport
+   * @expectedResult RC5003 at plugin construction
    */
   test("the plugin refuses a per-caller client it cannot sign callers in for", () => {
     const auth = connect({ clientId: "a" });
     expect(() =>
       mcpPlugin({ clients: { drive: { url: URL_, auth, pins: {} } } }),
     ).toThrow(expect.objectContaining({ rc: "RC5003" }));
+  });
+
+  /**
+   * @case A per-caller client without pins
+   * @preconditions http transport and resource.url; no pins and no lockfile
+   * @expectedResult The plugin is built, since the client's tools are listed live
+   */
+  test("accepts a per-caller client without pins", () => {
+    const auth = connect({ clientId: "a" });
     expect(() =>
       mcpPlugin({
         transport: "http",
         resource: { url: GATEWAY },
         clients: { drive: { url: URL_, auth } },
       }),
-    ).toThrow(expect.objectContaining({ rc: "RC5003" }));
+    ).not.toThrow();
   });
 
   /**
@@ -1317,7 +1326,12 @@ describe("per-caller credentials over the MCP door", () => {
   }
 
   async function start(
-    extra: { routes?: RouteDefinition[]; tools?: string[] } = {},
+    extra: {
+      routes?: RouteDefinition[];
+      tools?: string[];
+      live?: boolean;
+      refresh?: number;
+    } = {},
   ): Promise<{ port: number; service: McpService }> {
     const identity = fixedBrowserIdentity({
       person: () => ALICE,
@@ -1335,13 +1349,16 @@ describe("per-caller credentials over the MCP door", () => {
               transport: "http",
               auth: jwt({ secret: SECRET, issuer: ISSUER, audience: AUDIENCE }),
               resource: { url: AUDIENCE },
-              lockfile: LOCKFILE,
+              ...(extra.live === true ? {} : { lockfile: LOCKFILE }),
+              ...(extra.refresh !== undefined
+                ? { toolRefreshInterval: extra.refresh }
+                : {}),
               ...(extra.tools !== undefined ? { tools: extra.tools } : {}),
               clients: {
                 drive: {
                   url: URL_,
                   auth: connect({ clientId: "app-1", scopes: ["drive"] }),
-                  pins: {},
+                  ...(extra.live === true ? {} : { pins: {} }),
                 },
               },
             }),
@@ -1616,6 +1633,125 @@ describe("per-caller credentials over the MCP door", () => {
     };
     return body.result.tools.map((tool) => tool.name).sort();
   }
+
+  /**
+   * @case A per-caller client without pins lists its tools live
+   * @preconditions No pins and no lockfile; Alice lists before and after connecting, then Bob, who never connected, lists
+   * @expectedResult Before any credential only the connections tool is listed; after Alice connects her listing carries the vendor's tool, read on her own credential; Bob then sees it too, and the vendor saw no inbound token
+   */
+  test("a client without pins lists its tools on the caller's credential", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start({ live: true });
+    const alice = token("alice", "alice@acme.test");
+    expect(await listed(port, alice)).toEqual(["connections"]);
+    expect(server.bearers).toEqual([]);
+
+    const [row] = await source().list(ALICE);
+    await signIn(service, (await source().ticket(ALICE, row!.id))!);
+    expect(await listed(port, alice)).toEqual([
+      "connections",
+      "drive_echo",
+      "drive_slow",
+    ]);
+    expect(server.bearers.length).toBeGreaterThan(0);
+    for (const bearer of server.bearers) expect(bearer).toStartWith("access-");
+
+    const bob = token("bob", "bob@acme.test");
+    expect(await listed(port, bob)).toEqual([
+      "connections",
+      "drive_echo",
+      "drive_slow",
+    ]);
+  });
+
+  /** Counts the live listings of the drive client from now on. */
+  function listings(): { count: number } {
+    const seen = { count: 0 };
+    t!.ctx.on("plugin:mcp:client:drive:tools:listed" as never, () => {
+      seen.count++;
+    });
+    return seen;
+  }
+
+  /** Signs Alice in to drive from the connections screen. */
+  async function connectAlice(service: McpService): Promise<void> {
+    const [row] = await source().list(ALICE);
+    await signIn(service, (await source().ticket(ALICE, row!.id))!);
+  }
+
+  /**
+   * @case Two listings by a connected caller arrive at once before the first live listing
+   * @preconditions No pins; Alice holds a credential; nothing listed yet
+   * @expectedResult Both see the vendor's tools, and the vendor is listed once
+   */
+  test("callers listing at once share one live listing", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start({ live: true });
+    await connectAlice(service);
+    const seen = listings();
+    const alice = token("alice", "alice@acme.test");
+    const [first, second] = await Promise.all([
+      listed(port, alice),
+      listed(port, alice),
+    ]);
+    expect(first).toContain("drive_echo");
+    expect(second).toContain("drive_echo");
+    expect(seen.count).toBe(1);
+  });
+
+  /**
+   * @case toolRefreshInterval is 0 for a live client
+   * @preconditions No pins; Alice holds a credential and lists twice
+   * @expectedResult The vendor is listed once, and the second listing serves the same tools
+   */
+  test("with toolRefreshInterval 0 a live client is listed once", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start({ live: true, refresh: 0 });
+    await connectAlice(service);
+    const seen = listings();
+    const alice = token("alice", "alice@acme.test");
+    await listed(port, alice);
+    expect(await listed(port, alice)).toContain("drive_echo");
+    expect(seen.count).toBe(1);
+  });
+
+  /**
+   * @case A listing after toolRefreshInterval has passed
+   * @preconditions No pins; interval 40 ms; Alice lists, waits past the interval, lists again
+   * @expectedResult The second listing answers from the list it has and the vendor is listed again in the background
+   */
+  test("a live list is refreshed after the interval without holding the caller", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start({ live: true, refresh: 40 });
+    await connectAlice(service);
+    const seen = listings();
+    const alice = token("alice", "alice@acme.test");
+    await listed(port, alice);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(await listed(port, alice)).toContain("drive_echo");
+    for (let i = 0; i < 50 && seen.count < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(seen.count).toBe(2);
+  });
+
+  /**
+   * @case The first live listing fails
+   * @preconditions No pins; interval one hour; Alice's access token expired and the vendor's token endpoint answers 503 once
+   * @expectedResult The listing still answers with the connections tool; the next listing does not ask the vendor again before the interval
+   */
+  test("a failed live listing is not retried on every listing", async () => {
+    server = oauthRemote(URL_);
+    const { port, service } = await start({ live: true, refresh: 3_600_000 });
+    await connectAlice(service);
+    server.expireAccess();
+    server.tokenEndpointDown();
+    const alice = token("alice", "alice@acme.test");
+    expect(await listed(port, alice)).toEqual(["connections"]);
+    const asked = server.tokenRequests.length;
+    expect(await listed(port, alice)).toEqual(["connections"]);
+    expect(server.tokenRequests.length).toBe(asked);
+  });
 
   /**
    * @case The connections tool is a route the MCP plugin registers

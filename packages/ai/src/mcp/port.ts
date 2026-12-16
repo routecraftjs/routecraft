@@ -95,6 +95,17 @@ export interface McpService {
    * and the vendor sign-in that obtains them. Absent when no client does.
    */
   readonly grants?: McpCallerGrants | undefined;
+  /**
+   * List the tools of the per-caller clients without `pins` on this
+   * caller's own credential, when their list is due: all of them, or only
+   * `serverIds`. A caller who holds no credential lists nothing, and it is
+   * a no-op when no client lists live.
+   *
+   * @internal
+   */
+  readonly discover?:
+    | ((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>)
+    | undefined;
 }
 
 /**
@@ -115,6 +126,16 @@ export interface McpCallerGrants {
     auth: McpConnectAuth,
     caller: McpCaller | undefined,
   ): Promise<string>;
+  /**
+   * The store owner of the caller's own credential, or `undefined` when
+   * they hold none.
+   *
+   * @internal
+   */
+  heldOwner(
+    serverId: string,
+    caller: McpCaller | undefined,
+  ): Promise<string | undefined>;
   /** After a failed call: the AI2005 to throw when the failure removed the credential. */
   lostDuring(
     serverId: string,
@@ -151,6 +172,9 @@ export function createMcpService(
     readonly local?: Iterable<McpLocalToolEntry>;
     readonly http?: McpHttpConnections;
     readonly grants?: McpCallerGrants | undefined;
+    readonly discover?:
+      | ((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>)
+      | undefined;
     /**
      * The exact proxy declarations, as {@link proxyRegistrationKey} keys.
      * A function, because the routes are not all registered when the
@@ -249,5 +273,6 @@ export function createMcpService(
     disabledClients: seed.disabledClients ?? new Map(),
     http: seed.http ?? createMcpHttpConnections(),
     ...(seed.grants !== undefined ? { grants: seed.grants } : {}),
+    ...(seed.discover !== undefined ? { discover: seed.discover } : {}),
   };
 }
