@@ -72,6 +72,8 @@ The site resolves the raw request path below `path`. A path with `..`, `.`, a NU
 
 A **document request** is a `GET` or `HEAD` that either carries `Sec-Fetch-Dest: document`, or carries no `Sec-Fetch-Dest`, accepts `text/html`, and has a last path segment without a dot. A fetch, an image, a script or an `iframe` is never a document request, so a mistyped asset URL never answers 200 with HTML. A dotted deep link such as `/routes/ops.queues.list` still reloads into the app in every browser that sends Fetch Metadata.
 
+A response whose answer depended on the document rule (the `spa` file, the `notFound` file, a plain-text 404 for a path with no file) carries `vary: sec-fetch-dest, accept`, and a file with precompressed siblings carries `vary: accept-encoding`, so a shared cache never hands one client's answer to another.
+
 `If-None-Match` uses the weak comparison of RFC 9110 over a comma-separated list, so `W/"x"` matches `"x"` and `*` matches any file. `Range` is ignored and every answer carries `accept-ranges: none`.
 
 ETags are strong with `load: "start"` (a hash of the bytes sent, per encoding) and weak with `load: "request"` (size and modification time).
@@ -140,9 +142,9 @@ Every request the route matches is an exchange, 304s and 404s included. Its body
 | `contentType`, `size`, `etag` | | Of the bytes sent. |
 | `encoding` | `"br" \| "gzip" \| undefined` | Content coding of a precompressed sibling. |
 
-The answer is decided before the route's steps run, so `.authorize()` and `.throttle()` see it and a refused request reads nothing from disk. After the pipeline, an untouched `SiteAsset` is answered as the file. A step that replaces the body is answered by ordinary `http()` serialisation instead, and a route's `.header()` overrides the site's headers.
+The answer is decided before the route's steps run, and only that decision is served (editing a field of the `SiteAsset` changes nothing), so `.authorize()` and `.throttle()` see it and a refused request reads nothing from disk. After the pipeline, an untouched `SiteAsset` is answered as the file. A step that replaces the body is answered by ordinary `http()` serialisation instead, and a route's `.header()` overrides the site's headers.
 
-The route is tagged `site`. It is listed in `/ops/routes` with that tag, left out of `/openapi.json`, and never becomes an MCP tool. The telemetry SQLite store leaves `site` routes out by default; see [monitoring](/docs/introduction/monitoring). Span export and the `plugin:http:request:completed` event still see every request.
+The route is tagged `site` (`SITE_TAG`). It is listed in `/ops/routes` with that tag, left out of `/openapi.json`, and never becomes an MCP tool. The telemetry SQLite store leaves `site` routes out by default; see [monitoring](/docs/introduction/monitoring). Span export and the `plugin:http:request:completed` event still see every request.
 
 ## Refused combinations
 
@@ -152,4 +154,4 @@ The route is tagged `site`. It is listed in `/ops/routes` with that tag, left ou
 | Route-scope `.cache()` on a site route: the site already serves from memory with ETag and 304, and a cached copy loses the site answer | `RC2001` |
 | `.batch()` on a site route | `RC5003` |
 | `path` with `:` or `*`, a glob with `..`, a bad `dir`, `maxBytes` or `maxAge` | `RC5003` |
-| `dir` missing or unreadable, a file the options name missing, `maxBytes` exceeded | [`RC5073`](/docs/reference/errors#rc-5073) at start |
+| `dir` missing or unreadable, a file the options name missing, `maxBytes` exceeded (checked before any file is read) | [`RC5073`](/docs/reference/errors#rc-5073) at start |

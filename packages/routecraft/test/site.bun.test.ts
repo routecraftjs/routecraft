@@ -1,4 +1,7 @@
 import { describe, test, expect, afterEach, beforeAll } from "bun:test";
+import { symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { signHs256, type TestContext } from "@routecraft/testing";
 import { craft, HTTP, jwt, site, type SiteAsset } from "@routecraft/routecraft";
 import {
@@ -640,5 +643,130 @@ describe("site() wire", () => {
     );
     expect(warns.length).toBe(1);
     expect((warns[0]![0] as { file: string }).file).toBe("index.html");
+  });
+});
+
+describe("site() edges", () => {
+  let t: TestContext | undefined;
+  afterEach(async () => {
+    await t?.stop();
+    t = undefined;
+  });
+
+  /**
+   * @case A precompressed copy of an excluded file
+   * @preconditions the default exclusion list; app.js.map and app.js.map.gz exist; each load mode
+   * @expectedResult app.js.map.gz answers 404 by name under both load modes, so a source map cannot be read through its compressed copy
+   */
+  test("hides the precompressed copy of an excluded file", async () => {
+    const root = writeSite({ "app.js.map.gz": gzipSync("{}") });
+    for (const load of ["start", "request"] as const) {
+      const bound = await bootSite({
+        routes: craft()
+          .id("web")
+          .from(site({ dir: root, load })),
+      });
+      t = bound.ctx;
+      expect(
+        (await fetch(bound.url("/app.js.map.gz"), { headers: FETCH })).status,
+      ).toBe(404);
+      await t.stop();
+      t = undefined;
+    }
+  });
+
+  /**
+   * @case A directory linked inside the site
+   * @preconditions "shared" is a symlink to the real directory "real" inside dir; each load mode
+   * @expectedResult /shared/x.js and /real/x.js both answer 200 under both load modes
+   */
+  test("serves a linked directory under the link's name", async () => {
+    const root = writeSite({ "real/x.js": "export {};" });
+    symlinkSync(join(root, "real"), join(root, "shared"));
+    for (const load of ["start", "request"] as const) {
+      const bound = await bootSite({
+        routes: craft()
+          .id("web")
+          .from(site({ dir: root, load })),
+      });
+      t = bound.ctx;
+      expect((await fetch(bound.url("/shared/x.js"))).status).toBe(200);
+      expect((await fetch(bound.url("/real/x.js"))).status).toBe(200);
+      await t.stop();
+      t = undefined;
+    }
+  });
+
+  /**
+   * @case Responses the document rule decided
+   * @preconditions a site at "/"; a deep link with no file, fetched as a page and as a fetch, and a file that exists
+   * @expectedResult the SPA answer and the text 404 vary on sec-fetch-dest and accept; a named file without siblings sends no vary
+   */
+  test("varies the document-rule answers for shared caches", async () => {
+    const bound = await bootSite({
+      routes: craft().id("web").from(site({ dir })),
+    });
+    t = bound.ctx;
+    const page = await fetch(bound.url("/todos/42"), { headers: NAVIGATE });
+    expect(page.headers.get("vary")).toBe("sec-fetch-dest, accept");
+    const missing = await fetch(bound.url("/todos/42"), { headers: FETCH });
+    expect(missing.headers.get("vary")).toBe("sec-fetch-dest, accept");
+    const file = await fetch(bound.url("/app.js"));
+    expect(file.headers.get("vary")).toBeNull();
+  });
+
+  /**
+   * @case A step that edits the answer's fields
+   * @preconditions a site route whose step spreads the SiteAsset and sets file to ".env" and status to 200, under load "request"
+   * @expectedResult the response is still the decided answer, the bytes of app.js, never the excluded file
+   */
+  test("serves only the decided answer whatever a step edits", async () => {
+    const bound = await bootSite({
+      routes: craft()
+        .id("web")
+        .from(site({ dir, load: "request" }))
+        .transform((asset) => ({
+          ...asset,
+          file: ".env",
+          status: 200 as const,
+        })),
+    });
+    t = bound.ctx;
+    const res = await fetch(bound.url("/app.js"));
+    expect(await res.text()).toBe("console.log('app');");
+  });
+
+  /**
+   * @case Two site routes with the same path on one mount, started together
+   * @preconditions two site() routes at "/" reading their directories concurrently
+   * @expectedResult the start fails with RC5003 naming the route already holding the shape, so the tie never reaches dispatch
+   */
+  test("refuses a second site at the same path even when both load at once", async () => {
+    await expect(
+      bootSite({
+        routes: [
+          craft().id("one").from(site({ dir })),
+          craft().id("two").from(site({ dir })),
+        ],
+      }),
+    ).rejects.toMatchObject({ rc: "RC5003" });
+  });
+
+  /**
+   * @case Header layers with two spellings of Set-Cookie
+   * @preconditions site({ headers: { "set-cookie": "a=1", "Set-Cookie": "b=2" } })
+   * @expectedResult both cookies arrive, as the http() header rules gather set-cookie spellings
+   */
+  test("keeps every set-cookie spelling in one header layer", async () => {
+    const bound = await bootSite({
+      routes: craft()
+        .id("web")
+        .from(
+          site({ dir, headers: { "set-cookie": "a=1", "Set-Cookie": "b=2" } }),
+        ),
+    });
+    t = bound.ctx;
+    const res = await fetch(bound.url("/app.js"));
+    expect(res.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
   });
 });

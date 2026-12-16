@@ -1,16 +1,11 @@
 import { describe, test, expect, afterEach, beforeAll } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
-import { testContext, type TestContext } from "@routecraft/testing";
-import {
-  craft,
-  site,
-  type CraftConfig,
-  type EventName,
-} from "@routecraft/routecraft";
+import type { TestContext } from "@routecraft/testing";
+import { craft, site } from "@routecraft/routecraft";
+import { bootSite, rawStatus } from "../site/fixture";
 
 /**
  * Cross-runtime contract for `site()`: the same answers from `Bun.serve` and
@@ -35,43 +30,13 @@ async function boot(): Promise<{
   base: string;
   port: number;
 }> {
-  let port = 0;
-  const ctx = await testContext()
-    .on(
-      "server:listening" as EventName,
-      ((payload: { details: unknown }) => {
-        port = (payload.details as { port: number }).port;
-      }) as Parameters<ReturnType<typeof testContext>["on"]>[1],
-    )
-    .routes(
-      craft()
-        .id("web")
-        .from(site({ dir, cache: { immutable: ["assets/**"] } })),
-    )
-    .with({
-      servers: { default: { host: "127.0.0.1", port: 0 } },
-      http: { server: "default" },
-    } as CraftConfig)
-    .build();
-  await ctx.startAndWaitReady();
-  expect(port).toBeGreaterThan(0);
-  return { ctx, base: `http://127.0.0.1:${port}`, port };
-}
-
-function rawStatus(port: number, target: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const socket = connect(port, "127.0.0.1", () => {
-      socket.write(
-        `GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`,
-      );
-    });
-    let data = "";
-    socket.on("data", (chunk) => (data += chunk.toString("latin1")));
-    socket.on("end", () =>
-      resolve(Number(/^HTTP\/1\.[01] (\d{3})/.exec(data)?.[1])),
-    );
-    socket.on("error", reject);
+  const { ctx, port, url } = await bootSite({
+    routes: craft()
+      .id("web")
+      .from(site({ dir, cache: { immutable: ["assets/**"] } })),
+    servers: { default: { host: "127.0.0.1", port: 0 } },
   });
+  return { ctx, base: url(""), port };
 }
 
 describe("site() (cross-runtime contract)", () => {

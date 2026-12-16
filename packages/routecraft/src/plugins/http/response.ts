@@ -1,3 +1,4 @@
+import type { HttpResponseHeaders } from "../../adapters/http/types.ts";
 import { missingCredentialReason } from "./auth.ts";
 import { bearerChallenge } from "../server/protected-resource.ts";
 
@@ -126,8 +127,7 @@ const STATUS_TEXT: Readonly<Record<number, string>> = {
 /**
  * A refusal re-rendered for a browser loading a page: the same status as
  * plain text with its reason phrase, `cache-control: no-store`, and the
- * `retry-after`, `www-authenticate`, `location` and `set-cookie` headers
- * kept. A person sees a readable page instead of a JSON body; a client that
+ * `retry-after` and `www-authenticate` headers kept. A person sees a readable page instead of a JSON body; a client that
  * fetches keeps the JSON shape.
  */
 export function textRefusal(response: Response): Response {
@@ -135,16 +135,42 @@ export function textRefusal(response: Response): Response {
     "content-type": "text/plain; charset=utf-8",
     "cache-control": "no-store",
   });
-  for (const name of ["retry-after", "www-authenticate", "location"]) {
+  for (const name of ["retry-after", "www-authenticate"]) {
     const value = response.headers.get(name);
     if (value !== null) headers.set(name, value);
-  }
-  for (const cookie of response.headers.getSetCookie()) {
-    headers.append("set-cookie", cookie);
   }
   void response.body?.cancel();
   return new Response(STATUS_TEXT[response.status] ?? String(response.status), {
     status: response.status,
     headers,
   });
+}
+
+/**
+ * Fold one {@link HttpResponseHeaders} layer into `into`, by lower-case name:
+ * a name replaces what an earlier layer set, an empty array removes it, and
+ * spellings of `set-cookie` within one layer are gathered in order rather
+ * than replaced, so `set-cookie` and `Set-Cookie` both arrive.
+ *
+ * @internal
+ */
+export function foldResponseHeaders(
+  into: Map<string, string[]>,
+  layer: HttpResponseHeaders | undefined,
+): Map<string, string[]> {
+  if (layer === undefined) return into;
+  const gathered = new Set<string>();
+  for (const [name, value] of Object.entries(layer)) {
+    const key = name.toLowerCase();
+    const entries = Array.isArray(value)
+      ? [...(value as readonly string[])]
+      : [value as string];
+    // An empty array removes, so it also clears cookies an earlier spelling
+    // of set-cookie gathered in this same layer.
+    const keep =
+      key === "set-cookie" && entries.length > 0 && gathered.has(key);
+    into.set(key, keep ? [...(into.get(key) ?? []), ...entries] : entries);
+    gathered.add(key);
+  }
+  return into;
 }

@@ -11,18 +11,20 @@ import type {
 } from "../http/types";
 import { subscribeHttpEntry } from "../http/source";
 import type { HttpMountRuntime } from "../../plugins/http/registry";
-import { isDocumentRequestParts } from "./document";
+import { isDocumentRequestParts } from "../../plugins/http/document";
+import { foldResponseHeaders } from "../../plugins/http/response";
 import {
   compileGlob,
   diskStore,
   htmlFiles,
   loadIntoMemory,
-  matchesAny,
+  isExcluded,
   resolveRoot,
   type SiteEncoding,
   type SiteFile,
   type SiteFileRules,
   type SiteStore,
+  type SiteVariant,
 } from "./files";
 import type { SiteAsset, SiteCsp, SiteOptions } from "./types";
 import { SITE_TAG } from "./tag";
@@ -66,13 +68,26 @@ const RENDERABLE = [
 ];
 
 /**
- * Marks a body as this source's own answer. Its value is the emitting
- * source's token, so a spread copy still matches and a value from any other
- * site, or a `structuredClone` copy (which drops symbol keys), does not.
+ * Marks a body as this source's own answer and carries what was decided.
+ * The responder serves only the decision, never the visible fields, so a
+ * step that edits a copy cannot pick another file. A spread copy keeps the
+ * decision; a value from another site, or a `structuredClone` copy (which
+ * drops symbol keys), does not match.
  */
 const SITE_ASSET: unique symbol = Symbol("routecraft.site.asset");
 
-type BrandedAsset = SiteAsset & { readonly [SITE_ASSET]: object };
+/** The answer `decide()` settled on, read back by the responder. */
+interface Decision {
+  readonly token: object;
+  readonly status: 200 | 304 | 404;
+  readonly file: SiteFile | undefined;
+  readonly variant: SiteVariant | undefined;
+  readonly encoding: SiteEncoding | undefined;
+  /** Whether the answer depended on the document-request rule. */
+  readonly byDocument: boolean;
+}
+
+type BrandedAsset = SiteAsset & { readonly [SITE_ASSET]: Decision };
 
 /** Everything decided once at start that every request reads. */
 interface SitePlan {
@@ -257,23 +272,6 @@ function header(headers: ExchangeHeaders, name: string): string | undefined {
 }
 
 /**
- * Merge header layers with the `HttpResponseHeaders` rules: a name replaces
- * an earlier one case-insensitively, an empty array removes it.
- */
-function mergeHeaders(
-  ...layers: Array<HttpResponseHeaders | undefined>
-): Record<string, string | readonly string[]> {
-  const merged: Record<string, string | readonly string[]> = {};
-  for (const layer of layers) {
-    if (layer === undefined) continue;
-    for (const [name, value] of Object.entries(layer)) {
-      merged[name.toLowerCase()] = value;
-    }
-  }
-  return merged;
-}
-
-/**
  * Serve a built web app from one route. See {@link site} for the public
  * factory; this is the adapter it returns.
  */
@@ -306,20 +304,20 @@ export class SiteSourceAdapter implements Source<SiteAsset> {
       if (
         typeof body !== "object" ||
         body === null ||
-        body[SITE_ASSET] !== token
+        body[SITE_ASSET]?.token !== token
       ) {
         return undefined;
       }
       return answer(
         plan,
-        body as BrandedAsset,
+        body[SITE_ASSET],
         exchange.headers["routecraft.http.response.headers"] as
           HttpResponseHeaders | undefined,
       );
     };
 
     await subscribeHttpEntry(sub, {
-      site: "site()",
+      label: "site()",
       method: "GET",
       path: `${(options.path ?? "/").replace(/\/+$/, "")}/*rest`,
       mount: options.mount,
@@ -384,7 +382,7 @@ async function buildPlan(
   ] as const) {
     if (file === undefined || file === false) continue;
     if (
-      matchesAny(file, rules.exclude, true) ||
+      isExcluded(file, rules.exclude) ||
       (await store.file(file)) === undefined
     ) {
       throw rcError("RC5073", undefined, {
@@ -499,12 +497,12 @@ async function decide(
 
   let found: SiteFile | undefined;
   let kind: SiteAsset["kind"] = "file";
-  if (target !== undefined && !matchesAny(target.rel, plan.exclude, true)) {
+  if (target !== undefined && !isExcluded(target.rel, plan.exclude)) {
     if (target.directory || (await plan.store.isDirectory(target.rel))) {
       if (plan.index !== false) {
         const indexPath =
           target.rel === "" ? plan.index : `${target.rel}/${plan.index}`;
-        if (!matchesAny(indexPath, plan.exclude, true)) {
+        if (!isExcluded(indexPath, plan.exclude)) {
           found = await plan.store.file(indexPath);
           kind = "index";
         }
@@ -514,6 +512,7 @@ async function decide(
     }
   }
 
+  const byDocument = found === undefined;
   let status: 200 | 404 = 200;
   if (found === undefined && document) {
     if (plan.spa !== false) {
@@ -526,16 +525,26 @@ async function decide(
     }
   }
   if (found === undefined) {
-    return brand(plan, {
-      path: requestPath,
-      file: undefined,
-      status: 404,
-      kind: "not-found",
-      contentType: "text/plain; charset=utf-8",
-      size: undefined,
-      etag: undefined,
-      encoding: undefined,
-    });
+    return brand(
+      plan,
+      {
+        path: requestPath,
+        file: undefined,
+        status: 404,
+        kind: "not-found",
+        contentType: "text/plain; charset=utf-8",
+        size: undefined,
+        etag: undefined,
+        encoding: undefined,
+      },
+      {
+        status: 404,
+        file: undefined,
+        variant: undefined,
+        encoding: undefined,
+        byDocument,
+      },
+    );
   }
 
   const encoding = acceptedEncodings(header(headers, "accept-encoding")).find(
@@ -545,31 +554,41 @@ async function decide(
     encoding === undefined ? found.identity : found.encodings[encoding]!;
   const notModified =
     status === 200 && noneMatch(header(headers, "if-none-match"), variant.etag);
-  return brand(plan, {
-    path: requestPath,
-    file: found.file,
-    status: notModified ? 304 : status,
-    kind,
-    contentType: notModified ? undefined : found.contentType,
-    size: notModified ? undefined : variant.size,
-    etag: variant.etag,
-    encoding,
-  });
+  const decided = notModified ? 304 : status;
+  return brand(
+    plan,
+    {
+      path: requestPath,
+      file: found.file,
+      status: decided,
+      kind,
+      contentType: notModified ? undefined : found.contentType,
+      size: notModified ? undefined : variant.size,
+      etag: variant.etag,
+      encoding,
+    },
+    { status: decided, file: found, variant, encoding, byDocument },
+  );
 }
 
-function brand(plan: SitePlan, asset: SiteAsset): BrandedAsset {
-  return { ...asset, [SITE_ASSET]: plan.token };
+function brand(
+  plan: SitePlan,
+  asset: SiteAsset,
+  decision: Omit<Decision, "token">,
+): BrandedAsset {
+  return { ...asset, [SITE_ASSET]: { ...decision, token: plan.token } };
 }
 
 /** The cache-control value for one answer. */
-function cacheControl(plan: SitePlan, asset: SiteAsset, html: boolean): string {
-  if (asset.file === undefined) return "no-store";
-  const scope = plan.private ? "private" : "public";
+function cacheControl(
+  plan: SitePlan,
+  file: SiteFile | undefined,
+  html: boolean,
+): string {
+  if (file === undefined) return "no-store";
   if (html) return plan.private ? "private, no-store" : "no-cache";
-  if (
-    asset.file !== undefined &&
-    plan.immutable.some((glob) => glob.test(asset.file!))
-  ) {
+  const scope = plan.private ? "private" : "public";
+  if (plan.immutable.some((glob) => glob.test(file.file))) {
     return `${scope}, max-age=${YEAR_SECONDS}, immutable`;
   }
   const policy =
@@ -577,36 +596,34 @@ function cacheControl(plan: SitePlan, asset: SiteAsset, html: boolean): string {
   return plan.private ? `private, ${policy}` : policy;
 }
 
-/** Turn a decided asset into the response descriptor, reading its bytes. */
+/** Turn a decision into the response descriptor, reading its bytes. */
 async function answer(
   plan: SitePlan,
-  asset: BrandedAsset,
+  decision: Decision,
   routeHeaders: HttpResponseHeaders | undefined,
 ): Promise<HttpResponseDescriptor> {
-  const file =
-    asset.file === undefined ? undefined : await plan.store.file(asset.file);
-  const variant =
-    file === undefined
-      ? undefined
-      : asset.encoding === undefined
-        ? file.identity
-        : file.encodings[asset.encoding];
+  const { file, variant } = decision;
   const contentType = file?.contentType ?? "text/plain; charset=utf-8";
   const html = contentType.startsWith("text/html");
 
   const own: Record<string, string> = {
     "x-content-type-options": "nosniff",
-    "cache-control": cacheControl(plan, asset, html),
+    "cache-control": cacheControl(plan, file, html),
   };
-  if (asset.status !== 304) own["content-type"] = contentType;
+  if (decision.status !== 304) own["content-type"] = contentType;
   if (variant !== undefined) {
     own["etag"] = variant.etag;
     own["accept-ranges"] = "none";
   }
+  const vary: string[] = [];
   if (file !== undefined && Object.keys(file.encodings).length > 0) {
-    own["vary"] = "accept-encoding";
+    vary.push("accept-encoding");
   }
-  if (asset.encoding !== undefined) own["content-encoding"] = asset.encoding;
+  if (decision.byDocument) vary.push("sec-fetch-dest", "accept");
+  if (vary.length > 0) own["vary"] = vary.join(", ");
+  if (decision.encoding !== undefined) {
+    own["content-encoding"] = decision.encoding;
+  }
   if (html) {
     if (plan.csp !== undefined) own["content-security-policy"] = plan.csp;
     own["referrer-policy"] = "same-origin";
@@ -616,13 +633,17 @@ async function answer(
     own["content-security-policy"] = SANDBOX_CSP;
   }
 
-  const headers = mergeHeaders(own, plan.headers, routeHeaders);
-  if (asset.status === 304) return { status: 304, headers };
+  const merged = new Map<string, string[]>();
+  for (const layer of [own, plan.headers, routeHeaders]) {
+    foldResponseHeaders(merged, layer);
+  }
+  const headers = Object.fromEntries(merged);
+  if (decision.status === 304) return { status: 304, headers };
   if (variant === undefined) {
     return { status: 404, headers, body: "not found" };
   }
   return {
-    status: asset.status,
+    status: decision.status,
     headers,
     body: await plan.store.read(variant),
   };

@@ -12,19 +12,14 @@ import { bootServer, signHs256, type TestContext } from "@routecraft/testing";
 
 const SECRET = "outsider-site-secret-please-change";
 
-/** A built UI the plugin ships beside its code; `Bun.write` creates the folders. */
-async function builtUi(): Promise<string> {
-  const dir = `${process.env["TMPDIR"] ?? "/tmp"}/rc-outsider-ui-${crypto.randomUUID()}`;
-  await Bun.write(`${dir}/index.html`, "<!doctype html><div id=root></div>");
-  await Bun.write(`${dir}/assets/app-1a2b.js`, "export {};");
-  return dir;
-}
+/** A built UI the plugin ships beside its code, as a package points at its own build. */
+const UI = new URL("./fixtures/ui/", import.meta.url);
 
 /**
  * A third-party plugin that contributes its own mount and serves a signed-in
  * UI from it beside an API route, as a console plugin would.
  */
-function consolePlugin(dir: string) {
+function consolePlugin(dir: URL) {
   return definePlugin({
     id: "acme.console",
     requires: [HTTP],
@@ -82,7 +77,6 @@ describe("outsider: a plugin serves a UI from a site route", () => {
   });
 
   async function boot(): Promise<string> {
-    const ui = await builtUi();
     const booted = await bootServer((builder) =>
       builder.with({
         servers: {
@@ -97,7 +91,7 @@ describe("outsider: a plugin serves a UI from a site route", () => {
           },
         },
         http: { mounts: {} },
-        plugins: [consolePlugin(ui)],
+        plugins: [consolePlugin(UI)],
       }),
     );
     t = booted.ctx;

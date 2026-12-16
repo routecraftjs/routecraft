@@ -541,7 +541,7 @@ function applySourceTraits(
     if (traits === undefined) continue;
     if (traits.sole === true && sources.length > 1) {
       throw rcError("RC2001", undefined, {
-        message: `Route "${id}": a source tagged ${JSON.stringify(traits.tags ?? [])} must be the only source of its .from(). Give the other source its own route.`,
+        message: `Route "${id}": ${(source as { adapterId?: string }).adapterId ?? "this source"} must be the only source of its .from(). Give the other source its own route.`,
       });
     }
     if (traits.routeCache === false && hasRouteCache) {
@@ -1525,6 +1525,16 @@ export class RouteBuilder<
     const authorizers = this.pendingOptions?.authorizers ?? [];
     const visibility = this.pendingOptions?.visibility;
 
+    const normalizedSources: Source<T>[] = sources.map((source) =>
+      toSource(source),
+    );
+    const discovery = applySourceTraits(
+      id,
+      normalizedSources,
+      declared,
+      cacheConfig !== undefined,
+    );
+
     // Multi-ingress routes feed one shared pipeline, so they need one shared
     // input contract. Require `.input()` (with a body schema) so every
     // ingress validates and normalizes its heterogeneous raw body (direct
@@ -1537,16 +1547,6 @@ export class RouteBuilder<
         message: `Route "${id}": .from() with multiple sources requires .input({ body }) so every ingress validates to one shared body type. Declare .input() before .from(), or expose each channel as its own single-source route.`,
       });
     }
-
-    const normalizedSources: Source<T>[] = sources.map((source) =>
-      toSource(source),
-    );
-    const discovery = applySourceTraits(
-      id,
-      normalizedSources,
-      declared,
-      cacheConfig !== undefined,
-    );
 
     this.currentRoute = {
       id,

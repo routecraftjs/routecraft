@@ -1,4 +1,5 @@
 import {
+  foldResponseHeaders,
   jsonResponse,
   missingCredentialResponse,
   textRefusal,
@@ -29,7 +30,7 @@ import type {
 import type { AuthResult } from "./auth";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
 import { compareSpecificity } from "./path-matcher";
-import { isDocumentRequest } from "../../adapters/site/document.ts";
+import { isDocumentRequest } from "./document.ts";
 import {
   isSignatureRejection,
   parseRequestBody,
@@ -917,22 +918,7 @@ function withOverrides(
   overrides: HttpResponseHeaders | undefined,
 ): Headers {
   const headers = new Headers(defaults);
-  if (overrides === undefined) return headers;
-  const byName = new Map<string, string[]>();
-  for (const [name, value] of Object.entries(overrides)) {
-    const key = name.toLowerCase();
-    const entries = Array.isArray(value)
-      ? [...(value as readonly string[])]
-      : [value as string];
-    // An empty array removes, so it also clears cookies an earlier spelling
-    // of set-cookie gathered in this same override.
-    byName.set(
-      key,
-      key === "set-cookie" && entries.length > 0
-        ? [...(byName.get(key) ?? []), ...entries]
-        : entries,
-    );
-  }
+  const byName = foldResponseHeaders(new Map(), overrides);
   for (const [name, values] of byName) {
     headers.delete(name);
     for (const value of values) headers.append(name, value);

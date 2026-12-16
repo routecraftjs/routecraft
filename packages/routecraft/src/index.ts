@@ -213,6 +213,7 @@ export {
   type OpsService,
 } from "./plugins/ops/store.ts";
 export { OPS_TAG } from "./plugins/ops/tag.ts";
+export { SITE_TAG } from "./adapters/site/tag.ts";
 export {
   opsRoute,
   type OpsRouteOptions,

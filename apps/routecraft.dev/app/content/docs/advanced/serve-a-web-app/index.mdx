@@ -123,16 +123,16 @@ export default defineProject({
 A site route takes `.authorize()` like any route. On a signed-in route, HTML is answered `private, no-store` and assets `private`, so a shared cache never holds a signed-in page and the back button after signing out does not show one:
 
 ```ts
-import { craft, site } from '@routecraft/routecraft'
+import { byPeerAddress, craft, site } from '@routecraft/routecraft'
 
 export default craft()
   .id('admin-ui')
   .authorize({ scopes: ['admin'] })
-  .throttle({ rate: 50, per: 'second', mode: 'reject' })
+  .throttle({ rate: 50, per: 'second', mode: 'reject', key: byPeerAddress })
   .from(site({ path: '/admin', dir: './dist/admin' }))
 ```
 
-A refused page request gets a plain-text 401, 403 or 429 instead of the JSON an API client reads.
+A refused page request gets a plain-text 401, 403 or 429 instead of the JSON an API client reads. One page load is one document and many asset requests on the same route, and `.throttle()` without a `key` pools every visitor into one bucket, so one visitor's page load can starve the rest: key it per caller, by peer address as above or by `ex.auth.principal?.subject` on a signed-in route.
 
 ## In development
 
@@ -152,4 +152,4 @@ A missing build fails the start with [`RC5073`](/docs/reference/errors#rc-5073) 
 
 ## Cost
 
-Every request is an exchange: events, hooks and spans run for each script and image. The telemetry store leaves `site` routes out by default, but an exported span per asset is still produced, and in the repository's benchmark (`packages/routecraft/bench/site.ts`) a site route answers 20 to 30 percent fewer requests per second than a bare `http()` route returning the same bytes. For a busy public site, put a CDN in front, which honours the `immutable` and ETag headers the site sends.
+Every request is an exchange: events, hooks and spans run for each script and image. The telemetry store leaves `site` routes out by default, but a span is still exported per asset. Without a tracer exporting spans, a site route answers noticeably fewer requests per second than a bare `http()` route returning the same bytes; `packages/routecraft/bench/site.ts` measures both. For a busy public site, put a CDN in front, which honours the `immutable`, ETag and `Vary` headers the site sends.

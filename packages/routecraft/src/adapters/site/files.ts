@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
-import { extname, join, relative, sep } from "node:path";
+import { extname, join, sep } from "node:path";
 import { rcError } from "../../error";
 
 /** Content types by extension; `types` merges over it. */
@@ -32,10 +32,20 @@ export const CONTENT_TYPES: Readonly<Record<string, string>> = {
 
 /** Content coding of a precompressed sibling, and the suffix it is stored under. */
 export type SiteEncoding = "br" | "gzip";
-const SIBLING_SUFFIX: Readonly<Record<SiteEncoding, string>> = {
-  br: ".br",
-  gzip: ".gz",
-};
+const SIBLINGS: ReadonlyArray<readonly [SiteEncoding, string]> = [
+  ["br", ".br"],
+  ["gzip", ".gz"],
+];
+
+/** The name a precompressed sibling would hide, before any existence check. */
+function siblingCandidate(rel: string): string | undefined {
+  for (const [, suffix] of SIBLINGS) {
+    if (rel.endsWith(suffix) && rel.length > suffix.length) {
+      return rel.slice(0, -suffix.length);
+    }
+  }
+  return undefined;
+}
 
 /** One encoding of one file: its size, its ETag, and its bytes when held. */
 export interface SiteVariant {
@@ -98,7 +108,7 @@ export function compileGlob(glob: string): RegExp {
 }
 
 /** Whether `rel` or any directory above it matches one of `globs`. */
-export function matchesAny(
+function matchesAny(
   rel: string,
   globs: readonly RegExp[],
   withParents: boolean,
@@ -112,6 +122,17 @@ export function matchesAny(
     if (globs.some((glob) => glob.test(parent))) return true;
   }
   return false;
+}
+
+/**
+ * Whether `rel` is never served: it, a directory above it, or the file it
+ * would be a precompressed sibling of matches `exclude`, so `x.js.map.gz`
+ * stays hidden with `x.js.map`.
+ */
+export function isExcluded(rel: string, exclude: readonly RegExp[]): boolean {
+  if (matchesAny(rel, exclude, true)) return true;
+  const base = siblingCandidate(rel);
+  return base !== undefined && matchesAny(base, exclude, true);
 }
 
 /** Content type for a file name, `types` first, then the built-in table. */
@@ -132,10 +153,6 @@ function weakEtag(size: number, mtimeMs: number, encoding: string): string {
   return `W/"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}-${encoding}"`;
 }
 
-function toRel(root: string, abs: string): string {
-  return relative(root, abs).split(sep).join("/");
-}
-
 function inside(root: string, abs: string): boolean {
   return abs === root || abs.startsWith(root + sep);
 }
@@ -145,22 +162,6 @@ export interface SiteFileRules {
   readonly exclude: readonly RegExp[];
   readonly precompressed: boolean;
   readonly types: Readonly<Record<string, string>>;
-}
-
-/** Whether `rel` is a precompressed sibling of a file that exists. */
-function siblingBase(
-  rel: string,
-  rules: SiteFileRules,
-  exists: (base: string) => boolean,
-): string | undefined {
-  if (!rules.precompressed) return undefined;
-  for (const suffix of Object.values(SIBLING_SUFFIX)) {
-    if (rel.endsWith(suffix)) {
-      const base = rel.slice(0, -suffix.length);
-      if (base !== "" && exists(base)) return base;
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -183,16 +184,26 @@ export async function resolveRoot(dir: string): Promise<string> {
   }
 }
 
+/** A file found below the root: its real path and its size. */
+interface Found {
+  readonly abs: string;
+  readonly size: number;
+}
+
 /**
- * Every servable file below `root`, by relative path, following symlinks
- * that stay inside `root` and skipping those that leave it.
+ * Every file below `root`, keyed by the path a request names, following
+ * symlinks that stay inside `root` and skipping those that leave it. A file
+ * reached through a linked directory is keyed under the link's name.
  */
-async function walk(root: string): Promise<Map<string, string>> {
-  const files = new Map<string, string>();
-  const seen = new Set<string>();
-  const visit = async (abs: string): Promise<void> => {
-    if (seen.has(abs)) return;
-    seen.add(abs);
+async function walk(root: string): Promise<Map<string, Found>> {
+  const files = new Map<string, Found>();
+  const visit = async (
+    abs: string,
+    prefix: string,
+    ancestors: ReadonlySet<string>,
+  ): Promise<void> => {
+    if (ancestors.has(abs)) return;
+    const path = new Set(ancestors).add(abs);
     for (const entry of await readdir(abs, { withFileTypes: true })) {
       let target = join(abs, entry.name);
       if (entry.isSymbolicLink()) {
@@ -204,14 +215,15 @@ async function walk(root: string): Promise<Map<string, string>> {
         if (!inside(root, target)) continue;
       }
       const info = await stat(target);
+      const rel = prefix + entry.name;
       if (info.isDirectory()) {
-        await visit(target);
+        await visit(target, `${rel}/`, path);
       } else if (info.isFile()) {
-        files.set(toRel(root, join(abs, entry.name)), target);
+        files.set(rel, { abs: target, size: Number(info.size) });
       }
     }
   };
-  await visit(root);
+  await visit(root, "", new Set());
   return files;
 }
 
@@ -224,10 +236,10 @@ export async function htmlFiles(
   return [...files]
     .filter(
       ([rel]) =>
-        !matchesAny(rel, rules.exclude, true) &&
+        !isExcluded(rel, rules.exclude) &&
         contentTypeOf(rel, rules.types).startsWith("text/html"),
     )
-    .map(([file, absPath]) => ({ file, absPath }));
+    .map(([file, { abs }]) => ({ file, absPath: abs }));
 }
 
 /**
@@ -243,20 +255,12 @@ export async function loadIntoMemory(
 ): Promise<SiteStore> {
   const found = await walk(root);
   const servable = [...found.keys()].filter(
-    (rel) => !matchesAny(rel, rules.exclude, true),
+    (rel) => !isExcluded(rel, rules.exclude),
   );
-  const servableSet = new Set(servable);
-  const sizes: Array<{ file: string; size: number }> = [];
-  const bytesOf = new Map<string, Uint8Array>();
-  let total = 0;
-  for (const rel of servable) {
-    const bytes = new Uint8Array(await readFile(found.get(rel)!));
-    bytesOf.set(rel, bytes);
-    sizes.push({ file: rel, size: bytes.byteLength });
-    total += bytes.byteLength;
-  }
+  const total = servable.reduce((sum, rel) => sum + found.get(rel)!.size, 0);
   if (total > maxBytes) {
-    const largest = sizes
+    const largest = servable
+      .map((file) => ({ file, size: found.get(file)!.size }))
       .sort((a, b) => b.size - a.size)
       .slice(0, 5)
       .map(({ file, size }) => `${file} (${size} bytes)`)
@@ -265,11 +269,16 @@ export async function loadIntoMemory(
       message: `site(): ${root} holds ${total} bytes, above maxBytes ${maxBytes}. Largest: ${largest}. Raise maxBytes, move media to a CDN, or use load: "request".`,
     });
   }
+  const bytesOf = new Map<string, Uint8Array>();
+  for (const rel of servable) {
+    bytesOf.set(rel, new Uint8Array(await readFile(found.get(rel)!.abs)));
+  }
 
   const files = new Map<string, SiteFile>();
   const directories = new Set<string>([""]);
   for (const rel of servable) {
-    if (siblingBase(rel, rules, (base) => servableSet.has(base))) continue;
+    const base = rules.precompressed ? siblingCandidate(rel) : undefined;
+    if (base !== undefined && found.has(base)) continue;
     const parts = rel.split("/");
     for (let i = 1; i < parts.length; i++) {
       directories.add(parts.slice(0, i).join("/"));
@@ -277,15 +286,13 @@ export async function loadIntoMemory(
     const identityBytes = bytesOf.get(rel)!;
     const encodings: Partial<Record<SiteEncoding, SiteVariant>> = {};
     if (rules.precompressed) {
-      for (const [encoding, suffix] of Object.entries(SIBLING_SUFFIX) as Array<
-        [SiteEncoding, string]
-      >) {
+      for (const [encoding, suffix] of SIBLINGS) {
         const sibling = bytesOf.get(rel + suffix);
         if (sibling === undefined) continue;
         encodings[encoding] = {
           size: sibling.byteLength,
           etag: strongEtag(sibling, encoding),
-          absPath: found.get(rel + suffix)!,
+          absPath: found.get(rel + suffix)!.abs,
           bytes: sibling,
         };
       }
@@ -296,7 +303,7 @@ export async function loadIntoMemory(
       identity: {
         size: identityBytes.byteLength,
         etag: strongEtag(identityBytes, "identity"),
-        absPath: found.get(rel)!,
+        absPath: found.get(rel)!.abs,
         bytes: identityBytes,
       },
       encodings,
@@ -333,22 +340,11 @@ export function diskStore(root: string, rules: SiteFileRules): SiteStore {
     async file(rel) {
       const found = await resolveInside(rel);
       if (found === undefined || !found.info.isFile()) return undefined;
-      // A sibling is hidden only when its base exists, checked on disk.
-      if (rules.precompressed) {
-        for (const suffix of Object.values(SIBLING_SUFFIX)) {
-          if (
-            rel.endsWith(suffix) &&
-            (await isFile(rel.slice(0, -suffix.length)))
-          ) {
-            return undefined;
-          }
-        }
-      }
+      const base = rules.precompressed ? siblingCandidate(rel) : undefined;
+      if (base !== undefined && (await isFile(base))) return undefined;
       const encodings: Partial<Record<SiteEncoding, SiteVariant>> = {};
       if (rules.precompressed) {
-        for (const [encoding, suffix] of Object.entries(
-          SIBLING_SUFFIX,
-        ) as Array<[SiteEncoding, string]>) {
+        for (const [encoding, suffix] of SIBLINGS) {
           const sibling = await resolveInside(rel + suffix);
           if (sibling === undefined || !sibling.info.isFile()) continue;
           encodings[encoding] = {

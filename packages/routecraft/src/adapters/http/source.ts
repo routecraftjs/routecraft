@@ -130,7 +130,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
 
   async subscribe(sub: Subscription<HttpRequestBody>): Promise<void> {
     await subscribeHttpEntry(sub, {
-      site: "http() source",
+      label: "http() source",
       method: normalizeMethod(this.options),
       path: this.options.path,
       mount: this.options.mount,
@@ -152,7 +152,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
  */
 export interface HttpEntrySpec {
   /** Names the source in error messages, e.g. `"http() source"`. */
-  readonly site: string;
+  readonly label: string;
   readonly method: HttpMethod;
   /** Path relative to the mount prefix. */
   readonly path: string;
@@ -191,7 +191,7 @@ export async function subscribeHttpEntry<T>(
   const mounts = context.lookup(HTTP)?.mounts;
   if (!mounts) {
     throw rcError("RC5003", undefined, {
-      message: `${spec.site} requires the http plugin. Add \`servers: { default: { port: 8080 } }, http: {}\` to defineProject({...}).`,
+      message: `${spec.label} requires the http plugin. Add \`servers: { default: { port: 8080 } }, http: {}\` to defineProject({...}).`,
     });
   }
 
@@ -205,8 +205,8 @@ export async function subscribeHttpEntry<T>(
     throw rcError("RC5003", undefined, {
       message:
         spec.mount === undefined
-          ? `${spec.site}: no mount named "default" exists; declare mount explicitly. Configured mounts: ${names}.`
-          : `${spec.site}: mount "${mountName}" is not configured. Configured mounts: ${names}.`,
+          ? `${spec.label}: no mount named "default" exists; declare mount explicitly. Configured mounts: ${names}.`
+          : `${spec.label}: mount "${mountName}" is not configured. Configured mounts: ${names}.`,
     });
   }
   const registry = mount.registry;
@@ -227,23 +227,26 @@ export async function subscribeHttpEntry<T>(
   const routeId = meta?.routeId ?? `http:${method}:${matcher.pattern}`;
   const requiresPrincipal = meta?.requiresPrincipal === true;
 
-  if (registry.has(routeId)) {
-    throw rcError("RC5003", undefined, {
-      message: `${spec.site}: duplicate route id "${routeId}"`,
-    });
-  }
   // Two patterns of the same shape match exactly the same paths, so neither
-  // could ever be more specific than the other: refuse the tie here.
-  for (const existing of registry.values()) {
-    if (
-      existing.method === method &&
-      existing.matcher.shape === matcher.shape
-    ) {
+  // could ever be more specific than the other: refuse the tie.
+  const assertUnclaimed = (): void => {
+    if (registry.has(routeId)) {
       throw rcError("RC5003", undefined, {
-        message: `${spec.site}: duplicate route ${method} ${matcher.shape} (already claimed by "${existing.routeId}")`,
+        message: `${spec.label}: duplicate route id "${routeId}"`,
       });
     }
-  }
+    for (const existing of registry.values()) {
+      if (
+        existing.method === method &&
+        existing.matcher.shape === matcher.shape
+      ) {
+        throw rcError("RC5003", undefined, {
+          message: `${spec.label}: duplicate route ${method} ${matcher.shape} (already claimed by "${existing.routeId}")`,
+        });
+      }
+    }
+  };
+  assertUnclaimed();
 
   const emit: HttpRouteEntry["handler"] = (body, headers) =>
     sub.emit({
@@ -269,13 +272,9 @@ export async function subscribeHttpEntry<T>(
     ...(spec.document === true ? { document: true } : {}),
     handler,
   };
-  // Re-checked after `prepare`, which may have awaited: another route on the
-  // mount could have registered in the meantime.
-  if (registry.has(routeId)) {
-    throw rcError("RC5003", undefined, {
-      message: `${spec.site}: duplicate route id "${routeId}"`,
-    });
-  }
+  // Routes start concurrently, so another may have registered while
+  // `prepare` awaited.
+  assertUnclaimed();
   registry.set(routeId, entry);
 
   sub.ready();

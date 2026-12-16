@@ -10,8 +10,8 @@
  * `empty`) is never a document request, so a mistyped asset URL is never
  * answered with a page.
  *
- * One helper for `site()`, the http dispatcher and the session credential,
- * so the three cannot disagree on what a page load is.
+ * One helper for `site()` and the http dispatcher, so the two cannot
+ * disagree on what a page load is.
  *
  * @internal
  */
