@@ -64,7 +64,8 @@
       "clients": "ReadonlyMap<string, McpClientConfig>",
       "disabledClients": "ReadonlyMap<string, string>",
       "http": "McpHttpConnections",
-      "grants?": "McpCallerGrants | undefined"
+      "grants?": "McpCallerGrants | undefined",
+      "discover?": "((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>) | undefined"
     }
   },
   "routecraft.ai.session-store@1": {

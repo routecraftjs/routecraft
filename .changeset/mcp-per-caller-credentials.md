@@ -8,7 +8,7 @@
 
 Routecraft serves no page for this. A sign-in plugin provides the new port `MCP_BROWSER_IDENTITY` (`routecraft.ai.mcp.browser-identity@1`): it says who is in the browser and owns the confirm, result and connections screens, and the gateway hands it a `McpConnectionSource` to list, connect and disconnect a person's accounts. The only browser address Routecraft answers is the vendor's return address, `{path}/connect/callback`. Without such a plugin a per-caller client is disabled with the reason and the gateway still starts. `fixedBrowserIdentity()` is a stand-in for tests and local demos; it binds only when `NODE_ENV` is `development` or `test`.
 
-**Breaking (canary only):** `connect()` defaults to `owner: 'caller'`. For the previous behaviour, one shared login made with `craft connect`, set `owner: 'client'`. A per-caller client needs `transport: 'http'`, `resource.url`, `pins`, a credential store and a plugin that provides `MCP_BROWSER_IDENTITY`.
+**Breaking (canary only):** `connect()` defaults to `owner: 'caller'`. For the previous behaviour, one shared login made with `craft connect`, set `owner: 'client'`. A per-caller client needs `transport: 'http'`, `resource.url`, a credential store and a plugin that provides `MCP_BROWSER_IDENTITY`.
 
 - `connect({ owner })`: `'caller'`, `'client'`, or a function from the caller to the identity whose credential to use (the person an agent acts for).
 - `connect({ mayConnect })`: who, besides the holder themselves, may sign in at the vendor for a holder, such as an admin for an agent's own account.

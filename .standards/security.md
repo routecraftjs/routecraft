@@ -352,6 +352,12 @@ are:
   switched off rather than used. The unpinned default is made visible
   instead: every tool of an unpinned client is classed
   `destructive`.
+- A per-caller client without `pins` lists its tools live, and only on
+  the credential of the caller who is listing, never on another's. The
+  list is shared: every caller sees the names, descriptions and schemas
+  one account returned. A vendor whose tools differ per account, or that
+  lets an account write its own descriptions, is pinned instead. Calls
+  are not shared: each runs on the caller's own credential.
 - Pinning does not cover what a tool does when called, nor the time
   between two listings. The reference page says so in those words.
 

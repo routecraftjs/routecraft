@@ -243,12 +243,6 @@ export function validateMcpPluginOptions(options: McpPluginOptions): void {
             'Set transport: "http" and resource: { url: "https://<public host>/mcp" }, or declare the client owner: "client" for one shared account.',
           );
         }
-        if (pins === undefined) {
-          throw invalidOption(
-            `mcpPlugin: client "${name}" calls with each caller's own credential, so no credential lists its tools at start: they come from the lockfile, which pins provides.`,
-            "Set pins on the client (pins: {} holds anything the lockfile does not vouch for) and run craft mcp pin to write its tools.",
-          );
-        }
         if (name === "connect") {
           throw invalidOption(
             "mcpPlugin: no client may be named \"connect\" while a client calls with its callers' credentials: the vendor's redirect is answered under {path}/connect, where that client's mount would be.",

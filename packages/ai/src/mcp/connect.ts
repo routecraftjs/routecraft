@@ -233,9 +233,12 @@ export interface McpConnectAuth {
  * refused with `AI2005` and a link to the sign-in plugin's confirm screen,
  * and the vendor account they sign in with is kept under their name. This
  * needs the HTTP transport, `resource.url` (the redirect URI is its origin
- * followed by `{path}/connect/callback`), `pins` on the client, and a plugin
- * that provides `MCP_BROWSER_IDENTITY`: the gateway serves no page of its
- * own, and without one the client is disabled with the reason.
+ * followed by `{path}/connect/callback`), and a plugin that provides
+ * `MCP_BROWSER_IDENTITY`: the gateway serves no page of its own, and without
+ * one the client is disabled with the reason. No credential can list the
+ * tools at start, so without `pins` they are listed on the credential of a
+ * caller who holds one, as that caller lists tools; with `pins` they come
+ * from the lockfile alone.
  *
  * With `owner: "client"` the client has one shared credential: a person
  * logs in once with `craft connect <client>`, and a server gets it from a
@@ -261,7 +264,6 @@ export interface McpConnectAuth {
  *         clientId: env.MAIL_CLIENT_ID,
  *         scopes: ["mail.read", "openid", "email"],
  *       }),
- *       pins: {},
  *     },
  *     billing: {
  *       url: env.BILLING_MCP_URL,

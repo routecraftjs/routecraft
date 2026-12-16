@@ -316,6 +316,23 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   }
 
   /**
+   * The store owner of a caller's credential for a per-caller client, or
+   * `undefined` when the caller is not admitted or holds none. Never hands
+   * out a sign-in link: the tool listing asks, and a listing is no call.
+   */
+  async heldOwner(
+    serverId: string,
+    caller: McpCaller | undefined,
+  ): Promise<string | undefined> {
+    const principal = caller?.principal;
+    if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
+      return undefined;
+    }
+    const held = await this.#own(serverId, principal);
+    return held?.connected === true ? held.owner : undefined;
+  }
+
+  /**
    * The AI2005 for a caller who holds no credential, with a link to the
    * confirm screen of a fresh or still-pending ticket bound to it. Drops the
    * connection the caller had, whose provider read a credential that is gone.
