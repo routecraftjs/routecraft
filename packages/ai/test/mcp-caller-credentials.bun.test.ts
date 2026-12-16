@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import FakeTimers from "@sinonjs/fake-timers";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -772,6 +773,127 @@ describe("connect(): per-caller credentials", () => {
       await signIn(service, link, ALICE, { email: "alice@acme.test" }),
     ).toBe("connected");
     await call(service, delegated);
+  });
+
+  /**
+   * @case A mayConnect rule that never answers
+   * @preconditions The agent calls as itself; mayConnect never settles; timers are faked after the ticket exists
+   * @expectedResult Once the rule time has passed, Carol's confirm screen answers not-you instead of waiting on the rule
+   */
+  test("a rule that never answers counts as a refusal", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore(), {
+      mayConnect: () => new Promise<boolean>(() => undefined),
+    });
+    const link = await signInLink(
+      service,
+      person("agent-1", "agent-1@agents.acme.test"),
+    );
+    const clock = FakeTimers.install({
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+    try {
+      const answer = source().describe(
+        { issuer: IDP, subject: "carol" },
+        ticketOf(link),
+      );
+      await clock.tickAsync(15_000);
+      expect(await answer).toEqual({ status: "not-you" });
+    } finally {
+      clock.uninstall();
+    }
+  });
+
+  /**
+   * @case A strict sameEmail rule from the connections screen
+   * @preconditions account: sameEmail({ strict: true }); Alice has never called; the sign-in plugin says her email is verified, or does not say so
+   * @expectedResult Her own row connects with her verified vendor account when the plugin says verified, and is refused as wrong-account when it does not
+   */
+  test("a strict sameEmail rule works from the screen", async () => {
+    server = oauthRemote(URL_);
+    await start(new MemoryCredentialStore(), {
+      account: sameEmail({ strict: true }),
+    });
+    const service = t!.ctx.lookup(MCP)!;
+    const unverified = ALICE;
+    const verified: McpBrowserPerson = { ...ALICE, emailVerified: true };
+    for (const [as, status] of [
+      [unverified, "wrong-account"],
+      [verified, "connected"],
+    ] as const) {
+      const row = (await source().list(as))[0]!;
+      const ticket = await source().ticket(as, row.id);
+      expect(
+        await signIn(service, `${ORIGIN}/?ticket=${ticket}`, as, {
+          email: "alice@acme.test",
+        }),
+      ).toBe(status);
+    }
+  });
+
+  /**
+   * @case Reconnecting an agent's grant for its person from the screen, under a strict sameEmail rule
+   * @preconditions account: sameEmail({ strict: true }); an agent acting for Alice holds a grant; the row is read back from the store, where the owner key keeps issuer and subject only
+   * @expectedResult The holder is Alice as the sign-in plugin proved her, so her verified vendor account reconnects the row
+   */
+  test("a stored row of the person's own is reconnected as that person", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore(), {
+      account: sameEmail({ strict: true }),
+    });
+    const alice = authorityOf(t!.ctx).mint({
+      scheme: "test",
+      subject: "alice",
+      issuer: IDP,
+      email: "alice@acme.test",
+      claims: { email_verified: true },
+    });
+    const agent = person("agent-1", "agent-1@agents.acme.test");
+    const delegated = authorityOf(t!.ctx).brand({ ...alice, actor: agent });
+    const verified: McpBrowserPerson = { ...ALICE, emailVerified: true };
+    expect(
+      await signIn(service, await signInLink(service, delegated), verified, {
+        email: "alice@acme.test",
+      }),
+    ).toBe("connected");
+    const row = (await source().list(verified)).find(
+      (each) => each.via.length === 1,
+    )!;
+    expect(row.connected).toBe(true);
+    const ticket = await source().ticket(verified, row.id);
+    expect(
+      await signIn(service, `${ORIGIN}/?ticket=${ticket}`, verified, {
+        email: "alice@acme.test",
+      }),
+    ).toBe("connected");
+  });
+
+  /**
+   * @case A grant lost during a call, with an owner function
+   * @preconditions owner is a function that counts its runs; Alice signed in; her tokens then expire and her refresh token is revoked
+   * @expectedResult The failing call is AI2005 with a link, and the owner function ran once for it
+   */
+  test("losing a grant during a call asks the owner function once", async () => {
+    server = oauthRemote(URL_);
+    let runs = 0;
+    const service = await start(new MemoryCredentialStore(), {
+      owner: (caller) => {
+        runs++;
+        return caller;
+      },
+    });
+    const alice = person("alice", "alice@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    await call(service, alice);
+    server.expireAccess();
+    server.revokeRefresh();
+    runs = 0;
+    const error = await call(service, alice).catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ rc: "AI2005" });
+    expect(consentUrlOf(error)).toBeDefined();
+    expect(runs).toBe(1);
   });
 
   /**

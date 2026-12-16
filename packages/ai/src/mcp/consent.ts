@@ -40,7 +40,7 @@ import {
   type McpUpstreamAccount,
 } from "./connect.ts";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
-import type { McpCallerGrants } from "./port.ts";
+import type { McpCallerGrant, McpCallerGrants } from "./port.ts";
 import type { McpClientHttpConfig } from "./types.ts";
 
 const CALLBACK = "/callback";
@@ -66,6 +66,13 @@ const ACCOUNT_LOOKUP_MAX_BYTES = 1_000_000;
 
 /** The longest vendor account name kept beside a grant. */
 const ACCOUNT_NAME_MAX = 200;
+
+/**
+ * How long an application rule (`mayConnect`, `account`, `accountName`)
+ * may run before it counts as a refusal: longer than the account lookup it
+ * may make, so a slow vendor fails that lookup first.
+ */
+const RULE_TIMEOUT_MS = ACCOUNT_LOOKUP_TIMEOUT_MS + 5_000;
 
 /**
  * The caller of a call to a per-caller client: who they are, and the
@@ -295,7 +302,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     serverId: string,
     auth: McpConnectAuth,
     caller: McpCaller | undefined,
-  ): Promise<string> {
+  ): Promise<McpCallerGrant> {
     const principal = caller?.principal;
     if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
       throw rcError("AI2005", undefined, {
@@ -305,7 +312,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const holder = chooseCaller(serverId, auth, principal);
     const owner = callerOwner(serverId, holder);
     const store = this.#requireStore(serverId);
-    if ((await store.get(owner)) !== undefined) return owner;
+    if ((await store.get(owner)) !== undefined) return { owner, holder };
     throw this.#signInRequired(
       serverId,
       owner,
@@ -365,19 +372,19 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   /**
    * After a failed call on a caller's credential: the AI2005 to throw when
    * the failure removed the credential (the vendor refused its refresh),
-   * so the caller is handed a link instead of a bare failure.
+   * so the caller is handed a link instead of a bare failure. The holder
+   * is the one the call ran for: the client's `owner` is not asked again.
    */
   async lostDuring(
     serverId: string,
-    auth: McpConnectAuth,
     caller: McpCaller | undefined,
-    owner: string,
+    grant: McpCallerGrant,
   ): Promise<Error | undefined> {
     const principal = caller?.principal;
     if (principal === undefined) return undefined;
     const store = this.#host.store();
     try {
-      if (store === undefined || (await store.get(owner)) !== undefined) {
+      if (store === undefined || (await store.get(grant.owner)) !== undefined) {
         return undefined;
       }
     } catch {
@@ -385,8 +392,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     }
     return this.#signInRequired(
       serverId,
-      owner,
-      chooseCaller(serverId, auth, principal),
+      grant.owner,
+      grant.holder,
       principal,
       caller!.correlationId,
     );
@@ -725,7 +732,11 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     if (typeof rule === "function") {
       let accepted = false;
       try {
-        accepted = (await rule(flow.holder, upstream)) === true;
+        accepted =
+          (await withinRuleTime(
+            rule(flow.holder, upstream),
+            "connect({ account })",
+          )) === true;
       } catch (error) {
         this.#host.logger.warn(
           { err: error, serverId: flow.serverId, phase: "account-rule" },
@@ -748,7 +759,10 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     }
     let name: string | undefined;
     try {
-      name = await (accountName ?? claimedName)(upstream);
+      name = await withinRuleTime(
+        (accountName ?? claimedName)(upstream),
+        "connect({ accountName })",
+      );
     } catch (error) {
       // The name is for the person's screen; the grant does not depend on it.
       this.#host.logger.warn(
@@ -828,7 +842,12 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const rule = auth.options.mayConnect;
     if (rule === undefined) return false;
     try {
-      return (await rule(this.#principalOf(person), holder)) === true;
+      return (
+        (await withinRuleTime(
+          rule(this.#principalOf(person), holder),
+          "connect({ mayConnect })",
+        )) === true
+      );
     } catch (error) {
       this.#host.logger.warn(
         { err: error, phase: "may-connect" },
@@ -846,6 +865,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       issuer: person.issuer,
       subject: person.subject,
       ...(person.email !== undefined ? { email: person.email } : {}),
+      ...(person.emailVerified !== undefined
+        ? { claims: { email_verified: person.emailVerified } }
+        : {}),
       ...(person.name !== undefined ? { name: person.name } : {}),
       ...(person.roles !== undefined ? { roles: [...person.roles] } : {}),
     });
@@ -910,6 +932,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   async #storedFor(person: McpBrowserPerson): Promise<Held[]> {
     const store = this.#host.store();
     if (store === undefined) return [];
+    const principal = this.#principalOf(person);
     const stored: Held[] = [];
     try {
       for (const serverId of this.#host.callerClients()) {
@@ -925,7 +948,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
           stored.push({
             serverId,
             owner,
-            holder: principalOfChain(parsed.chain),
+            holder: asPerson(principalOfChain(parsed.chain), principal),
             connected: true,
           });
         }
@@ -1128,6 +1151,21 @@ function principalOfChain(
   return actor!;
 }
 
+/**
+ * `holder` with its first hop replaced by `person` (who has no actor of
+ * their own) when that hop is them:
+ * an owner key keeps an issuer and subject only, and an account rule reads
+ * the person's email. Another holder keeps its bare identity.
+ */
+function asPerson(holder: Principal, person: Principal): Principal {
+  if (holder.issuer !== person.issuer || holder.subject !== person.subject) {
+    return holder;
+  }
+  return holder.actor === undefined
+    ? person
+    : { ...person, actor: holder.actor };
+}
+
 /** The account name a vendor's ID token gives, when it gives one. */
 function claimedName(upstream: McpUpstreamAccount): string | undefined {
   for (const claim of ["email", "preferred_username", "name"]) {
@@ -1235,4 +1273,34 @@ function cookieOf(request: Request, name: string): string | undefined {
 function reasonOf(error: unknown): string {
   if (isRoutecraftError(error)) return error.meta.message;
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * `result` of an application rule, or a rejection once it has run longer
+ * than {@link RULE_TIMEOUT_MS}: a rule that never settles must not hold a
+ * screen or a vendor's return open. The rule itself is not stopped.
+ */
+async function withinRuleTime<T>(
+  result: T | Promise<T>,
+  rule: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      result,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `${rule} did not answer within ${RULE_TIMEOUT_MS / 1000}s, so it counts as a refusal.`,
+              ),
+            ),
+          RULE_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

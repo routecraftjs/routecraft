@@ -203,7 +203,7 @@ With no shared credential, the application cannot list the vendor's tools at sta
 
 A browser carries no bearer token, so something has to say who is in it. That is the job of a plugin that provides the `routecraft.ai.mcp.browser-identity@1` port (`MCP_BROWSER_IDENTITY`): usually the plugin that already signs people in to your gateway. It answers who a browser request is signed in as, and gives the addresses of three screens it serves: the confirm screen for one sign-in, the result screen, and the person's connections screen.
 
-In return the gateway hands that plugin a `McpConnectionSource`: `list` a person's rows, get a `ticket` for a row, `describe` what a ticket would connect, `begin` the vendor sign-in once the person confirmed, and `disconnect` a row. Every method takes the person the plugin proved, and reaches only what that person holds or may connect. The identity it reports must carry the same issuer and subject the MCP door admits that person under.
+In return the gateway hands that plugin a `McpConnectionSource`: `list` a person's rows, get a `ticket` for a row, `describe` what a ticket would connect, `begin` the vendor sign-in once the person confirmed, and `disconnect` a row. Every method takes the person the plugin proved, and reaches only what that person holds or may connect. The identity it reports must carry the same issuer and subject the MCP door admits that person under. Set `emailVerified` on it when your identity provider verified the email, or a `sameEmail({ strict: true })` rule refuses every sign-in begun from a screen.
 
 `fixedBrowserIdentity({ person, origin })` is a stand-in for tests and for a demo on your own machine. It names one fixed person for every browser and proves nothing, so it refuses to start unless `NODE_ENV` is `development` or `test`.
 
@@ -304,6 +304,8 @@ With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a p
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |
 | `resourceIndicator` | `false` drops the RFC 8707 `resource` parameter, for an authorization server that rejects it. Default `true`. |
 | `authorizationParams` | Extra query parameters on the authorization request, for a server that issues a refresh token only when asked in its own terms, such as `{ access_type: 'offline', prompt: 'consent' }`. |
+
+`account`, `accountName` and `mayConnect` are your code, run while a person waits. An `account` or `mayConnect` rule that has not answered after 15 seconds counts as a refusal, and an `accountName` that has not answered leaves the account unnamed.
 
 `connect()` works on a client registered under `mcp.clients` or `mcpPlugin({ clients })`. An inline `mcp({ url })` has no name to keep a credential under, so it takes a static `auth` only.
 
