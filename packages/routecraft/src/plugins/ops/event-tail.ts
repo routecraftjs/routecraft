@@ -134,8 +134,13 @@ export interface EventTailHost {
 export function createEventTail(host: EventTailHost): EventTail {
   let contextId: string | undefined;
   let latestSeq = 0;
-  /** The highest seq the ring has let go of, so a resume can tell a gap from delivery order. */
-  let evictedSeq = 0;
+  /**
+   * The seq of the frame evicted last, in delivery order, since the ring
+   * armed. Eviction is first in, first out, so a resume from exactly this
+   * frame missed nothing, and a resume from any other frame no longer held
+   * missed the frames evicted after it.
+   */
+  let lastEvicted: number | undefined;
   let armed = false;
   let closed = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -182,7 +187,7 @@ export function createEventTail(host: EventTailHost): EventTail {
   const evictOldest = (): void => {
     const frame = frames.shift()!;
     bytes -= frame.data.length;
-    evictedSeq = Math.max(evictedSeq, frame.seq);
+    lastEvicted = frame.seq;
     for (const reader of readers) {
       if (reader.position !== base) continue;
       if (reader.keeps(frame)) reader.missed++;
@@ -236,7 +241,7 @@ export function createEventTail(host: EventTailHost): EventTail {
 
   const disarm = (): void => {
     armed = false;
-    evictedSeq = Math.max(evictedSeq, latestSeq);
+    lastEvicted = undefined;
     base += frames.length;
     frames.length = 0;
     bytes = 0;
@@ -282,13 +287,13 @@ export function createEventTail(host: EventTailHost): EventTail {
       return;
     }
     if (last.seq >= latestSeq) return;
-    // A later seq the ring let go of means something after `last` is gone,
-    // even when the oldest frame still held is `last + 1`: delivery order
-    // and seq order can differ.
-    if (
-      evictedSeq > last.seq ||
-      (frames[0]?.seq ?? latestSeq + 1) > last.seq + 1
-    ) {
+    // An id the ring evicted is judged in delivery order. One it never held
+    // (from before it armed) can only be judged by seq.
+    const gap =
+      lastEvicted !== undefined
+        ? last.seq !== lastEvicted
+        : (frames[0]?.seq ?? latestSeq + 1) > last.seq + 1;
+    if (gap) {
       reader.prelude.push(
         droppedFrame({ reason: "evicted", ...oldestAvailable() }),
       );

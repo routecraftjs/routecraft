@@ -628,26 +628,34 @@ describe("the event tail's replay ring", () => {
 
   /**
    * @case A resume notices a gap the seq numbers alone would hide
-   * @preconditions The ring receives seq 4, 6, 5 in that order (6 emitted while 5 was being delivered), then enough events to evict 4 and 6; a new reader resumes from 4
-   * @expectedResult An evicted dropped frame, since 6 is gone although the oldest frame held is 5, then 5
+   * @preconditions The ring receives seq 4, 6, 5 in that order (6 emitted while 5 was being delivered), then enough events to evict 4 and 6, or 4, 6 and 5; readers resume from 4, 6 and 5
+   * @expectedResult From 4 with 5 held: evicted, since 6 is gone although 5 is the next seq. From 6 with 5 evicted: evicted, since 5 came after 6. From 5, the frame evicted last: no notice
    */
   test("tells a resume about a gap in delivery order", async () => {
-    const { tail, emit, deliver } = ring();
-    const armer = await join(tail);
-    deliver(4);
-    deliver(6);
-    deliver(5);
-    for (let i = 0; i < 2047; i++) emit("context:error");
-    const reader = open(tail, { lastEventId: "ctx:4" });
-    const [, notice, replayed] = await take(reader, 3);
-    expect(notice).toMatchObject({
+    const resumeAfter = async (
+      evict: number,
+      lastEventId: string,
+    ): Promise<unknown[]> => {
+      const { tail, emit, deliver } = ring();
+      const armer = await join(tail);
+      deliver(4);
+      deliver(6);
+      deliver(5);
+      for (let i = 0; i < 2045 + evict; i++) emit("context:error");
+      const reader = open(tail, { lastEventId });
+      const items = await take(reader, 2);
+      await reader.return!();
+      await armer.return!();
+      tail.close();
+      return items;
+    };
+    const dropped = {
       event: "ops:events:dropped",
       data: { reason: "evicted" },
-    });
-    expect(replayed).toMatchObject({ id: "ctx:5" });
-    await reader.return!();
-    await armer.return!();
-    tail.close();
+    };
+    expect((await resumeAfter(2, "ctx:4"))[1]).toMatchObject(dropped);
+    expect((await resumeAfter(3, "ctx:6"))[1]).toMatchObject(dropped);
+    expect((await resumeAfter(3, "ctx:5"))[1]).toMatchObject({ id: "ctx:7" });
   });
 
   /**
