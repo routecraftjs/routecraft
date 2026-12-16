@@ -40,7 +40,7 @@ export interface SessionRequestContext {
    * The request is a document request to a route whose entry serves
    * documents (a `site()` route). A provider uses it to slide an idle
    * timeout only on real page loads, not on background fetches. `false` for
-   * fallbacks, built-ins and ops tiers.
+   * every other request.
    */
   readonly document: boolean;
 }
