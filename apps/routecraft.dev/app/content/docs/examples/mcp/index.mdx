@@ -19,7 +19,7 @@ it lets other capabilities call the same tool in-process.
 
 ```ts
 // capabilities/greet-user/route.ts
-import { craft, direct, noop } from '@routecraft/routecraft'
+import { craft, direct } from '@routecraft/routecraft'
 import { mcp } from '@routecraft/ai'
 import { z } from 'zod'
 
@@ -35,7 +35,6 @@ export default craft()
   .from(direct(), mcp())
   .transform((body) => `Hello, ${body.user}!`)
   .log('info', 'Seen', (ex) => ({ body: ex.body }))
-  .to(noop())
 ```
 
 The `mcp` key in `craft.config.ts` serves every capability with an `mcp()` source as a tool

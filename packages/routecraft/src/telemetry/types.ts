@@ -38,6 +38,12 @@ export interface TelemetryRetention {
   readonly events?: Duration | false;
   /** Exchange snapshots, by when they were captured. Defaults to `"7d"`. */
   readonly snapshots?: Duration | false;
+  /**
+   * Day rollups of the meter's measurements, kept apart from the raw rows
+   * so a total outlives them. Minute rollups are kept for 2 days and hour
+   * rollups for 35, each never longer than this. Defaults to `"400d"`.
+   */
+  readonly rollups?: Duration | false;
 }
 
 /**

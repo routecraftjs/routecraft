@@ -21,6 +21,7 @@ export type OpsInputField =
       readonly maximum?: number;
     }
   | { readonly type: "boolean"; readonly description: string }
+  | { readonly type: "time"; readonly description: string }
   | {
       readonly type: "enum";
       readonly description: string;
@@ -30,17 +31,21 @@ export type OpsInputField =
       readonly type: "strings";
       readonly description: string;
       readonly maxItems?: number;
+      /** The values an item may take; any string when left out. */
+      readonly values?: readonly string[];
     };
 
 type FieldValue<F extends OpsInputField> = F extends { type: "integer" }
   ? number
   : F extends { type: "boolean" }
     ? boolean
-    : F extends { type: "strings" }
-      ? string[]
-      : F extends { type: "enum"; values: readonly (infer V)[] }
-        ? V
-        : string;
+    : F extends { type: "strings"; values: readonly (infer V)[] }
+      ? V[]
+      : F extends { type: "strings" }
+        ? string[]
+        : F extends { type: "enum"; values: readonly (infer V)[] }
+          ? V
+          : string;
 
 /**
  * What a schema built by {@link opsInput} hands the route.
@@ -56,6 +61,23 @@ export type OpsInputOf<
 
 type Issue = StandardSchemaV1.Issue;
 
+/** A date and a time with its zone, the only form a time filter compares right as text. */
+const ZONED_DATE_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
+
+/** Whether a time is one the calendar has: `Date.parse` rolls the 30th of February over to March. */
+function isZonedTime(raw: string): boolean {
+  const match = ZONED_DATE_TIME.exec(raw);
+  if (match === null || Number.isNaN(Date.parse(raw))) return false;
+  const [year, month, day] = [match[1], match[2], match[3]].map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return month >= 1 && month <= 12 && day >= 1 && day <= days;
+}
+
 /** Read one field, or the issue that refuses it. */
 function readField(
   field: OpsInputField,
@@ -68,6 +90,10 @@ function readField(
     }
     if (field.maxItems !== undefined && list.length > field.maxItems) {
       return { message: `must hold at most ${String(field.maxItems)} values` };
+    }
+    const values = field.values;
+    if (values !== undefined && list.some((v) => !values.includes(v))) {
+      return { message: `must each be one of ${values.join(", ")}` };
     }
     return { value: list };
   }
@@ -104,6 +130,14 @@ function readField(
       if (raw === false || raw === "false") return { value: false };
       return { message: "must be true or false" };
     }
+    case "time": {
+      if (typeof raw !== "string" || !isZonedTime(raw)) {
+        return {
+          message: "must be an ISO 8601 date and time with a zone",
+        };
+      }
+      return { value: raw };
+    }
     case "enum": {
       if (typeof raw !== "string" || !field.values.includes(raw)) {
         return { message: `must be one of ${field.values.join(", ")}` };
@@ -135,12 +169,17 @@ function jsonSchemaOf(field: OpsInputField): Record<string, unknown> {
       };
     case "boolean":
       return { type: "boolean", description };
+    case "time":
+      return { type: "string", format: "date-time", description };
     case "enum":
       return { type: "string", enum: [...field.values], description };
     case "strings":
       return {
         type: "array",
-        items: { type: "string" },
+        items:
+          field.values !== undefined
+            ? { type: "string", enum: [...field.values] }
+            : { type: "string" },
         description,
         ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
       };

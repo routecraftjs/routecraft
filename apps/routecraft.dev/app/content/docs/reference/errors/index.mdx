@@ -347,7 +347,7 @@ Adjust the schema or coerce input; check data shapes. For Zod: use `z.object()`,
 Adapter misconfigured
 
 **Why it happens**  
-Adapter was used in the wrong role (e.g. dynamic endpoint as source), required options are missing, or the adapter does not support this usage. An `agent()` or `mcp()` step also raises it, on its first exchange, when the application has not installed the plugin it runs on. Also raised at `context.start()` when a `directTool` names a route declared [`.visibility('internal')`](/docs/reference/operations/visibility). Also raised by `registerCapability` when the capability it is handed is declared internal or its endpoint is served by an internal route, and when an internal route starts on an endpoint that already holds a capability: an internal route registers no capability, whichever registers first. Also raised at start when a surface mounts HTTP on a server `servers` does not declare, or when two surfaces claim the same path on one server; see [Mounts and claims](/docs/reference/plugins/serversplugin#mounts-and-claims). Also raised when `.header()` names an engine-owned key, `routecraft.correlation_id` and `routecraft.causation_id` among them, and when a source, `CraftClient` or [`.correlate()`](/docs/reference/operations/correlate) supplies a correlation or causation id that is not 1 to 128 characters from `[A-Za-z0-9._~:-]`. Also raised when two plugin [logins](/docs/reference/plugins#tooling) share an `id`, which `craft connect <id>` could not tell apart, or an `owner`, whose credential they would share. Also raised by the telemetry plugin when a `retention` age does not parse or outlives `retention.exchanges`, or the removed `maxExchanges` or `maxEvents` is set, and by the telemetry reader for an unknown `status` filter or a `from` or `to` that is not an ISO 8601 time with a zone ([Monitoring](/docs/introduction/monitoring)). Also raised when `session()` or `anyOf()` is misconfigured (see [Browser sessions](/docs/reference/adapters/http#browser-sessions)), when either is given to `servers.<name>.auth`, `mcp.auth` or the ACP mount's `auth`, and logged (not thrown) when a session provider resolves a principal without `expiresAt` or returns a sign-in location off the session origin. Also raised by `http({ queryAsBody: true })` on a method that carries a body, and at start when `ops.mcp` serves an ops read as a tool and no plugin provides `TOOL_SOURCE`.
+Adapter was used in the wrong role (e.g. dynamic endpoint as source), required options are missing, or the adapter does not support this usage. An `agent()` or `mcp()` step also raises it, on its first exchange, when the application has not installed the plugin it runs on. Also raised at `context.start()` when a `directTool` names a route declared [`.visibility('internal')`](/docs/reference/operations/visibility). Also raised by `registerCapability` when the capability it is handed is declared internal or its endpoint is served by an internal route, and when an internal route starts on an endpoint that already holds a capability: an internal route registers no capability, whichever registers first. Also raised at start when a surface mounts HTTP on a server `servers` does not declare, or when two surfaces claim the same path on one server; see [Mounts and claims](/docs/reference/plugins/serversplugin#mounts-and-claims). Also raised when `.header()` names an engine-owned key, `routecraft.correlation_id` and `routecraft.causation_id` among them, and when a source, `CraftClient` or [`.correlate()`](/docs/reference/operations/correlate) supplies a correlation or causation id that is not 1 to 128 characters from `[A-Za-z0-9._~:-]`. Also raised when two plugin [logins](/docs/reference/plugins#tooling) share an `id`, which `craft connect <id>` could not tell apart, or an `owner`, whose credential they would share. Also raised by the telemetry plugin when a `retention` age does not parse or outlives `retention.exchanges`, or the removed `maxExchanges` or `maxEvents` is set, and by the telemetry reader for an unknown `status` filter or a `from` or `to` that is not an ISO 8601 time with a zone ([Monitoring](/docs/introduction/monitoring)). Also raised when `session()` or `anyOf()` is misconfigured (see [Browser sessions](/docs/reference/adapters/http#browser-sessions)), when either is given to `servers.<name>.auth`, `mcp.auth` or the ACP mount's `auth`, and logged (not thrown) when a session provider resolves a principal without `expiresAt` or returns a sign-in location off the session origin. Also raised by `http({ queryAsBody: true })` on a method that carries a body, and at start when `ops.mcp` serves an ops read as a tool and no plugin provides `TOOL_SOURCE`. Also raised by `connect({ clientSecret })` without `authorizationServer`, and at start when an application has per-caller MCP clients on the shipped file credential store without `ROUTECRAFT_CREDENTIALS_KEY`, unless `NODE_ENV` is `development` or `test`.
 
 **Suggestion**  
 Check required options and correct role usage (`.from()` vs `.to()`). For a missing plugin, add `agent: {}` or `mcp: {}` to the project; for ops tools with no MCP server, add `mcp: {}` or set `ops.mcp: false`. On a method with a body, read the query from `routecraft.http.query` rather than `queryAsBody`. To join an exchange to another journey, use `.correlate()` rather than `.header()`, and hash an id longer than 128 characters before supplying it. Example: direct sources take no endpoint string (`.from(direct())` or `.from(direct(options))`); dynamic endpoints are only valid on destinations (`.to()`, `.tap()`). For a `directTool` naming an internal route, expose a boundary route carrying `.input()`, `.description()` and `.authorize()`, and point the tool at that. Give each client or login its own name.
@@ -944,10 +944,12 @@ Management API request refused
 **Why it happens**  
 A paging argument on a management collection (`GET /ops/routes`) was refused rather than interpreted. Either the `limit` was not a positive integer within the server-side maximum, or the cursor could not be used: it was not a `nextCursor` this API minted, or it was replayed under a filter different from the one that produced it.
 
+The same code refuses a telemetry [rollup read](/docs/introduction/monitoring#meter) it cannot answer whole: a `from` or `to` that is not an ISO 8601 time with a zone, a window that starts at or after its end, an unknown `resolution`, a window wider than that resolution is kept, a `where` label that is not a lowercase word, or a read of more than 100,000 points.
+
 Both are refusals rather than best-effort readings. A `limit` silently clamped to the maximum leaves a caller unable to tell a truncated page from a complete answer, and it will read page one forever believing it has everything. A cursor honoured under a changed filter would hand back a page of a different result set with nothing on the wire to signal it.
 
 **Suggestion**  
-Send a `limit` that is a positive integer within the documented maximum. Pass `nextCursor` back unchanged, and keep the filter parameters identical across a paged listing: changing a filter starts a new listing rather than resuming an old one under new terms.
+Send a `limit` that is a positive integer within the documented maximum. Pass `nextCursor` back unchanged, and keep the filter parameters identical across a paged listing: changing a filter starts a new listing rather than resuming an old one under new terms. For a rollup read, send zoned times, narrow the window or widen the resolution, or filter with `where`.
 
 ## RC5060
 Route is not dispatchable
@@ -1087,6 +1089,15 @@ A [`site()`](/docs/reference/adapters/site) route could not start: its `dir` is 
 
 **Suggestion**  
 Run the client build before starting the app, and check that `dir` points at its output. For an asset-only directory set `index: false`. In development, set `load: "request"` so a rebuilt directory is read per request. For a large directory, raise `maxBytes` or move media to a CDN.
+
+## RC5074
+Instrument refused
+
+**Why it happens**  
+A plugin declared an instrument on the telemetry [meter](/docs/introduction/monitoring#meter) that the meter cannot keep: a name that is not lowercase dotted words (such as `Acme-Invoices` or `acme..sent`), histogram bounds that are not finite and strictly ascending, or a name already declared with a different kind or different bounds. Thrown at declaration, so it surfaces when the plugin binds, never on a measurement.
+
+**Suggestion**  
+Rename the instrument, fix its bounds, or declare it with the same kind and bounds everywhere it is used.
 
 ## RC9901
 Unknown error
@@ -1392,18 +1403,36 @@ See [pinning](/docs/reference/plugins/mcpplugin#pinning).
 MCP client has no credential for this caller
 
 **Why it happens**  
-The client is declared with `connect()` and calls with each caller's own credential (`owner: "caller"`, the default, or an owner function). This caller holds none: they have not signed in at the vendor yet, their grant was removed with `craft disconnect`, or the vendor refused it. A call that found no credential was refused before it reached the vendor; a call whose credential was removed while it ran may already have reached it, so check its effect before you run it again. Neither falls back to another credential.
+The client is declared with `connect()` and calls with each caller's own credential (`owner: "caller"`, the default, or an owner function). This caller holds none: they have not signed in at the vendor yet, their grant was removed with `craft disconnect`, or the vendor refused it. For a client declared with [`connect({ key })`](/docs/advanced/call-an-mcp#a-key-each-person-pastes), they have pasted no key yet, or the vendor answered theirs with 401 and it was removed. A call that found no credential was refused before it reached the vendor; a call whose credential was removed while it ran may already have reached it, so check its effect before you run it again. Neither falls back to another credential.
 
-Over MCP the caller is handed a sign-in link: as a URL elicitation when their client declared support for one on MCP revision `2026-07-28` or newer, and in the failed call's text otherwise. The link opens the sign-in plugin's confirm screen, which sends them to the vendor's own login; once they sign in, the credential is stored and the call works when it runs again. The link is never in the error's message, because a message reaches logs and events: `consentUrlOf(error)` from `@routecraft/ai` returns it.
+Over MCP the caller is handed a sign-in link: as a URL elicitation when their client declared support for one on MCP revision `2026-07-28` or newer, and in the failed call's text otherwise. The link opens the sign-in plugin's confirm screen, which sends them to the vendor's own login, or for a key client asks them to paste their key; once they sign in, the credential is stored and the call works when it runs again. The link is never in the error's message, because a message reaches logs and events: `consentUrlOf(error)` from `@routecraft/ai` returns it.
+
+A client declared with [`callerToken()`](/docs/advanced/call-an-mcp#the-token-of-the-callers-own-sign-in) raises it when its token function answers `{ signIn: url }`, with that link.
 
 A call with no admitted caller (a timer, a route started by hand, a caller this application did not authenticate) is also `AI2005`, without a link, because there is no one to sign in.
 
 **Suggestion**  
-- Open the link the call returned, sign in at the vendor with the account that belongs to you, and run the call again. The `connections` tool lists every per-caller client and gives the address of the screen that connects them.
+- Open the link the call returned, sign in at the vendor with the account that belongs to you (or paste your own key, for a key client), and run the call again. The `connections` tool lists every per-caller client and gives the address of the screen that connects them.
 - For a call with no caller, run it with one, or declare the client `owner: "client"` for one shared account.
-- When the sign-in was refused, the result screen says so: the link was made for someone else, or the vendor account did not pass the client's `account` rule (there is none by default).
+- When the sign-in was refused, the result screen says so: the link was made for someone else, or the vendor account did not pass the client's `account` rule (there is none by default), or the vendor refused the pasted key (`invalid`).
 
 See [each caller their own account](/docs/advanced/call-an-mcp#each-caller-their-own-account).
+
+## AI2006
+MCP client needs more access for this caller
+
+**Why it happens**  
+The vendor refused a tool call with `403 insufficient_scope`: the caller's connected account does not grant a scope the tool needs, often one they switched off when they connected.
+
+It is raised only when the vendor names a scope the client declares and the connection does not hold, so a new sign-in can grant it; any other `insufficient_scope` fails the call as a remote failure. Over MCP the caller is handed a link, as for [`AI2005`](#ai-2005): it opens the sign-in plugin's confirm screen with those scopes switched on. Their connection keeps working until the new sign-in is stored. `consentUrlOf(error)` from `@routecraft/ai` returns the link.
+
+A client declared with [`callerToken()`](/docs/advanced/call-an-mcp#the-token-of-the-callers-own-sign-in) raises it when its token function answers `{ moreAccess: url }`, with that link.
+
+**Suggestion**  
+- Open the link, allow the access the call needs, and run the call again.
+- When the vendor names a scope the client does not declare in `connect({ scopes })`, the gateway logs a warning naming it and no screen can offer it: add the scope to the client's `scopes`.
+
+See [which rights a person grants](/docs/advanced/call-an-mcp#which-rights-a-person-grants).
 
 ## OS1001
 Isolation tier unavailable

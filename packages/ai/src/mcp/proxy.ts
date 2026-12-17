@@ -603,5 +603,6 @@ export function proxiedEntry(
   const icons = registration.icons ?? remote.icons;
   if (icons !== undefined) entry.icons = icons;
   if (registration.deferrable) entry.deferrable = true;
+  if (registration.ui !== undefined) entry.ui = registration.ui;
   return entry;
 }

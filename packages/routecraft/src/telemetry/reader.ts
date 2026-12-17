@@ -12,6 +12,13 @@ import type {
 } from "../shared/sqlite/types.ts";
 import { DEFAULT_TELEMETRY_DB_PATH } from "./sqlite-connection.ts";
 import {
+  mergeInto,
+  ROLLUP_RESOLUTIONS,
+  type MeterLabels,
+  type RollupResolution,
+  type RollupStats,
+} from "./meter.ts";
+import {
   type CursorScope,
   cursorScope,
   decodeCursor,
@@ -243,6 +250,74 @@ export interface TelemetryTraffic {
   readonly failed: number;
 }
 
+/** A query over the meter's rollups. */
+export interface TelemetryRollupQuery {
+  /** The instrument, such as `routecraft.agent.runs`. */
+  readonly instrument: string;
+  /** Start of the window, ISO 8601; defaults to 24 hours before `to`. */
+  readonly from?: string;
+  /** End of the window, ISO 8601; defaults to now. */
+  readonly to?: string;
+  /**
+   * Bucket width. Defaults to minutes for a window up to 2 hours, hours up
+   * to 8 days, days beyond.
+   */
+  readonly resolution?: RollupResolution;
+  /** Label keys to keep apart; every other label is summed over. */
+  readonly groupBy?: readonly string[];
+  /** Only series whose labels hold these values. */
+  readonly where?: MeterLabels;
+}
+
+/** One bucket of a series. */
+export interface TelemetryRollupPoint {
+  /** Start of the bucket, ISO 8601. */
+  readonly start: string;
+  /** Measurements taken: adds for a counter, values for a histogram. */
+  readonly count: number;
+  /** Sum of the values: a counter's total. */
+  readonly sum: number;
+  readonly min: number;
+  readonly max: number;
+  /** A histogram's per-bucket counts against {@link TelemetryRollups.bounds}, the overflow bucket last. */
+  readonly buckets?: readonly number[];
+}
+
+/** A series' totals over the window. */
+export interface TelemetryRollupTotal {
+  readonly count: number;
+  readonly sum: number;
+  readonly min: number | null;
+  readonly max: number | null;
+  /**
+   * A histogram's percentiles, read as the upper bound of the bucket the
+   * rank falls in (the largest value seen for the overflow bucket); absent
+   * for a counter.
+   */
+  readonly p50?: number;
+  readonly p95?: number;
+  readonly p99?: number;
+}
+
+/** One label set's buckets, oldest first, with its totals. */
+export interface TelemetryRollupSeries {
+  /** The `groupBy` labels this series holds; empty when nothing is grouped. */
+  readonly labels: MeterLabels;
+  readonly points: readonly TelemetryRollupPoint[];
+  readonly total: TelemetryRollupTotal;
+}
+
+/** The answer to a {@link TelemetryRollupQuery}. */
+export interface TelemetryRollups {
+  readonly instrument: string;
+  /** `undefined` when the window holds no measurement. */
+  readonly kind: "counter" | "histogram" | undefined;
+  readonly resolution: RollupResolution;
+  /** A histogram's bucket bounds. */
+  readonly bounds?: readonly number[];
+  readonly series: readonly TelemetryRollupSeries[];
+}
+
 /**
  * Read-only access to the telemetry store the telemetry plugin writes.
  *
@@ -272,12 +347,23 @@ export interface TelemetryReader {
   events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
   /** The highest event id stored, 0 when there are none. */
   lastEventId(): number;
-  /** The stored snapshot of an exchange, or null when none was captured; the latest when several contexts captured one. */
-  snapshot(exchangeId: string): TelemetrySnapshotRecord | null;
+  /** The stored snapshot of an exchange, or null when none was captured. Without `contextId`, the latest when several contexts captured one. */
+  snapshot(
+    exchangeId: string,
+    contextId?: string,
+  ): TelemetrySnapshotRecord | null;
   /** Counts over the whole store; averages and percentiles over the last `windowSeconds` (default 300). */
   metrics(windowSeconds?: number): TelemetryMetrics;
   /** Exchange counts in fixed buckets ending now. */
   traffic(query?: TelemetryTrafficQuery): TelemetryTraffic;
+  /**
+   * The meter's rollups for one instrument, per label set and bucket. They
+   * are written as each measurement is taken, so they hold totals past the
+   * raw rows' retention.
+   *
+   * @throws RC5059 when the window or the resolution is invalid
+   */
+  rollups(query: TelemetryRollupQuery): TelemetryRollups;
   /** Close the underlying connection. */
   close(): void;
 }
@@ -309,9 +395,10 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
     steps: (exchangeId, contextId) => reader.steps(exchangeId, contextId),
     events: (query) => reader.events(query),
     lastEventId: () => reader.lastEventId(),
-    snapshot: (exchangeId) => reader.snapshot(exchangeId),
+    snapshot: (exchangeId, contextId) => reader.snapshot(exchangeId, contextId),
     metrics: (windowSeconds) => reader.metrics(windowSeconds),
     traffic: (query) => reader.traffic(query),
+    rollups: (query) => reader.rollups(query),
   };
 }
 
@@ -654,13 +741,24 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return row.id;
   }
 
-  snapshot(exchangeId: string): TelemetrySnapshotRecord | null {
+  snapshot(
+    exchangeId: string,
+    contextId?: string,
+  ): TelemetrySnapshotRecord | null {
     if (!this.shape.snapshots) return null;
-    const row = this.statement(
-      "snapshot",
-      `SELECT headers, body, truncated FROM exchange_snapshots
-       WHERE exchange_id = ? ORDER BY julianday(captured_at) DESC LIMIT 1`,
-    ).get(exchangeId) as
+    const row = (
+      contextId === undefined
+        ? this.statement(
+            "snapshot",
+            `SELECT headers, body, truncated FROM exchange_snapshots
+             WHERE exchange_id = ? ORDER BY julianday(captured_at) DESC LIMIT 1`,
+          ).get(exchangeId)
+        : this.statement(
+            "snapshotInContext",
+            `SELECT headers, body, truncated FROM exchange_snapshots
+             WHERE exchange_id = ? AND context_id = ? LIMIT 1`,
+          ).get(exchangeId, contextId)
+    ) as
       { headers: string; body: string | null; truncated: number } | undefined;
     if (!row) return null;
     return {
@@ -767,6 +865,117 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return { counts, failed };
   }
 
+  rollups(query: TelemetryRollupQuery): TelemetryRollups {
+    const window = rollupWindow(query);
+    const empty: TelemetryRollups = {
+      instrument: query.instrument,
+      kind: undefined,
+      resolution: window.resolution,
+      series: [],
+    };
+    if (!this.shape.rollups) return empty;
+    const where = Object.entries(query.where ?? {});
+    const groupBy = [...new Set(query.groupBy ?? [])];
+    for (const key of [...where.map(([key]) => key), ...groupBy]) {
+      if (!LABEL_KEY.test(key)) {
+        throw rcError("RC5059", undefined, {
+          message: `Rollup label "${key}" is not a lowercase word`,
+        });
+      }
+    }
+    const filter = where
+      .map(([key]) => `AND json_extract(labels, '$.${key}') = ?`)
+      .join(" ");
+    const params = [
+      query.instrument,
+      window.resolution,
+      window.from,
+      window.to,
+      ...where.map(([, value]) =>
+        typeof value === "boolean" ? Number(value) : value,
+      ),
+    ];
+    const shape = `${where.map(([key]) => key).join(",")}|${groupBy.join(",")}`;
+    const latest = this.statement(
+      `rollups-kind:${shape}`,
+      `SELECT kind FROM rollups WHERE instrument = ? AND resolution = ?
+         AND bucket_start >= ? AND bucket_start < ? ${filter}
+       ORDER BY bucket_start DESC LIMIT 1`,
+    ).get(...params) as { kind: RollupRow["kind"] } | null | undefined;
+    if (!latest) return empty;
+    // A counter sums in SQL per group, so the row cap counts the answer's
+    // points, not every label set the instrument holds.
+    const rows =
+      latest.kind === "counter"
+        ? this.counterRows(shape, groupBy, filter, params)
+        : (this.statement(
+            `rollups:${shape}`,
+            `SELECT kind, labels, bucket_start AS start, count, sum, min, max, bounds, buckets
+             FROM rollups WHERE instrument = ? AND resolution = ?
+               AND bucket_start >= ? AND bucket_start < ? ${filter}
+             ORDER BY bucket_start ASC LIMIT ${MAX_ROLLUP_ROWS + 1}`,
+          ).all(...params) as RollupRow[]);
+    if (rows.length > MAX_ROLLUP_ROWS) {
+      throw rcError("RC5059", undefined, {
+        message: `A rollup read holds at most ${MAX_ROLLUP_ROWS} points; narrow the window, widen the resolution or group by fewer labels`,
+      });
+    }
+    if (rows.length === 0) return empty;
+    return groupRollups(
+      latest.kind === "counter" ? { ...query, where: {} } : query,
+      window.resolution,
+      rows,
+    );
+  }
+
+  /** A counter's rows summed per bucket and `groupBy` label values. */
+  private counterRows(
+    shape: string,
+    groupBy: readonly string[],
+    filter: string,
+    params: ReadonlyArray<string | number | boolean>,
+  ): RollupRow[] {
+    const columns = groupBy
+      .map(
+        (key, i) =>
+          `, json_extract(labels, '$.${key}') AS g${i}, json_type(labels, '$.${key}') AS t${i}`,
+      )
+      .join("");
+    const grouping = groupBy.map((_, i) => `, g${i}, t${i}`).join("");
+    const rows = this.statement(
+      `rollups-counter:${shape}`,
+      `SELECT bucket_start AS start, SUM(count) AS count, SUM(sum) AS sum,
+         MIN(min) AS min, MAX(max) AS max${columns}
+       FROM rollups WHERE instrument = ? AND resolution = ? AND kind = 'counter'
+         AND bucket_start >= ? AND bucket_start < ? ${filter}
+       GROUP BY bucket_start${grouping}
+       ORDER BY bucket_start ASC LIMIT ${MAX_ROLLUP_ROWS + 1}`,
+    ).all(...params) as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const labels: Record<string, string | number | boolean> = {};
+      groupBy.forEach((key, i) => {
+        const type = row[`t${i}`];
+        const value = row[`g${i}`];
+        if (type === "true") labels[key] = true;
+        else if (type === "false") labels[key] = false;
+        else if (typeof value === "string" || typeof value === "number") {
+          labels[key] = value;
+        }
+      });
+      return {
+        kind: "counter",
+        labels: JSON.stringify(labels),
+        start: row["start"] as number,
+        count: row["count"] as number,
+        sum: row["sum"] as number,
+        min: row["min"] as number,
+        max: row["max"] as number,
+        bounds: null,
+        buckets: null,
+      };
+    });
+  }
+
   close(): void {
     this.statements.clear();
     this.db.close();
@@ -825,6 +1034,7 @@ interface StoreShape {
   readonly exchangeCausation: boolean;
   /** The caller, deferral and failure columns. */
   readonly exchangeCaller: boolean;
+  readonly rollups: boolean;
 }
 
 const CALLER_COLUMNS = [
@@ -866,6 +1076,7 @@ function readShape(db: SqliteDatabase): StoreShape {
       eventColumns.has("exchange_id") && eventColumns.has("correlation_id"),
     exchangeCausation: exchangeColumns.has("causation_id"),
     exchangeCaller: CALLER_COLUMNS.every((c) => exchangeColumns.has(c)),
+    rollups: tables.has("rollups"),
   };
 }
 
@@ -1000,6 +1211,11 @@ function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
 /** An ISO 8601 date-time that names its zone: `Z` or an offset. */
 const ZONED_TIME = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
+/** Milliseconds of an ISO 8601 time that names its zone, else `NaN`. */
+function zonedMs(value: string): number {
+  return ZONED_TIME.test(value) ? Date.parse(value) : Number.NaN;
+}
+
 /**
  * A time filter as the stored form: ISO 8601 in UTC, which orders as text.
  * A time without a zone is refused, since it would be read in the host's
@@ -1008,7 +1224,7 @@ const ZONED_TIME = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
  * @throws RC5003 when the value is not a time with a zone
  */
 function isoTime(value: string, field: string): string {
-  const ms = ZONED_TIME.test(value) ? Date.parse(value) : Number.NaN;
+  const ms = zonedMs(value);
   if (Number.isNaN(ms)) {
     throw rcError("RC5003", undefined, {
       message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time with a zone (Z or an offset).`,
@@ -1130,4 +1346,198 @@ function numberOf(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value)
     ? value
     : undefined;
+}
+
+interface RollupRow {
+  kind: "counter" | "histogram";
+  labels: string;
+  start: number;
+  count: number;
+  sum: number;
+  min: number;
+  max: number;
+  bounds: string | null;
+  buckets: string | null;
+}
+
+/** The widest day read, in seconds, so a read stays a few thousand points. */
+const DAY_READ_LIMIT_S = 3_660 * 86_400;
+
+/** Rows one rollup read may load, so a read stays bounded however many series an instrument has. */
+const MAX_ROLLUP_ROWS = 100_000;
+
+const LABEL_KEY = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * The widest window a resolution answers: never longer than its rows are
+ * kept, so a read the store cannot fill is refused rather than short.
+ */
+function readLimitS(resolution: RollupResolution): number {
+  const kept = ROLLUP_RESOLUTIONS[resolution].keptMs;
+  return kept === undefined ? DAY_READ_LIMIT_S : kept / 1000;
+}
+
+function rollupWindow(query: TelemetryRollupQuery): {
+  resolution: RollupResolution;
+  from: number;
+  to: number;
+} {
+  const seconds = (
+    iso: string | undefined,
+    field: string,
+    fallback: number,
+  ): number => {
+    if (iso === undefined) return fallback;
+    const ms = zonedMs(iso);
+    if (Number.isNaN(ms)) {
+      throw rcError("RC5059", undefined, {
+        message: `Rollup "${field}": "${iso}" is not an ISO 8601 time with a zone (Z or an offset)`,
+      });
+    }
+    return Math.floor(ms / 1000);
+  };
+  const to = seconds(query.to, "to", Math.floor(Date.now() / 1000));
+  const from = seconds(query.from, "from", to - 86_400);
+  if (from >= to) {
+    throw rcError("RC5059", undefined, {
+      message: "Rollup window starts at or after its end",
+    });
+  }
+  const span = to - from;
+  const resolution =
+    query.resolution ??
+    (span <= 2 * 3_600 ? "1m" : span <= 8 * 86_400 ? "1h" : "1d");
+  if (!Object.hasOwn(ROLLUP_RESOLUTIONS, resolution)) {
+    throw rcError("RC5059", undefined, {
+      message: `Rollup resolution "${String(resolution)}" is not one of ${Object.keys(ROLLUP_RESOLUTIONS).join(", ")}`,
+    });
+  }
+  const limit = readLimitS(resolution);
+  if (span > limit) {
+    throw rcError("RC5059", undefined, {
+      message: `A ${resolution} rollup read covers at most ${limit / 86_400} days; widen the resolution or narrow the window`,
+    });
+  }
+  const width = ROLLUP_RESOLUTIONS[resolution].width;
+  return { resolution, from: Math.floor(from / width) * width, to };
+}
+
+function groupRollups(
+  query: TelemetryRollupQuery,
+  resolution: RollupResolution,
+  rows: readonly RollupRow[],
+): TelemetryRollups {
+  const latest = rows[rows.length - 1];
+  const kind = latest?.kind;
+  const bounds = latest?.bounds ?? null;
+  const where = Object.entries(query.where ?? {});
+  const keys = query.groupBy ?? [];
+  const series = new Map<
+    string,
+    { labels: MeterLabels; points: Map<number, RollupStats> }
+  >();
+  for (const row of rows) {
+    if (row.kind !== kind) continue;
+    const labels = JSON.parse(row.labels) as Record<
+      string,
+      string | number | boolean
+    >;
+    if (where.some(([key, value]) => labels[key] !== value)) continue;
+    const kept: Record<string, string | number | boolean> = {};
+    for (const key of keys) {
+      const value = labels[key];
+      if (value !== undefined) kept[key] = value;
+    }
+    const id = JSON.stringify(kept);
+    let entry = series.get(id);
+    if (entry === undefined) {
+      entry = { labels: kept, points: new Map() };
+      series.set(id, entry);
+    }
+    const buckets =
+      row.bounds === bounds && row.buckets !== null
+        ? (JSON.parse(row.buckets) as number[])
+        : undefined;
+    const point = entry.points.get(row.start);
+    if (point === undefined) {
+      entry.points.set(row.start, {
+        count: row.count,
+        sum: row.sum,
+        min: row.min,
+        max: row.max,
+        buckets,
+      });
+    } else {
+      mergeInto(point, { ...row, buckets });
+    }
+  }
+  const parsedBounds =
+    bounds === null ? undefined : (JSON.parse(bounds) as number[]);
+  return {
+    instrument: query.instrument,
+    kind,
+    resolution,
+    ...(parsedBounds !== undefined ? { bounds: parsedBounds } : {}),
+    series: [...series.values()].map(({ labels, points }) => {
+      const ordered = [...points.entries()].sort(([a], [b]) => a - b);
+      return {
+        labels,
+        points: ordered.map(([start, p]) => ({
+          start: new Date(start * 1000).toISOString(),
+          count: p.count,
+          sum: p.sum,
+          min: p.min,
+          max: p.max,
+          ...(p.buckets !== undefined ? { buckets: p.buckets } : {}),
+        })),
+        total: totalOf(
+          ordered.map(([, p]) => p),
+          parsedBounds,
+        ),
+      };
+    }),
+  };
+}
+
+function totalOf(
+  points: readonly RollupStats[],
+  bounds: readonly number[] | undefined,
+): TelemetryRollupTotal {
+  if (points.length === 0) return { count: 0, sum: 0, min: null, max: null };
+  const total: RollupStats = {
+    count: 0,
+    sum: 0,
+    min: Infinity,
+    max: -Infinity,
+    buckets:
+      bounds === undefined
+        ? undefined
+        : new Array<number>(bounds.length + 1).fill(0),
+  };
+  let bucketed = 0;
+  for (const point of points) {
+    mergeInto(total, point);
+    if (bounds !== undefined && point.buckets !== undefined) {
+      bucketed += point.buckets.reduce((a, b) => a + b, 0);
+    }
+  }
+  const base = {
+    count: total.count,
+    sum: total.sum,
+    min: total.min,
+    max: total.max,
+  };
+  if (bounds === undefined || total.buckets === undefined || bucketed === 0) {
+    return base;
+  }
+  const rank = (q: number): number => {
+    const target = q * bucketed;
+    let seen = 0;
+    for (let i = 0; i < bounds.length; i++) {
+      seen += total.buckets?.[i] ?? 0;
+      if (seen >= target) return Math.min(bounds[i] ?? total.max, total.max);
+    }
+    return total.max;
+  };
+  return { ...base, p50: rank(0.5), p95: rank(0.95), p99: rank(0.99) };
 }

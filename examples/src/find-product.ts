@@ -1,11 +1,4 @@
-import {
-  craft,
-  direct,
-  noop,
-  only,
-  simple,
-  json,
-} from "@routecraft/routecraft";
+import { craft, direct, only, simple, json } from "@routecraft/routecraft";
 import { fileURLToPath } from "node:url";
 
 // The shape of every object in the JSON file on disk. This is the type we
@@ -52,8 +45,7 @@ const findProductRoute = craft()
   // Now the body is one value holding both the criteria and the array, so you
   // pick the operation: here a transform (one item out). Were you fanning out
   // over the array you would .split(); to reduce it, .filter()/.aggregate().
-  .transform((body) => body.catalogue.find((p) => p.id === body.id) ?? null)
-  .to(noop());
+  .transform((body) => body.catalogue.find((p) => p.id === body.id) ?? null);
 
 // A tiny caller so the example also runs standalone via the craft CLI. It
 // dispatches a fixed criteria into the reusable route and logs the matched

@@ -108,12 +108,16 @@ export interface McpService {
    * List the tools of the per-caller clients without `pins` on this
    * caller's own credential, when their list is due: all of them, or only
    * `serverIds`. A caller who holds no credential lists nothing, and it is
-   * a no-op when no client lists live.
+   * a no-op when no client lists live. Resolves the owner each of those
+   * clients reads for this caller, to pass to `tools.withOwners`.
    *
    * @internal
    */
   readonly discover?:
-    | ((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>)
+    | ((
+        caller: McpCaller,
+        serverIds?: readonly string[],
+      ) => Promise<ReadonlyMap<string, string>>)
     | undefined;
 }
 
@@ -160,11 +164,16 @@ export interface McpCallerGrants {
     serverId: string,
     caller: McpCaller | undefined,
   ): Promise<string | undefined>;
-  /** After a failed call: the AI2005 to throw when the failure removed the credential. */
-  lostDuring(
+  /**
+   * After a failed call: the AI2006 to throw when the vendor refused it for
+   * a scope the account lacks, or the AI2005 when the failure removed the
+   * credential.
+   */
+  afterFailure(
     serverId: string,
     caller: McpCaller | undefined,
     grant: McpCallerGrant,
+    cause: unknown,
   ): Promise<Error | undefined>;
   /** A caller's per-caller clients and the address of their connections screen. */
   connections(
@@ -196,7 +205,10 @@ export function createMcpService(
     readonly http?: McpHttpConnections;
     readonly grants?: McpCallerGrants | undefined;
     readonly discover?:
-      | ((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>)
+      | ((
+          caller: McpCaller,
+          serverIds?: readonly string[],
+        ) => Promise<ReadonlyMap<string, string>>)
       | undefined;
     /**
      * The exact proxy declarations, as {@link proxyRegistrationKey} keys.

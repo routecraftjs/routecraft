@@ -34,14 +34,18 @@ import {
   type McpBrowserPerson,
   type McpConnectAuth,
   type McpConnectionSource,
-  type McpConnectOptions,
+  type McpOAuthConnectOptions,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
-import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { dispatchMcpCallRaw, readRemoteResource } from "../src/mcp/dispatch.ts";
 import { consentFor } from "../src/mcp/consent.ts";
 import { StoreOAuthProvider } from "../src/mcp/connect.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { oauthRemote, type RemoteAccount } from "./helpers/oauth-remote.ts";
+import {
+  REMOTE_VIEW_HTML,
+  REMOTE_VIEW_URI,
+} from "./helpers/stateful-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
 import { rpcBody } from "./fixtures/rpc-body.ts";
 import { agentHostOf } from "./helpers/hosts.ts";
@@ -122,7 +126,7 @@ describe("connect(): per-caller credentials", () => {
 
   async function start(
     store: CredentialStore,
-    options: Partial<McpConnectOptions> = {},
+    options: McpOAuthConnectOptions = {},
     signInPlugin = true,
   ): Promise<McpService> {
     const identity = fixedBrowserIdentity({
@@ -165,6 +169,7 @@ describe("connect(): per-caller credentials", () => {
       "plugin:mcp:grant:stored",
       "plugin:mcp:grant:refused",
       "plugin:mcp:grant:lost",
+      "plugin:mcp:grant:unrevoked",
     ] as const) {
       t.ctx.on(event, (payload) => {
         events.push({
@@ -294,6 +299,7 @@ describe("connect(): per-caller credentials", () => {
     const link = await signInLink(service, alice);
     expect(await source().describe(ALICE, ticketOf(link))).toEqual({
       serverId: "drive",
+      method: "oauth",
       holder: { issuer: IDP, subject: "alice", email: "alice@acme.test" },
       via: [],
       anyAccount: true,
@@ -310,6 +316,43 @@ describe("connect(): per-caller credentials", () => {
     expect(events.map((each) => each.event)).toContain(
       "plugin:mcp:grant:stored",
     );
+  });
+
+  /**
+   * @case A view is read on the caller's own credential, as a call is
+   * @preconditions A per-caller client; Alice reads the remote's view before and after she signs in
+   * @expectedResult Before: AI2005 with a sign-in link bound to Alice and no other caller. After: the view's HTML, read over HTTP with the token issued to her
+   */
+  test("a view read uses the caller's own credential", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore());
+    const alice = person("alice", "alice@acme.test");
+    const bob = person("bob", "bob@acme.test");
+    const read = () =>
+      readRemoteResource(service, "drive", REMOTE_VIEW_URI, {
+        principal: alice,
+        authority: authorityOf(t!.ctx),
+      });
+
+    const refused = await read().catch((thrown: unknown) => thrown);
+    expect(refused).toMatchObject({ rc: "AI2005" });
+    const link = consentFor(refused, alice)?.url;
+    expect(link?.startsWith(`${ORIGIN}/sign-in/connect?ticket=`)).toBe(true);
+    expect(consentFor(refused, bob)).toBeUndefined();
+
+    expect(
+      await signIn(service, link!, ALICE, { email: "alice@acme.test" }),
+    ).toBe("connected");
+    const view = await read();
+    expect(view.contents).toEqual([
+      expect.objectContaining({
+        uri: REMOTE_VIEW_URI,
+        text: REMOTE_VIEW_HTML,
+      }),
+    ]);
+    expect(server.accountOf(server.bearers.at(-1)!)).toEqual({
+      email: "alice@acme.test",
+    });
   });
 
   /**
@@ -406,6 +449,7 @@ describe("connect(): per-caller credentials", () => {
         holder: expect.objectContaining({ issuer: IDP, subject: "alice" }),
         via: [],
         account: "alice@home.test",
+        scopes: ["drive"],
       },
     ]);
     await call(service, alice);
@@ -557,6 +601,72 @@ describe("connect(): per-caller credentials", () => {
       "not-you",
     );
     expect(await store.list()).toEqual([]);
+  });
+
+  /**
+   * @case Alice disconnects from a vendor that offers RFC 7009 revocation
+   * @preconditions The vendor advertises a revocation endpoint and answers 200
+   * @expectedResult Her grant is removed locally and her refresh token is revoked at the vendor, presented by the client it was issued to
+   */
+  test("a disconnect revokes the grant at the vendor", async () => {
+    server = oauthRemote(URL_, undefined, undefined, { revocation: 200 });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    events = [];
+    await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id);
+    expect(await store.list()).toEqual([]);
+    expect(server.revocations).toHaveLength(1);
+    const { form } = server.revocations[0]!;
+    expect(form.get("token")).toStartWith("refresh-");
+    expect(form.get("token_type_hint")).toBe("refresh_token");
+    expect(form.get("client_id")).not.toBeNull();
+    expect(events.map((each) => each.event)).toEqual(["plugin:mcp:grant:lost"]);
+  });
+
+  /**
+   * @case The vendor's revocation endpoint fails, and a vendor without one
+   * @preconditions One vendor answers revocation with 503; another advertises no endpoint
+   * @expectedResult Both disconnects remove the grant; the failure is reported as grant:unrevoked with the status and no token, the vendor without an endpoint gets no call and no event
+   */
+  test("a failed or unsupported revocation still disconnects", async () => {
+    server = oauthRemote(URL_, undefined, undefined, { revocation: 503 });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    events = [];
+    expect(
+      await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id),
+    ).toBe(true);
+    expect(await store.list()).toEqual([]);
+    expect(events.map((each) => each.event)).toEqual([
+      "plugin:mcp:grant:lost",
+      "plugin:mcp:grant:unrevoked",
+    ]);
+    expect(events[1]!.details).toMatchObject({ reason: "503" });
+    expect(JSON.stringify(events[1]!.details)).not.toContain("refresh-");
+
+    await t!.stop();
+    t = undefined;
+    server.restore();
+    server = oauthRemote(URL_);
+    const plain = new MemoryCredentialStore();
+    const again = await start(plain);
+    sources = sources.slice(-1);
+    await signIn(again, await signInLink(again, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    events = [];
+    await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id);
+    expect(await plain.list()).toEqual([]);
+    expect(server.requested.some((url) => url.endsWith("/revoke"))).toBe(false);
+    expect(events.map((each) => each.event)).toEqual(["plugin:mcp:grant:lost"]);
   });
 
   /**
@@ -1844,7 +1954,7 @@ describe("per-caller credentials over the MCP door", () => {
   /**
    * @case A per-caller client without pins lists its tools live
    * @preconditions No pins and no lockfile; Alice lists before and after connecting, then Bob, who never connected, lists
-   * @expectedResult Before any credential only the connections tool is listed; after Alice connects her listing carries the vendor's tool, read on her own credential; Bob then sees it too, and the vendor saw no inbound token
+   * @expectedResult Before any credential only the connections tool is listed; after Alice connects her listing carries the vendor's tools, read on her own credential, and the vendor saw no inbound token; Bob, who holds no credential, still sees only the connections tool, never Alice's list
    */
   test("a client without pins lists its tools on the caller's credential", async () => {
     server = oauthRemote(URL_);
@@ -1864,11 +1974,7 @@ describe("per-caller credentials over the MCP door", () => {
     for (const bearer of server.bearers) expect(bearer).toStartWith("access-");
 
     const bob = token("bob", "bob@acme.test");
-    expect(await listed(port, bob)).toEqual([
-      "connections",
-      "drive_echo",
-      "drive_slow",
-    ]);
+    expect(await listed(port, bob)).toEqual(["connections"]);
   });
 
   /** Counts the live listings of the drive client from now on. */

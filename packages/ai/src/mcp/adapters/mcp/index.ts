@@ -13,6 +13,8 @@ import type {
   McpToolSourceOptions,
 } from "../../types.ts";
 import type { RegisteredMcpShorthand } from "../../../registry.ts";
+import { isCallerTokenAuth } from "../../caller-token.ts";
+import { isConnectAuth } from "../../connect.ts";
 import { McpSourceAdapter } from "./source.ts";
 import { McpEnricherAdapter } from "./enricher.ts";
 import type { McpMessage } from "./types.ts";
@@ -85,6 +87,14 @@ export function mcp(
     const clientOpts = arg as McpClientOptions;
     if (clientOpts.serverId !== undefined && clientOpts.auth !== undefined) {
       throw authBesideServerId(clientOpts.serverId);
+    }
+    if (isCallerTokenAuth(clientOpts.auth) || isConnectAuth(clientOpts.auth)) {
+      throw rcError("RC5003", undefined, {
+        message:
+          "mcp(): an inline client takes a static auth only; connect() and callerToken() need a named client",
+        suggestion:
+          "Register the client under mcpPlugin({ clients: { <name>: { url, auth } } }) and call it as mcp('<name>:<tool>').",
+      });
     }
     if (typeof clientOpts.auth?.token === "string") {
       if (clientOpts.auth.token.trim().length === 0) {

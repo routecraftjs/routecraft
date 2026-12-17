@@ -1,3 +1,4 @@
+import type { McpCallerTokenAuth } from "./caller-token.ts";
 import type { McpConnectAuth } from "./connect.ts";
 import type {
   AuthorizeOptions,
@@ -38,6 +39,12 @@ export interface McpStdioToolCaller {
     args: Record<string, unknown>,
     meta?: Record<string, string>,
   ): Promise<McpRawToolResult>;
+  /**
+   * Read a resource, such as the view a tool lists. A caller without it
+   * still lists its tools' views, and a read of one answers the generic
+   * view failure.
+   */
+  readResource?(uri: string): Promise<McpRemoteResource>;
 }
 
 /**
@@ -152,6 +159,8 @@ export interface McpProxyRegistration {
   output?: import("@routecraft/routecraft").RouteSchemas;
   /** A star route's per-tool schema derivation; see {@link McpServerOptions.schemas}. */
   schemas?: McpProxySchemas;
+  /** An exact route's view, served in place of the remote's. */
+  ui?: McpUiOptions;
   /**
    * The route's `.authorize()` options, one per call, read when the server
    * lists tools: a caller is shown the tool only when every one admits it.
@@ -227,9 +236,10 @@ export interface McpClientHttpConfig {
    * login. The credential store keeps what the login obtains: one
    * credential per caller, each signing in from the link their first call
    * hands them, or one shared credential that `craft connect` obtains
-   * (`owner: "client"`).
+   * (`owner: "client"`). `callerToken()` sends a token the application
+   * finds for each caller, and stores nothing.
    */
-  auth?: McpClientAuthOptions | McpConnectAuth;
+  auth?: McpClientAuthOptions | McpConnectAuth | McpCallerTokenAuth;
   /**
    * Hold this client to the tool definitions approved in `mcp.lock`; see
    * {@link McpPins}. The lockfile is written by `craft mcp pin` and
@@ -729,6 +739,12 @@ export interface McpServerOptions {
    * behind the same auth as the tools, so it must be static: data reaches it
    * through the tool result, never baked into the HTML.
    *
+   * On an exact proxy (`proxy: "server:tool"`) the view replaces the remote
+   * tool's own view, or gives it one, and needs no `.output()`: the remote's
+   * output schema is advertised as before, and without one the view reads
+   * the result's `content`. A star proxy takes no view; it passes each
+   * remote tool's own view through.
+   *
    * @example
    * ```ts
    * craft()
@@ -897,11 +913,10 @@ export interface McpStarProxyOptions extends Pick<
 /** What an exact proxy source takes: one tool of a client. */
 export interface McpExactProxyOptions extends Pick<
   McpServerOptions,
-  "prefix" | "name" | "annotations" | "icons"
+  "prefix" | "name" | "annotations" | "icons" | "ui"
 > {
   exclude?: never;
   schemas?: never;
-  ui?: never;
 }
 
 /**
@@ -911,7 +926,7 @@ export interface McpExactProxyOptions extends Pick<
  * called.
  */
 export type McpProxyOptionsFor<P extends string> = string extends P
-  ? Omit<McpServerOptions, "proxy" | "ui"> & { ui?: never }
+  ? Omit<McpServerOptions, "proxy">
   : P extends `${string}:*`
     ? McpStarProxyOptions
     : P extends `${string}:${string}`
@@ -1033,7 +1048,35 @@ export interface McpTool {
   /** Icons forwarded to clients per the MCP spec. */
   icons?: McpIcon[];
   /** Protocol extension metadata, such as the MCP Apps view pointer. */
-  _meta?: { ui?: { resourceUri: string } } & Record<string, unknown>;
+  _meta?: { ui?: { resourceUri: string; visibility?: string[] } } & Record<
+    string,
+    unknown
+  >;
+}
+
+/** A remote server's `resources/read` answer, as the MCP server relays it. */
+export interface McpRemoteResource {
+  contents: Array<
+    {
+      uri: string;
+      mimeType?: string;
+      text?: string;
+      blob?: string;
+      _meta?: Record<string, unknown>;
+    } & Record<string, unknown>
+  >;
+  _meta?: Record<string, unknown>;
+}
+
+/**
+ * A remote tool's MCP Apps view as its server lists it: the `ui://`
+ * resource, read from that server, and who the tool is for.
+ */
+export interface McpRemoteView {
+  /** The remote's `ui://` URI, read from the remote; never served under this name. */
+  resourceUri: string;
+  /** `_meta.ui.visibility` as the remote lists it: `"model"`, `"app"` or both. */
+  visibility?: string[];
 }
 
 /**
@@ -1053,6 +1096,8 @@ export interface McpToolRegistryEntry {
   outputSchema?: Record<string, unknown>;
   /** Icons reported by the source server. */
   icons?: McpIcon[];
+  /** The MCP Apps view the source server lists for the tool. */
+  ui?: McpRemoteView;
   /** Source server ID (e.g. a stdio/HTTP client name). */
   source: string;
   /**

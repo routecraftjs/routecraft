@@ -3,17 +3,24 @@ import {
   CREDENTIALS,
   ENFORCEMENT,
   evaluateEnablementOnce,
+  METER,
   type Plugin,
   type PluginContext,
   type EventName,
   parseDuration,
+  rcError,
   WEB_INGRESS,
   CREDENTIALS_KEY_ENV,
   TOOL_SOURCE,
 } from "@routecraft/routecraft";
-import { rejectStaleOptions } from "@routecraft/routecraft/internal";
+import {
+  isDevelopmentRuntime,
+  rejectStaleOptions,
+  storesUnsealed,
+} from "@routecraft/routecraft/internal";
 import { isMcpAdapter } from "../brand.ts";
 import { McpServer } from "./server.ts";
+import { meterRemoteCalls } from "./usage-meter.ts";
 import { mcpToolSources } from "./adapters/mcp/source.ts";
 import {
   MCP,
@@ -26,7 +33,6 @@ import type {
   McpClientHttpConfig,
   McpClientStdioConfig,
   McpPluginOptions,
-  McpTool,
 } from "./types.ts";
 import {
   normalizeMcpPath,
@@ -35,12 +41,15 @@ import {
 import { StdioClientManager } from "./stdio-client-manager.ts";
 import type { AuthProvider } from "@modelcontextprotocol/client";
 import {
+  asKeyCredential,
   callsAsCaller,
   coalescedAuthProvider,
   connectHint,
   connectOwner,
   gatewayClientName,
   isConnectAuth,
+  isKeyAuth,
+  keyHeaders,
   storedAuthProvider,
   StoreOAuthProvider,
   type McpConnectAuth,
@@ -50,17 +59,23 @@ import { connectionsRoute } from "./connections-route.ts";
 import { MCP_BROWSER_IDENTITY } from "./browser-identity.ts";
 import { MCP_STEP_UP } from "./step-up.ts";
 import { assertRemoteUrl } from "./sdk.ts";
-import { createMcpHttpConnections } from "./http-connections.ts";
+import {
+  createMcpHttpConnections,
+  type CallerConnectionAuth,
+  type McpCallerConnection,
+} from "./http-connections.ts";
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
-import { LiveToolLists } from "./live-tools.ts";
+import { LiveToolLists, ownerOf } from "./live-tools.ts";
+import { callerTokenOf, heldCallerToken } from "./caller-token.ts";
 import { mcpTooling } from "./tooling.ts";
 import { isStdioConfig, stdioManagerOptions } from "./client-config.ts";
 import {
   readLockfile,
   type McpLockfile,
   type McpPinTransition,
+  toolOfPinned,
 } from "./pins.ts";
 
 /**
@@ -97,22 +112,44 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       CREDENTIALS,
       MCP_BROWSER_IDENTITY,
       MCP_STEP_UP,
+      METER,
     ],
     async bind(c: PluginContext) {
+      const meter = c.lookup(METER);
+      if (meter !== undefined) meterRemoteCalls(c, meter);
       const stdio = new Map<string, StdioClientManager>();
       const clients = new Map<string, McpClientConfig>();
       const disabledClients = new Map<string, string>();
       const authProviders = new Map<string, AuthProvider>();
       const lockfile = await pinnedLockfile();
       const grants = callerGrants(c, () => service);
+      const tokenClients = Object.values(options.clients ?? {}).some(
+        (client) => callerTokenOf(client) !== undefined,
+      );
       const live =
-        grants === undefined
+        grants === undefined && !tokenClients
           ? undefined
           : new LiveToolLists({
-              grants,
+              held: (serverId, caller) => {
+                const token = callerTokenOf(service.clients.get(serverId));
+                if (token === undefined) {
+                  return (
+                    grants?.heldOwner(serverId, caller) ??
+                    Promise.resolve(undefined)
+                  );
+                }
+                return heldCallerToken(serverId, token, caller, (error) =>
+                  c.logger.warn(
+                    { err: error, serverId, operation: "listTools" },
+                    "callerToken() source failed while listing tools",
+                  ),
+                );
+              },
               interval: refreshInterval(),
-              list: (serverId, config, owner) =>
-                listHttpClientTools(c, service, serverId, config, owner),
+              list: (serverId, config, caller) =>
+                listHttpClientTools(c, service, serverId, config, caller),
+              kept: (serverId, owner) =>
+                service.tools.hasOwnerListing(serverId, owner),
             });
       // The maps are shared, so the disposer that removes a manager removes what dispatch sees.
       const service: McpService = createMcpService({
@@ -134,7 +171,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           ...(grants !== undefined
             ? {
                 callerAuth: (serverId: string, owner: string) =>
-                  callerAuthProvider(c, grants, serverId, owner),
+                  callerAuth(c, grants, serverId, owner),
               }
             : {}),
         }),
@@ -144,7 +181,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           ? {
               discover: (caller: McpCaller, serverIds?: readonly string[]) =>
                 live.size === 0
-                  ? Promise.resolve()
+                  ? Promise.resolve(new Map<string, string>())
                   : live.discover(caller, serverIds),
             }
           : {}),
@@ -153,9 +190,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         c.onDispose(() => grants.clear());
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
         c.routes.register(connectionsRoute(grants, c.require(AUTHORITY)));
-        if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
+        if (storesUnsealed(c.require(CREDENTIALS))) {
+          if (!isDevelopmentRuntime()) {
+            throw rcError("RC5003", undefined, {
+              message: `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the credential store would hold every caller's tokens and keys unsealed in its file.`,
+              suggestion: `Set ${CREDENTIALS_KEY_ENV}, or configure credentials: { store } with a store that protects them itself. For local work, run with NODE_ENV=development.`,
+            });
+          }
           c.logger.warn(
-            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file, and a store of your own must protect them itself.`,
+            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the credential store holds every caller's tokens unsealed in its file. Only development allows this.`,
           );
         }
       }
@@ -176,6 +219,29 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         c.emit(
           `plugin:mcp:client:${serverId}:disabled` as EventName,
           { serverId, reason } as Record<string, unknown>,
+        );
+      };
+      // No credential lists a per-caller client's tools at start: a caller
+      // lists them, or the lockfile holds them.
+      const publishCallerTools = (
+        serverId: string,
+        config: McpClientHttpConfig,
+      ): void => {
+        if (config.pins === undefined) {
+          live?.add(serverId, config);
+          service.tools.listsPerOwner(serverId);
+        } else {
+          service.tools.setToolsForSource(
+            serverId,
+            "http",
+            Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
+              (locked) => toolOfPinned(locked.definition),
+            ),
+          );
+        }
+        c.emit(
+          `plugin:mcp:client:${serverId}:registered` as EventName,
+          { serverId, transport: "http" } as Record<string, unknown>,
         );
       };
       c.provide(MCP, service);
@@ -224,6 +290,11 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             `mcpPlugin: clients.${serverId}.url`,
           );
         }
+        if (!isStdioConfig(config) && callerTokenOf(config) !== undefined) {
+          clients.set(serverId, config);
+          publishCallerTools(serverId, config);
+          continue;
+        }
         if (!isStdioConfig(config) && callsAsCaller(config.auth)) {
           if (c.lookup(CREDENTIALS) === undefined) {
             disable(serverId, "no credential store is installed");
@@ -237,22 +308,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             continue;
           }
           clients.set(serverId, config);
-          if (config.pins === undefined) {
-            live?.add(serverId, config);
-          } else {
-            service.tools.setToolsForSource(
-              serverId,
-              "http",
-              // A locked definition was pinned from the tool its server listed.
-              Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
-                (locked) => locked.definition as McpTool,
-              ),
-            );
-          }
-          c.emit(
-            `plugin:mcp:client:${serverId}:registered` as EventName,
-            { serverId, transport: "http" } as Record<string, unknown>,
-          );
+          publishCallerTools(serverId, config);
           continue;
         }
         if (!isStdioConfig(config) && isConnectAuth(config.auth)) {
@@ -268,6 +324,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
               config.auth,
               c.require(CREDENTIALS),
               (why) => disable(serverId, why),
+              { allowHttp: config.allowHttp === true },
             ),
           );
         }
@@ -413,13 +470,16 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
     );
   }
 
-  /** The OAuth provider over one caller's stored credential, for one connection. */
-  function callerAuthProvider(
+  /**
+   * How one caller's stored credential authenticates, for one connection:
+   * the OAuth provider over their grant, or the headers of their pasted key.
+   */
+  async function callerAuth(
     c: PluginContext,
     grants: CallerGrants,
     serverId: string,
     owner: string,
-  ): AuthProvider {
+  ): Promise<CallerConnectionAuth> {
     const client = options.clients?.[serverId];
     if (
       client === undefined ||
@@ -430,15 +490,37 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         `MCP client "${serverId}" does not log in with connect()`,
       );
     }
-    return coalescedAuthProvider(
-      new StoreOAuthProvider({
-        serverId,
-        owner,
-        options: client.auth.options,
-        store: c.require(CREDENTIALS),
-        onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
-      }),
-    );
+    const store = c.require(CREDENTIALS);
+    if (isKeyAuth(client.auth)) {
+      const stored = await store.get(owner);
+      const key = asKeyCredential(stored?.value)?.key;
+      if (stored === undefined || key === undefined) {
+        // A record that is no key (the client took OAuth sign-ins before) is
+        // removed, so the caller is handed a link to paste one.
+        if (stored !== undefined) {
+          await grants.keyRefused(serverId, owner, stored.version);
+        }
+        throw rcError("AI2005", undefined, {
+          message: `MCP client "${serverId}" holds no key for this caller.`,
+        });
+      }
+      return {
+        headers: keyHeaders(client.auth, key),
+        refused: () => grants.keyRefused(serverId, owner, stored.version),
+      };
+    }
+    return {
+      authProvider: coalescedAuthProvider(
+        new StoreOAuthProvider({
+          serverId,
+          owner,
+          options: client.auth.options,
+          store,
+          onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
+        }),
+        { allowHttp: client.allowHttp === true },
+      ),
+    };
   }
 
   /** Say that a pinned tool left the state the lockfile approved. */
@@ -610,25 +692,29 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
 
   /**
    * List a client's tools and publish them: on its own connection, or with
-   * `owner` on that caller's. Resolves whether the listing succeeded.
+   * `caller` on that caller's. Resolves whether the listing succeeded.
    */
   async function listHttpClientTools(
     c: PluginContext,
     service: McpService,
     serverId: string,
     config: McpClientHttpConfig,
-    owner?: string,
+    caller?: McpCallerConnection,
   ): Promise<boolean> {
     // Switched off since the last listing: its login was refused.
     if (!service.clients.has(serverId)) return false;
     try {
       // A failure the remote did not answer evicts the connection, so the
       // next refresh reconnects.
-      const result = await service.http.listTools(serverId, config, owner);
+      const result = await service.http.listTools(serverId, config, caller);
       // Disabled while the listing was in flight.
       if (!service.clients.has(serverId)) return false;
       const tools = result.tools ?? [];
-      service.tools.setToolsForSource(serverId, "http", tools);
+      if (caller === undefined) {
+        service.tools.setToolsForSource(serverId, "http", tools);
+      } else {
+        service.tools.setToolsForOwner(serverId, ownerOf(caller), tools);
+      }
 
       c.emit(
         `plugin:mcp:client:${serverId}:tools:listed` as EventName,
@@ -645,7 +731,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           serverId,
           url: config.url,
           operation: "listTools",
-          ...(owner !== undefined ? { onCaller: true } : {}),
+          ...(caller !== undefined ? { onCaller: true } : {}),
         },
         "Failed to list tools from HTTP client",
       );

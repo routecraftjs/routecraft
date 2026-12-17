@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { McpTool, McpToolClass, McpToolRegistryEntry } from "./types.ts";
 import { deriveTagsFromAnnotations } from "./annotation-tags.ts";
 import {
@@ -44,6 +45,19 @@ export class McpToolRegistry {
 
   /** Nested Map: source -> toolName -> McpToolRegistryEntry */
   private tools = new Map<string, Map<string, McpToolRegistryEntry>>();
+
+  /**
+   * Per per-caller source, each owner's own listing, least recently
+   * listed first. One account's tools are never another's: a vendor can
+   * let an account shape its tool list and descriptions.
+   */
+  private ownerTools = new Map<
+    string,
+    Map<string, Map<string, McpToolRegistryEntry>>
+  >();
+
+  /** The owner whose listing a per-caller source reads, for the work in flight. */
+  private readonly scope = new AsyncLocalStorage<ReadonlyMap<string, string>>();
 
   /** Monotonic change counter; bumped on every observable mutation. */
   private changeVersion = 0;
@@ -184,6 +198,91 @@ export class McpToolRegistry {
   }
 
   /**
+   * Set one owner's tools for a per-caller source: what that owner's own
+   * listing returned, read back only inside {@link withOwners} naming
+   * that owner. Never pinned: a pinned client's listing is shared, since
+   * the lockfile, not an account, decides what it serves.
+   *
+   * @internal
+   */
+  setToolsForOwner(source: string, owner: string, tools: McpTool[]): void {
+    const listed = new Map<string, McpToolRegistryEntry>();
+    for (const tool of tools) {
+      const entry: McpToolRegistryEntry = {
+        ...pinnedDefinition(tool),
+        source,
+        transport: "http",
+        class: "destructive",
+      };
+      const tags = deriveTagsFromAnnotations(tool.annotations);
+      if (tags.length > 0) entry.tags = tags;
+      listed.set(tool.name, entry);
+    }
+    let owners = this.ownerTools.get(source);
+    if (owners === undefined) {
+      owners = new Map();
+      this.ownerTools.set(source, owners);
+    }
+    const key = JSON.stringify([source, owner]);
+    owners.delete(owner);
+    owners.set(owner, listed);
+    while (owners.size > MAX_OWNER_LISTS) {
+      const [oldest] = owners.keys();
+      owners.delete(oldest!);
+      this.fingerprints.delete(JSON.stringify([source, oldest]));
+    }
+    const fingerprint = JSON.stringify([...listed.values()]);
+    if (this.fingerprints.get(key) !== fingerprint) {
+      this.fingerprints.set(key, fingerprint);
+      this.changed();
+    }
+  }
+
+  /** Declare a source whose tools are listed per owner, so it never reads a shared list. @internal */
+  listsPerOwner(source: string): void {
+    if (!this.ownerTools.has(source)) this.ownerTools.set(source, new Map());
+  }
+
+  /** Whether an owner's listing of a per-caller source is still held. @internal */
+  hasOwnerListing(source: string, owner: string): boolean {
+    return this.ownerTools.get(source)?.has(owner) === true;
+  }
+
+  /** Whether a source's tools are listed per owner. @internal */
+  isPerOwner(source: string): boolean {
+    return this.ownerTools.has(source);
+  }
+
+  /**
+   * Run `work` reading each per-caller source in `owners` as that owner
+   * listed it. A per-caller source outside `owners` reads as listing
+   * nothing.
+   *
+   * @internal
+   */
+  withOwners<T>(owners: ReadonlyMap<string, string>, work: () => T): T {
+    return this.scope.run(owners, work);
+  }
+
+  /** The owners in scope, for a cache keyed on what the reads return. @internal */
+  get ownersInScope(): ReadonlyMap<string, string> | undefined {
+    return this.scope.getStore();
+  }
+
+  private listingOf(
+    source: string,
+  ): Map<string, McpToolRegistryEntry> | undefined {
+    const owners = this.ownerTools.get(source);
+    if (owners === undefined) return this.tools.get(source);
+    const owner = this.scope.getStore()?.get(source);
+    return owner === undefined ? undefined : owners.get(owner);
+  }
+
+  private sources(): string[] {
+    return [...new Set([...this.tools.keys(), ...this.ownerTools.keys()])];
+  }
+
+  /**
    * Claim the right to report `key` once for the registry's current
    * {@link version}. Returns true the first time a key is claimed and
    * false for every later claim, until the registry actually changes.
@@ -225,6 +324,14 @@ export class McpToolRegistry {
     // forgotten without a word, and reported afresh if it lists again.
     this.held.delete(source);
     this.departed.delete(source);
+    const owners = this.ownerTools.get(source);
+    if (owners !== undefined) {
+      this.ownerTools.delete(source);
+      for (const owner of owners.keys()) {
+        this.fingerprints.delete(JSON.stringify([source, owner]));
+      }
+      if (owners.size > 0) this.changed();
+    }
     if (this.tools.delete(source)) {
       this.fingerprints.delete(source);
       this.changed();
@@ -280,8 +387,8 @@ export class McpToolRegistry {
    */
   getTools(): McpToolRegistryEntry[] {
     const result: McpToolRegistryEntry[] = [];
-    for (const sourceMap of this.tools.values()) {
-      for (const entry of sourceMap.values()) {
+    for (const source of this.sources()) {
+      for (const entry of this.listingOf(source)?.values() ?? []) {
         result.push(entry);
       }
     }
@@ -295,7 +402,7 @@ export class McpToolRegistry {
    * @returns Array of tool entries belonging to that source
    */
   getToolsByServer(serverId: string): McpToolRegistryEntry[] {
-    const sourceMap = this.tools.get(serverId);
+    const sourceMap = this.listingOf(serverId);
     if (!sourceMap) return [];
     return Array.from(sourceMap.values());
   }
@@ -307,8 +414,8 @@ export class McpToolRegistry {
    * @returns The first matching entry, or undefined
    */
   getTool(name: string): McpToolRegistryEntry | undefined {
-    for (const sourceMap of this.tools.values()) {
-      const entry = sourceMap.get(name);
+    for (const source of this.sources()) {
+      const entry = this.listingOf(source)?.get(name);
       if (entry) return entry;
     }
     return undefined;
@@ -325,6 +432,9 @@ export class McpToolRegistry {
     source: string,
     name: string,
   ): McpToolRegistryEntry | undefined {
-    return this.tools.get(source)?.get(name);
+    return this.listingOf(source)?.get(name);
   }
 }
+
+/** The most owners' listings one per-caller source keeps. */
+const MAX_OWNER_LISTS = 256;

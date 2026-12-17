@@ -568,6 +568,7 @@ withEnvironment(
  * craft disconnect drive --subject user_01H
  * craft disconnect --subject user_01H --all
  * craft disconnect drive --all-callers
+ * craft disconnect mail --local
  */
 withEnvironment(
   program
@@ -584,12 +585,21 @@ withEnvironment(
       "Remove the grants of the caller with this subject, on a client that signs in each caller",
     )
     .option("--all", "With --subject: for every client")
-    .option("--all-callers", "Remove the grants of every caller of the client"),
+    .option("--all-callers", "Remove the grants of every caller of the client")
+    .option(
+      "--local",
+      "Remove only the stored copy; leave the grant at the vendor, as after exporting it to a server",
+    ),
   () => process.cwd(),
 ).action(
   async (
     client: string | undefined,
-    options: { subject?: string; all?: boolean; allCallers?: boolean },
+    options: {
+      subject?: string;
+      all?: boolean;
+      allCallers?: boolean;
+      local?: boolean;
+    },
   ) => {
     const { disconnectCommand } = await import("./connect.js");
     settle(await disconnectCommand(client, options));

@@ -16,8 +16,10 @@ import {
   connectLogin,
   gatewayClientName,
   isConnectAuth,
+  isKeyAuth,
   storedAuthProvider,
 } from "./connect.ts";
+import { isCallerTokenAuth } from "./caller-token.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import {
   lockfilePath,
@@ -234,6 +236,16 @@ async function listClient(
   );
   const authProviders = new Map<string, AuthProvider>();
   let loginRequired: string | undefined;
+  if (isCallerTokenAuth(client.auth)) {
+    throw new Error(
+      "the client calls with a token the application finds for each caller, and craft mcp pin has no caller to find one for; leave pins unset to list them on a caller's token",
+    );
+  }
+  if (isKeyAuth(client.auth)) {
+    throw new Error(
+      "the client calls with a key each caller pastes, and craft mcp pin has none to list its tools with; leave pins unset to list them on a caller's key",
+    );
+  }
   if (callsAsCaller(client.auth)) {
     // Each caller holds their own credential, so the person pinning signs in
     // for this one listing, into a store nothing keeps.
@@ -252,9 +264,15 @@ async function listClient(
     );
     authProviders.set(
       id,
-      storedAuthProvider(id, client.auth, once, (why) => {
-        loginRequired = why;
-      }),
+      storedAuthProvider(
+        id,
+        client.auth,
+        once,
+        (why) => {
+          loginRequired = why;
+        },
+        { allowHttp: client.allowHttp === true },
+      ),
     );
   } else if (isConnectAuth(client.auth)) {
     authProviders.set(
@@ -266,6 +284,7 @@ async function listClient(
         (why) => {
           loginRequired = why;
         },
+        { allowHttp: client.allowHttp === true },
       ),
     );
   }

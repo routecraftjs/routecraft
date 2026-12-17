@@ -200,3 +200,28 @@ export function parseCallerCredentialOwner(owner: string):
   }
   return { base, chain: hops };
 }
+
+/**
+ * Remove an owner's credential and answer the value removed, for a caller
+ * that acts on it afterwards (such as revoking it at its issuer). The value
+ * is the one deleted, never an older one a concurrent refresh replaced. A
+ * value the store cannot read is still removed, with `value` unset.
+ */
+export async function takeCredential(
+  store: CredentialStore,
+  owner: string,
+): Promise<{ readonly removed: boolean; readonly value?: unknown }> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let held: StoredCredential | undefined;
+    try {
+      held = await store.get(owner);
+    } catch {
+      break;
+    }
+    if (held === undefined) return { removed: false };
+    if (await store.delete(owner, { ifVersion: held.version })) {
+      return { removed: true, value: held.value };
+    }
+  }
+  return { removed: await store.delete(owner) };
+}

@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type {
   CredentialLogin,
   CredentialLoginIO,
+  CredentialRevocation,
   CredentialStore,
 } from "@routecraft/routecraft";
 import type { ExecResult } from "./exec.js";
@@ -144,7 +145,12 @@ export interface DisconnectOptions {
   all?: boolean;
   /** Remove the grants of every caller of the named client. */
   allCallers?: boolean;
+  /** Remove only the stored copy and leave the grant at the vendor. */
+  local?: boolean;
 }
+
+/** How many grants `craft disconnect` revokes at the vendor at once. */
+const REVOKE_CONCURRENCY = 8;
 
 /**
  * Remove stored credentials.
@@ -202,7 +208,12 @@ export async function disconnectCommand(
     if (owner === undefined) {
       return { code: 1, error: unknownClient(session.logins, client) };
     }
-    const removed = await session.store.delete(owner);
+    const { takeCredential } = await import("@routecraft/routecraft");
+    const { removed, value } = await takeCredential(session.store, owner);
+    const unrevoked =
+      removed && !options.local
+        ? await revokeRemoved(login, [value], session.store)
+        : "";
     // What the login kept beside the credential goes with it, so the next
     // login starts from nothing.
     for (const kept of login?.keeps ?? []) await session.store.delete(kept);
@@ -216,7 +227,7 @@ export async function disconnectCommand(
     return {
       code: 0,
       output: removed
-        ? `Disconnected "${client}". A running application finds the credential gone on its next call to the client and disables it.`
+        ? `Disconnected "${client}". A running application finds the credential gone on its next call to the client and disables it.${unrevoked}`
         : `"${client}" held no credential.`,
     };
   } catch (error: unknown) {
@@ -231,7 +242,8 @@ async function disconnectCallers(
   client: string | undefined,
   options: DisconnectOptions,
 ): Promise<CommandResult> {
-  const { parseCallerCredentialOwner } = await import("@routecraft/routecraft");
+  const { parseCallerCredentialOwner, takeCredential } =
+    await import("@routecraft/routecraft");
   if (options.subject !== undefined && options.allCallers) {
     return { code: 1, error: "Pass --subject or --all-callers, not both." };
   }
@@ -262,6 +274,7 @@ async function disconnectCallers(
     base = login.owner;
   }
   let removed = 0;
+  const revoked = new Map<CredentialLogin | undefined, unknown[]>();
   for (const held of await session.store.list()) {
     const parsed = parseCallerCredentialOwner(held.owner);
     if (parsed === undefined) continue;
@@ -272,7 +285,16 @@ async function disconnectCallers(
     ) {
       continue;
     }
-    if (await session.store.delete(held.owner)) removed++;
+    const taken = await takeCredential(session.store, held.owner);
+    if (!taken.removed) continue;
+    removed++;
+    if (options.local) continue;
+    const login = session.logins.find((each) => each.owner === parsed.base);
+    revoked.set(login, [...(revoked.get(login) ?? []), taken.value]);
+  }
+  let unrevoked = "";
+  for (const [login, values] of revoked) {
+    unrevoked += await revokeRemoved(login, values, session.store);
   }
   const scope = client === undefined ? "every client" : `"${client}"`;
   const who =
@@ -284,8 +306,43 @@ async function disconnectCallers(
     output:
       removed === 0
         ? `No grant of ${who} for ${scope} was stored.`
-        : `Removed ${removed} grant${removed === 1 ? "" : "s"} of ${who} for ${scope}. Each is asked to sign in again on their next call.`,
+        : `Removed ${removed} grant${removed === 1 ? "" : "s"} of ${who} for ${scope}. Each is asked to sign in again on their next call.${unrevoked}`,
   };
+}
+
+/**
+ * End at the vendor the grants behind removed credentials, and say which
+ * the vendor did not confirm: those stay listed there until the person
+ * removes them or they expire. Empty when there is nothing to say.
+ */
+async function revokeRemoved(
+  login: CredentialLogin | undefined,
+  values: readonly unknown[],
+  remaining: CredentialStore,
+): Promise<string> {
+  if (login?.revoke === undefined) return "";
+  const revoke = login.revoke.bind(login);
+  const reasons: string[] = [];
+  let shared = 0;
+  for (let at = 0; at < values.length; at += REVOKE_CONCURRENCY) {
+    const batch = values.slice(at, at + REVOKE_CONCURRENCY);
+    for (const revocation of await Promise.all(
+      batch.map((value): Promise<CredentialRevocation> =>
+        value === undefined
+          ? Promise.resolve({ status: "failed", reason: "unread" })
+          : revoke(value, remaining),
+      ),
+    )) {
+      if (revocation.status === "failed") reasons.push(revocation.reason);
+      if (revocation.status === "shared") shared++;
+    }
+  }
+  const kept =
+    shared === 0
+      ? ""
+      : `\n${shared === 1 ? "One grant was" : `${shared} grants were`} left at the vendor of "${login.id}": another stored credential holds the same vendor account, and ending the grant there would end theirs too.`;
+  if (reasons.length === 0) return kept;
+  return `${kept}\nThe vendor of "${login.id}" did not confirm it ended ${reasons.length === 1 ? "the grant" : `${reasons.length} grants`} (${[...new Set(reasons)].join(", ")}); ${reasons.length === 1 ? "it stays" : "they stay"} listed there until removed at the vendor or expired.`;
 }
 
 interface Session {

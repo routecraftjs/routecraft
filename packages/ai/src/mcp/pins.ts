@@ -6,6 +6,7 @@ import { isRecord } from "../shared/is-record.ts";
 import type {
   McpIcon,
   McpPins,
+  McpRemoteView,
   McpTool,
   McpToolAnnotations,
   McpToolClass,
@@ -40,6 +41,8 @@ export interface McpPinnedDefinition {
   outputSchema?: Record<string, unknown>;
   annotations?: McpToolAnnotations;
   icons?: McpIcon[];
+  /** The remote's MCP Apps view, so a changed or added view is a changed definition. */
+  ui?: McpRemoteView;
 }
 
 /** One approved tool in the lockfile. */
@@ -119,7 +122,44 @@ export function pinnedDefinition(tool: McpTool): McpPinnedDefinition {
     definition.annotations = tool.annotations;
   }
   if (tool.icons !== undefined) definition.icons = tool.icons;
+  const ui = remoteViewOf(tool);
+  if (ui !== undefined) definition.ui = ui;
   return definition;
+}
+
+/**
+ * The tool a locked definition was pinned from, with its view back under
+ * `_meta.ui`, so replaying it lists the same definition it was approved as.
+ *
+ * @internal
+ */
+export function toolOfPinned(definition: McpPinnedDefinition): McpTool {
+  const { ui, ...rest } = definition;
+  const tool = rest as McpTool;
+  return ui === undefined ? tool : { ...tool, _meta: { ui } };
+}
+
+/**
+ * The view a listed tool points at under `_meta.ui`, or `undefined` when it
+ * names none a host could read: only a `ui://` resource is a view.
+ *
+ * @internal
+ */
+export function remoteViewOf(tool: McpTool): McpRemoteView | undefined {
+  const ui: unknown = tool._meta?.ui;
+  if (!isRecord(ui)) return undefined;
+  const { resourceUri, visibility } = ui;
+  if (typeof resourceUri !== "string" || !resourceUri.startsWith("ui://")) {
+    return undefined;
+  }
+  const view: McpRemoteView = { resourceUri };
+  if (
+    Array.isArray(visibility) &&
+    visibility.every((each) => typeof each === "string")
+  ) {
+    view.visibility = visibility as string[];
+  }
+  return view;
 }
 
 /**

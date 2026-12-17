@@ -62,3 +62,8 @@ export { PAGE_FIELDS } from "./plugins/ops/pagination.ts";
 export { refuseBrowserCredential } from "./plugins/http/credentials.ts";
 export { parseCookies } from "./plugins/http/cookies.ts";
 export { carryAdmission } from "./auth/admission.ts";
+export {
+  AGENT_RUNS_INSTRUMENT,
+  AGENT_TOKEN_INSTRUMENTS,
+} from "./telemetry/agent-usage.ts";
+export { storesUnsealed } from "./plugins/credentials/unsealed.ts";

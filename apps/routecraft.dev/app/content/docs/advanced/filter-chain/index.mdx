@@ -62,7 +62,6 @@ craft()
   .cache({ ttl: 60_000, key: e => String(e.headers[HeadersKeys.ROUTE_ID]) })
   .from(http({ path: '/employees' }))
   .enrich(loadEmployees)
-  .to(noop())
 
 craft()
   .id('list-employees')
@@ -71,7 +70,6 @@ craft()
   .authorize({ roles: ['hr'] })
   .from(http({ path: '/employees' }))
   .enrich(loadEmployees)
-  .to(noop())
 
 craft()
   .id('list-employees')
@@ -80,7 +78,6 @@ craft()
   .authorize({ roles: ['hr'] })
   .from(http({ path: '/employees' }))
   .enrich(loadEmployees)
-  .to(noop())
 ```
 
 All three run `error` → `authorize` → `parse` → `input` →

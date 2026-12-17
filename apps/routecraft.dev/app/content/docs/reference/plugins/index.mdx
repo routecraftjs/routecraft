@@ -221,6 +221,7 @@ The ports the framework ships:
 | `OPS` | `routecraft.ops@5` | `routecraft.ops` |
 | `TELEMETRY` | `routecraft.telemetry@2` | `routecraft.telemetry` (see [reading the store](/docs/introduction/monitoring#reading-the-store)) |
 | `TRACE_SPANS` | `routecraft.trace.spans@1` | `routecraft.telemetry` |
+| `METER` | `routecraft.meter@1` | `routecraft.telemetry` (see [meter and rollups](/docs/introduction/monitoring#meter)) |
 | `CREDENTIALS` | `routecraft.credentials@2` | `routecraft.credentials` (default; see [`credentials`](/docs/reference/configuration#credentials)) |
 | `CRON_DEFAULTS` | `routecraft.cron.defaults@1` | `routecraft.cron` |
 | `MAIL` | `routecraft.mail@1` | `routecraft.mail` |
@@ -483,7 +484,7 @@ A plugin whose facet a route may need inside an adapter option exports the same 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `commands` | `Record<string, ToolingCommand>` | `craft <namespace> <key>`. A key is one word of letters, digits, `-` and `_` that starts with a letter or digit, and so is the namespace of a plugin that declares commands. A repeatable plugin may not declare commands (`RC1117`): its installs share one namespace. |
-| `logins` | `() => CredentialLogin[]` | The logins the plugin's configuration declares, run by `craft connect <id>`. Pure: called by every tool that reads it, never by the application. Two logins with one `id` or one `owner` across the application are `RC5003`. A login marked `callers: true` holds one credential per caller rather than one under `owner`: `craft connect <id>` refuses because callers sign in themselves, `craft connect --list` shows who signed in, and `craft disconnect <id> --subject <sub>` or `--all-callers` removes their credentials. |
+| `logins` | `() => CredentialLogin[]` | The logins the plugin's configuration declares, run by `craft connect <id>`. Pure: called by every tool that reads it, never by the application. Two logins with one `id` or one `owner` across the application are `RC5003`. A login marked `callers: true` holds one credential per caller rather than one under `owner`: `craft connect <id>` refuses because callers sign in themselves, `craft connect --list` shows who signed in, and `craft disconnect <id> --subject <sub>` or `--all-callers` removes their credentials. A login may also carry `revoke(value, remaining)`, which `craft disconnect` calls with each value it removed and the store as it stands after the removal, to end the grant at its issuer, and which answers `{ status: "revoked" \| "unsupported" \| "shared" }` or `{ status: "failed", reason }` without throwing. `shared` is a grant another stored credential still relies on, left in place. |
 
 A `ToolingCommand` is `{ summary, usage?, run(args, context) }`, and `run` resolves to `{ code, output?, error? }`: the exit code, and what to print on standard output and standard error. Its `context` carries:
 

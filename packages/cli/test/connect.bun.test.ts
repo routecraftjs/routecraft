@@ -19,6 +19,11 @@ const logins = () => [
     owner: "test:demo",
     description: "https://demo.test/mcp",
     keeps: ["test-registration:demo"],
+    async revoke(value) {
+      return value?.code === "c-1"
+        ? { status: "failed", reason: "timeout" }
+        : { status: "unsupported" };
+    },
     async login(store, io) {
       await io.openUrl(new URL("https://as.test/authorize"));
       // A request without an authorization response must not end the wait.
@@ -301,15 +306,32 @@ describe("craft connect", () => {
   /**
    * @case Disconnecting removes the credential
    * @preconditions demo connected
-   * @expectedResult Exit 0, the store no longer holds it, and a second disconnect says nothing was held
+   * @expectedResult Exit 0, the store no longer holds it, the vendor's unconfirmed revocation is reported, and a second disconnect says nothing was held
    */
   test("disconnect removes the credential", async () => {
     await connectCommand("demo", { open: false, stderr: quiet });
-    expect((await disconnectCommand("demo")).code).toBe(0);
+    const result = await disconnectCommand("demo");
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      'The vendor of "demo" did not confirm it ended the grant (timeout)',
+    );
     expect(await stored()).toBeUndefined();
     expect((await disconnectCommand("demo")).output).toContain(
       "held no credential",
     );
+  });
+
+  /**
+   * @case Disconnecting locally after an export
+   * @preconditions demo connected; its login's revoke reports a timeout
+   * @expectedResult --local removes the credential and never asks the vendor, so no unconfirmed grant is reported
+   */
+  test("disconnect --local leaves the vendor alone", async () => {
+    await connectCommand("demo", { open: false, stderr: quiet });
+    const result = await disconnectCommand("demo", { local: true });
+    expect(result.code).toBe(0);
+    expect(await stored()).toBeUndefined();
+    expect(result.output).not.toContain("did not confirm");
   });
 
   /**
@@ -365,6 +387,11 @@ const logins = () => [
     owner: "test:team",
     description: "https://team.test/mcp",
     callers: true,
+    async revoke(value) {
+      return value.token === "alice"
+        ? { status: "revoked" }
+        : { status: "failed", reason: "503" };
+    },
     async login() {
       throw new Error("a per-caller login must never run from the CLI");
     },
@@ -463,6 +490,7 @@ describe("craft connect: per-caller clients", () => {
   test("disconnect --subject removes one caller's grant", async () => {
     const result = await disconnectCommand("team", { subject: "alice" });
     expect(result.code).toBe(0);
+    expect(result.output).not.toContain("did not confirm");
     const left = await owners();
     expect(left.length).toBe(1);
     expect(left[0]).toContain("bob");
@@ -487,12 +515,15 @@ describe("craft connect: per-caller clients", () => {
   /**
    * @case Removing every caller's grant for a client
    * @preconditions Alice and Bob each hold a grant for "team"
-   * @expectedResult --all-callers empties the store
+   * @expectedResult --all-callers empties the store, and names the one grant the vendor did not confirm it ended
    */
   test("disconnect --all-callers removes every grant", async () => {
     const result = await disconnectCommand("team", { allCallers: true });
     expect(result.code).toBe(0);
     expect(await owners()).toEqual([]);
+    expect(result.output).toContain(
+      'The vendor of "team" did not confirm it ended the grant (503)',
+    );
   });
 
   /**

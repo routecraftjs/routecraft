@@ -130,14 +130,14 @@ export default defineProject({
       dbPath: './logs/telemetry.db', // custom path (default .routecraft/telemetry.db)
       eventBatchSize: 100,           // events buffered before flush (default 50)
       eventFlushInterval: 2000,      // max time between flushes (default 1000)
-      retention: { exchanges: '90d', events: '30d', snapshots: '7d' }, // rows kept by age
+      retention: { exchanges: '90d', events: '30d', snapshots: '7d', rollups: '400d' }, // rows kept by age
       exclude: { tags: ['health-probe'] }, // routes whose exchanges are not stored
     },
   },
 })
 ```
 
-`retention` keeps rows by age, per kind: exchanges by when they ended (a run parked at a `.defer()` is kept until it settles, and one left unfinished counts from its start unless it is still running in this process, so a crash's leftovers go too), events by their timestamp (an exchange's events go together once the newest is past the age, so a trace is never cut short, and stay while the run is parked or still running in this process), snapshots by when they were captured. The defaults are 30 days of exchanges and events and 7 days of snapshots. Rows older than their age are removed in small batches when the application starts and every minute after; removing an exchange removes its events and its snapshot with it, so an `events` or `snapshots` age you set may not be longer than `exchanges` (`RC5003`), and one you leave unset shrinks to match. `false` keeps a kind for good; `events` and `snapshots` can be `false` only while `exchanges` is too, since an exchange's age would remove them anyway (`RC5003`). Another process writing to the same file is not seen as running, so share a file only between processes whose longest run fits in the exchange age. During a rolling deploy, a 0.7 writer on the same file still prunes by row count (`maxExchanges`, `maxEvents`), so age retention holds only once the last 0.7 writer has stopped. Disk use follows traffic: a busy application keeps every row of the window, so size the volume for it, or shorten the ages.
+`retention` keeps rows by age, per kind: exchanges by when they ended (a run parked at a `.defer()` is kept until it settles, and one left unfinished counts from its start unless it is still running in this process, so a crash's leftovers go too), events by their timestamp (an exchange's events go together once the newest is past the age, so a trace is never cut short, and stay while the run is parked or still running in this process), snapshots by when they were captured. The defaults are 30 days of exchanges and events and 7 days of snapshots. `rollups` is how long the [meter](#meter)'s day rollups are kept, 400 days by default, apart from the raw rows. Rows older than their age are removed in small batches when the application starts and every minute after; removing an exchange removes its events and its snapshot with it, so an `events` or `snapshots` age you set may not be longer than `exchanges` (`RC5003`), and one you leave unset shrinks to match. `false` keeps a kind for good; `events` and `snapshots` can be `false` only while `exchanges` is too, since an exchange's age would remove them anyway (`RC5003`). Another process writing to the same file is not seen as running, so share a file only between processes whose longest run fits in the exchange age. During a rolling deploy, a 0.7 writer on the same file still prunes by row count (`maxExchanges`, `maxEvents`), so age retention holds only once the last 0.7 writer has stopped. Disk use follows traffic: a busy application keeps every row of the window, so size the volume for it, or shorten the ages.
 
 `exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (its `context:error` included), no snapshot. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. By default routes tagged `ops` or `site` are left out, which is every [ops route](/docs/reference/plugins/opsplugin#ops-routes) and every [`site()`](/docs/reference/adapters/site) route, so a dashboard polling the instance and the scripts and images of a web app do not fill the store; the default holds until you set `tags` yourself, so `tags: []` stores them again and other exclusions leave it in place.
 
@@ -176,7 +176,56 @@ Each exchange row says who ran it, how it ended and, for a failure, where:
 
 `exchanges()` filters by `routeId`, `status`, `from` and `to` (start time, ISO 8601 with `Z` or an offset, `to` exclusive), `correlationId`, `errorCode`, `principal` and `ids`, combined with AND; an unknown status or a time without a zone is `RC5003`. The first page carries `total`, the number of rows the whole filter matches; pages after it leave it out. `events()` takes `from` and `to` too. `exchange(id, contextId?)` and `steps(exchangeId, contextId?)` take the context to tell apart an id recorded by two runs of the application; without it they read the latest. `steps()` reads an exchange's steps in the order they started: index, operation, adapter, offset from the exchange's start, duration, attempt and outcome. A store an earlier version wrote gains the new columns when the application next opens it, filled from the stored events where they hold the answer; refusals it recorded keep the status `failed`.
 
-The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it.
+The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it. With the [ops plugin](/docs/reference/plugins/opsplugin#reading-the-telemetry-store) beside it, the same reads are ops routes and MCP tools: `GET /ops/exchanges`, `/ops/events/history`, `/ops/metrics` and the rest.
+
+### Meter and rollups \{#meter}
+
+Counts and durations live apart from the raw rows, so a total does not shrink when old exchanges and events are pruned. The telemetry plugin provides a meter through the `METER` port, and every measurement is added to a rollup as it is taken: one row per instrument, label set and minute, hour and day. Minute rows are kept for 2 days and hour rows for 35, enough for the last-hour, last-day, week and month views; day rows are kept for `retention.rollups`, and minute and hour rows never longer than that. With the SQLite sink off the port is still provided and keeps nothing.
+
+The framework and the first-party plugins feed these instruments:
+
+| Instrument | Kind | Labels |
+| --- | --- | --- |
+| `routecraft.exchanges` | counter | `route`, `status` (`completed`, `failed`, `refused`, `dropped`, `expired`, `denied`), `error_code` on a failure that carries one |
+| `routecraft.exchange.duration` | histogram, ms | `route`, `status` |
+| `routecraft.agent.runs` | counter | `agent`, `model`, `route`, `subject` and `issuer` of the caller when the run had one |
+| `routecraft.agent.tokens.input`, `.output`, `.cache_read`, `.cache_write` | counter, tokens | the same as `routecraft.agent.runs`; `input` counts the input neither read from nor written to the cache, so the four sum to every token a run spent |
+| `routecraft.mcp.remote.calls` | counter | `server`, `tool`, `policy`, `outcome` |
+| `routecraft.mcp.remote.duration` | histogram, ms | `server`, `tool`, `outcome` |
+| `routecraft.mcp.pins` | counter | `server`, `transition` (`held`, `changed`, `removed`) |
+
+The exchange instruments leave out the routes the store excludes; agent and MCP spend is counted on every route, since a cost total that skips routes is wrong. A plugin measures its own work the same way: declare `optional: [METER]`, declare an instrument once in `bind`, and measure. A name is lowercase dotted words; declaring it again with another kind or other bounds is `RC5074`. A label is one series, so give it a bounded set of values, never an argument or error text. The agent instruments are the one exception that labels a caller, so spend can be read per person: each distinct caller adds rows, and those rows keep the caller's `subject` for as long as `retention.rollups`, which is longer than the exchanges they came from. An instrument keeps at most 2,000 label sets per process; past that, new ones count under `{ overflow: true }` and the meter warns once.
+
+```ts
+import { definePlugin, METER } from '@routecraft/routecraft'
+
+export const invoices = definePlugin({
+  id: 'acme.invoices',
+  optional: [METER],
+  bind(c) {
+    const sent = c.lookup(METER)?.counter('acme.invoices.sent')
+    c.observe('route:exchange:completed', ({ details }) => {
+      if (details.routeId === 'send-invoice') sent?.add(1, { channel: 'mail' })
+    })
+  },
+})
+```
+
+`rollups()` on the reader answers one instrument per label set and bucket: `from` and `to` (ISO 8601 times with a zone, default the last 24 hours), `resolution` (`1m`, `1h` or `1d`, chosen from the window when left out), `groupBy` label keys to keep apart, and `where` labels to match. Each series has its points and a total; a histogram's total carries `p50`, `p95` and `p99`, read as the upper bound of the bucket the rank falls in. A read never spans more than its resolution is kept: a minute read covers at most 2 days, an hour read at most 35 and a day read at most 3,660; a wider window, a time without a zone, or a read of more than 100,000 points is `RC5059`. A counter is summed per `groupBy` value as it is read, so the limit counts the answer, not the label sets behind it.
+
+```ts
+import { openTelemetryReader } from '@routecraft/routecraft'
+
+const reader = await openTelemetryReader()
+const spend = reader.rollups({
+  instrument: 'routecraft.agent.tokens.output',
+  from: '2026-12-01T00:00:00Z',
+  resolution: '1d',
+  groupBy: ['model'],
+})
+for (const series of spend.series) console.log(series.labels['model'], series.total.sum)
+reader.close()
+```
 
 ### Exporting traces to an external provider
 
