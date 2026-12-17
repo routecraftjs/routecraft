@@ -242,7 +242,7 @@ const readOnlyTool = (ex: Exchange) =>
 
 **Overriding a vendor's view.** The star route passes every view through; an exact route gives one tool ours:
 
-```ts skip="fragment: the posthog client is registered in mcpPlugin({ clients })"
+```ts
 craft()
   .id('posthog')
   .from(mcp({ proxy: 'posthog:*' }))
