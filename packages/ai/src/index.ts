@@ -191,6 +191,8 @@ export {
   type McpPins,
   type McpToolClass,
   type McpStdioToolCaller,
+  type McpRemoteResource,
+  type McpRemoteView,
   type McpTool,
   type McpToolAnnotations,
   type McpInput,

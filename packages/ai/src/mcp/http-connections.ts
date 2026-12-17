@@ -12,6 +12,7 @@ import type {
   McpClientAuthOptions,
   McpClientHttpConfig,
   McpRawToolResult,
+  McpRemoteResource,
   McpTool,
 } from "./types.ts";
 
@@ -47,6 +48,7 @@ interface HttpConnection extends DisposableEntry {
     arguments: Record<string, unknown>;
     _meta?: Record<string, string>;
   }): Promise<McpRawToolResult>;
+  readResource(params: { uri: string }): Promise<McpRemoteResource>;
   /** The session the remote assigned at the handshake, when it is stateful. */
   readonly sessionId: string | undefined;
 }
@@ -82,6 +84,16 @@ export interface McpHttpConnections {
     meta?: Record<string, string>,
     caller?: McpCallerConnection,
   ): Promise<McpRawToolResult>;
+  /**
+   * Read a registered client's resource, such as a tool's view, on the
+   * connection a call by the same caller would use.
+   */
+  readResource(
+    serverId: string,
+    config: McpClientHttpConfig,
+    uri: string,
+    caller?: McpCallerConnection,
+  ): Promise<McpRemoteResource>;
   /** Drop the connection on one caller's credential, when one is open. */
   evictOwner(owner: string): void;
   /**
@@ -400,6 +412,10 @@ export function createMcpHttpConnections(
         tracked(() =>
           watch(client.callTool(params) as Promise<McpRawToolResult>),
         ),
+      readResource: (params) =>
+        tracked(() =>
+          watch(client.readResource(params) as Promise<McpRemoteResource>),
+        ),
       get sessionId() {
         return transport.sessionId;
       },
@@ -469,6 +485,13 @@ export function createMcpHttpConnections(
             arguments: args,
             ...(meta !== undefined ? { _meta: meta } : {}),
           }),
+        caller,
+      ),
+    readResource: (serverId, config, uri, caller) =>
+      useAs(
+        serverId,
+        config,
+        (connection) => connection.readResource({ uri }),
         caller,
       ),
     evictOwner: dropOwner,

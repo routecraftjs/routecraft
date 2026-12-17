@@ -1,5 +1,5 @@
 import type { ReadResourceResult } from "@modelcontextprotocol/server";
-import type { McpUiOptions } from "./types.ts";
+import type { McpRemoteResource, McpUiOptions } from "./types.ts";
 
 /** MIME type the MCP Apps extension requires on a view resource. */
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
@@ -49,4 +49,19 @@ export function uiReadResult(
       },
     ],
   };
+}
+
+/**
+ * A proxied tool's view as its client served it, relayed under the URI
+ * this server lists it by. Its HTML and its `_meta` (`csp`, `permissions`,
+ * `domain`, `prefersBorder`) pass unchanged: they are the vendor's.
+ */
+export function relayedView(
+  uri: string,
+  read: McpRemoteResource,
+): ReadResourceResult {
+  return {
+    ...read,
+    contents: read.contents.map((content) => ({ ...content, uri })),
+  } as ReadResourceResult;
 }

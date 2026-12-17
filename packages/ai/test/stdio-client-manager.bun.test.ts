@@ -72,7 +72,7 @@ const MockClient = mock().mockImplementation(function (
 // interop tests that must drive the real SDK. Only the stdio loaders are
 // overridden; the HTTP loader keeps its real implementation.
 const realSdk = await import("../src/mcp/sdk.ts");
-const { MCP_CLIENT_INFO } = realSdk;
+const { MCP_CLIENT_CAPABILITIES, MCP_CLIENT_INFO } = realSdk;
 
 // The real loaders, captured before the mock replaces them in place, so the
 // suite can hand them back when it ends.
@@ -204,7 +204,7 @@ describe("StdioClientManager", () => {
     // Routecraft releases apart in their telemetry.
     expect(MockClient).toHaveBeenCalledWith(
       MCP_CLIENT_INFO,
-      expect.objectContaining({ capabilities: {} }),
+      expect.objectContaining({ capabilities: MCP_CLIENT_CAPABILITIES }),
     );
     expect(mockConnect).toHaveBeenCalledTimes(1);
     expect(mockListTools).toHaveBeenCalledTimes(1);

@@ -55,6 +55,7 @@ import type {
   McpPluginOptions,
   McpProxyRegistration,
   McpTool,
+  McpUiOptions,
 } from "./types.ts";
 import { refuseBearer } from "../mount/bearer.ts";
 import { normalizeMcpPath } from "./validate-options.ts";
@@ -71,11 +72,21 @@ import {
 } from "./cors.ts";
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
-import { consentFor, type ConsentKind } from "./consent.ts";
-import { openHopResult, unalteredHopResult } from "./dispatch.ts";
+import {
+  admittedPrincipal,
+  consentFor,
+  type ConsentKind,
+  type McpCaller,
+} from "./consent.ts";
+import {
+  openHopResult,
+  readRemoteResource,
+  unalteredHopResult,
+} from "./dispatch.ts";
 import {
   loadUiHtml,
   MCP_APP_MIME_TYPE,
+  relayedView,
   uiReadResult,
   uiResourceUri,
 } from "./ui-resource.ts";
@@ -291,6 +302,30 @@ type McpToolStamp = McpToolProvenance & McpToolMount;
 
 /** What a mount serves under one name: the entry, and the hop for a proxied tool. */
 type McpServedTool = { entry: McpLocalToolEntry; proxied?: McpProxiedEntry };
+
+/**
+ * A view a mount serves, under the `ui://` URI it lists it by: a route's
+ * own (`local`), or a proxied tool's view read from its client (`remote`).
+ */
+type McpServedView = {
+  readonly tool: string;
+  readonly title?: string | undefined;
+  readonly uri: string;
+  readonly visibility?: readonly string[] | undefined;
+} & (
+  | { readonly local: McpUiOptions }
+  | {
+      readonly remote: {
+        readonly serverId: string;
+        readonly resourceUri: string;
+      };
+    }
+);
+
+/** The `.authorize()` options that judge a served tool: the exact proxy route's, else its own. */
+function authorizersOf({ entry, proxied }: McpServedTool) {
+  return proxied?.registration.authorize ?? entry.authorize;
+}
 
 /**
  * Who a listing is for: the verified principal, and the scopes the
@@ -1206,29 +1241,13 @@ export class McpServer {
       );
     });
 
-    // A view belongs to a tool a route defines, so a client mount, which
-    // lists only proxied tools, has none to serve. A view of a tool the
-    // caller is not listed is not listed either: its name, title and URI
-    // would tell the caller what the tool listing withheld, and neither is
-    // the view of a plugin route a proxied tool took the name of.
-    const viewEntries = (): McpLocalToolEntry[] => {
-      if (mount.kind === "client") return [];
-      const served = this.servedOn(mount);
-      return this.getExposedLocalEntries().filter(
-        (entry) =>
-          served.get(entry.endpoint)?.proxied === undefined &&
-          this.admits(entry.authorize, principal),
-      );
-    };
     server.setRequestHandler("resources/list", () => ({
-      resources: viewEntries()
-        .filter((entry) => entry.ui !== undefined)
-        .map((entry) => ({
-          uri: uiResourceUri(this.options.name, entry.endpoint),
-          name: entry.endpoint,
-          ...(entry.title !== undefined ? { title: entry.title } : {}),
-          mimeType: MCP_APP_MIME_TYPE,
-        })),
+      resources: this.viewsFor(mount, principal).map((view) => ({
+        uri: view.uri,
+        name: view.tool,
+        ...(view.title !== undefined ? { title: view.title } : {}),
+        mimeType: MCP_APP_MIME_TYPE,
+      })),
     }));
 
     server.setRequestHandler("resources/templates/list", () => ({
@@ -1237,7 +1256,12 @@ export class McpServer {
 
     const notFound = this.resourceNotFound;
     server.setRequestHandler("resources/read", (request) =>
-      this.readUiResource(request.params.uri, viewEntries(), notFound),
+      this.readUiResource(
+        request.params.uri,
+        this.viewsFor(mount, principal),
+        principal,
+        notFound,
+      ),
     );
 
     return server;
@@ -1248,43 +1272,66 @@ export class McpServer {
    * pass the `tools` filter, and whose route admits the caller, resolve, so
    * a hidden tool's view is as invisible as the tool.
    *
-   * A loader failure is logged with its cause and answered generically: a
-   * file loader's error names an absolute path on this host, which is the
-   * operator's to see and not the caller's.
+   * A proxied tool's view is read from its client on the credential a call
+   * by the same caller would use, and served as the client wrote it under
+   * this server's URI. A sign-in or more-access refusal made for this caller
+   * answers with its link, as a call does; any other failure, and a loader failure, is
+   * logged with its cause and answered generically: a file loader's error
+   * names an absolute path on this host, and a client's error its address,
+   * which are the operator's to see and not the caller's.
    */
   private async readUiResource(
     uri: string,
-    entries: McpLocalToolEntry[],
+    views: McpServedView[],
+    principal: Principal | undefined,
     notFound: typeof ResourceNotFoundError,
   ): Promise<ReadResourceResult> {
-    const entry = entries.find(
-      (candidate) =>
-        candidate.ui !== undefined &&
-        uiResourceUri(this.options.name, candidate.endpoint) === uri,
-    );
-    const ui = entry?.ui;
-    if (entry === undefined || ui === undefined) {
-      throw new notFound(uri);
-    }
+    const view = views.find((candidate) => candidate.uri === uri);
+    if (view === undefined) throw new notFound(uri);
 
-    let html: string;
+    const caller: McpCaller = {
+      principal:
+        principal === undefined
+          ? undefined
+          : this.host.authority.brand(principal),
+      authority: this.host.authority,
+    };
+    let result: ReadResourceResult;
     try {
-      html = await loadUiHtml(ui);
+      result =
+        "local" in view
+          ? uiReadResult(uri, view.local, await loadUiHtml(view.local))
+          : relayedView(
+              uri,
+              await readRemoteResource(
+                this.service,
+                view.remote.serverId,
+                view.remote.resourceUri,
+                caller,
+              ),
+            );
     } catch (error) {
       const message = toolErrorLogMessage(error);
-      this.host.logger.error(
-        { tool: entry.endpoint, uri, err: error },
-        message,
-      );
+      // Only a link made for this caller, as on tools/call.
+      const consent = consentFor(error, admittedPrincipal(caller));
+      if (consent !== undefined) {
+        this.host.logger.info({ tool: view.tool, uri, err: error }, message);
+        throw new Error(
+          consent.kind === "more-access"
+            ? `View for tool "${view.tool}" needs more access than your connected account grants (AI2006). Open ${consent.url} and allow it, then open the view again.`
+            : `View for tool "${view.tool}" needs you to sign in once with your own account (AI2005). Open ${consent.url} and sign in, then open the view again.`,
+        );
+      }
+      this.host.logger.error({ tool: view.tool, uri, err: error }, message);
       this.host.emit("plugin:mcp:ui:failed", {
-        tool: entry.endpoint,
+        tool: view.tool,
         uri,
         error: message,
       });
-      throw new Error(`View for tool "${entry.endpoint}" could not be loaded`);
+      throw new Error(`View for tool "${view.tool}" could not be loaded`);
     }
-    this.host.emit("plugin:mcp:ui:served", { tool: entry.endpoint, uri });
-    return uiReadResult(uri, ui, html);
+    this.host.emit("plugin:mcp:ui:served", { tool: view.tool, uri });
+    return result;
   }
 
   /**
@@ -1599,8 +1646,8 @@ export class McpServer {
   ): McpTool[] {
     const tools: McpTool[] = [];
     const served = this.servedOn(mount);
-    for (const { entry, proxied } of served.values()) {
-      const authorizers = proxied?.registration.authorize ?? entry.authorize;
+    for (const each of served.values()) {
+      const authorizers = authorizersOf(each);
       if (
         caller !== undefined &&
         !this.admits(authorizers, caller.principal) &&
@@ -1609,9 +1656,57 @@ export class McpServer {
       ) {
         continue;
       }
-      tools.push(this.entryToMcpTool(entry));
+      tools.push(this.entryToMcpTool(each.entry, this.servedViewOf(each)));
     }
     return tools;
+  }
+
+  /**
+   * The views a mount serves a caller, one per tool it lists them: a route's
+   * own view, or the view a proxied tool's client lists for it, which an
+   * exact route's `ui` replaces. A tool the caller is not shown has no view
+   * either: its name, title and URI would tell the caller what the tool
+   * listing withheld.
+   */
+  private viewsFor(
+    mount: McpMount,
+    principal: Principal | undefined,
+  ): McpServedView[] {
+    const views: McpServedView[] = [];
+    for (const served of this.servedOn(mount).values()) {
+      const view = this.servedViewOf(served);
+      if (view !== undefined && this.admits(authorizersOf(served), principal)) {
+        views.push(view);
+      }
+    }
+    return views;
+  }
+
+  /**
+   * The one view a served tool lists, which `tools/list`, `resources/list`
+   * and `resources/read` all go by: the route's own `ui` over the view the
+   * proxied tool's client lists.
+   */
+  private servedViewOf({
+    entry,
+    proxied,
+  }: McpServedTool): McpServedView | undefined {
+    const base = {
+      tool: entry.endpoint,
+      title: entry.title,
+      uri: uiResourceUri(this.options.name, entry.endpoint),
+    };
+    if (entry.ui !== undefined) return { ...base, local: entry.ui };
+    const remote = proxied?.remote.ui;
+    if (proxied === undefined || remote === undefined) return undefined;
+    return {
+      ...base,
+      visibility: remote.visibility,
+      remote: {
+        serverId: proxied.registration.serverId,
+        resourceUri: remote.resourceUri,
+      },
+    };
   }
 
   /**
@@ -1708,7 +1803,7 @@ export class McpServer {
     const served = this.lookupTool(name, mount);
     if (served === undefined) return null;
     const needed = this.stepUpScopes(
-      served.proxied?.registration.authorize ?? served.entry.authorize,
+      authorizersOf(served),
       principal,
       grantable,
     );
@@ -1963,7 +2058,10 @@ export class McpServer {
    * flattens to `tool.outputSchema`. Header schemas are not part of the MCP
    * spec wire and are not forwarded.
    */
-  private entryToMcpTool(entry: McpLocalToolEntry): McpTool {
+  private entryToMcpTool(
+    entry: McpLocalToolEntry,
+    view?: McpServedView,
+  ): McpTool {
     const tool: McpTool = {
       name: entry.endpoint,
       description: entry.description,
@@ -1985,9 +2083,14 @@ export class McpServer {
     if (icons.length > 0) {
       tool.icons = icons;
     }
-    if (entry.ui !== undefined) {
+    if (view !== undefined) {
       tool._meta = {
-        ui: { resourceUri: uiResourceUri(this.options.name, entry.endpoint) },
+        ui: {
+          resourceUri: view.uri,
+          ...(view.visibility !== undefined
+            ? { visibility: [...view.visibility] }
+            : {}),
+        },
       };
     }
     return tool;
@@ -2322,9 +2425,10 @@ function grantableOf(
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
 /**
- * A POST whose JSON-RPC body is a single `tools/list` or `tools/call`, the
- * two requests step-up reads, with the tool a call names; `undefined` for
- * anything else. Reads a clone, so the protocol handler still gets the
+ * A POST whose JSON-RPC body is a single request that resolves a caller's
+ * own tools: `tools/list`, `tools/call` with the tool it names, and the
+ * `resources/list` and `resources/read` that serve those tools' views;
+ * `undefined` for anything else. Reads a clone, so the protocol handler still gets the
  * body; a body that does not parse is the handler's to refuse.
  */
 async function rpcCallOf(
@@ -2338,8 +2442,15 @@ async function rpcCallOf(
     return undefined;
   }
   if (!isPlainObject(body)) return undefined;
-  if (body["method"] === "tools/list") return {};
-  if (body["method"] !== "tools/call") return undefined;
+  const method = body["method"];
+  if (
+    method === "tools/list" ||
+    method === "resources/list" ||
+    method === "resources/read"
+  ) {
+    return {};
+  }
+  if (method !== "tools/call") return undefined;
   const params = body["params"];
   const name = isPlainObject(params) ? params["name"] : undefined;
   return typeof name === "string" ? { tool: name } : undefined;

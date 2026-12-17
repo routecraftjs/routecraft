@@ -1,8 +1,9 @@
-import type { McpRawToolResult, McpTool } from "./types.ts";
+import type { McpRawToolResult, McpRemoteResource, McpTool } from "./types.ts";
 import { extractContent } from "./extract-content.ts";
 import {
   loadMcpClientSdk,
   loadMcpClientStdioSdk,
+  MCP_CLIENT_CAPABILITIES,
   MCP_CLIENT_INFO,
   MCP_VERSION_NEGOTIATION,
 } from "./sdk.ts";
@@ -36,6 +37,7 @@ interface McpSdkClient {
     arguments?: Record<string, unknown>;
     _meta?: Record<string, string>;
   }): Promise<McpRawToolResult>;
+  readResource(params: { uri: string }): Promise<McpRemoteResource>;
 }
 
 /**
@@ -139,7 +141,7 @@ export class StdioClientManager {
 
     // Create client with listChanged support for auto tool refresh
     this.client = new clientMod.Client(MCP_CLIENT_INFO, {
-      capabilities: {},
+      capabilities: MCP_CLIENT_CAPABILITIES,
       versionNegotiation: MCP_VERSION_NEGOTIATION,
       listChanged: {
         tools: {
@@ -272,6 +274,20 @@ export class StdioClientManager {
       arguments: args,
       ...(meta !== undefined ? { _meta: meta } : {}),
     });
+  }
+
+  /**
+   * Read one resource from the remote MCP server, such as a tool's view.
+   *
+   * @param uri - The resource's URI on the remote
+   */
+  async readResource(uri: string): Promise<McpRemoteResource> {
+    if (!this.running || !this.client) {
+      throw new Error(
+        `Stdio client "${this.options.serverId}" is not running. Cannot read resource "${uri}".`,
+      );
+    }
+    return await this.client.readResource({ uri });
   }
 
   /** @returns The current list of tools advertised by this server. */
