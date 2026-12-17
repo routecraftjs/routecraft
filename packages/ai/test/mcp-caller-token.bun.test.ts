@@ -8,6 +8,7 @@ import {
   craft,
   direct,
   noop,
+  rcError,
   type Principal,
 } from "@routecraft/routecraft";
 import { testContext, type TestContext } from "@routecraft/testing";
@@ -336,13 +337,18 @@ describe("callerToken(): per-caller tokens", () => {
 
   /**
    * @case The source throws for Bob, then Alice calls
-   * @preconditions Alice's token is accepted; Bob's lookup fails inside the source
-   * @expectedResult Bob's call fails with RC5003 that carries none of the source's text; Alice's succeeds and the client stays enabled
+   * @preconditions Alice's token is accepted; Bob's lookup fails inside the source, plainly and then with a branded error
+   * @expectedResult Bob's calls fail with RC5003 that carries none of the source's text, only a branded error's code; Alice's succeeds and the client stays enabled
    */
   test("a source that throws for one caller fails that call only", async () => {
     server = keyRemote(URL_);
     server.issue("alice-token", "alice");
+    let branded = false;
     const service = await start((caller) => {
+      if (caller.subject === "bob" && branded)
+        throw rcError("RC5070", undefined, {
+          message: "bob-secret did not open",
+        });
       if (caller.subject === "bob")
         throw new Error("lookup of bob-secret failed");
       return "alice-token";
@@ -351,6 +357,11 @@ describe("callerToken(): per-caller tokens", () => {
     expect(error).toMatchObject({ rc: "RC5003" });
     expect((error as Error).message).not.toContain("bob-secret");
     expect((error as Error).cause).toBeUndefined();
+    branded = true;
+    const rebranded = await failure(call(service, person("bob")));
+    expect(rebranded).toMatchObject({ rc: "RC5003" });
+    expect((rebranded as Error).message).toContain("RC5070");
+    expect((rebranded as Error).message).not.toContain("bob-secret");
     await call(service, person("alice"));
     expect(server.used.at(-1)).toBe("alice-token");
     expect(service.disabledClients.size).toBe(0);

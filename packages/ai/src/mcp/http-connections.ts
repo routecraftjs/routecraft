@@ -151,6 +151,7 @@ export function createMcpHttpConnections(
    * flight, so no request is sent with a token another call put there.
    */
   async function holdToken(key: string, token: string): Promise<() => void> {
+    const deadline = Date.now() + TOKEN_WAIT_MS;
     for (;;) {
       let holder = tokens.get(key);
       if (holder === undefined) {
@@ -173,15 +174,18 @@ export function createMcpHttpConnections(
         };
       }
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const at = held.waiting.indexOf(wake);
-          if (at !== -1) held.waiting.splice(at, 1);
-          reject(
-            rcError("RC5003", undefined, {
-              message: `A request on a caller's new token waited ${TOKEN_WAIT_MS / 1000} s for requests on their previous token, and gave up.`,
-            }),
-          );
-        }, TOKEN_WAIT_MS);
+        const timer = setTimeout(
+          () => {
+            const at = held.waiting.indexOf(wake);
+            if (at !== -1) held.waiting.splice(at, 1);
+            reject(
+              rcError("RC5003", undefined, {
+                message: `A request on a caller's new token waited ${TOKEN_WAIT_MS / 1000} s for requests on their previous token, and gave up.`,
+              }),
+            );
+          },
+          Math.max(0, deadline - Date.now()),
+        );
         timer.unref?.();
         const wake = (): void => {
           clearTimeout(timer);

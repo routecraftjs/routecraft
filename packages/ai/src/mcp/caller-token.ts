@@ -200,9 +200,12 @@ export async function callerTokenFor(
   try {
     answer = await auth.source(principal);
   } catch (cause) {
-    if (isRoutecraftError(cause)) throw cause;
-    // Its text is the application's and may hold a token; logs carry a cause's text too.
-    const kind = cause instanceof Error ? cause.name : typeof cause;
+    // Its text is the application's, branded or not, and may hold a token; logs carry a cause's text too.
+    const kind = isRoutecraftError(cause)
+      ? cause.rc
+      : cause instanceof Error
+        ? cause.name
+        : typeof cause;
     throw rcError("RC5003", undefined, {
       message: `MCP client "${serverId}": the callerToken() source threw (${kind}).`,
       suggestion:
