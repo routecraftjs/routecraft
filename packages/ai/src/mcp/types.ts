@@ -39,7 +39,11 @@ export interface McpStdioToolCaller {
     args: Record<string, unknown>,
     meta?: Record<string, string>,
   ): Promise<McpRawToolResult>;
-  /** Read a resource, such as a tool's view; without it the client's views are not served. */
+  /**
+   * Read a resource, such as the view a tool lists. A caller without it
+   * still lists its tools' views, and a read of one answers the generic
+   * view failure.
+   */
   readResource?(uri: string): Promise<McpRemoteResource>;
 }
 

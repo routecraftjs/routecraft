@@ -135,8 +135,8 @@ export function pinnedDefinition(tool: McpTool): McpPinnedDefinition {
  */
 export function remoteViewOf(tool: McpTool): McpRemoteView | undefined {
   const ui: unknown = tool._meta?.ui;
-  if (ui === null || typeof ui !== "object") return undefined;
-  const { resourceUri, visibility } = ui as Record<string, unknown>;
+  if (!isRecord(ui)) return undefined;
+  const { resourceUri, visibility } = ui;
   if (typeof resourceUri !== "string" || !resourceUri.startsWith("ui://")) {
     return undefined;
   }

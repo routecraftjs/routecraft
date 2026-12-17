@@ -7,7 +7,8 @@ import {
  * A stateful remote MCP server reached through a stubbed `fetch`, with no
  * socket. Each `initialize` opens a session, and a request carrying an
  * unknown `Mcp-Session-Id` gets the 404 the spec prescribes. It serves
- * `echo`, and `slow`, which answers once {@link releaseSlow} is called.
+ * `echo`, `slow`, which answers once {@link releaseSlow} is called, and
+ * one MCP Apps view at {@link REMOTE_VIEW_URI}.
  *
  * Faults, each for the next `tools/call` unless said otherwise:
  * - {@link dropSessions} forgets every session, as a restarted remote does;
@@ -17,6 +18,10 @@ import {
  * - {@link staleOnEveryCall} answers every `tools/call` from now on with the
  *   stale-session 404, while the handshake still succeeds.
  */
+/** The view the remote serves, as `resources/read` answers it. */
+export const REMOTE_VIEW_URI = "ui://remote/view.html";
+export const REMOTE_VIEW_HTML = "<!doctype html><p>remote view</p>";
+
 export function statefulRemote(url: string) {
   const sessions = new Map<string, WebStandardStreamableHTTPServerTransport>();
   const counts = { initialize: 0, call: 0, stale: 0, terminated: 0 };
@@ -77,6 +82,20 @@ export function statefulRemote(url: string) {
       await slowGate;
       return { content: [{ type: "text", text: "slow done" }] };
     });
+    server.registerResource(
+      "view",
+      REMOTE_VIEW_URI,
+      { mimeType: "text/html;profile=mcp-app" },
+      (uri) => ({
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "text/html;profile=mcp-app",
+            text: REMOTE_VIEW_HTML,
+          },
+        ],
+      }),
+    );
     await server.connect(transport);
     return transport.handleRequest(request);
   }

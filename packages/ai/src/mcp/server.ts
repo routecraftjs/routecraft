@@ -17,7 +17,6 @@ import {
   isRoutecraftError,
   isDeferred,
   type Authority,
-  rcCodeOf,
   rcError,
   requireWebIngress,
   type CallerRefusalOrigin,
@@ -55,7 +54,6 @@ import type {
   McpLocalToolEntry,
   McpPluginOptions,
   McpProxyRegistration,
-  McpRemoteView,
   McpTool,
   McpUiOptions,
 } from "./types.ts";
@@ -74,7 +72,12 @@ import {
 } from "./cors.ts";
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
-import { consentFor, type ConsentKind } from "./consent.ts";
+import {
+  admittedPrincipal,
+  consentFor,
+  type ConsentKind,
+  type McpCaller,
+} from "./consent.ts";
 import {
   openHopResult,
   readRemoteResource,
@@ -307,10 +310,21 @@ type McpServedView = {
   readonly tool: string;
   readonly title?: string | undefined;
   readonly uri: string;
+  readonly visibility?: readonly string[] | undefined;
 } & (
   | { readonly local: McpUiOptions }
-  | { readonly remote: { readonly serverId: string; readonly uri: string } }
+  | {
+      readonly remote: {
+        readonly serverId: string;
+        readonly resourceUri: string;
+      };
+    }
 );
+
+/** The `.authorize()` options that judge a served tool: the exact proxy route's, else its own. */
+function authorizersOf({ entry, proxied }: McpServedTool) {
+  return proxied?.registration.authorize ?? entry.authorize;
+}
 
 /**
  * Who a listing is for: the verified principal, and the scopes the
@@ -1262,8 +1276,8 @@ export class McpServer {
    *
    * A proxied tool's view is read from its client on the credential a call
    * by the same caller would use, and served as the client wrote it under
-   * this server's URI. A sign-in or more-access refusal reaches the caller
-   * as it would on a call; any other failure, and a loader failure, is
+   * this server's URI. A sign-in or more-access refusal made for this caller
+   * answers with its link, as a call does; any other failure, and a loader failure, is
    * logged with its cause and answered generically: a file loader's error
    * names an absolute path on this host, and a client's error its address,
    * which are the operator's to see and not the caller's.
@@ -1277,6 +1291,13 @@ export class McpServer {
     const view = views.find((candidate) => candidate.uri === uri);
     if (view === undefined) throw new notFound(uri);
 
+    const caller: McpCaller = {
+      principal:
+        principal === undefined
+          ? undefined
+          : this.host.authority.brand(principal),
+      authority: this.host.authority,
+    };
     let result: ReadResourceResult;
     try {
       result =
@@ -1287,20 +1308,22 @@ export class McpServer {
               await readRemoteResource(
                 this.service,
                 view.remote.serverId,
-                view.remote.uri,
-                {
-                  principal:
-                    principal === undefined
-                      ? undefined
-                      : this.host.authority.brand(principal),
-                  authority: this.host.authority,
-                },
+                view.remote.resourceUri,
+                caller,
               ),
             );
     } catch (error) {
-      const code = rcCodeOf(error);
-      if (code === "AI2005" || code === "AI2006") throw error;
       const message = toolErrorLogMessage(error);
+      // Only a link made for this caller, as on tools/call.
+      const consent = consentFor(error, admittedPrincipal(caller));
+      if (consent !== undefined) {
+        this.host.logger.info({ tool: view.tool, uri, err: error }, message);
+        throw new Error(
+          consent.kind === "more-access"
+            ? `View for tool "${view.tool}" needs more access than your connected account grants (AI2006). Open ${consent.url} and allow it, then open the view again.`
+            : `View for tool "${view.tool}" needs you to sign in once with your own account (AI2005). Open ${consent.url} and sign in, then open the view again.`,
+        );
+      }
       this.host.logger.error({ tool: view.tool, uri, err: error }, message);
       this.host.emit("plugin:mcp:ui:failed", {
         tool: view.tool,
@@ -1625,8 +1648,8 @@ export class McpServer {
   ): McpTool[] {
     const tools: McpTool[] = [];
     const served = this.servedOn(mount);
-    for (const { entry, proxied } of served.values()) {
-      const authorizers = proxied?.registration.authorize ?? entry.authorize;
+    for (const each of served.values()) {
+      const authorizers = authorizersOf(each);
       if (
         caller !== undefined &&
         !this.admits(authorizers, caller.principal) &&
@@ -1635,7 +1658,7 @@ export class McpServer {
       ) {
         continue;
       }
-      tools.push(this.entryToMcpTool(entry, proxied?.remote.ui));
+      tools.push(this.entryToMcpTool(each.entry, this.servedViewOf(each)));
     }
     return tools;
   }
@@ -1652,35 +1675,40 @@ export class McpServer {
     principal: Principal | undefined,
   ): McpServedView[] {
     const views: McpServedView[] = [];
-    for (const { entry, proxied } of this.servedOn(mount).values()) {
-      const remote = proxied?.remote.ui;
-      if (entry.ui === undefined && remote === undefined) continue;
-      if (
-        !this.admits(
-          proxied?.registration.authorize ?? entry.authorize,
-          principal,
-        )
-      ) {
-        continue;
+    for (const served of this.servedOn(mount).values()) {
+      const view = this.servedViewOf(served);
+      if (view !== undefined && this.admits(authorizersOf(served), principal)) {
+        views.push(view);
       }
-      const view = {
-        tool: entry.endpoint,
-        title: entry.title,
-        uri: uiResourceUri(this.options.name, entry.endpoint),
-      };
-      views.push(
-        entry.ui !== undefined
-          ? { ...view, local: entry.ui }
-          : {
-              ...view,
-              remote: {
-                serverId: proxied!.registration.serverId,
-                uri: remote!.resourceUri,
-              },
-            },
-      );
     }
     return views;
+  }
+
+  /**
+   * The one view a served tool lists, which `tools/list`, `resources/list`
+   * and `resources/read` all go by: the route's own `ui` over the view the
+   * proxied tool's client lists.
+   */
+  private servedViewOf({
+    entry,
+    proxied,
+  }: McpServedTool): McpServedView | undefined {
+    const base = {
+      tool: entry.endpoint,
+      title: entry.title,
+      uri: uiResourceUri(this.options.name, entry.endpoint),
+    };
+    if (entry.ui !== undefined) return { ...base, local: entry.ui };
+    const remote = proxied?.remote.ui;
+    if (proxied === undefined || remote === undefined) return undefined;
+    return {
+      ...base,
+      visibility: remote.visibility,
+      remote: {
+        serverId: proxied.registration.serverId,
+        resourceUri: remote.resourceUri,
+      },
+    };
   }
 
   /**
@@ -1777,7 +1805,7 @@ export class McpServer {
     const served = this.lookupTool(name, mount);
     if (served === undefined) return null;
     const needed = this.stepUpScopes(
-      served.proxied?.registration.authorize ?? served.entry.authorize,
+      authorizersOf(served),
       principal,
       grantable,
     );
@@ -2024,7 +2052,7 @@ export class McpServer {
    */
   private entryToMcpTool(
     entry: McpLocalToolEntry,
-    remoteView?: McpRemoteView,
+    view?: McpServedView,
   ): McpTool {
     const tool: McpTool = {
       name: entry.endpoint,
@@ -2047,16 +2075,12 @@ export class McpServer {
     if (icons.length > 0) {
       tool.icons = icons;
     }
-    if (entry.ui !== undefined) {
-      tool._meta = {
-        ui: { resourceUri: uiResourceUri(this.options.name, entry.endpoint) },
-      };
-    } else if (remoteView !== undefined) {
+    if (view !== undefined) {
       tool._meta = {
         ui: {
-          resourceUri: uiResourceUri(this.options.name, entry.endpoint),
-          ...(remoteView.visibility !== undefined
-            ? { visibility: remoteView.visibility }
+          resourceUri: view.uri,
+          ...(view.visibility !== undefined
+            ? { visibility: [...view.visibility] }
             : {}),
         },
       };

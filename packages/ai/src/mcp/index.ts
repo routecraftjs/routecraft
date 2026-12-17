@@ -65,6 +65,8 @@ export {
   type McpProxyRegistration,
   type McpRawToolResult,
   type McpStdioToolCaller,
+  type McpRemoteResource,
+  type McpRemoteView,
   type McpResourceOptions,
   type McpServerOptions,
   type McpProxiedToolInfo,

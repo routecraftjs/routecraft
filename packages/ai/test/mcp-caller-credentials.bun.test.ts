@@ -37,11 +37,15 @@ import {
   type McpOAuthConnectOptions,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
-import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { dispatchMcpCallRaw, readRemoteResource } from "../src/mcp/dispatch.ts";
 import { consentFor } from "../src/mcp/consent.ts";
 import { StoreOAuthProvider } from "../src/mcp/connect.ts";
 import { lockTools, serializeLockfile } from "../src/mcp/pins.ts";
 import { oauthRemote, type RemoteAccount } from "./helpers/oauth-remote.ts";
+import {
+  REMOTE_VIEW_HTML,
+  REMOTE_VIEW_URI,
+} from "./helpers/stateful-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
 import { rpcBody } from "./fixtures/rpc-body.ts";
 import { agentHostOf } from "./helpers/hosts.ts";
@@ -311,6 +315,43 @@ describe("connect(): per-caller credentials", () => {
     expect(events.map((each) => each.event)).toContain(
       "plugin:mcp:grant:stored",
     );
+  });
+
+  /**
+   * @case A view is read on the caller's own credential, as a call is
+   * @preconditions A per-caller client; Alice reads the remote's view before and after she signs in
+   * @expectedResult Before: AI2005 with a sign-in link bound to Alice and no other caller. After: the view's HTML, read over HTTP with the token issued to her
+   */
+  test("a view read uses the caller's own credential", async () => {
+    server = oauthRemote(URL_);
+    const service = await start(new MemoryCredentialStore());
+    const alice = person("alice", "alice@acme.test");
+    const bob = person("bob", "bob@acme.test");
+    const read = () =>
+      readRemoteResource(service, "drive", REMOTE_VIEW_URI, {
+        principal: alice,
+        authority: authorityOf(t!.ctx),
+      });
+
+    const refused = await read().catch((thrown: unknown) => thrown);
+    expect(refused).toMatchObject({ rc: "AI2005" });
+    const link = consentFor(refused, alice)?.url;
+    expect(link?.startsWith(`${ORIGIN}/sign-in/connect?ticket=`)).toBe(true);
+    expect(consentFor(refused, bob)).toBeUndefined();
+
+    expect(
+      await signIn(service, link!, ALICE, { email: "alice@acme.test" }),
+    ).toBe("connected");
+    const view = await read();
+    expect(view.contents).toEqual([
+      expect.objectContaining({
+        uri: REMOTE_VIEW_URI,
+        text: REMOTE_VIEW_HTML,
+      }),
+    ]);
+    expect(server.accountOf(server.bearers.at(-1)!)).toEqual({
+      email: "alice@acme.test",
+    });
   });
 
   /**
