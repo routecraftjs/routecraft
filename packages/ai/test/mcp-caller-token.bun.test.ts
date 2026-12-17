@@ -21,6 +21,7 @@ import {
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { callerTokenKey } from "../src/mcp/caller-token.ts";
 import { pinMcpClients } from "../src/mcp/pin-command.ts";
 import { keyRemote } from "./helpers/key-remote.ts";
 import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
@@ -166,6 +167,32 @@ describe("callerToken(): per-caller tokens", () => {
     expect(server.used.at(-1)).toBe("alice-1");
     server.remote.releaseSlow();
     await Promise.all([slow, echo]);
+    expect(server.used.at(-1)).toBe("alice-2");
+  });
+
+  /**
+   * @case Alice's connection is evicted while a call still runs on it, a new one opens, and her token then changes
+   * @preconditions The evicted connection closes only after its replacement opened
+   * @expectedResult The replacement carries her new token: the old connection closing does not take the token away from it
+   */
+  test("a retiring connection leaves its replacement the caller's token", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-1", "alice");
+    server.issue("alice-2", "alice");
+    tokens.set("alice", "alice-1");
+    const service = await start();
+    const slow = dispatchMcpCallRaw(service, "vendor", "slow", {}, undefined, {
+      principal: person("alice"),
+      authority: authorityOf(t!.ctx),
+    });
+    while (server.remote.counts.call === 0) await sleep(5);
+    service.http.evictOwner(callerTokenKey("vendor", person("alice")));
+    await call(service, person("alice"));
+    server.remote.releaseSlow();
+    await slow;
+    await sleep(20);
+    tokens.set("alice", "alice-2");
+    await call(service, person("alice"));
     expect(server.used.at(-1)).toBe("alice-2");
   });
 

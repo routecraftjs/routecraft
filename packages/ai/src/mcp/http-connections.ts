@@ -154,7 +154,7 @@ export function createMcpHttpConnections(
     for (;;) {
       let holder = tokens.get(key);
       if (holder === undefined) {
-        holder = { current: token, active: 0, waiting: [], closed: false };
+        holder = { current: token, active: 0, waiting: [], connections: 0 };
         tokens.set(key, holder);
       }
       const held = holder;
@@ -164,11 +164,22 @@ export function createMcpHttpConnections(
         return () => {
           held.active--;
           if (held.active > 0) return;
-          if (held.closed && tokens.get(key) === held) tokens.delete(key);
+          forget(key, held);
           for (const wake of held.waiting.splice(0)) wake();
         };
       }
       await new Promise<void>((resolve) => held.waiting.push(resolve));
+    }
+  }
+
+  /** Drop a holder no request and no open connection reads any more. */
+  function forget(key: string, holder: TokenHolder): void {
+    if (
+      holder.active === 0 &&
+      holder.connections === 0 &&
+      tokens.get(key) === holder
+    ) {
+      tokens.delete(key);
     }
   }
 
@@ -236,12 +247,13 @@ export function createMcpHttpConnections(
         // Kept by the connection, so a retired one still closes its
         // session with the last token it sent.
         const holder = tokens.get(key)!;
-        holder.closed = false;
+        holder.connections++;
+        let released = false;
         const release = (): void => {
-          holder.closed = true;
-          if (tokens.get(key) === holder && holder.active === 0) {
-            tokens.delete(key);
-          }
+          if (released) return;
+          released = true;
+          holder.connections--;
+          forget(key, holder);
         };
         try {
           return await openConnection(
@@ -454,8 +466,11 @@ interface TokenHolder {
   active: number;
   /** Requests with another token, waiting for `active` to reach 0. */
   readonly waiting: Array<() => void>;
-  /** Its connection closed; the holder goes once no request needs it. */
-  closed: boolean;
+  /**
+   * Connections reading this holder, a retiring one that still closes its
+   * session included; the holder goes once none does and no request needs it.
+   */
+  connections: number;
 }
 
 function keyOf(caller: McpCallerConnection | undefined): string | undefined {

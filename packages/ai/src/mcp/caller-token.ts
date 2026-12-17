@@ -214,7 +214,12 @@ export async function heldCallerToken(
 }
 
 /** Apart from the shared connection, keyed by client id, and from the credential store's owners. */
-function callerTokenKey(serverId: string, principal: Principal): string {
+/**
+ * The connection key of one caller of a callerToken client.
+ *
+ * @internal
+ */
+export function callerTokenKey(serverId: string, principal: Principal): string {
   return `callerToken\u0000${serverId}\u0000${callerIdentity(principal)}`;
 }
 
