@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   authorityOf,
+  delegate,
   craft,
   direct,
   noop,
@@ -214,6 +215,64 @@ describe("callerToken(): per-caller tokens", () => {
   });
 
   /**
+   * @case An agent acting for Alice calls a callerToken client
+   * @preconditions A principal for the agent whose actor chain names Alice; Alice holds a token
+   * @expectedResult The call fails with AI2005 carrying no link, and the source never runs
+   */
+  test("an agent acting for someone is never handed their token", async () => {
+    server = keyRemote(URL_);
+    tokens.set("alice", "alice-token");
+    const service = await start();
+    const authority = authorityOf(t!.ctx);
+    const agent = delegate(
+      person("alice"),
+      { scheme: "test", subject: "agent-7", issuer: IDP },
+      {},
+      authority,
+    );
+    const error = await failure(call(service, agent));
+    expect(error).toMatchObject({ rc: "AI2005" });
+    expect(consentUrlOf(error)).toBeUndefined();
+    expect(seen).toEqual([]);
+    expect(server.used).toEqual([]);
+  });
+
+  /**
+   * @case The source answers the bearer that admitted the caller to the gateway
+   * @preconditions Alice was admitted under audience https://gw.test/mcp; the source answers a JWT with that audience, then one for the vendor
+   * @expectedResult The first call fails with RC5003 and reaches no vendor; the vendor's own token is sent
+   */
+  test("a token issued for the gateway is refused, not forwarded", async () => {
+    server = keyRemote(URL_);
+    const jwt = (aud: string | string[]) =>
+      [
+        Buffer.from('{"alg":"none"}').toString("base64url"),
+        Buffer.from(JSON.stringify({ aud, sub: "alice" })).toString(
+          "base64url",
+        ),
+        "sig",
+      ].join(".");
+    const forwarded = jwt(["https://gw.test/mcp", "other"]);
+    const vendor = jwt("https://remote.test/mcp");
+    server.issue(vendor, "alice");
+    let answer = forwarded;
+    const service = await start(() => answer);
+    const alice = authorityOf(t!.ctx).mint({
+      scheme: "test",
+      subject: "alice",
+      issuer: IDP,
+      audience: ["https://gw.test/mcp"],
+    });
+    expect(await failure(call(service, alice))).toMatchObject({
+      rc: "RC5003",
+    });
+    expect(server.used).toEqual([]);
+    answer = vendor;
+    await call(service, alice);
+    expect(server.used.at(-1)).toBe(vendor);
+  });
+
+  /**
    * @case The source answers { signIn } for one caller and { moreAccess } for another
    * @preconditions A callerToken client
    * @expectedResult The first call fails with AI2005, the second with AI2006, each carrying the link the source gave
@@ -278,18 +337,20 @@ describe("callerToken(): per-caller tokens", () => {
   /**
    * @case The source throws for Bob, then Alice calls
    * @preconditions Alice's token is accepted; Bob's lookup fails inside the source
-   * @expectedResult Bob's call fails with the source's error; Alice's succeeds and the client stays enabled
+   * @expectedResult Bob's call fails with RC5003 that carries none of the source's text; Alice's succeeds and the client stays enabled
    */
   test("a source that throws for one caller fails that call only", async () => {
     server = keyRemote(URL_);
     server.issue("alice-token", "alice");
     const service = await start((caller) => {
-      if (caller.subject === "bob") throw new Error("session store down");
+      if (caller.subject === "bob")
+        throw new Error("lookup of bob-secret failed");
       return "alice-token";
     });
-    expect(await failure(call(service, person("bob")))).toMatchObject({
-      message: "session store down",
-    });
+    const error = await failure(call(service, person("bob")));
+    expect(error).toMatchObject({ rc: "RC5003" });
+    expect((error as Error).message).not.toContain("bob-secret");
+    expect((error as Error).cause).toBeUndefined();
     await call(service, person("alice"));
     expect(server.used.at(-1)).toBe("alice-token");
     expect(service.disabledClients.size).toBe(0);

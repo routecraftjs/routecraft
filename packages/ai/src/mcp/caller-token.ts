@@ -16,6 +16,30 @@ import type { McpClientConfig } from "./port.ts";
 const CALLER_TOKEN = Symbol.for("routecraft.ai.mcp.callerToken");
 
 /**
+ * Whether `token` is a JWT whose audience is one the caller was admitted
+ * under: the bearer that reached this gateway, not one issued for a vendor.
+ * An opaque token cannot be read, and is left to the application.
+ */
+function issuedForGateway(token: string, caller: Principal): boolean {
+  const admittedFor = caller.audience;
+  if (admittedFor === undefined || admittedFor.length === 0) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  let claims: unknown;
+  try {
+    claims = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+  } catch {
+    return false;
+  }
+  if (typeof claims !== "object" || claims === null) return false;
+  const aud = (claims as { aud?: unknown }).aud;
+  const audiences = Array.isArray(aud) ? aud : [aud];
+  return audiences.some(
+    (entry) => typeof entry === "string" && admittedFor.includes(entry),
+  );
+}
+
+/**
  * What a {@link callerToken} source answers for one caller: the bearer
  * token to call with, or the link that caller must open first.
  *
@@ -44,23 +68,27 @@ export interface McpCallerTokenAuth {
 
 /**
  * Declare that a named MCP client calls with a bearer token the application
- * finds for each caller, such as the access token of the sign-in that
- * admitted them when the gateway's own sign-in provider is also the
- * vendor's API provider.
+ * finds for each caller, issued by the vendor for its MCP server, such as
+ * a token the application obtained for that caller at the vendor itself.
  *
  * The source runs for every call with the caller's principal, and its
  * token is used for that caller alone: each caller has their own
  * connection, and no token is kept beyond it. A call with no admitted
- * caller fails closed with `AI2005` before the source runs. The source
+ * caller fails closed with `AI2005` before the source runs, and so does a
+ * call by an agent acting for someone: it is never handed the token of the
+ * person it acts for. The source
  * answers `{ signIn }` or `{ moreAccess }` to hand the caller a link, which
  * reaches them as `AI2005` or `AI2006` does for {@link connect}. A source
  * that throws, or a vendor that refuses one caller's token, fails that
  * call only.
  *
- * The token must be one issued for the vendor. The framework never
- * forwards the bearer a caller presented to the application; the source
- * decides which token of theirs the vendor gets. Look it up by issuer and
- * subject, as a subject alone can name different people at two issuers.
+ * The token must be one the vendor issued for its MCP server: a vendor
+ * that accepts a token issued for someone else accepts a stolen one too.
+ * A JWT whose audience is one the caller was admitted under is the bearer
+ * that reached this gateway, and is refused with `RC5003` rather than
+ * forwarded; an opaque token cannot be checked, so the source must never
+ * return the caller's own bearer. Look the token up by issuer and subject,
+ * as a subject alone can name different people at two issuers.
  *
  * The gateway stores no credential for these clients (an open
  * connection holds its caller's latest token in memory only), so they need no
@@ -144,10 +172,12 @@ export interface McpCallerTokenGrant {
 /**
  * Run a client's token source for the caller of one call.
  *
- * @throws AI2005 when the call has no admitted caller (with no link), or the
- *   source answers `{ signIn }` (with that link, bound to the caller)
+ * @throws AI2005 when the call has no admitted caller or one acting for
+ *   someone (with no link), or the source answers `{ signIn }` (with that
+ *   link, bound to the caller)
  * @throws AI2006 when the source answers `{ moreAccess }`
- * @throws RC5003 when the source answers anything else
+ * @throws RC5003 when the source fails, answers a token issued for this
+ *   gateway, or answers anything else
  * @internal
  */
 export async function callerTokenFor(
@@ -161,8 +191,32 @@ export async function callerTokenFor(
       message: `MCP client "${serverId}" calls with each caller's own token, and this call has no caller the application admitted.`,
     });
   }
-  const answer = await auth.source(principal);
+  if (principal.actor !== undefined) {
+    throw rcError("AI2005", undefined, {
+      message: `MCP client "${serverId}" calls with each caller's own token, and this caller acts for someone else: an agent is never handed the token of the person it acts for.`,
+    });
+  }
+  let answer: McpCallerTokenAnswer;
+  try {
+    answer = await auth.source(principal);
+  } catch (cause) {
+    if (isRoutecraftError(cause)) throw cause;
+    // Its text is the application's and may hold a token; logs carry a cause's text too.
+    const kind = cause instanceof Error ? cause.name : typeof cause;
+    throw rcError("RC5003", undefined, {
+      message: `MCP client "${serverId}": the callerToken() source threw (${kind}).`,
+      suggestion:
+        "Catch and log inside the source what you need to see; its error text is not carried, as it may hold a token.",
+    });
+  }
   if (typeof answer === "string" && answer.trim() !== "") {
+    if (issuedForGateway(answer, principal)) {
+      throw rcError("RC5003", undefined, {
+        message: `MCP client "${serverId}": the callerToken() source answered a token issued for this gateway. A token is sent only to the server it was issued for; forwarding the caller's own bearer is token passthrough.`,
+        suggestion:
+          "Return a token the vendor issued for its MCP server, or declare the client with connect() so the gateway signs each caller in at the vendor.",
+      });
+    }
     return { key: callerTokenKey(serverId, principal), token: answer };
   }
   const link = linkOf(answer);

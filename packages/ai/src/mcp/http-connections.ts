@@ -158,7 +158,11 @@ export function createMcpHttpConnections(
         tokens.set(key, holder);
       }
       const held = holder;
-      if (held.current === token || held.active === 0) {
+      // Once a new token waits, requests on the old one queue behind it, so it cannot starve.
+      if (
+        held.active === 0 ||
+        (held.current === token && held.waiting.length === 0)
+      ) {
         held.current = token;
         held.active++;
         return () => {
@@ -168,7 +172,23 @@ export function createMcpHttpConnections(
           for (const wake of held.waiting.splice(0)) wake();
         };
       }
-      await new Promise<void>((resolve) => held.waiting.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const at = held.waiting.indexOf(wake);
+          if (at !== -1) held.waiting.splice(at, 1);
+          reject(
+            rcError("RC5003", undefined, {
+              message: `A request on a caller's new token waited ${TOKEN_WAIT_MS / 1000} s for requests on their previous token, and gave up.`,
+            }),
+          );
+        }, TOKEN_WAIT_MS);
+        timer.unref?.();
+        const wake = (): void => {
+          clearTimeout(timer);
+          resolve();
+        };
+        held.waiting.push(wake);
+      });
     }
   }
 
@@ -485,6 +505,9 @@ const MAX_CALLER_CONNECTIONS = 256;
 
 /** How long closing a connection waits for the remote to end its session. */
 const TERMINATE_TIMEOUT_MS = 2_000;
+
+/** How long a request on a caller's new token waits for requests on their previous one. */
+const TOKEN_WAIT_MS = 30_000;
 
 /** Settle when `work` settles or `ms` passes, whichever is first, never rejecting. */
 async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
