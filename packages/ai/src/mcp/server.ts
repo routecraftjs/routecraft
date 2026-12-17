@@ -2425,9 +2425,10 @@ function grantableOf(
 const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 
 /**
- * A POST whose JSON-RPC body is a single `tools/list` or `tools/call`, the
- * two requests step-up reads, with the tool a call names; `undefined` for
- * anything else. Reads a clone, so the protocol handler still gets the
+ * A POST whose JSON-RPC body is a single request that resolves a caller's
+ * own tools: `tools/list`, `tools/call` with the tool it names, and the
+ * `resources/list` and `resources/read` that serve those tools' views;
+ * `undefined` for anything else. Reads a clone, so the protocol handler still gets the
  * body; a body that does not parse is the handler's to refuse.
  */
 async function rpcCallOf(
@@ -2441,8 +2442,15 @@ async function rpcCallOf(
     return undefined;
   }
   if (!isPlainObject(body)) return undefined;
-  if (body["method"] === "tools/list") return {};
-  if (body["method"] !== "tools/call") return undefined;
+  const method = body["method"];
+  if (
+    method === "tools/list" ||
+    method === "resources/list" ||
+    method === "resources/read"
+  ) {
+    return {};
+  }
+  if (method !== "tools/call") return undefined;
   const params = body["params"];
   const name = isPlainObject(params) ? params["name"] : undefined;
   return typeof name === "string" ? { tool: name } : undefined;

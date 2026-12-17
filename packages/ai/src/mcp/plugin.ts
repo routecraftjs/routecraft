@@ -33,7 +33,6 @@ import type {
   McpClientHttpConfig,
   McpClientStdioConfig,
   McpPluginOptions,
-  McpTool,
 } from "./types.ts";
 import {
   normalizeMcpPath,
@@ -76,6 +75,7 @@ import {
   readLockfile,
   type McpLockfile,
   type McpPinTransition,
+  toolOfPinned,
 } from "./pins.ts";
 
 /**
@@ -234,9 +234,8 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           service.tools.setToolsForSource(
             serverId,
             "http",
-            // A locked definition was pinned from the tool its server listed.
             Object.values(lockfile?.clients[serverId]?.tools ?? {}).map(
-              (locked) => locked.definition as McpTool,
+              (locked) => toolOfPinned(locked.definition),
             ),
           );
         }

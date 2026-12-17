@@ -128,6 +128,18 @@ export function pinnedDefinition(tool: McpTool): McpPinnedDefinition {
 }
 
 /**
+ * The tool a locked definition was pinned from, with its view back under
+ * `_meta.ui`, so replaying it lists the same definition it was approved as.
+ *
+ * @internal
+ */
+export function toolOfPinned(definition: McpPinnedDefinition): McpTool {
+  const { ui, ...rest } = definition;
+  const tool = rest as McpTool;
+  return ui === undefined ? tool : { ...tool, _meta: { ui } };
+}
+
+/**
  * The view a listed tool points at under `_meta.ui`, or `undefined` when it
  * names none a host could read: only a `ui://` resource is a view.
  *

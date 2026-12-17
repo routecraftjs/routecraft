@@ -23,7 +23,11 @@ import { mcpPort, mcpServerFor } from "./helpers/mcp-port.ts";
 import { McpToolRegistry } from "../src/mcp/tool-registry.ts";
 import type { McpClientConfig } from "../src/mcp/port.ts";
 import type { McpRemoteResource, McpTool } from "../src/mcp/types.ts";
-import { definitionHash, pinnedDefinition } from "../src/mcp/pins.ts";
+import {
+  definitionHash,
+  pinnedDefinition,
+  toolOfPinned,
+} from "../src/mcp/pins.ts";
 import { MCP_CLIENT_CAPABILITIES } from "../src/mcp/sdk.ts";
 import { bindConsent } from "../src/mcp/consent.ts";
 import { mcp } from "../src/index.ts";
@@ -373,6 +377,79 @@ describe("views on proxied tools (#1065)", () => {
   });
 });
 
+describe("views on a per-caller client's tools", () => {
+  let t: TestContext | undefined;
+  let server: McpServer | undefined;
+  let client: Client | undefined;
+
+  afterEach(async () => {
+    if (client) await client.close();
+    if (server) await server.stop();
+    if (t) await t.stop();
+    client = undefined;
+    server = undefined;
+    t = undefined;
+  });
+
+  /**
+   * @case A view of a tool listed per caller is found by the caller's resource requests
+   * @preconditions A star route over an HTTP client listed per owner, holding Alice's run_query with a ui:// view; discover names Alice's listing; a bearer caller signs in as Alice
+   * @expectedResult resources/list names the view and resources/read resolves it to Alice's tool, so the read reaches the client instead of failing as unknown
+   */
+  test("resource requests resolve the caller's own tools", async () => {
+    const registry = new McpToolRegistry();
+    registry.listsPerOwner("posthog");
+    registry.setToolsForOwner("posthog", "alice", [TOOLS[0]!]);
+    const clients = new Map<string, McpClientConfig>([
+      ["posthog", { url: "https://mcp.posthog.test/mcp" }],
+    ]);
+    const owner = new Map([["posthog", "alice"]]);
+    t = await testContext()
+      .with({
+        plugins: [
+          mcpPort({ tools: registry, clients, discover: async () => owner }),
+        ],
+      })
+      .with({ servers: { default: { host: "127.0.0.1", port: 0 } } })
+      .routes([
+        craft()
+          .id("posthog")
+          .from(mcp({ proxy: "posthog:*" }))
+          .to(mcp("posthog:*")),
+      ])
+      .build();
+    server = mcpServerFor(t.ctx, {
+      transport: "http",
+      name: "office",
+      auth: {
+        validator: () => ({
+          kind: "custom",
+          scheme: "bearer",
+          subject: "alice",
+        }),
+      },
+    });
+    await server.prepare();
+    await t.startAndWaitReady();
+    await server.start();
+    const connected = new Client({ name: "views-test", version: "1.0.0" });
+    await connected.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${server.getHttpPort()}/mcp`),
+        { requestInit: { headers: { Authorization: "Bearer alice" } } },
+      ),
+    );
+    client = connected;
+
+    expect(
+      (await connected.listResources()).resources.map((each) => each.uri),
+    ).toEqual(["ui://office/posthog_run_query"]);
+    await expect(
+      connected.readResource({ uri: "ui://office/posthog_run_query" }),
+    ).rejects.toThrow(/could not be loaded/);
+  });
+});
+
 describe("what a proxy view changes outside the server", () => {
   /**
    * @case A star proxy cannot carry a view
@@ -412,6 +489,25 @@ describe("what a proxy view changes outside the server", () => {
       definitionHash(pinnedDefinition(tool)),
     );
     expect(new Set(hashes).size).toBe(4);
+  });
+
+  /**
+   * @case A pinned view survives the lockfile round trip
+   * @preconditions A tool listed with a ui:// view for the app only, pinned, then replayed from its locked definition
+   * @expectedResult The replayed tool lists the view under _meta.ui and pins to the same hash, so a restart on the lockfile keeps the approved tool and its view
+   */
+  test("a locked definition replays its view", () => {
+    const viewed: McpTool = {
+      name: "q",
+      inputSchema: { type: "object" },
+      _meta: { ui: { resourceUri: "ui://v/a.html", visibility: ["app"] } },
+    };
+    const locked = pinnedDefinition(viewed);
+    const replayed = toolOfPinned(locked);
+    expect(replayed._meta).toEqual(viewed._meta);
+    expect(definitionHash(pinnedDefinition(replayed))).toBe(
+      definitionHash(locked),
+    );
   });
 
   /**
