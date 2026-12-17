@@ -498,6 +498,14 @@ declare module "@routecraft/routecraft" {
      */
     "plugin:mcp:grant:lost": McpGrantEvent & { reason: string };
     /**
+     * A caller disconnected and their credential was removed, but the
+     * vendor's revocation endpoint (RFC 7009) did not confirm it ended the
+     * grant: `timeout`, `unreachable`, `endpoint` (not a valid https URL,
+     * nor loopback under a loopback authorization server), or the HTTP
+     * status the vendor answered. Carries no token.
+     */
+    "plugin:mcp:grant:unrevoked": McpGrantEvent & { reason: string };
+    /**
      * A call toward a remote MCP server's tool is about to run, from any
      * caller: an MCP client at the door, an agent, or a route's own hop.
      * Carries no arguments.

@@ -67,7 +67,8 @@ export type GrantEvent =
   | "plugin:mcp:grant:required"
   | "plugin:mcp:grant:stored"
   | "plugin:mcp:grant:refused"
-  | "plugin:mcp:grant:lost";
+  | "plugin:mcp:grant:lost"
+  | "plugin:mcp:grant:unrevoked";
 
 /** What the grants need from the plugin that owns them. */
 export interface CallerGrantsHost {

@@ -937,6 +937,7 @@ export {
   callerCredentialOwner,
   callerCredentialPrefix,
   parseCallerCredentialOwner,
+  takeCredential,
 } from "./kernel/credentials.ts";
 export {
   credentialsPlugin,
@@ -948,6 +949,7 @@ export {
 } from "./plugins/credentials/index.ts";
 export {
   type CredentialLogin,
+  type CredentialRevocation,
   type CredentialLoginIO,
 } from "./kernel/tooling.ts";
 export { MemoryCredentialStore } from "./plugins/credentials/memory-store.ts";
