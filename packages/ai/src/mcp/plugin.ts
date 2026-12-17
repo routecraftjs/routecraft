@@ -65,7 +65,7 @@ import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
 import { LiveToolLists } from "./live-tools.ts";
-import { heldCallerToken, isCallerTokenAuth } from "./caller-token.ts";
+import { callerTokenOf, heldCallerToken } from "./caller-token.ts";
 import { mcpTooling } from "./tooling.ts";
 import { isStdioConfig, stdioManagerOptions } from "./client-config.ts";
 import {
@@ -120,20 +120,26 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       const lockfile = await pinnedLockfile();
       const grants = callerGrants(c, () => service);
       const tokenClients = Object.values(options.clients ?? {}).some(
-        (client) => !isStdioConfig(client) && isCallerTokenAuth(client.auth),
+        (client) => callerTokenOf(client) !== undefined,
       );
       const live =
         grants === undefined && !tokenClients
           ? undefined
           : new LiveToolLists({
               held: (serverId, caller) => {
-                const auth = service.clients.get(serverId);
-                return typeof auth === "object" &&
-                  !isStdioConfig(auth) &&
-                  isCallerTokenAuth(auth.auth)
-                  ? heldCallerToken(serverId, auth.auth, caller)
-                  : (grants?.heldOwner(serverId, caller) ??
-                      Promise.resolve(undefined));
+                const token = callerTokenOf(service.clients.get(serverId));
+                if (token === undefined) {
+                  return (
+                    grants?.heldOwner(serverId, caller) ??
+                    Promise.resolve(undefined)
+                  );
+                }
+                return heldCallerToken(serverId, token, caller, (error) =>
+                  c.logger.warn(
+                    { err: error, serverId, operation: "listTools" },
+                    "callerToken() source failed while listing tools",
+                  ),
+                );
               },
               interval: refreshInterval(),
               list: (serverId, config, caller) =>
@@ -272,7 +278,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
             `mcpPlugin: clients.${serverId}.url`,
           );
         }
-        if (!isStdioConfig(config) && isCallerTokenAuth(config.auth)) {
+        if (!isStdioConfig(config) && callerTokenOf(config) !== undefined) {
           clients.set(serverId, config);
           publishCallerTools(serverId, config);
           continue;

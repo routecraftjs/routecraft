@@ -1,6 +1,17 @@
-import { rcError, type Principal } from "@routecraft/routecraft";
+import {
+  isRoutecraftError,
+  rcError,
+  type Principal,
+} from "@routecraft/routecraft";
 import "../errors.ts";
-import { bindConsent, callerIdentity, type McpCaller } from "./consent.ts";
+import { isStdioConfig } from "./client-config.ts";
+import {
+  admittedPrincipal,
+  bindConsent,
+  callerIdentity,
+  type McpCaller,
+} from "./consent.ts";
+import type { McpClientConfig } from "./port.ts";
 
 const CALLER_TOKEN = Symbol.for("routecraft.ai.mcp.callerToken");
 
@@ -46,21 +57,32 @@ export interface McpCallerTokenAuth {
  * that throws, or a vendor that refuses one caller's token, fails that
  * call only.
  *
+ * The token must be one issued for the vendor. The framework never
+ * forwards the bearer a caller presented to the application; the source
+ * decides which token of theirs the vendor gets. Look it up by issuer and
+ * subject, as a subject alone can name different people at two issuers.
+ *
  * The gateway keeps no credential for these clients, so they need no
- * credential store and no sign-in plugin, and show no row on the
- * connections page. Without `pins`, the tools are listed on the token of a
- * caller who lists tools; `craft mcp pin` has no caller and refuses them.
+ * credential store and no sign-in plugin, show no row on the connections
+ * page, and emit no `plugin:mcp:grant:*` events. Without `pins`, the tools
+ * are listed on the token of a caller who lists tools; `craft mcp pin` has
+ * no caller and refuses them.
  *
  * Only on `mcpPlugin({ clients })`.
  *
+ * @param source - Finds the token of one caller, or the link they must open
+ * @returns The declaration to set as the client's `auth`
+ * @throws RC5003 when `source` is not a function
+ *
  * @example
  * ```ts
+ * // `sessions` stands in for wherever your sign-in keeps each person's token.
  * mcpPlugin({
  *   clients: {
  *     drive: {
  *       url: "https://drive.example.com/mcp",
  *       auth: callerToken(async (caller) => {
- *         const token = await tokens.accessTokenOf(caller);
+ *         const token = await sessions.accessTokenOf(caller.issuer, caller.subject);
  *         return token ?? { signIn: "https://app.example.com/sign-in" };
  *       }),
  *     },
@@ -93,13 +115,28 @@ export function isCallerTokenAuth(auth: unknown): auth is McpCallerTokenAuth {
 }
 
 /**
+ * The {@link callerToken} declaration of a client config, if it has one.
+ *
+ * @internal
+ */
+export function callerTokenOf(
+  config: McpClientConfig | undefined,
+): McpCallerTokenAuth | undefined {
+  return typeof config === "object" &&
+    !isStdioConfig(config) &&
+    isCallerTokenAuth(config.auth)
+    ? config.auth
+    : undefined;
+}
+
+/**
  * One caller's token for a {@link callerToken} client, and the key of the
  * connection it travels on.
  *
  * @internal
  */
 export interface McpCallerTokenGrant {
-  readonly owner: string;
+  readonly key: string;
   readonly token: string;
 }
 
@@ -117,7 +154,7 @@ export async function callerTokenFor(
   auth: McpCallerTokenAuth,
   caller: McpCaller | undefined,
 ): Promise<McpCallerTokenGrant> {
-  const principal = admitted(caller);
+  const principal = admittedPrincipal(caller);
   if (principal === undefined) {
     throw rcError("AI2005", undefined, {
       message: `MCP client "${serverId}" calls with each caller's own token, and this call has no caller the application admitted.`,
@@ -125,7 +162,7 @@ export async function callerTokenFor(
   }
   const answer = await auth.source(principal);
   if (typeof answer === "string" && answer.trim() !== "") {
-    return { owner: callerTokenOwner(serverId, principal), token: answer };
+    return { key: callerTokenKey(serverId, principal), token: answer };
   }
   const link = linkOf(answer);
   if (link === undefined) {
@@ -148,10 +185,11 @@ export async function callerTokenFor(
 }
 
 /**
- * The connection key of one caller's token for a {@link callerToken}
- * client, or `undefined` when the caller is not admitted or the source
- * answers no token. Never hands out a link: the tool listing asks, and a
- * listing is no call.
+ * One caller's token for a {@link callerToken} client, or `undefined` when
+ * the caller is not admitted or the source answers a link. Never hands out
+ * the link: the tool listing asks, and a listing is no call. Any other
+ * failure is the source's fault and goes to `failed`, so a broken source
+ * is not mistaken for a caller without a token.
  *
  * @internal
  */
@@ -159,24 +197,23 @@ export async function heldCallerToken(
   serverId: string,
   auth: McpCallerTokenAuth,
   caller: McpCaller | undefined,
+  failed: (error: unknown) => void,
 ): Promise<McpCallerTokenGrant | undefined> {
-  if (admitted(caller) === undefined) return undefined;
   try {
     return await callerTokenFor(serverId, auth, caller);
-  } catch {
+  } catch (error) {
+    if (
+      !isRoutecraftError(error) ||
+      (error.rc !== "AI2005" && error.rc !== "AI2006")
+    ) {
+      failed(error);
+    }
     return undefined;
   }
 }
 
-function admitted(caller: McpCaller | undefined): Principal | undefined {
-  const principal = caller?.principal;
-  return principal !== undefined && caller!.authority.isAuthentic(principal)
-    ? principal
-    : undefined;
-}
-
 /** Apart from the shared connection, keyed by client id, and from the credential store's owners. */
-function callerTokenOwner(serverId: string, principal: Principal): string {
+function callerTokenKey(serverId: string, principal: Principal): string {
   return `callerToken\u0000${serverId}\u0000${callerIdentity(principal)}`;
 }
 

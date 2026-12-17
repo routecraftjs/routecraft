@@ -14,7 +14,7 @@ import type { McpPinRefusal } from "./pins.ts";
 import type { McpCallerGrant, McpService } from "./port.ts";
 import type { McpHttpConnections } from "./http-connections.ts";
 import { callsAsCaller } from "./connect.ts";
-import { callerTokenFor, isCallerTokenAuth } from "./caller-token.ts";
+import { callerTokenFor, callerTokenOf } from "./caller-token.ts";
 import type { McpCaller } from "./consent.ts";
 import {
   type McpClientAuthOptions,
@@ -345,24 +345,11 @@ export async function dispatchMcpCallRaw(
   }
 
   const { http, connections } = resolveHttpConfig(service, serverId);
-  if (isCallerTokenAuth(http.auth)) {
-    const token = await callerTokenFor(serverId, http.auth, caller);
-    try {
-      return await connections.callTool(
-        serverId,
-        http,
-        toolName,
-        args,
-        meta,
-        token,
-      );
-    } catch (cause) {
-      throw transportFailure(
-        cause,
-        `mcp dispatch: failed to call tool "${toolName}" on client "${serverId}".`,
-      );
-    }
-  }
+  const token = callerTokenOf(http);
+  const tokenGrant =
+    token === undefined
+      ? undefined
+      : await callerTokenFor(serverId, token, caller);
   const auth = callsAsCaller(http.auth) ? http.auth : undefined;
   let grant: McpCallerGrant | undefined;
   if (auth !== undefined) {
@@ -381,7 +368,7 @@ export async function dispatchMcpCallRaw(
       toolName,
       args,
       meta,
-      grant?.owner,
+      tokenGrant ?? grant?.owner,
     );
   } catch (cause) {
     if (grant !== undefined) {

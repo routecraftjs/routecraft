@@ -13,6 +13,7 @@ import {
   callerToken,
   consentUrlOf,
   fixedBrowserIdentity,
+  mcp,
   mcpPlugin,
   type McpCallerTokenSource,
   type McpConnectionSource,
@@ -222,6 +223,60 @@ describe("callerToken(): per-caller tokens", () => {
   });
 
   /**
+   * @case The source throws for Bob, then Alice calls
+   * @preconditions Alice's token is accepted; Bob's lookup fails inside the source
+   * @expectedResult Bob's call fails with the source's error; Alice's succeeds and the client stays enabled
+   */
+  test("a source that throws for one caller fails that call only", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-token", "alice");
+    const service = await start((caller) => {
+      if (caller.subject === "bob") throw new Error("session store down");
+      return "alice-token";
+    });
+    expect(await failure(call(service, person("bob")))).toMatchObject({
+      message: "session store down",
+    });
+    await call(service, person("alice"));
+    expect(server.used.at(-1)).toBe("alice-token");
+    expect(service.disabledClients.size).toBe(0);
+  });
+
+  /**
+   * @case The plugin stops while Alice and Bob each hold an open connection
+   * @preconditions Both callers called once
+   * @expectedResult Each session is ended at the vendor with that caller's own token
+   */
+  test("stopping ends each caller's session with their token", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-token", "alice");
+    server.issue("bob-token", "bob");
+    tokens.set("alice", "alice-token");
+    tokens.set("bob", "bob-token");
+    const service = await start();
+    await call(service, person("alice"));
+    await call(service, person("bob"));
+    await t!.stop();
+    t = undefined;
+    expect(server.remote.counts.terminated).toBe(2);
+  });
+
+  /**
+   * @case An inline mcp({ url }) is given callerToken() as its auth
+   * @preconditions None
+   * @expectedResult It throws RC5003 asking for a named client
+   */
+  test("an inline client refuses callerToken()", () => {
+    expect(() =>
+      mcp({
+        url: URL_,
+        tool: "echo",
+        auth: callerToken(() => "t") as never,
+      }),
+    ).toThrow(expect.objectContaining({ rc: "RC5003" }));
+  });
+
+  /**
    * @case A caller who holds a token lists tools of a callerToken client without pins
    * @preconditions No tools are listed at start
    * @expectedResult The listing runs on the caller's token and publishes the vendor's tools; a caller the source has no token for lists nothing and gets no error
@@ -238,6 +293,27 @@ describe("callerToken(): per-caller tokens", () => {
     await service.discover!({ principal: person("alice"), authority });
     expect(service.tools.getTools().map((tool) => tool.name)).toContain("echo");
     expect(server.used.at(-1)).toBe("alice-token");
+  });
+
+  /**
+   * @case The source throws while a caller lists tools
+   * @preconditions A callerToken client without pins whose source fails
+   * @expectedResult The listing publishes nothing, the caller gets no error, and the failure is logged as a warning
+   */
+  test("a source that fails while listing is logged, not swallowed", async () => {
+    server = keyRemote(URL_);
+    const service = await start(() => {
+      throw new Error("session store down");
+    });
+    await service.discover!({
+      principal: person("alice"),
+      authority: authorityOf(t!.ctx),
+    });
+    expect(service.tools.getTools()).toEqual([]);
+    const warned = [t!.logger, t!.contextLogger].flatMap(
+      (logger) => logger.warn.mock.calls,
+    );
+    expect(JSON.stringify(warned)).toContain("callerToken() source failed");
   });
 
   /**

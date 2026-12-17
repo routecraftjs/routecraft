@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). And where your application's own sign-in already holds a token the vendor accepts, [`callerToken()` sends that token](#the-token-of-the-callers-own-sign-in) and nobody signs in twice. Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -304,23 +304,29 @@ When the application's own sign-in provider is also the vendor's API provider, a
 import { callerToken, mcpPlugin } from '@routecraft/ai'
 
 // Stands in for wherever your sign-in keeps each person's access token.
-declare const sessions: { accessTokenOf(subject: string): Promise<string | undefined> }
+declare const sessions: {
+  accessTokenOf(issuer: string | undefined, subject: string): Promise<string | undefined>
+}
 
 mcpPlugin({
   clients: {
     drive: {
       url: 'https://drive.example.com/mcp',
       auth: callerToken(async (caller) =>
-        (await sessions.accessTokenOf(caller.subject)) ?? { signIn: 'https://app.example.com/sign-in' },
+        (await sessions.accessTokenOf(caller.issuer, caller.subject)) ?? {
+          signIn: 'https://app.example.com/sign-in',
+        },
       ),
     },
   },
 })
 ```
 
-The function runs for every call, with the principal of the caller, and the token it returns is sent as `Authorization: Bearer <token>` on that caller's own connection and no one else's. Return `{ signIn: url }` when the caller has no usable token, and the call fails with `AI2005` carrying that link, or `{ moreAccess: url }` when their token lacks rights, and it fails with `AI2006`; either reaches the caller exactly as the link of a `connect()` client does, and `consentUrlOf(error)` returns it. A call with no admitted caller fails with `AI2005` before the function runs. A function that throws, or a vendor that refuses one person's token, fails that person's call and nobody else's, and the client stays enabled.
+The function runs for every call, with the principal of the caller, and the token it returns is sent as `Authorization: Bearer <token>` on that caller's own connection and no one else's. Return `{ signIn: url }` when the caller has no usable token, and the call fails with `AI2005` carrying that link, or `{ moreAccess: url }` when their token lacks rights, and it fails with `AI2006`; either reaches the caller exactly as the link of a `connect()` client does, and `consentUrlOf(error)` returns it. A call with no admitted caller fails with `AI2005` before the function runs. A function that throws, or a vendor that refuses one person's token, fails that person's call and nobody else's, and the client stays enabled. A vendor's 401 is a remote failure, not `AI2005`: the function knows when a token has expired, so answer `{ signIn }` then. The function runs inside the call, so a route's `.timeout()` bounds it.
 
-The gateway keeps nothing for these clients: no credential store, no sign-in plugin and no `resource.url` are needed, and the connections screen shows no row for them, since there is nothing to connect or disconnect. Refreshing an expired token is the function's job. Without `pins` the tools are listed on the token of a caller who lists tools; `craft mcp pin` has no caller, so it refuses these clients.
+Return a token issued for the vendor. The framework never forwards the bearer a caller presented to your application; which of their tokens the vendor gets is the function's choice. Look the token up by issuer and subject, as above: a subject alone can name two different people at two issuers.
+
+The gateway keeps nothing for these clients: no credential store, no sign-in plugin and no `resource.url` are needed, and the connections screen shows no row for them, since there is nothing to connect or disconnect. No `plugin:mcp:grant:*` event fires, since nothing is granted; the call itself is counted as for any client. Refreshing an expired token is the function's job. Without `pins` the tools are listed on the token of a caller who lists tools, and that list is shared as for any per-caller client; a function that throws while a caller lists tools is logged as a warning. `craft mcp pin` has no caller, so it refuses these clients. `callerToken()` works only on a client registered under `mcpPlugin({ clients })`; an inline `mcp({ url })` refuses it.
 
 #### Operating it
 

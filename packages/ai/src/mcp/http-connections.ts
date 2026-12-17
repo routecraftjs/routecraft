@@ -141,21 +141,14 @@ export function createMcpHttpConnections(
   const cache = createConnectionCache<HttpConnection>();
   // Connections on callers' credentials, by owner, in least recently used
   // order: one per caller would otherwise grow with every caller ever seen.
-  // A callerToken() connection reads its caller's latest token here, so a
-  // token leaves memory with the connection it travels on.
-  const callers = new Map<
-    string,
-    { serverId: string; used: number; token?: string }
-  >();
+  const callers = new Map<string, { serverId: string; used: number }>();
+  // The latest token of each open callerToken() connection, read per request.
+  const tokens = new Map<string, { current: string }>();
   let sweeper: ReturnType<typeof setInterval> | undefined;
 
-  function touch(serverId: string, owner: string, token?: string): void {
+  function touch(serverId: string, owner: string): void {
     callers.delete(owner);
-    callers.set(owner, {
-      serverId,
-      used: Date.now(),
-      ...(token !== undefined ? { token } : {}),
-    });
+    callers.set(owner, { serverId, used: Date.now() });
     let held = 0;
     for (const each of callers.values()) if (each.serverId === serverId) held++;
     for (const [key, each] of callers) {
@@ -209,11 +202,34 @@ export function createMcpHttpConnections(
           }),
         );
       }
-      const { owner } = caller;
-      touch(serverId, owner, caller.token);
-      return cache.getOrCreate(owner, () =>
-        openConnection(config, {
-          token: () => callers.get(owner)?.token ?? "",
+      const { key, token } = caller;
+      touch(serverId, key);
+      const held = tokens.get(key);
+      if (held !== undefined) held.current = token;
+      return cache.getOrCreate(key, async () => {
+        // Kept by the connection, so a retired one still closes its
+        // session with the token it was opened on.
+        const holder = { current: token };
+        const release = (): void => {
+          if (tokens.get(key) === holder) tokens.delete(key);
+        };
+        tokens.set(key, holder);
+        try {
+          return await openConnection(
+            config,
+            { token: () => holder.current },
+            release,
+          );
+        } catch (error) {
+          release();
+          throw error;
+        }
+      });
+    }
+    if (isCallerTokenAuth(config.auth)) {
+      return Promise.reject(
+        rcError("RC5003", undefined, {
+          message: `mcp dispatch: client "${serverId}" calls with each caller's own token, and this request has no caller.`,
         }),
       );
     }
@@ -257,6 +273,7 @@ export function createMcpHttpConnections(
   async function openConnection(
     config: McpClientHttpConfig,
     auth: CallerConnectionAuth | McpClientAuthOptions | undefined,
+    onClosed?: () => void,
   ): Promise<HttpConnection> {
     const refused =
       auth !== undefined && "refused" in auth ? auth.refused : undefined;
@@ -295,6 +312,7 @@ export function createMcpHttpConnections(
         open.delete(close);
         await bounded(transport.terminateSession(), TERMINATE_TIMEOUT_MS);
         await client.close().catch(() => undefined);
+        onClosed?.();
       })();
       return closed;
     };
@@ -377,6 +395,7 @@ export function createMcpHttpConnections(
       if (sweeper !== undefined) clearInterval(sweeper);
       sweeper = undefined;
       callers.clear();
+      tokens.clear();
       await cache.disposeAll(onError);
       await Promise.all([...open].map((close) => close()));
     },
@@ -384,7 +403,7 @@ export function createMcpHttpConnections(
 }
 
 function keyOf(caller: McpCallerConnection | undefined): string | undefined {
-  return typeof caller === "object" ? caller.owner : caller;
+  return typeof caller === "object" ? caller.key : caller;
 }
 
 /** How long a connection on a caller's credential stays open unused. */

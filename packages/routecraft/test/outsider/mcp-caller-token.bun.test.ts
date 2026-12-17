@@ -14,9 +14,12 @@ import { callerToken, consentUrlOf, mcp, mcpPlugin } from "@routecraft/ai";
 const VENDOR = "https://vendor.test/mcp";
 const SIGN_IN = "https://idp.test/sign-in";
 
-/** The access token each person's sign-in obtained, by subject. */
+/** The access token each person's sign-in obtained, by issuer and subject. */
 interface AcmeSessions {
-  accessTokenOf(subject: string): string | undefined;
+  accessTokenOf(
+    issuer: string | undefined,
+    subject: string,
+  ): string | undefined;
 }
 
 const SESSIONS = port<AcmeSessions>("acme.sessions@1");
@@ -31,7 +34,9 @@ function acmeSignIn(tokens: Record<string, string>) {
     id: "acme.sign-in",
     provides: [SESSIONS],
     bind(c) {
-      c.provide(SESSIONS, { accessTokenOf: (subject) => tokens[subject] });
+      c.provide(SESSIONS, {
+        accessTokenOf: (issuer, subject) => tokens[`${issuer} ${subject}`],
+      });
     },
   });
 }
@@ -68,7 +73,7 @@ describe("outsider: a vendor called with the token of the caller's own sign-in",
     t = await testContext()
       .with({
         plugins: [
-          acmeSignIn({ alice: "alice-access" }),
+          acmeSignIn({ "https://idp.test alice": "alice-access" }),
           definePlugin({
             id: "acme.sessions-reader",
             requires: [SESSIONS],
@@ -82,7 +87,7 @@ describe("outsider: a vendor called with the token of the caller's own sign-in",
                 url: VENDOR,
                 auth: callerToken(
                   (caller) =>
-                    sessions!.accessTokenOf(caller.subject) ?? {
+                    sessions!.accessTokenOf(caller.issuer, caller.subject) ?? {
                       signIn: SIGN_IN,
                     },
                 ),
