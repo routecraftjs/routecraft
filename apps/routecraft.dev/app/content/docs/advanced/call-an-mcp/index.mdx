@@ -90,6 +90,8 @@ If you only need to call a single external tool and do not want to register it g
 
 A URL that is not on this machine is `https`, on an inline call and on a registered client alike. Plain `http` to another host needs `allowHttp: true` beside the URL, and a redirect to another origin fails the call, except an `http` URL upgraded to `https` on the same host; the [mcp adapter reference](/docs/reference/adapters/mcp) has the rule.
 
+The OAuth requests a client makes (discovery, registration, the token exchange and refresh) never follow a redirect, and never go to a loopback, private or link-local address literal or a `localhost` name, unless the MCP server is itself on one or the client sets `allowHttp: true`. The remote server names its authorization server, so without this it would choose where codes, refresh tokens and a client secret go. Names are not resolved for this check: a public name that resolves to an internal address is for egress rules at the network edge to stop.
+
 ## Servers behind a login
 
 Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). And where your application already holds a token the vendor issued to each person for its MCP server, [`callerToken()` sends that token](#the-token-of-the-callers-own-sign-in) and nobody signs in twice. Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
@@ -148,7 +150,7 @@ The command prints one line, the seed, sealed with AES-256-GCM under the key. Se
 
 The machine you exported from still holds the same refresh token. Most authorization servers rotate it on every refresh, so whichever side refreshes first leaves the other with a refused token. After exporting, run `craft disconnect <client>` there, or do not run the application on that machine.
 
-With the key set, the store also seals every credential at rest. A credential written before the key was set stays plain until it is next written, by a refresh or a login; run `craft connect <client>` to seal it now. Without the key the store is a plain file readable by its owner only (mode 0600), and `--export` refuses. The key must be random, at least 32 characters, such as `openssl rand -base64 32` prints: it is used as given, not stretched like a password.
+With the key set, the store also seals every credential at rest. A credential written before the key was set is sealed the next time the store is opened with the key. Without the key the store is a plain file readable by its owner only (mode 0600), and `--export` refuses. The key must be random, at least 32 characters, such as `openssl rand -base64 32` prints: it is used as given, not stretched like a password.
 
 ### Each caller their own account \{#each-caller-their-own-account}
 
@@ -191,7 +193,7 @@ What this needs:
 
 - `transport: 'http'` and `resource.url`. For an OAuth client, register the callback as a redirect URI: the origin of `resource.url` followed by `{path}/connect/callback`, so `https://gateway.example.com/mcp/connect/callback` with the default `path`. It is the only address Routecraft answers a browser at. A client with no `clientId` registers that address itself.
 - A [sign-in plugin](#the-sign-in-plugin) that says who is in the browser and serves the screens. Without one the application starts and the client is switched off, with the reason in the log and on the client's `disabled` event.
-- A [credential store](/docs/reference/configuration#credentials). Set `ROUTECRAFT_CREDENTIALS_KEY` so every caller's credential is sealed at rest.
+- A [credential store](/docs/reference/configuration#credentials) that seals what it holds. On the shipped file store that means `ROUTECRAFT_CREDENTIALS_KEY`: without it the application refuses to start with `RC5003` unless `NODE_ENV` is `development` or `test`. A `credentials: { store }` of your own is trusted to protect its values itself.
 - One instance. A sign-in in progress lives in the memory of the instance that started it.
 
 With no shared credential, the application cannot list the vendor's tools at startup. Choose how the tool list is found:
@@ -292,7 +294,7 @@ connect({
 })
 ```
 
-Everything else works as for a sign-in. A caller with no key gets the same `AI2005` and link on their first call, and the link opens your sign-in plugin's confirm screen, which shows a field for the key instead of sending the browser to the vendor and hands what the person pasted to `enter`. The key is kept in the credential store under the caller's identity, sealed when `ROUTECRAFT_CREDENTIALS_KEY` is set, and no API, event, log line or screen returns it. `owner`, `mayConnect`, `account` and `accountName` apply as above, so the person who looks after an agent can paste the agent's own key. A person replaces a key by entering a new one from their connections screen, and disconnect removes it. A key pasted before `ROUTECRAFT_CREDENTIALS_KEY` was set stays plain until it is replaced, since a key is never refreshed.
+Everything else works as for a sign-in. A caller with no key gets the same `AI2005` and link on their first call, and the link opens your sign-in plugin's confirm screen, which shows a field for the key instead of sending the browser to the vendor and hands what the person pasted to `enter`. The key is kept in the credential store under the caller's identity, sealed when `ROUTECRAFT_CREDENTIALS_KEY` is set, and no API, event, log line or screen returns it. `owner`, `mayConnect`, `account` and `accountName` apply as above, so the person who looks after an agent can paste the agent's own key. A person replaces a key by entering a new one from their connections screen, and disconnect removes it.
 
 `account` and `accountName` call the vendor with the pasted key through `upstream.json()`. There is no ID token, so `sameEmail()` cannot be used. A key the `account` rule refuses is not stored, and the screen is told `wrong-account`; a lookup the vendor answers 401 or 403 tells it `invalid`, and a lookup the vendor does not answer usefully (a timeout, a 5xx) tells it `failed` and keeps nothing, so the person tries again. Without an `account` rule any key is kept. When the vendor later answers a call with 401, whatever the reason, the gateway removes that person's key, and only if it is still the key the call was made with and the failing call hands them a link to paste a new one; nobody else is affected and the client stays enabled.
 

@@ -117,6 +117,8 @@ export class SqliteCredentialStore implements CredentialStore {
     }
     try {
       db.exec("PRAGMA journal_mode = DELETE");
+      // Without it a replaced or deleted token stays readable in freed pages.
+      db.exec("PRAGMA secure_delete = ON");
       db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
       migrateSqlite(db, {
         schemaVersion: SCHEMA_VERSION,
@@ -167,6 +169,7 @@ export class SqliteCredentialStore implements CredentialStore {
   /** Seal the rows written before the key was set, so no token stays readable in the file. */
   #sealWhatIsPlain(): void {
     if (!this.#sealer) return;
+    let sealed = 0;
     this.#guard("seal the credentials stored before the key was set", () =>
       sqliteWriteTransaction(this.#db, () => {
         const plain = this.#db
@@ -183,8 +186,14 @@ export class SqliteCredentialStore implements CredentialStore {
         for (const row of plain) {
           update.run(this.#encode(row.owner, JSON.parse(row.value)), row.owner);
         }
+        sealed = plain.length;
       }),
     );
+    if (sealed > 0) {
+      this.#guard("rewrite the store without the plain values", () =>
+        this.#db.exec("VACUUM"),
+      );
+    }
   }
 
   async get(owner: string): Promise<StoredCredential | undefined> {

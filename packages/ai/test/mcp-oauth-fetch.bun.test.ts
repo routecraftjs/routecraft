@@ -24,7 +24,9 @@ describe("the fetch OAuth requests go through", () => {
    * @expectedResult Every request is refused before it is sent
    */
   test("refuses internal destinations for a client on a public host", async () => {
-    const guarded = guardedOAuthFetch(new URL("https://8.8.8.8/mcp"), false);
+    const guarded = guardedOAuthFetch(new URL("https://8.8.8.8/mcp"), {
+      allowHttp: false,
+    });
     for (const target of [
       "http://127.0.0.1:9/token",
       "https://10.0.0.5/token",
@@ -33,6 +35,10 @@ describe("the fetch OAuth requests go through", () => {
       "https://[fd00::1]/token",
       "https://[::ffff:192.168.1.1]/token",
       "https://localhost/token",
+      "https://localhost./token",
+      "https://foo.localhost./token",
+      "https://[64:ff9b::a9fe:a9fe]/token",
+      "https://[2002:a9fe:a9fe::]/token",
     ]) {
       await expect(guarded(target)).rejects.toThrow(/refused/);
     }
@@ -40,12 +46,14 @@ describe("the fetch OAuth requests go through", () => {
 
   /**
    * @case An operator allows a client on a private network
-   * @preconditions Client on a public host with allowPrivate set; target on loopback
+   * @preconditions Client on a public host with allowHttp set; target on loopback
    * @expectedResult The request is sent
    */
   test("lets an operator who set allowHttp reach a private authorization server", async () => {
     const base = await listen((res) => res.end("ok"));
-    const guarded = guardedOAuthFetch(new URL("https://8.8.8.8/mcp"), true);
+    const guarded = guardedOAuthFetch(new URL("https://8.8.8.8/mcp"), {
+      allowHttp: true,
+    });
     const response = await guarded(`${base}/token`);
     expect(await response.text()).toBe("ok");
   });
@@ -61,7 +69,9 @@ describe("the fetch OAuth requests go through", () => {
       res.writeHead(302, { location: `${elsewhere}/x` });
       res.end();
     });
-    const guarded = guardedOAuthFetch(new URL(`${base}/mcp`), false);
+    const guarded = guardedOAuthFetch(new URL(`${base}/mcp`), {
+      allowHttp: false,
+    });
     await expect(guarded(`${base}/token`)).rejects.toThrow();
   });
 });

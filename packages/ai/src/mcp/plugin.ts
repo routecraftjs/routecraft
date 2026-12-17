@@ -325,7 +325,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
               config.auth,
               c.require(CREDENTIALS),
               (why) => disable(serverId, why),
-              config.allowHttp === true,
+              { allowHttp: config.allowHttp === true },
             ),
           );
         }
@@ -519,7 +519,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           store,
           onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
         }),
-        client.allowHttp === true,
+        { allowHttp: client.allowHttp === true },
       ),
     };
   }

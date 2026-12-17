@@ -124,24 +124,26 @@ describe("sqlite credential store at rest", () => {
   /**
    * @case A key set on a store that already holds plain values
    * @preconditions A store written without a key, then opened with one
-   * @expectedResult The earlier value is sealed at open, so the file no longer holds it, and it still reads back
+   * @expectedResult The earlier values are sealed at open, so the file no longer holds it, and they still read back
    */
   test("seals earlier values when a key is set", async () => {
     const path = dbPath();
     const key = "key-one-0123456789abcdef0123456789abcdef";
     const plain = await SqliteCredentialStore.open({ path });
-    await plain.put(
-      "mcp:mail",
-      { refresh_token: "early-refresh" },
-      { ifVersion: null },
-    );
+    for (let i = 0; i < 20; i++) {
+      await plain.put(
+        `mcp:mail:${i}`,
+        { refresh_token: `early-refresh-${i}` },
+        { ifVersion: null },
+      );
+    }
     await plain.close();
     const sealed = await SqliteCredentialStore.open({
       path,
       sealer: createSealer(key),
     });
-    expect((await sealed.get("mcp:mail"))?.value).toEqual({
-      refresh_token: "early-refresh",
+    expect((await sealed.get("mcp:mail:7"))?.value).toEqual({
+      refresh_token: "early-refresh-7",
     });
     await sealed.close();
     expect(readFileSync(path).includes("early-refresh")).toBe(false);

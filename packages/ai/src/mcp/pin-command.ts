@@ -271,7 +271,7 @@ async function listClient(
         (why) => {
           loginRequired = why;
         },
-        client.allowHttp === true,
+        { allowHttp: client.allowHttp === true },
       ),
     );
   } else if (isConnectAuth(client.auth)) {
@@ -284,7 +284,7 @@ async function listClient(
         (why) => {
           loginRequired = why;
         },
-        client.allowHttp === true,
+        { allowHttp: client.allowHttp === true },
       ),
     );
   }

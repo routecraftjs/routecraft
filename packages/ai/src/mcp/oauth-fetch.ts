@@ -1,5 +1,4 @@
 import { BlockList, isIP } from "node:net";
-import { isLoopbackHostname } from "@routecraft/routecraft";
 
 /** Addresses no public authorization server answers from. */
 const internal = new BlockList();
@@ -20,7 +19,10 @@ for (const [network, prefix] of [
 for (const [network, prefix] of [
   ["::", 128],
   ["::1", 128],
+  ["64:ff9b::", 96],
+  ["2002::", 16],
   ["fc00::", 7],
+  ["fec0::", 10],
   ["fe80::", 10],
   ["ff00::", 8],
 ] as const) {
@@ -35,7 +37,11 @@ function isInternalAddress(address: string): boolean {
 
 /** Whether a host names this machine or an internal network by itself, without a lookup. */
 function isInternalHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // A trailing dot still resolves: `localhost.` is localhost.
+  const host = hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "")
+    .toLowerCase();
   if (isIP(host) !== 0) return isInternalAddress(host);
   return host === "localhost" || host.endsWith(".localhost");
 }
@@ -56,12 +62,9 @@ function isInternalHost(hostname: string): boolean {
  */
 export function guardedOAuthFetch(
   clientUrl: URL,
-  allowPrivate: boolean,
+  options: { allowHttp: boolean },
 ): typeof fetch {
-  const inward =
-    allowPrivate ||
-    isLoopbackHostname(clientUrl.hostname) ||
-    isInternalHost(clientUrl.hostname);
+  const inward = options.allowHttp || isInternalHost(clientUrl.hostname);
   const guarded = async (
     input: string | URL | Request,
     init?: RequestInit,

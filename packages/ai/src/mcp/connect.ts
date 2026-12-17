@@ -1352,7 +1352,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
  */
 export function coalescedAuthProvider(
   provider: StoreOAuthProvider,
-  allowPrivate: boolean,
+  network: { allowHttp: boolean },
 ): AuthProvider {
   let inFlight: Promise<void> | undefined;
   return {
@@ -1365,7 +1365,7 @@ export function coalescedAuthProvider(
         const { scope } = sdk.extractWWWAuthenticateParams(ctx.response);
         const result = await sdk.auth(provider, {
           serverUrl: ctx.serverUrl,
-          fetchFn: guardedOAuthFetch(new URL(ctx.serverUrl), allowPrivate),
+          fetchFn: guardedOAuthFetch(new URL(ctx.serverUrl), network),
           ...(scope !== undefined ? { scope } : {}),
         });
         if (result !== "AUTHORIZED") throw new sdk.UnauthorizedError();
@@ -1389,7 +1389,7 @@ export function storedAuthProvider(
   auth: McpConnectAuth,
   store: CredentialStore,
   onLoginRequired: (reason: string) => void,
-  allowPrivate: boolean,
+  network: { allowHttp: boolean },
 ): AuthProvider {
   return coalescedAuthProvider(
     new StoreOAuthProvider({
@@ -1398,7 +1398,7 @@ export function storedAuthProvider(
       store,
       onLoginRequired,
     }),
-    allowPrivate,
+    network,
   );
 }
 
@@ -1449,7 +1449,9 @@ export function connectLogin(
         `mcpPlugin: clients.${serverId}.url`,
       );
       const scope = scopeParam(scopeNames(auth.options.scopes));
-      const fetchFn = guardedOAuthFetch(serverUrl, options.allowHttp === true);
+      const fetchFn = guardedOAuthFetch(serverUrl, {
+        allowHttp: options.allowHttp === true,
+      });
       if (
         (await sdk.auth(provider, { serverUrl, fetchFn, ...scope })) ===
         "AUTHORIZED"

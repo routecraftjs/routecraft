@@ -273,13 +273,13 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
 
     // A per-caller MCP client's tools are this caller's own listing.
     const mcp = context.lookup(MCP);
-    const admitted = authorityOf(exchange).read(exchange);
+    const authority = authorityOf(exchange);
+    const admitted = authority.read(exchange);
     const owners =
-      admitted !== undefined && mcp?.discover !== undefined
-        ? await mcp.discover({
-            principal: admitted,
-            authority: authorityOf(exchange),
-          })
+      admitted !== undefined &&
+      mcp?.discover !== undefined &&
+      merged.tools !== undefined
+        ? await mcp.discover({ principal: admitted, authority })
         : new Map<string, string>();
     const resolveTools = (): ResolvedTool[] =>
       resolveAgentTools(merged, context, agentName, dispatchIdentity);

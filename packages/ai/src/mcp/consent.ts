@@ -650,7 +650,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         client.allowHttp === true,
         `mcpPlugin: clients.${flow.serverId}.url`,
       );
-      const fetchFn = guardedOAuthFetch(serverUrl, client.allowHttp === true);
+      const fetchFn = guardedOAuthFetch(serverUrl, {
+        allowHttp: client.allowHttp === true,
+      });
       await sdk.auth(provider, {
         serverUrl,
         fetchFn,
