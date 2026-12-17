@@ -218,11 +218,13 @@ connect({
   clientId,
   // `person` is who is signed in to the browser, `holder` is whose account it would be.
   mayConnect: (person, holder) =>
-    holder.subject === 'release-bot' && person.roles?.includes('admin') === true,
+    holder.issuer === 'https://agents.example.com' &&
+    holder.subject === 'release-bot' &&
+    person.roles?.includes('admin') === true,
 })
 ```
 
-Whoever `mayConnect` admits also sees and disconnects that holder's row on their connections screen. The rule is asked about every holder who is not the person themselves, other people included, so name the holders it admits.
+Whoever `mayConnect` admits also sees and disconnects that holder's row on their connections screen. The rule is asked about every holder who is not the person themselves, other people included, so name the holders it admits by issuer and subject: a subject alone can be taken by anyone at another identity provider.
 
 #### Which account is accepted
 
@@ -375,7 +377,7 @@ With no `clientId`, `craft connect` and the sign-in `craft mcp pin` runs for a p
 | `accountName` | Per-caller owners only: reads the connected account's name for the person's connections screen, for a vendor whose ID token does not carry one. |
 | `mayConnect` | Per-caller owners only: who, besides the holder, may connect and disconnect a holder's account. Needed for an agent that calls as itself. |
 | `clientId` | The OAuth client id registered by hand with the authorization server. Always used when set. Left out, [the gateway registers itself](#without-registering-an-app-by-hand). |
-| `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body. |
+| `clientSecret` | For an authorization server that issues a secret even to an app on the user's machine. Sent in the token request body, and only to `authorizationServer`, which it requires. |
 | `scopes` | Scopes to request, each a string or `{ scope, label?, optional? }`. Ask for the narrowest the server allows: with `owner: 'client'`, every caller a route admits acts with this credential. An `optional` scope is [the person's choice](#which-rights-a-person-grants). |
 | `authorizationServer` | The issuer URL, for a server that does not advertise one in its protected resource metadata. |
 | `resourceIndicator` | `false` drops the RFC 8707 `resource` parameter, for an authorization server that rejects it. Default `true`. |

@@ -13,7 +13,11 @@ import {
   CREDENTIALS_KEY_ENV,
   TOOL_SOURCE,
 } from "@routecraft/routecraft";
-import { rejectStaleOptions } from "@routecraft/routecraft/internal";
+import {
+  isDevelopmentRuntime,
+  rejectStaleOptions,
+  storesUnsealed,
+} from "@routecraft/routecraft/internal";
 import { isMcpAdapter } from "../brand.ts";
 import { McpServer } from "./server.ts";
 import { meterRemoteCalls } from "./usage-meter.ts";
@@ -184,9 +188,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         c.onDispose(() => grants.clear());
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
         c.routes.register(connectionsRoute(grants, c.require(AUTHORITY)));
-        if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
+        if (storesUnsealed(c.require(CREDENTIALS))) {
+          if (!isDevelopmentRuntime()) {
+            throw rcError("RC5003", undefined, {
+              message: `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the credential store would hold every caller's tokens and keys unsealed in its file.`,
+              suggestion: `Set ${CREDENTIALS_KEY_ENV}, or configure credentials: { store } with a store that protects them itself. For local work, run with NODE_ENV=development.`,
+            });
+          }
           c.logger.warn(
-            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file, and a store of your own must protect them itself.`,
+            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the credential store holds every caller's tokens unsealed in its file. Only development allows this.`,
           );
         }
       }
@@ -312,6 +322,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
               config.auth,
               c.require(CREDENTIALS),
               (why) => disable(serverId, why),
+              config.allowHttp === true,
             ),
           );
         }
@@ -505,6 +516,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           store,
           onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
         }),
+        client.allowHttp === true,
       ),
     };
   }

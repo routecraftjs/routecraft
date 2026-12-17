@@ -11,7 +11,7 @@ import { rcError } from "../../error.ts";
 import type { CraftConfig } from "@routecraft/routecraft";
 import type { SqliteDriverLoaders } from "../../shared/sqlite/driver.ts";
 import { MemoryCredentialStore } from "./memory-store.ts";
-import { sealerFromEnv } from "./seal.ts";
+import { CREDENTIALS_KEY_ENV, sealerFromEnv } from "./seal.ts";
 import {
   CREDENTIALS_SEED_ENV,
   decodeCredentialSeed,
@@ -118,6 +118,9 @@ function storeFromEnv(env: NodeJS.ProcessEnv): string | undefined {
   return named === undefined || named === "" ? undefined : named;
 }
 
+/** Keyed by a registered symbol: `/internal` and the main entry are separate bundles. */
+const STORES_UNSEALED = Symbol.for("routecraft.credentials.unsealed");
+
 /**
  * A store opened on first use, so an application with no client that needs
  * a credential never creates the file.
@@ -125,6 +128,15 @@ function storeFromEnv(env: NodeJS.ProcessEnv): string | undefined {
 class LazyCredentialStore implements CredentialStore {
   #opening: Promise<CredentialStore> | undefined;
   #owned = false;
+
+  /** Whether this opens a shipped file store with no key to seal it. */
+  get [STORES_UNSEALED](): boolean {
+    const env = this.config.env ?? process.env;
+    const configured = this.config.store ?? storeFromEnv(env);
+    if (typeof configured === "object" && "get" in configured) return false;
+    if (configured === "memory") return false;
+    return env[CREDENTIALS_KEY_ENV] === undefined;
+  }
 
   constructor(
     private readonly config: CredentialsConfig & CredentialsTestSeams,
@@ -237,6 +249,19 @@ export function credentialsPlugin(
 }
 
 const PLUGIN_CONFIG = Symbol.for("routecraft.credentials.config");
+
+/**
+ * Whether `store` is the shipped file store opened without
+ * `ROUTECRAFT_CREDENTIALS_KEY`, so it writes every value in plain JSON.
+ * A store of the application's own, or the in-memory one, answers `false`.
+ *
+ * @internal
+ */
+export function storesUnsealed(store: CredentialStore): boolean {
+  return (
+    (store as unknown as Record<symbol, unknown>)[STORES_UNSEALED] === true
+  );
+}
 
 /**
  * The credential store configuration an application uses, as `craft

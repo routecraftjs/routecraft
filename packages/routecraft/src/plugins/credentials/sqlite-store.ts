@@ -154,7 +154,37 @@ export class SqliteCredentialStore implements CredentialStore {
           : `The credential store at ${path} could not be opened.`,
       });
     }
-    return new SqliteCredentialStore(db, driver.name, options.sealer);
+    const store = new SqliteCredentialStore(db, driver.name, options.sealer);
+    try {
+      store.#sealWhatIsPlain();
+    } catch (cause) {
+      db.close();
+      throw cause;
+    }
+    return store;
+  }
+
+  /** Seal the rows written before the key was set, so no token stays readable in the file. */
+  #sealWhatIsPlain(): void {
+    if (!this.#sealer) return;
+    this.#guard("seal the credentials stored before the key was set", () =>
+      sqliteWriteTransaction(this.#db, () => {
+        const plain = this.#db
+          .prepare(
+            `SELECT owner, value FROM credentials WHERE substr(value, 1, ?) <> ?`,
+          )
+          .all(SEALED_PREFIX.length, SEALED_PREFIX) as {
+          owner: string;
+          value: string;
+        }[];
+        const update = this.#db.prepare(
+          `UPDATE credentials SET value = ? WHERE owner = ?`,
+        );
+        for (const row of plain) {
+          update.run(this.#encode(row.owner, JSON.parse(row.value)), row.owner);
+        }
+      }),
+    );
   }
 
   async get(owner: string): Promise<StoredCredential | undefined> {

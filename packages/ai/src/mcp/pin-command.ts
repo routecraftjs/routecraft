@@ -264,9 +264,15 @@ async function listClient(
     );
     authProviders.set(
       id,
-      storedAuthProvider(id, client.auth, once, (why) => {
-        loginRequired = why;
-      }),
+      storedAuthProvider(
+        id,
+        client.auth,
+        once,
+        (why) => {
+          loginRequired = why;
+        },
+        client.allowHttp === true,
+      ),
     );
   } else if (isConnectAuth(client.auth)) {
     authProviders.set(
@@ -278,6 +284,7 @@ async function listClient(
         (why) => {
           loginRequired = why;
         },
+        client.allowHttp === true,
       ),
     );
   }
