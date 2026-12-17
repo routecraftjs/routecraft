@@ -204,7 +204,7 @@ export async function callerTokenFor(
     const kind = isRoutecraftError(cause)
       ? cause.rc
       : cause instanceof Error
-        ? cause.name
+        ? "an Error"
         : typeof cause;
     throw rcError("RC5003", undefined, {
       message: `MCP client "${serverId}": the callerToken() source threw (${kind}).`,
