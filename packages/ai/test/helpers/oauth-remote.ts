@@ -41,6 +41,8 @@ export function oauthRemote(
     readonly refreshTokens?: boolean;
     /** Advertised in place of the issuer's own registration endpoint. */
     readonly registrationEndpoint?: string;
+    /** Advertise an RFC 7009 revocation endpoint, answering with this status. */
+    readonly revocation?: number;
   } = {},
 ) {
   const remote = statefulRemote(mcpUrl);
@@ -74,6 +76,12 @@ export function oauthRemote(
   /** The metadata each dynamically registered client submitted, by client id. */
   const registered = new Map<string, Record<string, unknown>>();
   let registrations = 0;
+  let revocationStatus = vendor.revocation;
+  /** Every revocation request: its form and its Authorization header. */
+  const revocations: Array<{
+    form: URLSearchParams;
+    authorization: string | null;
+  }> = [];
   const dynamic = registration === "dynamic" || registration === "both";
   const documents = registration === "document" || registration === "both";
 
@@ -165,7 +173,27 @@ export function oauthRemote(
               }
             : {}),
           ...(documents ? { client_id_metadata_document_supported: true } : {}),
+          ...(revocationStatus !== undefined
+            ? { revocation_endpoint: `${issuer}/revoke` }
+            : {}),
         });
+      }
+      if (
+        revocationStatus !== undefined &&
+        url.pathname === "/revoke" &&
+        request.method === "POST"
+      ) {
+        const form = new URLSearchParams(await request.text());
+        revocations.push({
+          form,
+          authorization: request.headers.get("authorization"),
+        });
+        if (revocationStatus === 200) {
+          const token = form.get("token") ?? "";
+          validAccess.delete(token);
+          validRefresh.delete(token);
+        }
+        return new Response(null, { status: revocationStatus });
       }
       if (
         dynamic &&
@@ -273,6 +301,11 @@ export function oauthRemote(
     remote,
     counts,
     tokenRequests,
+    revocations,
+    /** Answer later revocation requests with `status`. */
+    revocationAnswers(status: number): void {
+      revocationStatus = status;
+    },
     /** The bearer of every MCP request that carried a valid one, in order. */
     bearers,
     /** Whose account an issued token is, when the consent named one. */

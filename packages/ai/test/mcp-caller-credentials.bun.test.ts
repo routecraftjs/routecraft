@@ -169,6 +169,7 @@ describe("connect(): per-caller credentials", () => {
       "plugin:mcp:grant:stored",
       "plugin:mcp:grant:refused",
       "plugin:mcp:grant:lost",
+      "plugin:mcp:grant:unrevoked",
     ] as const) {
       t.ctx.on(event, (payload) => {
         events.push({
@@ -600,6 +601,72 @@ describe("connect(): per-caller credentials", () => {
       "not-you",
     );
     expect(await store.list()).toEqual([]);
+  });
+
+  /**
+   * @case Alice disconnects from a vendor that offers RFC 7009 revocation
+   * @preconditions The vendor advertises a revocation endpoint and answers 200
+   * @expectedResult Her grant is removed locally and her refresh token is revoked at the vendor, presented by the client it was issued to
+   */
+  test("a disconnect revokes the grant at the vendor", async () => {
+    server = oauthRemote(URL_, undefined, undefined, { revocation: 200 });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    events = [];
+    await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id);
+    expect(await store.list()).toEqual([]);
+    expect(server.revocations).toHaveLength(1);
+    const { form } = server.revocations[0]!;
+    expect(form.get("token")).toStartWith("refresh-");
+    expect(form.get("token_type_hint")).toBe("refresh_token");
+    expect(form.get("client_id")).not.toBeNull();
+    expect(events.map((each) => each.event)).toEqual(["plugin:mcp:grant:lost"]);
+  });
+
+  /**
+   * @case The vendor's revocation endpoint fails, and a vendor without one
+   * @preconditions One vendor answers revocation with 503; another advertises no endpoint
+   * @expectedResult Both disconnects remove the grant; the failure is reported as grant:unrevoked with the status and no token, the vendor without an endpoint gets no call and no event
+   */
+  test("a failed or unsupported revocation still disconnects", async () => {
+    server = oauthRemote(URL_, undefined, undefined, { revocation: 503 });
+    const store = new MemoryCredentialStore();
+    const service = await start(store);
+    const alice = person("alice", "alice@acme.test");
+    await signIn(service, await signInLink(service, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    events = [];
+    expect(
+      await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id),
+    ).toBe(true);
+    expect(await store.list()).toEqual([]);
+    expect(events.map((each) => each.event)).toEqual([
+      "plugin:mcp:grant:lost",
+      "plugin:mcp:grant:unrevoked",
+    ]);
+    expect(events[1]!.details).toMatchObject({ reason: "503" });
+    expect(JSON.stringify(events[1]!.details)).not.toContain("refresh-");
+
+    await t!.stop();
+    t = undefined;
+    server.restore();
+    server = oauthRemote(URL_);
+    const plain = new MemoryCredentialStore();
+    const again = await start(plain);
+    sources = sources.slice(-1);
+    await signIn(again, await signInLink(again, alice), ALICE, {
+      email: "alice@acme.test",
+    });
+    events = [];
+    await source().disconnect(ALICE, (await source().list(ALICE))[0]!.id);
+    expect(await plain.list()).toEqual([]);
+    expect(server.requested.some((url) => url.endsWith("/revoke"))).toBe(false);
+    expect(events.map((each) => each.event)).toEqual(["plugin:mcp:grant:lost"]);
   });
 
   /**

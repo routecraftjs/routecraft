@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import {
   MemoryCredentialStore,
   rcError,
+  takeCredential,
   type Authority,
+  type CredentialRevocation,
   type PathClaim,
   type Principal,
 } from "@routecraft/routecraft";
@@ -62,6 +64,7 @@ import {
 } from "./upstream-account.ts";
 import { VendorReturn } from "./vendor-return.ts";
 import { firstInCauses } from "./cause-chain.ts";
+import { remainingGrants, revokeAtVendor } from "./revoke.ts";
 
 /** The longest vendor account name kept beside a grant. */
 const ACCOUNT_NAME_MAX = 200;
@@ -721,7 +724,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const held = await this.#listing.find(person, rowId);
     if (held === undefined) return false;
     this.#pending.cancel(held.owner);
-    const removed = await requireStore(this.#host, held.serverId).delete(
+    const { removed, value } = await takeCredential(
+      requireStore(this.#host, held.serverId),
       held.owner,
     );
     this.#host.evict(held.owner);
@@ -734,7 +738,40 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       ...grantOf(held.serverId, held.owner),
       reason: "signed-out",
     });
+    await this.#revoke(held.serverId, held.owner, value);
     return true;
+  }
+
+  /**
+   * End a removed grant at the vendor, where the vendor offers that. The
+   * local delete has already happened, so a failure here is only reported.
+   */
+  async #revoke(
+    serverId: string,
+    owner: string,
+    value: unknown,
+  ): Promise<void> {
+    const auth = this.#host.client(serverId)?.auth;
+    if (auth === undefined || isKeyAuth(auth)) return;
+    // takeCredential falls back to a delete without the value when it cannot
+    // read it, which leaves nothing to send to the vendor.
+    const revocation: CredentialRevocation =
+      value === undefined
+        ? { status: "failed", reason: "unread" }
+        : await revokeAtVendor(
+            value,
+            auth.options,
+            remainingGrants(requireStore(this.#host, serverId), serverId),
+          );
+    if (revocation.status !== "failed") return;
+    this.#host.logger.warn(
+      { serverId, phase: "revoke", reason: revocation.reason },
+      "The vendor did not confirm it ended a disconnected grant; it stays listed there until the person removes it or it expires",
+    );
+    this.#host.emit("plugin:mcp:grant:unrevoked", {
+      ...grantOf(serverId, owner),
+      reason: revocation.reason,
+    });
   }
 
   /**

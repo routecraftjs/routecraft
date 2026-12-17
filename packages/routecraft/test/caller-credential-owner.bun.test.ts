@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   callerCredentialOwner,
+  MemoryCredentialStore,
   parseCallerCredentialOwner,
+  takeCredential,
+  type CredentialStore,
   type Principal,
 } from "../src/index.ts";
 
@@ -105,5 +108,64 @@ describe("callerCredentialOwner", () => {
     ]) {
       expect(parseCallerCredentialOwner(owner)).toBeUndefined();
     }
+  });
+});
+
+/** A store that forwards every call to `store`, for a test to override one. */
+function delegate(store: CredentialStore): CredentialStore {
+  return {
+    get: (owner) => store.get(owner),
+    put: (owner, value, write) => store.put(owner, value, write),
+    delete: (owner, options) => store.delete(owner, options),
+    list: (options) => store.list(options),
+    close: () => store.close(),
+  } as CredentialStore;
+}
+
+describe("takeCredential", () => {
+  /**
+   * @case Taking a credential that a refresh replaces between the read and the delete
+   * @preconditions A store whose first delete loses a compare-and-swap to a newer write
+   * @expectedResult The newer value is removed and answered, never the one read first
+   */
+  test("answers the value it removed", async () => {
+    const store = new MemoryCredentialStore();
+    await store.put("o", "old", { ifVersion: null, issuedAt: 1 });
+    let raced = false;
+    const racing: CredentialStore = Object.assign(delegate(store), {
+      delete: async (owner: string, options?: { ifVersion?: number }) => {
+        if (!raced) {
+          raced = true;
+          const held = await store.get(owner);
+          await store.put(owner, "new", {
+            ifVersion: held!.version,
+            issuedAt: 2,
+          });
+        }
+        return store.delete(owner, options);
+      },
+    });
+    expect(await takeCredential(racing, "o")).toEqual({
+      removed: true,
+      value: "new",
+    });
+    expect(await store.get("o")).toBeUndefined();
+  });
+
+  /**
+   * @case Taking a credential the store cannot read
+   * @preconditions get throws, as a sealed value without its key does
+   * @expectedResult It is still removed, with no value; an absent owner answers removed false
+   */
+  test("removes what it cannot read", async () => {
+    const store = new MemoryCredentialStore();
+    await store.put("o", "sealed", { ifVersion: null, issuedAt: 1 });
+    const unreadable: CredentialStore = Object.assign(delegate(store), {
+      get: async () => {
+        throw new Error("cannot decode");
+      },
+    });
+    expect(await takeCredential(unreadable, "o")).toEqual({ removed: true });
+    expect(await takeCredential(store, "o")).toEqual({ removed: false });
   });
 });
