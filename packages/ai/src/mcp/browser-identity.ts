@@ -154,7 +154,11 @@ export interface McpConnectionSource {
     ticket: string,
     key: string,
   ): Promise<{ readonly status: McpConnectStatus }>;
-  /** Remove a row's vendor account, or its pasted key. Whether one was removed. */
+  /**
+   * Remove a row's vendor account, or its pasted key. Whether one was
+   * removed. Answers once the vendor confirmed it ended the grant, refused,
+   * or let five seconds pass; the removal never waits on that outcome.
+   */
   disconnect(person: McpBrowserPerson, rowId: string): Promise<boolean>;
 }
 

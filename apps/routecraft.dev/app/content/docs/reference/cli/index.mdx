@@ -348,6 +348,7 @@ A client that calls with [each caller's own account](/docs/advanced/call-an-mcp#
 | `--subject <sub>` | Remove the credential of the caller with this subject, for the named client. A credential held for an agent acting for that subject, or for that subject acting as an agent, counts |
 | `--subject <sub> --all` | Remove that caller's credentials for every client, with no client named. The step to run when someone leaves |
 | `--all-callers` | Remove every caller's credential for the named client |
+| `--local` | Remove only the stored copy and leave the grant at the vendor, as on the machine a credential was exported from |
 
 A caller whose credential was removed is asked to sign in again on their next call.
 

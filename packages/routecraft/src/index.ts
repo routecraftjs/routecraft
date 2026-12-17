@@ -937,6 +937,7 @@ export {
   callerCredentialOwner,
   callerCredentialPrefix,
   parseCallerCredentialOwner,
+  takeCredential,
 } from "./kernel/credentials.ts";
 export {
   credentialsPlugin,

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   MemoryCredentialStore,
   rcError,
+  takeCredential,
   type Authority,
   type PathClaim,
   type Principal,
@@ -722,9 +723,10 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const held = await this.#listing.find(person, rowId);
     if (held === undefined) return false;
     this.#pending.cancel(held.owner);
-    const store = requireStore(this.#host, held.serverId);
-    const stored = await store.get(held.owner);
-    const removed = await store.delete(held.owner);
+    const { removed, value } = await takeCredential(
+      requireStore(this.#host, held.serverId),
+      held.owner,
+    );
     this.#host.evict(held.owner);
     if (!removed) return false;
     this.#host.logger.info(
@@ -735,7 +737,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       ...grantOf(held.serverId, held.owner),
       reason: "signed-out",
     });
-    await this.#revoke(held.serverId, held.owner, stored?.value);
+    await this.#revoke(held.serverId, held.owner, value);
     return true;
   }
 

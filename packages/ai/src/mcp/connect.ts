@@ -872,6 +872,24 @@ export function asConnectCredential(
     : undefined;
 }
 
+/**
+ * The client a `connect()` declaration names by hand, which every request
+ * to the authorization server presents ahead of one the gateway registered.
+ *
+ * @internal
+ */
+export function configuredClient(
+  options: Readonly<McpConnectOptions>,
+): StoredOAuthClientInformation | undefined {
+  const { clientId, clientSecret } = options;
+  return clientId === undefined
+    ? undefined
+    : {
+        client_id: clientId,
+        ...(clientSecret !== undefined ? { client_secret: clientSecret } : {}),
+      };
+}
+
 /** Callbacks an {@link StoreOAuthProvider} reports through. */
 export interface StoreOAuthProviderOptions {
   readonly serverId: string;
@@ -1052,13 +1070,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    *   registration endpoint that is neither https nor loopback
    */
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
-    const { clientId, clientSecret } = this.#config.options;
-    if (clientId !== undefined) {
-      return {
-        client_id: clientId,
-        ...(clientSecret !== undefined ? { client_secret: clientSecret } : {}),
-      };
-    }
+    const configured = configuredClient(this.#config.options);
+    if (configured !== undefined) return configured;
     const login = this.#config.login;
     if (login === undefined) {
       const stored = await this.#config.store.get(this.#owner);

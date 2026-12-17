@@ -2,8 +2,11 @@ import {
   isLoopbackHostname,
   type CredentialRevocation,
 } from "@routecraft/routecraft";
-import type { StoredOAuthClientInformation } from "@modelcontextprotocol/client";
-import { asConnectCredential, type McpConnectOptions } from "./connect.ts";
+import {
+  asConnectCredential,
+  configuredClient,
+  type McpConnectOptions,
+} from "./connect.ts";
 import { loadMcpClientSdk } from "./sdk.ts";
 
 /** How long a disconnect waits on the vendor before it gives the revocation up. */
@@ -36,6 +39,16 @@ export async function revokeAtVendor(
     typeof metadata?.revocation_endpoint === "string"
       ? metadata.revocation_endpoint
       : undefined;
+  if (credential === undefined || endpoint === undefined) {
+    return { status: "unsupported" };
+  }
+  const client = configuredClient(options) ?? credential.client;
+  if (client === undefined) return { status: "unsupported" };
+  const url = revocationUrl(
+    endpoint,
+    credential.discovery?.authorizationServerUrl,
+  );
+  if (url === undefined) return { status: "failed", reason: "endpoint" };
   const methods = Array.isArray(
     metadata?.revocation_endpoint_auth_methods_supported,
   )
@@ -43,31 +56,6 @@ export async function revokeAtVendor(
         (method): method is string => typeof method === "string",
       )
     : [];
-  if (credential === undefined || endpoint === undefined) {
-    return { status: "unsupported" };
-  }
-  const client: StoredOAuthClientInformation | undefined =
-    options.clientId !== undefined
-      ? {
-          client_id: options.clientId,
-          ...(options.clientSecret !== undefined
-            ? { client_secret: options.clientSecret }
-            : {}),
-        }
-      : credential.client;
-  if (client === undefined) return { status: "unsupported" };
-  let url: URL;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    return { status: "failed", reason: "endpoint" };
-  }
-  if (
-    url.protocol !== "https:" &&
-    !(url.protocol === "http:" && isLoopbackHostname(url.hostname))
-  ) {
-    return { status: "failed", reason: "endpoint" };
-  }
   const { refresh_token: refresh, access_token: access } = credential.tokens;
   const body = new URLSearchParams(
     refresh !== undefined
@@ -85,7 +73,9 @@ export async function revokeAtVendor(
       method === "client_secret_basic" &&
       client.client_secret !== undefined
     ) {
-      const basic = `${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`;
+      // Unencoded, as the SDK sends it to the token endpoint, so a vendor
+      // that accepted the client there accepts it here.
+      const basic = `${client.client_id}:${client.client_secret}`;
       headers.set(
         "authorization",
         `Basic ${Buffer.from(basic).toString("base64")}`,
@@ -119,4 +109,28 @@ export async function revokeAtVendor(
           : "unreachable",
     };
   }
+}
+
+/**
+ * Where a token may be sent for revocation: https, or plain http only to a
+ * loopback host named by an authorization server that is itself loopback,
+ * the rule the registration endpoint follows, so a vendor's metadata cannot
+ * aim a person's refresh token at an internal http service.
+ */
+function revocationUrl(
+  endpoint: string,
+  issuer: string | undefined,
+): URL | undefined {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol === "https:") return url;
+  if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) {
+    return undefined;
+  }
+  if (issuer === undefined || !URL.canParse(issuer)) return undefined;
+  return isLoopbackHostname(new URL(issuer).hostname) ? url : undefined;
 }

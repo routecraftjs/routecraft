@@ -500,7 +500,8 @@ declare module "@routecraft/routecraft" {
     /**
      * A caller disconnected and their credential was removed, but the
      * vendor's revocation endpoint (RFC 7009) did not confirm it ended the
-     * grant: `timeout`, `unreachable`, `endpoint` (not https), or the HTTP
+     * grant: `timeout`, `unreachable`, `endpoint` (not a valid https URL,
+     * nor loopback under a loopback authorization server), or the HTTP
      * status the vendor answered. Carries no token.
      */
     "plugin:mcp:grant:unrevoked": McpGrantEvent & { reason: string };

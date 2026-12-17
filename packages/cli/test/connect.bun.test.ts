@@ -322,6 +322,19 @@ describe("craft connect", () => {
   });
 
   /**
+   * @case Disconnecting locally after an export
+   * @preconditions demo connected; its login's revoke reports a timeout
+   * @expectedResult --local removes the credential and never asks the vendor, so no unconfirmed grant is reported
+   */
+  test("disconnect --local leaves the vendor alone", async () => {
+    await connectCommand("demo", { open: false, stderr: quiet });
+    const result = await disconnectCommand("demo", { local: true });
+    expect(result.code).toBe(0);
+    expect(await stored()).toBeUndefined();
+    expect(result.output).not.toContain("did not confirm");
+  });
+
+  /**
    * @case --all is passed to disconnect without a caller
    * @preconditions demo connected
    * @expectedResult Exit 1 naming --subject, and the shared credential stays

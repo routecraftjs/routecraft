@@ -87,6 +87,45 @@ describe("revokeAtVendor", () => {
   });
 
   /**
+   * @case A vendor that does not answer within the limit
+   * @preconditions fetch rejects with the TimeoutError the request's signal raises
+   * @expectedResult failed with reason timeout
+   */
+  test("a slow vendor times out", async () => {
+    vendor(() => {
+      throw new DOMException("timed out", "TimeoutError");
+    });
+    expect(await revokeAtVendor(signIn({ access_token: "a-1" }), {})).toEqual({
+      status: "failed",
+      reason: "timeout",
+    });
+  });
+
+  /**
+   * @case A loopback revocation endpoint
+   * @preconditions Named once by a remote authorization server, once by a loopback one
+   * @expectedResult The remote one is refused as endpoint without a call; the loopback one is called
+   */
+  test("plain http only from a loopback authorization server", async () => {
+    vendor(() => new Response(null, { status: 200 }));
+    const remote = signIn({ access_token: "a-1" }, "http://127.0.0.1:9/revoke");
+    expect(await revokeAtVendor(remote, {})).toEqual({
+      status: "failed",
+      reason: "endpoint",
+    });
+    expect(requests).toHaveLength(0);
+    const local = {
+      ...remote,
+      discovery: {
+        ...(remote["discovery"] as Record<string, unknown>),
+        authorizationServerUrl: "http://localhost:9",
+      },
+    };
+    expect(await revokeAtVendor(local, {})).toEqual({ status: "revoked" });
+    expect(requests).toHaveLength(1);
+  });
+
+  /**
    * @case The vendor cannot be reached
    * @preconditions fetch rejects
    * @expectedResult failed with reason unreachable, and nothing is thrown

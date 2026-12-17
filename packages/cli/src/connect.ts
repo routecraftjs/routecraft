@@ -144,7 +144,12 @@ export interface DisconnectOptions {
   all?: boolean;
   /** Remove the grants of every caller of the named client. */
   allCallers?: boolean;
+  /** Remove only the stored copy and leave the grant at the vendor. */
+  local?: boolean;
 }
+
+/** How many grants `craft disconnect` revokes at the vendor at once. */
+const REVOKE_CONCURRENCY = 8;
 
 /**
  * Remove stored credentials.
@@ -202,11 +207,11 @@ export async function disconnectCommand(
     if (owner === undefined) {
       return { code: 1, error: unknownClient(session.logins, client) };
     }
-    const held = await session.store.get(owner);
-    const removed = await session.store.delete(owner);
+    const { takeCredential } = await import("@routecraft/routecraft");
+    const { removed, value } = await takeCredential(session.store, owner);
     const unrevoked =
-      removed && held !== undefined
-        ? await revokeRemoved(login, [held.value])
+      removed && value !== undefined && !options.local
+        ? await revokeRemoved(login, [value])
         : "";
     // What the login kept beside the credential goes with it, so the next
     // login starts from nothing.
@@ -236,7 +241,8 @@ async function disconnectCallers(
   client: string | undefined,
   options: DisconnectOptions,
 ): Promise<CommandResult> {
-  const { parseCallerCredentialOwner } = await import("@routecraft/routecraft");
+  const { parseCallerCredentialOwner, takeCredential } =
+    await import("@routecraft/routecraft");
   if (options.subject !== undefined && options.allCallers) {
     return { code: 1, error: "Pass --subject or --all-callers, not both." };
   }
@@ -278,12 +284,12 @@ async function disconnectCallers(
     ) {
       continue;
     }
-    const stored = await session.store.get(held.owner);
-    if (!(await session.store.delete(held.owner))) continue;
+    const taken = await takeCredential(session.store, held.owner);
+    if (!taken.removed) continue;
     removed++;
-    if (stored === undefined) continue;
+    if (taken.value === undefined || options.local) continue;
     const login = session.logins.find((each) => each.owner === parsed.base);
-    revoked.set(login, [...(revoked.get(login) ?? []), stored.value]);
+    revoked.set(login, [...(revoked.get(login) ?? []), taken.value]);
   }
   let unrevoked = "";
   for (const [login, values] of revoked) {
@@ -313,10 +319,13 @@ async function revokeRemoved(
   values: readonly unknown[],
 ): Promise<string> {
   if (login?.revoke === undefined) return "";
+  const revoke = login.revoke.bind(login);
   const reasons: string[] = [];
-  for (const value of values) {
-    const revocation = await login.revoke(value);
-    if (revocation.status === "failed") reasons.push(revocation.reason);
+  for (let at = 0; at < values.length; at += REVOKE_CONCURRENCY) {
+    const batch = values.slice(at, at + REVOKE_CONCURRENCY);
+    for (const revocation of await Promise.all(batch.map(revoke))) {
+      if (revocation.status === "failed") reasons.push(revocation.reason);
+    }
   }
   if (reasons.length === 0) return "";
   return `\nThe vendor of "${login.id}" did not confirm it ended ${reasons.length === 1 ? "the grant" : `${reasons.length} grants`} (${[...new Set(reasons)].join(", ")}); ${reasons.length === 1 ? "it stays" : "they stay"} listed there until removed at the vendor or expired.`;
