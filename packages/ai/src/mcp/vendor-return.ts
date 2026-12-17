@@ -227,6 +227,7 @@ export class VendorReturn {
       const iss = url.searchParams.get("iss");
       await sdk.auth(started.provider, {
         serverUrl: started.serverUrl,
+        fetchFn: started.fetchFn,
         authorizationCode: code,
         ...(iss !== null ? { iss } : {}),
       });

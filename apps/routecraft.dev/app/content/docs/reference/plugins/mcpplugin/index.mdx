@@ -77,7 +77,7 @@ export default defineProject({
 | `maxRestarts` | `number` | `5` | Max automatic restarts for stdio clients before giving up |
 | `restartDelay` | `Duration` | `1000` | Initial delay before the first restart attempt |
 | `restartBackoffMultiplier` | `number` | `2` | Multiplier applied to delay on each successive restart |
-| `toolRefreshInterval` | `Duration` | `60000` | Polling interval for HTTP client tool lists (0 = no polling). A per-caller client without `pins` lists on a caller's own credential, at most this often and only while callers list tools (0 = once). The listing and the client's calls share one connection; see [the `mcp` adapter](/docs/reference/adapters/mcp). |
+| `toolRefreshInterval` | `Duration` | `60000` | Polling interval for HTTP client tool lists (0 = no polling). A per-caller client without `pins` lists on each caller's own credential, for that caller alone, at most this often per caller and only while they list tools (0 = once). The listing and the client's calls share one connection; see [the `mcp` adapter](/docs/reference/adapters/mcp). |
 | `lockfile` | `string` | `'mcp.lock'` | Where the lockfile of the [pinned](#pinning) clients is read from, relative to the directory the application starts in. Read only when a client sets `pins`. |
 
 **Client names may not be empty, contain `__`, or end in `_`:**
@@ -98,7 +98,7 @@ The rule applies whenever the client is registered, including contexts with no a
 
 **A client's URL is `https`:**
 
-Plain `http` is accepted for a loopback host (`localhost`, an address in `127.0.0.0/8`, `[::1]`). For any other host it fails the bind with `RC5003` unless the client sets `allowHttp: true`, which is for a server on a private network that offers nothing else: the client's credential and every call's arguments are readable on the path. A redirect is followed only within the configured origin; one to another origin fails the call and the credential is not sent there.
+Plain `http` is accepted for a loopback host (`localhost`, an address in `127.0.0.0/8`, `[::1]`). For any other host it fails the bind with `RC5003` unless the client sets `allowHttp: true`, which is for a server on a private network that offers nothing else: the client's credential and every call's arguments are readable on the path. A redirect is followed only within the configured origin; one to another origin fails the call and the credential is not sent there. `allowHttp` also lets the client's OAuth requests reach an authorization server on a private address; those requests never follow a redirect ([Call an MCP](/docs/advanced/call-an-mcp)).
 
 **At start, each client says what stands in front of it:**
 

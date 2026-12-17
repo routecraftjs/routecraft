@@ -42,6 +42,7 @@ import {
   type LlmService,
 } from "../llm/types.ts";
 import type { ResolvedTool } from "./tools/selection.ts";
+import { MCP } from "../mcp/port.ts";
 import { backgroundReasonOf } from "./tools/types.ts";
 import type {
   AgentOptions,
@@ -270,12 +271,22 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
         ? rehydrateSession(resumeRaw, agentIdentity, deferralOf(exchange).input)
         : undefined;
 
-    const userTools = resolveAgentTools(
-      merged,
-      context,
-      agentName,
-      dispatchIdentity,
-    );
+    // A per-caller MCP client's tools are this caller's own listing.
+    const mcp = context.lookup(MCP);
+    const authority = authorityOf(exchange);
+    const admitted = authority.read(exchange);
+    const owners =
+      admitted !== undefined &&
+      mcp?.discover !== undefined &&
+      merged.tools !== undefined
+        ? await mcp.discover({ principal: admitted, authority })
+        : new Map<string, string>();
+    const resolveTools = (): ResolvedTool[] =>
+      resolveAgentTools(merged, context, agentName, dispatchIdentity);
+    const userTools =
+      mcp === undefined
+        ? resolveTools()
+        : mcp.tools.withOwners(owners, resolveTools);
     // A revived turn's message is its inbox, and its parked body may predate
     // the shape the agent's own `user` now reads.
     const user =

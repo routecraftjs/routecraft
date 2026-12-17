@@ -66,3 +66,4 @@ export {
   AGENT_RUNS_INSTRUMENT,
   AGENT_TOKEN_INSTRUMENTS,
 } from "./telemetry/agent-usage.ts";
+export { storesUnsealed } from "./plugins/credentials/unsealed.ts";
