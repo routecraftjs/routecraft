@@ -12,6 +12,7 @@ import type { CraftConfig } from "@routecraft/routecraft";
 import type { SqliteDriverLoaders } from "../../shared/sqlite/driver.ts";
 import { MemoryCredentialStore } from "./memory-store.ts";
 import { sealerFromEnv } from "./seal.ts";
+import { STORES_UNSEALED } from "./unsealed.ts";
 import {
   CREDENTIALS_SEED_ENV,
   decodeCredentialSeed,
@@ -134,9 +135,6 @@ function storeFromEnv(env: NodeJS.ProcessEnv): string | undefined {
   const named = env[CREDENTIALS_STORE_ENV]?.trim();
   return named === undefined || named === "" ? undefined : named;
 }
-
-/** Keyed by a registered symbol: `/internal` and the main entry are separate bundles. */
-const STORES_UNSEALED = Symbol.for("routecraft.credentials.unsealed");
 
 /**
  * A store opened on first use, so an application with no client that needs
@@ -263,19 +261,6 @@ export function credentialsPlugin(
 }
 
 const PLUGIN_CONFIG = Symbol.for("routecraft.credentials.config");
-
-/**
- * Whether `store` is the shipped file store opened without
- * `ROUTECRAFT_CREDENTIALS_KEY`, so it writes every value in plain JSON.
- * A store of the application's own, or the in-memory one, answers `false`.
- *
- * @internal
- */
-export function storesUnsealed(store: CredentialStore): boolean {
-  return (
-    (store as unknown as Record<symbol, unknown>)[STORES_UNSEALED] === true
-  );
-}
 
 /**
  * The credential store configuration an application uses, as `craft
