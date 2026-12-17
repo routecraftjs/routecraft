@@ -341,9 +341,9 @@ export interface McpConnectAuth {
  * followed by `{path}/connect/callback`), and a plugin that provides
  * `MCP_BROWSER_IDENTITY`: the gateway serves no page of its own, and without
  * one the client is disabled with the reason. No credential can list the
- * tools at start, so without `pins` they are listed on the credential of a
- * caller who holds one, as that caller lists tools; with `pins` they come
- * from the lockfile alone.
+ * tools at start, so without `pins` each caller who holds a credential
+ * sees the tools their own account lists, and a caller without one sees
+ * none of them; with `pins` they come from the lockfile alone.
  *
  * With `owner: "client"` the client has one shared credential: a person
  * logs in once with `craft connect <client>`, and a server gets it from a

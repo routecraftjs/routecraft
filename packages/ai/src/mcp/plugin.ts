@@ -68,7 +68,7 @@ import {
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
-import { LiveToolLists } from "./live-tools.ts";
+import { LiveToolLists, ownerOf } from "./live-tools.ts";
 import { callerTokenOf, heldCallerToken } from "./caller-token.ts";
 import { mcpTooling } from "./tooling.ts";
 import { isStdioConfig, stdioManagerOptions } from "./client-config.ts";
@@ -148,6 +148,8 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
               interval: refreshInterval(),
               list: (serverId, config, caller) =>
                 listHttpClientTools(c, service, serverId, config, caller),
+              kept: (serverId, owner) =>
+                service.tools.hasOwnerListing(serverId, owner),
             });
       // The maps are shared, so the disposer that removes a manager removes what dispatch sees.
       const service: McpService = createMcpService({
@@ -179,7 +181,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           ? {
               discover: (caller: McpCaller, serverIds?: readonly string[]) =>
                 live.size === 0
-                  ? Promise.resolve()
+                  ? Promise.resolve(new Map<string, string>())
                   : live.discover(caller, serverIds),
             }
           : {}),
@@ -227,6 +229,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       ): void => {
         if (config.pins === undefined) {
           live?.add(serverId, config);
+          service.tools.listsPerOwner(serverId);
         } else {
           service.tools.setToolsForSource(
             serverId,
@@ -708,7 +711,11 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       // Disabled while the listing was in flight.
       if (!service.clients.has(serverId)) return false;
       const tools = result.tools ?? [];
-      service.tools.setToolsForSource(serverId, "http", tools);
+      if (caller === undefined) {
+        service.tools.setToolsForSource(serverId, "http", tools);
+      } else {
+        service.tools.setToolsForOwner(serverId, ownerOf(caller), tools);
+      }
 
       c.emit(
         `plugin:mcp:client:${serverId}:tools:listed` as EventName,

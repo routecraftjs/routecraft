@@ -776,22 +776,21 @@ export class McpServer {
           principal !== undefined && (discover !== undefined || stepUp)
             ? await rpcCallOf(request)
             : undefined;
-        if (
+        // A per-caller client's tools are this caller's own listing, for a call as for a list.
+        const owners =
           principal !== undefined &&
           discover !== undefined &&
-          call !== undefined &&
-          call.tool === undefined
-        ) {
-          await discover(
-            {
-              principal: this.host.authority.brand(principal),
-              authority: this.host.authority,
-            },
-            endpoint.mount.kind === "client"
-              ? [endpoint.mount.segment]
-              : undefined,
-          );
-        }
+          call !== undefined
+            ? await discover(
+                {
+                  principal: this.host.authority.brand(principal),
+                  authority: this.host.authority,
+                },
+                endpoint.mount.kind === "client"
+                  ? [endpoint.mount.segment]
+                  : undefined,
+              )
+            : new Map<string, string>();
         if (principal !== undefined && stepUp) {
           if (call !== undefined) {
             grantable = await this.grantableFor(principal);
@@ -808,9 +807,9 @@ export class McpServer {
             }
           }
         }
-        const response = await this.mcpHandlers
-          .get(endpoint.mount.segment)!
-          .fetch(
+        const handler = this.mcpHandlers.get(endpoint.mount.segment)!;
+        const response = await this.service.tools.withOwners(owners, () =>
+          handler.fetch(
             request,
             principal !== undefined && token !== undefined
               ? {
@@ -821,7 +820,8 @@ export class McpServer {
                   ),
                 }
               : {},
-          );
+          ),
+        );
         const headers = new Headers(response.headers);
         for (const [name, value] of Object.entries(corsHeaders)) {
           // Vary must merge with any value the SDK already set, or a shared
@@ -1027,6 +1027,8 @@ export class McpServer {
       if (registration.tool === "*") continue;
       live.add(registration);
       const { serverId, tool, routeId } = registration;
+      // Listed per caller: no list outside a caller's request speaks for the route.
+      if (this.service.tools.isPerOwner(serverId)) continue;
       const listed = this.service.tools.getToolsByServer(serverId);
       const reason = listed.some((entry) => entry.name === tool)
         ? undefined
@@ -1925,7 +1927,8 @@ export class McpServer {
    * recovered is logged again rather than silenced forever.
    */
   private syncProxyCaches(): void {
-    const version = `${this.service.tools.version}:${this.service.proxiesVersion}`;
+    const owners = this.service.tools.ownersInScope;
+    const version = `${this.service.tools.version}:${this.service.proxiesVersion}:${owners === undefined ? "" : JSON.stringify([...owners])}`;
     if (version === this.proxyResolvedVersion) return;
     this.proxyReported.clear();
     this.clientResolved.clear();
