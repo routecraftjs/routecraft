@@ -21,7 +21,7 @@ import {
   mcpPlugin,
   type McpBrowserPerson,
   type McpConnectionSource,
-  type McpConnectOptions,
+  type McpOAuthConnectOptions,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCall, dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
@@ -89,7 +89,7 @@ describe("connect() without a clientId: per-caller clients", () => {
 
   async function start(
     store: CredentialStore,
-    options: McpConnectOptions = {},
+    options: McpOAuthConnectOptions = {},
     gateway = GATEWAY,
   ): Promise<McpService> {
     const identity = fixedBrowserIdentity({
@@ -667,6 +667,24 @@ describe("connect() options for a self-registered client", () => {
     expect(() => connect({ clientId: " " })).toThrow(
       expect.objectContaining({ rc: "RC5003" }),
     );
+  });
+
+  /**
+   * @case A client secret with no authorization server named
+   * @preconditions clientId and clientSecret set, authorizationServer left out
+   * @expectedResult Refused with RC5003; naming the authorization server is accepted
+   */
+  test("refuses a secret the MCP server could send to an authorization server of its choosing", () => {
+    expect(() => connect({ clientId: "app", clientSecret: "s" })).toThrow(
+      expect.objectContaining({ rc: "RC5003" }),
+    );
+    expect(() =>
+      connect({
+        clientId: "app",
+        clientSecret: "s",
+        authorizationServer: "https://auth.example.com",
+      }),
+    ).not.toThrow();
   });
 });
 

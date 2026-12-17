@@ -8,6 +8,8 @@ const repoRoot = new URL("../../../", import.meta.url).pathname;
 
 /** Runtime names only: the type-only exports leave no trace to assert on. */
 const INTERNAL_NAMES = [
+  "AGENT_RUNS_INSTRUMENT",
+  "AGENT_TOKEN_INSTRUMENTS",
   "PAGE_FIELDS",
   "RC_ADAPTER_OVERRIDES",
   "RENAMED_TO_INPUT",
@@ -27,6 +29,7 @@ const INTERNAL_NAMES = [
   "principalIdentity",
   "refuseBrowserCredential",
   "rejectStaleOptions",
+  "storesUnsealed",
 ];
 
 /** An import, re-export, `import()` or `require()` of the subpath; a resolver map naming it is none of these. */

@@ -65,7 +65,7 @@
       "disabledClients": "ReadonlyMap<string, string>",
       "http": "McpHttpConnections",
       "grants?": "McpCallerGrants | undefined",
-      "discover?": "((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>) | undefined"
+      "discover?": "((caller: McpCaller, serverIds?: readonly string[]) => Promise<ReadonlyMap<string, string>>) | undefined"
     }
   },
   "routecraft.ai.session-store@1": {
@@ -183,6 +183,14 @@
     "members": {
       "mounts": "ReadonlyMap<string, HttpMountRuntime>",
       "contribute": "(mount: HttpMountContribution) => void"
+    }
+  },
+  "routecraft.meter@1": {
+    "export": "METER",
+    "value": "Meter",
+    "members": {
+      "counter": "(name: string) => Counter",
+      "histogram": "(name: string, options?: HistogramOptions) => Histogram"
     }
   },
   "routecraft.ops@5": {

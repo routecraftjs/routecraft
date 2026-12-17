@@ -13,8 +13,18 @@ export {
   type McpConnectAuth,
   type McpConnectOptions,
   type McpConnectOwner,
+  type McpConnectSharedOptions,
+  type McpKeyConnectOptions,
+  type McpOAuthConnectOptions,
+  type McpScopeOption,
   type McpUpstreamAccount,
 } from "./connect.ts";
+export {
+  callerToken,
+  type McpCallerTokenAnswer,
+  type McpCallerTokenAuth,
+  type McpCallerTokenSource,
+} from "./caller-token.ts";
 export { consentUrlOf } from "./consent.ts";
 export {
   fixedBrowserIdentity,
@@ -26,6 +36,8 @@ export {
   type McpConnectionSource,
   type McpConnectStatus,
   type McpConnectView,
+  type McpScopeChoice,
+  type McpSignInChoice,
 } from "./browser-identity.ts";
 export { MCP_STEP_UP, type McpStepUp } from "./step-up.ts";
 export type { OAuthFactoryOptions, OAuthVerifier } from "./oauth.ts";
@@ -53,6 +65,8 @@ export {
   type McpProxyRegistration,
   type McpRawToolResult,
   type McpStdioToolCaller,
+  type McpRemoteResource,
+  type McpRemoteView,
   type McpResourceOptions,
   type McpServerOptions,
   type McpProxiedToolInfo,

@@ -842,6 +842,7 @@ export {
   openTelemetryReader,
   TELEMETRY,
   TELEMETRY_EXCHANGE_STATUSES,
+  METER,
 } from "./telemetry/index.ts";
 export {
   TOOL_SOURCE,
@@ -872,6 +873,17 @@ export type {
   TelemetryEventQuery,
   TelemetryTrafficQuery,
   TelemetryTraffic,
+  TelemetryRollupQuery,
+  TelemetryRollupPoint,
+  TelemetryRollupTotal,
+  TelemetryRollupSeries,
+  TelemetryRollups,
+  Meter,
+  Counter,
+  Histogram,
+  MeterLabels,
+  HistogramOptions,
+  RollupResolution,
 } from "./telemetry/index.ts";
 
 // The minimal sqlite surface every storage subsystem shares. Published
@@ -925,6 +937,7 @@ export {
   callerCredentialOwner,
   callerCredentialPrefix,
   parseCallerCredentialOwner,
+  takeCredential,
 } from "./kernel/credentials.ts";
 export {
   credentialsPlugin,
@@ -936,6 +949,7 @@ export {
 } from "./plugins/credentials/index.ts";
 export {
   type CredentialLogin,
+  type CredentialRevocation,
   type CredentialLoginIO,
 } from "./kernel/tooling.ts";
 export { MemoryCredentialStore } from "./plugins/credentials/memory-store.ts";

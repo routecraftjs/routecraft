@@ -288,6 +288,12 @@
     "retryable": false
   },
   {
+    "code": "RC5074",
+    "category": "Runtime",
+    "message": "Instrument refused",
+    "retryable": false
+  },
+  {
     "code": "RC9901",
     "category": "Runtime",
     "message": "Unknown error",
@@ -699,6 +705,12 @@
     "code": "AI2005",
     "category": "Adapter",
     "message": "MCP client has no credential for this caller",
+    "retryable": false
+  },
+  {
+    "code": "AI2006",
+    "category": "Adapter",
+    "message": "MCP client needs more access for this caller",
     "retryable": false
   },
   {

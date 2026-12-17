@@ -19,6 +19,7 @@ import {
   openCredentialStore,
   SqliteCredentialStore,
 } from "../src/index.ts";
+import { storesUnsealed } from "../src/internal.ts";
 import { SQLITE_APPLICATION_IDS } from "../src/shared/sqlite/database.ts";
 import { rcError } from "../src/error.ts";
 
@@ -118,6 +119,34 @@ describe("sqlite credential store at rest", () => {
       refresh_token: "very-secret-refresh",
     });
     await reopened.close();
+  });
+
+  /**
+   * @case A key set on a store that already holds plain values
+   * @preconditions A store written without a key, then opened with one
+   * @expectedResult The earlier values are sealed at open, so the file no longer holds it, and they still read back
+   */
+  test("seals earlier values when a key is set", async () => {
+    const path = dbPath();
+    const key = "key-one-0123456789abcdef0123456789abcdef";
+    const plain = await SqliteCredentialStore.open({ path });
+    for (let i = 0; i < 20; i++) {
+      await plain.put(
+        `mcp:mail:${i}`,
+        { refresh_token: `early-refresh-${i}` },
+        { ifVersion: null },
+      );
+    }
+    await plain.close();
+    const sealed = await SqliteCredentialStore.open({
+      path,
+      sealer: createSealer(key),
+    });
+    expect((await sealed.get("mcp:mail:7"))?.value).toEqual({
+      refresh_token: "early-refresh-7",
+    });
+    await sealed.close();
+    expect(readFileSync(path).includes("early-refresh")).toBe(false);
   });
 
   /**
@@ -415,6 +444,31 @@ describe("credential seed", () => {
 });
 
 describe("credentials plugin", () => {
+  /**
+   * @case Which configurations leave the shipped file store unsealed
+   * @preconditions The default file store with and without ROUTECRAFT_CREDENTIALS_KEY; the memory store; a store of the application's own
+   * @expectedResult Only the file store without the key answers true
+   */
+  test("tells an unsealed file store apart", async () => {
+    const KEY = "k".repeat(32);
+    for (const [config, unsealed] of [
+      [{ env: {} }, true],
+      [{ env: { ROUTECRAFT_CREDENTIALS_KEY: KEY } }, false],
+      [{ store: "memory" as const, env: {} }, false],
+      [{ store: new MemoryCredentialStore(), env: {} }, false],
+    ] as const) {
+      const t = await testContext()
+        .with({ plugins: [credentialsPlugin(config)] })
+        .routes([craft().id("idle").from(direct()).to(noop())])
+        .build();
+      try {
+        expect(storesUnsealed(t.ctx.lookup(CREDENTIALS)!)).toBe(unsealed);
+      } finally {
+        await t.stop();
+      }
+    }
+  });
+
   /**
    * @case A seed in the environment is imported as the application binds
    * @preconditions ROUTECRAFT_CREDENTIALS_SEED and ROUTECRAFT_CREDENTIALS_KEY set; an empty store

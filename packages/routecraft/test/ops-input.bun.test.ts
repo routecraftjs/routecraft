@@ -51,6 +51,25 @@ describe("opsInput", () => {
   });
 
   /**
+   * @case A time field takes an ISO 8601 date and time with a zone only
+   * @preconditions A time field given a zoned time, a time without a zone, a date alone and an impossible date
+   * @expectedResult The zoned time is read as given; the other three are refused, so a store never compares a time it cannot order as text
+   */
+  test("reads a time only with its zone", async () => {
+    const AT = opsInput({ at: { type: "time", description: "When" } });
+    expect(await check(AT, { at: "2026-12-16T20:00:00Z" })).toEqual({
+      value: { at: "2026-12-16T20:00:00Z" },
+    });
+    for (const at of [
+      "2026-12-16T20:00:00",
+      "2026-12-16",
+      "2026-13-45T00:00:00Z",
+    ]) {
+      expect("issues" in (await check(AT, { at }))).toBe(true);
+    }
+  });
+
+  /**
    * @case Tool-call JSON for the same fields
    * @preconditions Number, boolean and array values
    * @expectedResult The same shape as the query-string read

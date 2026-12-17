@@ -17,53 +17,21 @@ import type {
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
+import { guardedOAuthFetch } from "./oauth-fetch.ts";
+import {
+  parseScope,
+  requiredScopes,
+  SCOPE_TOKEN,
+  scopeNames,
+  scopeOption,
+  scopeParam,
+} from "./scope-choice.ts";
 
 /** Brands a {@link connect} declaration, so it is told apart from `{ token }`. */
 const CONNECT = Symbol.for("routecraft.ai.mcp.connect");
 
-/** How a named MCP client obtains its credential with {@link connect}. */
-export interface McpConnectOptions {
-  /**
-   * The OAuth client id registered by hand with the authorization server.
-   * Always used when set. Left out, the gateway registers itself at the
-   * first sign-in: by its client metadata document where the authorization
-   * server accepts one (served at `{path}/connect/client.json`, so only
-   * behind an https `resource.url`), by dynamic client registration
-   * otherwise. A server that offers neither refuses the sign-in with an
-   * error naming this option. `craft connect` and `craft mcp pin` have no
-   * public address and register dynamically only. Each stored credential
-   * names the client its tokens were issued to and refreshes with it.
-   */
-  clientId?: string;
-  /**
-   * The client secret, for an authorization server that issues one even to
-   * an app that runs on the user's machine. Sent in the token request body.
-   */
-  clientSecret?: string;
-  /**
-   * Scopes to request at login. Ask for the narrowest the server allows:
-   * every caller a route admits acts with this credential's authority.
-   */
-  scopes?: readonly string[];
-  /**
-   * The authorization server's issuer URL, for an MCP server that does not
-   * advertise one (RFC 9728 protected resource metadata). Discovered from
-   * the MCP server when unset.
-   */
-  authorizationServer?: string;
-  /**
-   * Whether to send the RFC 8707 `resource` parameter naming the MCP
-   * server. Default `true`. Turn it off for an authorization server that
-   * rejects the parameter and scopes its tokens by `scopes` alone.
-   */
-  resourceIndicator?: boolean;
-  /**
-   * Extra query parameters on the authorization request, for a server that
-   * issues a refresh token only when asked in its own terms (for example
-   * `{ access_type: "offline", prompt: "consent" }`). Without a refresh
-   * token the credential lasts until the first access token expires.
-   */
-  authorizationParams?: Readonly<Record<string, string>>;
+/** The options of {@link connect} a vendor sign-in and a pasted key share. */
+export interface McpConnectSharedOptions {
   /**
    * Whose credential a call uses. Default `"caller"`.
    *
@@ -111,8 +79,9 @@ export interface McpConnectOptions {
    * A person always connects for a holder whose own subject they are; this
    * rule adds to that and never takes it away. It is asked about every
    * holder that is not the person themselves, other people included, so name
-   * the holders it admits: a rule that reads only `person` lets that person
-   * connect an account for anyone. A holder read back from the store carries
+   * the holders it admits by issuer and subject both: a subject alone can be
+   * chosen by anyone at another identity provider, and a rule that reads
+   * only `person` lets that person connect an account for anyone. A holder read back from the store carries
    * its issuer and subject only, and the person signed in at the gateway
    * when it is theirs. A rule that runs longer than 15 seconds counts as a
    * refusal; it is not stopped, so it must settle on its own. Only with a
@@ -124,6 +93,7 @@ export interface McpConnectOptions {
    *   clientId: env.GITHUB_CLIENT_ID,
    *   owner: (caller) => caller.actor ?? caller,
    *   mayConnect: (person, holder) =>
+   *     holder.issuer === "https://agents.example.com" &&
    *     holder.subject === "release-bot" &&
    *     person.roles?.includes("admin") === true,
    * })
@@ -146,6 +116,131 @@ export interface McpConnectOptions {
   ) => string | undefined | Promise<string | undefined>;
 }
 
+/** One scope a client declares in {@link McpOAuthConnectOptions.scopes}. */
+export interface McpScopeOption {
+  /** The scope as the vendor names it. */
+  readonly scope: string;
+  /** What the confirm screen shows for it. The scope itself when unset. */
+  readonly label?: string;
+  /** Whether a person may leave it out of their sign-in. Default `false`. */
+  readonly optional?: boolean;
+}
+
+/** {@link connect} for a vendor that people sign in to with OAuth. */
+export interface McpOAuthConnectOptions extends McpConnectSharedOptions {
+  /**
+   * The OAuth client id registered by hand with the authorization server.
+   * Always used when set. Left out, the gateway registers itself at the
+   * first sign-in: by its client metadata document where the authorization
+   * server accepts one (served at `{path}/connect/client.json`, so only
+   * behind an https `resource.url`), by dynamic client registration
+   * otherwise. A server that offers neither refuses the sign-in with an
+   * error naming this option. `craft connect` and `craft mcp pin` have no
+   * public address and register dynamically only. Each stored credential
+   * names the client its tokens were issued to and refreshes with it.
+   */
+  clientId?: string;
+  /**
+   * The client secret, for an authorization server that issues one even to
+   * an app that runs on the user's machine. Sent in the token request body,
+   * and only to `authorizationServer`, which it requires.
+   */
+  clientSecret?: string;
+  /**
+   * Scopes to request at login. Ask for the narrowest the server allows:
+   * every caller a route admits acts with this credential's authority.
+   *
+   * A plain string is always asked for. An entry marked `optional` is a
+   * right each person switches on or off on the sign-in plugin's confirm
+   * screen before leaving for the vendor, and its `label` is what that
+   * screen shows. Optional scopes need a per-caller `owner`: `craft
+   * connect` has no screen to choose on.
+   *
+   * @example
+   * ```ts
+   * scopes: [
+   *   "openid",
+   *   { scope: "insight:read", label: "Read insights" },
+   *   { scope: "insight:write", label: "Change insights", optional: true },
+   * ]
+   * ```
+   */
+  scopes?: readonly (string | McpScopeOption)[];
+  /**
+   * The authorization server's issuer URL, for an MCP server that does not
+   * advertise one (RFC 9728 protected resource metadata). Discovered from
+   * the MCP server when unset.
+   */
+  authorizationServer?: string;
+  /**
+   * Whether to send the RFC 8707 `resource` parameter naming the MCP
+   * server. Default `true`. Turn it off for an authorization server that
+   * rejects the parameter and scopes its tokens by `scopes` alone.
+   */
+  resourceIndicator?: boolean;
+  /**
+   * Extra query parameters on the authorization request, for a server that
+   * issues a refresh token only when asked in its own terms (for example
+   * `{ access_type: "offline", prompt: "consent" }`). Without a refresh
+   * token the credential lasts until the first access token expires.
+   */
+  authorizationParams?: Readonly<Record<string, string>>;
+  /** Set it for a {@link McpKeyConnectOptions | pasted key} instead. */
+  key?: undefined;
+}
+
+/**
+ * {@link connect} for a vendor that takes a key or personal token each
+ * person pastes. The OAuth options do not apply, nor does `owner: "client"`.
+ */
+export interface McpKeyConnectOptions extends Omit<
+  McpConnectSharedOptions,
+  "owner"
+> {
+  /**
+   * Whose key a call uses, as for OAuth, except `"client"`: one shared key
+   * is `auth: { token }`.
+   */
+  owner?: Exclude<McpConnectOwner, "client">;
+  /**
+   * Each person pastes a key or token of their own, such as a vendor API
+   * key or a fine-grained personal access token, instead of signing in with
+   * OAuth. `true` sends it as `Authorization: Bearer <key>`; `{ header }`
+   * sends it as the value of that header. The sign-in plugin's confirm
+   * screen takes the key, the gateway keeps it sealed under the same owner
+   * key an OAuth grant would use, and no API, event or log line returns it.
+   *
+   * `owner`, `mayConnect`, `account` and `accountName` apply as for OAuth.
+   * `account` and `accountName` read the vendor through `upstream.json()`
+   * with the pasted key, so `account` is also the check that a key works: a
+   * lookup the vendor answers 401 or 403 refuses the key, and nothing is
+   * stored. With no `account` rule any key is kept until the vendor refuses
+   * it on a call, which removes that person's key alone. The OAuth options
+   * (`clientId`, `clientSecret`, `scopes`, `authorizationServer`,
+   * `resourceIndicator`, `authorizationParams`) do not apply, and neither
+   * does `owner: "client"`: one shared key is `auth: { token }`.
+   *
+   * @example
+   * ```ts
+   * auth: connect({
+   *   key: { header: "x-api-key" },
+   *   accountName: async (upstream) =>
+   *     ((await upstream.json("https://api.vendor.example/me")) as { name?: string }).name,
+   * })
+   * ```
+   */
+  key: true | { readonly header: string };
+  clientId?: never;
+  clientSecret?: never;
+  scopes?: never;
+  authorizationServer?: never;
+  resourceIndicator?: never;
+  authorizationParams?: never;
+}
+
+/** How a named MCP client obtains its credential with {@link connect}. */
+export type McpConnectOptions = McpOAuthConnectOptions | McpKeyConnectOptions;
+
 /**
  * Whether `person`, signed in at the gateway in a browser, may connect a
  * vendor account for `holder`: see {@link McpConnectOptions.mayConnect}.
@@ -166,13 +261,15 @@ export type McpConnectOwner =
 export interface McpUpstreamAccount {
   /**
    * The claims of the ID token the token endpoint returned with the grant,
-   * or `undefined` when it returned none (ask for the `openid` scope). Read
-   * from the token endpoint's own TLS answer, with `aud` and `exp` checked.
+   * or `undefined` when it returned none (ask for the `openid` scope), and
+   * always for a pasted `key`. Read from the token endpoint's own TLS
+   * answer, with `aud` and `exp` checked.
    */
   readonly claims: Readonly<Record<string, unknown>> | undefined;
   /**
-   * `GET` an https URL with the new access token and return its JSON, for a
-   * vendor that names the account only through its API.
+   * `GET` an https URL with the new access token, or the pasted `key` sent
+   * as the client sends it, and return its JSON, for a vendor that names the
+   * account only through its API.
    *
    * @throws when the URL is not https or the answer is not a 2xx JSON body
    */
@@ -233,7 +330,8 @@ export interface McpConnectAuth {
 
 /**
  * Declare that a named MCP client logs in with OAuth (authorization code
- * with PKCE) and keeps its credential in the credential store.
+ * with PKCE), or takes a key each caller pastes (`key`), and keeps its
+ * credential in the credential store.
  *
  * By default each caller holds their own credential (`owner: "caller"`):
  * a call runs on the credential of whoever made it, a caller with none is
@@ -243,9 +341,9 @@ export interface McpConnectAuth {
  * followed by `{path}/connect/callback`), and a plugin that provides
  * `MCP_BROWSER_IDENTITY`: the gateway serves no page of its own, and without
  * one the client is disabled with the reason. No credential can list the
- * tools at start, so without `pins` they are listed on the credential of a
- * caller who holds one, as that caller lists tools; with `pins` they come
- * from the lockfile alone.
+ * tools at start, so without `pins` each caller who holds a credential
+ * sees the tools their own account lists, and a caller without one sees
+ * none of them; with `pins` they come from the lockfile alone.
  *
  * With `owner: "client"` the client has one shared credential: a person
  * logs in once with `craft connect <client>`, and a server gets it from a
@@ -296,6 +394,15 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
         "connect({ clientSecret }) belongs to a clientId registered by hand; set both, or neither for the gateway to register itself.",
     });
   }
+  if (
+    options?.clientSecret !== undefined &&
+    options.authorizationServer === undefined
+  ) {
+    throw rcError("RC5003", undefined, {
+      message:
+        "connect({ clientSecret }) needs connect({ authorizationServer }): the secret goes only to the authorization server you name, never to one the MCP server advertises.",
+    });
+  }
   if (options.authorizationServer !== undefined) {
     assertUrl(options.authorizationServer, "connect({ authorizationServer })");
   }
@@ -336,29 +443,166 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
       });
     }
   }
+  if (options.key !== undefined) assertKeyOptions(options, owner);
+  if (options.scopes !== undefined) assertScopes(options.scopes, owner);
   const { account: given, ...rest } = options;
   const account = given === false ? undefined : given;
   const scopes =
     typeof account === "function" && SAME_EMAIL.has(account) && options.scopes
       ? withScopes(options.scopes, ["openid", "email"])
       : options.scopes;
+  // The checks above hold each variant to its own options.
   return Object.freeze({
     [CONNECT]: true as const,
     options: Object.freeze({
       ...rest,
       owner,
       ...(account !== undefined ? { account } : {}),
-      ...(scopes ? { scopes: Object.freeze([...scopes]) } : {}),
+      ...(scopes
+        ? {
+            scopes: Object.freeze(
+              scopes.map((entry) =>
+                typeof entry === "string" ? entry : Object.freeze({ ...entry }),
+              ),
+            ),
+          }
+        : {}),
     }),
-  });
+  }) as McpConnectAuth;
 }
 
-/** `scopes` with each of `needed` it lacks appended. */
+/** The OAuth options a pasted `key` leaves no use for. */
+const OAUTH_ONLY = [
+  "clientId",
+  "clientSecret",
+  "scopes",
+  "authorizationServer",
+  "resourceIndicator",
+  "authorizationParams",
+] as const;
+
+/** An RFC 9110 field name. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/** Headers the transport or the account lookup sets itself, which a key would collide with. */
+const TRANSPORT_HEADERS = new Set([
+  "authorization",
+  "accept",
+  "content-length",
+  "content-type",
+  "cookie",
+  "host",
+  "mcp-protocol-version",
+  "mcp-session-id",
+  "user-agent",
+]);
+
+/**
+ * Refuse a `key` declaration that mixes in OAuth, shares one key, or names
+ * a header no request can carry.
+ */
+function assertKeyOptions(
+  options: McpConnectOptions,
+  owner: McpConnectOwner,
+): void {
+  const key: unknown = options.key;
+  const header: unknown =
+    typeof key === "object" && key !== null
+      ? (key as { header?: unknown }).header
+      : undefined;
+  if (
+    key !== true &&
+    (typeof header !== "string" ||
+      !HEADER_NAME.test(header) ||
+      TRANSPORT_HEADERS.has(header.toLowerCase()))
+  ) {
+    throw rcError("RC5003", undefined, {
+      message:
+        'connect({ key }) must be true, which sends "Authorization: Bearer <key>", or { header } naming another header to send the key in, one the transport does not set itself.',
+    });
+  }
+  const oauth = OAUTH_ONLY.filter((name) => options[name] !== undefined);
+  if (oauth.length > 0) {
+    throw rcError("RC5003", undefined, {
+      message: `connect({ key }) takes a key each person pastes, so ${oauth.join(", ")} (OAuth sign-in) does not apply; leave ${oauth.length === 1 ? "it" : "them"} out.`,
+    });
+  }
+  if (owner === "client") {
+    throw rcError("RC5003", undefined, {
+      message:
+        'connect({ key }) keeps one key per caller, and owner: "client" has one shared key; declare that as auth: { token }.',
+    });
+  }
+  if (
+    typeof options.account === "function" &&
+    SAME_EMAIL.has(options.account)
+  ) {
+    throw rcError("RC5003", undefined, {
+      message:
+        "connect({ key }) has no ID token for sameEmail() to read; check the account through upstream.json() instead.",
+    });
+  }
+}
+
+/** `scopes` with each of `needed` it lacks appended, and those it holds made required. */
 function withScopes(
-  scopes: readonly string[],
+  scopes: readonly (string | McpScopeOption)[],
   needed: readonly string[],
-): string[] {
-  return [...scopes, ...needed.filter((scope) => !scopes.includes(scope))];
+): (string | McpScopeOption)[] {
+  const held = scopes.map((entry) =>
+    needed.includes(scopeOption(entry).scope)
+      ? { ...scopeOption(entry), optional: false }
+      : entry,
+  );
+  const names = scopeNames(held);
+  return [...held, ...needed.filter((scope) => !names.includes(scope))];
+}
+
+/**
+ * Refuse a `scopes` entry the vendor could not be asked for, a scope named
+ * twice, or an optional scope no screen could offer.
+ */
+function assertScopes(
+  scopes: readonly (string | McpScopeOption)[],
+  owner: McpConnectOwner,
+): void {
+  if (!Array.isArray(scopes)) {
+    throw rcError("RC5003", undefined, {
+      message: "connect({ scopes }) must be a list of scopes.",
+    });
+  }
+  const seen = new Set<string>();
+  for (const entry of scopes as readonly unknown[]) {
+    const option: Partial<McpScopeOption> | undefined =
+      typeof entry === "string"
+        ? { scope: entry }
+        : typeof entry === "object" && entry !== null
+          ? (entry as Partial<McpScopeOption>)
+          : undefined;
+    const scope = option?.scope;
+    if (
+      typeof scope !== "string" ||
+      !SCOPE_TOKEN.test(scope) ||
+      (option!.label !== undefined &&
+        (typeof option!.label !== "string" || option!.label.trim() === "")) ||
+      (option!.optional !== undefined && typeof option!.optional !== "boolean")
+    ) {
+      throw rcError("RC5003", undefined, {
+        message: `connect({ scopes }) takes a scope as the vendor names it, or { scope, label?, optional? }; got ${JSON.stringify(entry)}.`,
+      });
+    }
+    if (seen.has(scope)) {
+      throw rcError("RC5003", undefined, {
+        message: `connect({ scopes }) names "${scope}" twice.`,
+      });
+    }
+    seen.add(scope);
+    if (option!.optional === true && owner === "client") {
+      throw rcError("RC5003", undefined, {
+        message: `connect({ scopes }) marks "${scope}" optional, and owner: "client" has one shared account with no confirm screen to choose on; make it a plain scope or use a per-caller owner.`,
+      });
+    }
+  }
 }
 
 /**
@@ -428,6 +672,60 @@ export function isConnectAuth(auth: unknown): auth is McpConnectAuth {
     auth !== null &&
     (auth as Record<symbol, unknown>)[CONNECT] === true
   );
+}
+
+/** Whether `auth` is a {@link connect} declaration whose callers paste a key. */
+export function isKeyAuth(
+  auth: unknown,
+): auth is McpConnectAuth & { readonly options: McpKeyConnectOptions } {
+  return isConnectAuth(auth) && auth.options.key !== undefined;
+}
+
+/**
+ * The headers a pasted key travels in, as the client declares it.
+ *
+ * @internal
+ */
+export function keyHeaders(
+  auth: McpConnectAuth & { readonly options: McpKeyConnectOptions },
+  key: string,
+): Record<string, string> {
+  const declared = auth.options.key;
+  return declared === true
+    ? { authorization: `Bearer ${key}` }
+    : { [declared.header]: key };
+}
+
+/** What a caller's pasted key record holds. */
+export interface KeyCredential {
+  readonly key: string;
+  /** The vendor account the key belongs to, as the vendor names it. */
+  readonly account?: string;
+}
+
+/**
+ * The stored value as a {@link KeyCredential}, or `undefined` when it is
+ * not one.
+ *
+ * @internal
+ */
+export function asKeyCredential(value: unknown): KeyCredential | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const key = (value as { key?: unknown }).key;
+  return typeof key === "string" && key !== ""
+    ? (value as KeyCredential)
+    : undefined;
+}
+
+/**
+ * The vendor account a stored grant or key names, for a screen.
+ *
+ * @internal
+ */
+export function storedAccount(value: unknown): string | undefined {
+  const account = (asConnectCredential(value) ?? asKeyCredential(value))
+    ?.account;
+  return typeof account === "string" ? account : undefined;
 }
 
 /** The store owner a named client's credential is kept under. */
@@ -524,10 +822,36 @@ export interface ConnectCredential {
   /** The vendor account a caller connected, as the vendor names it. */
   readonly account?: string;
   /**
+   * The scopes the sign-in asked for, the person's choice where there was
+   * one. A refresh asks for these, never for more.
+   */
+  readonly scopes?: readonly string[];
+  /**
    * The client the gateway registered for itself and these tokens were
    * issued to. A refresh presents this one, whatever was registered since.
    */
   readonly client?: StoredOAuthClientInformation;
+}
+
+/**
+ * The scopes a stored sign-in holds: as the vendor granted them, or as the
+ * sign-in asked for them when the token response named none.
+ */
+function grantedScopes(
+  credential: ConnectCredential,
+): readonly string[] | undefined {
+  const granted = parseScope(credential.tokens.scope);
+  return granted.length > 0 ? granted : credential.scopes;
+}
+
+/**
+ * The scopes a stored value holds, or `undefined` when it is not a sign-in.
+ *
+ * @internal
+ */
+export function storedScopes(value: unknown): readonly string[] | undefined {
+  const credential = asConnectCredential(value);
+  return credential === undefined ? undefined : grantedScopes(credential);
 }
 
 /**
@@ -546,6 +870,24 @@ export function asConnectCredential(
   return typeof (tokens as { access_token?: unknown }).access_token === "string"
     ? (value as ConnectCredential)
     : undefined;
+}
+
+/**
+ * The client a `connect()` declaration names by hand, which every request
+ * to the authorization server presents ahead of one the gateway registered.
+ *
+ * @internal
+ */
+export function configuredClient(
+  options: Readonly<McpConnectOptions>,
+): StoredOAuthClientInformation | undefined {
+  const { clientId, clientSecret } = options;
+  return clientId === undefined
+    ? undefined
+    : {
+        client_id: clientId,
+        ...(clientSecret !== undefined ? { client_secret: clientSecret } : {}),
+      };
 }
 
 /** Callbacks an {@link StoreOAuthProvider} reports through. */
@@ -573,6 +915,8 @@ export interface StoreOAuthProviderOptions {
     readonly onAuthorizationUrl: (url: URL) => void | Promise<void>;
     /** Where this gateway serves its client metadata document, when it has a public https address. */
     readonly clientMetadataUrl?: string;
+    /** The scopes the sign-in asked for, kept beside the tokens. */
+    readonly scopes?: readonly string[];
   };
   /** The stored credential is missing, revoked or refused a refresh. */
   readonly onLoginRequired?: (reason: string) => void;
@@ -603,6 +947,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
   #discovery: OAuthDiscoveryState | undefined;
   /** The vendor account name stored beside the tokens, carried across a refresh. */
   #account: string | undefined;
+  /** The scopes the stored sign-in asked for, read with its tokens. */
+  #asked: readonly string[] | undefined;
   #codeVerifier: string | undefined;
   #state: string | undefined;
   /**
@@ -655,7 +1001,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
   }
 
   get clientMetadata(): OAuthClientMetadata {
-    const { scopes, clientSecret } = this.#config.options;
+    const { clientSecret } = this.#config.options;
+    const scopes = scopeNames(this.#config.options.scopes);
     return {
       ...publicClientMetadata(
         this.#config.clientName ?? "Routecraft",
@@ -664,7 +1011,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       ...(clientSecret !== undefined
         ? { token_endpoint_auth_method: "client_secret_post" }
         : {}),
-      ...(scopes && scopes.length > 0 ? { scope: scopes.join(" ") } : {}),
+      ...scopeParam(scopes),
     };
   }
 
@@ -682,12 +1029,21 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    * The scope a refresh asks for: what the login asked for, so a server
    * that wants the scope repeated on refresh gets it, plus `offline_access`
    * when the grant holds it, so the refresh still returns a refresh token.
+   * A person who left optional scopes out is never asked for them here,
+   * A sign-in that recorded nothing asks for what the vendor granted, else
+   * for the required scopes. A scope the client no longer declares is
+   * dropped.
    */
   scopeForRefresh(tokens: StoredOAuthTokens): string | undefined {
-    const { scopes } = this.#config.options;
-    if (scopes === undefined || scopes.length === 0) return undefined;
-    const granted = tokens.scope?.split(/\s+/) ?? [];
-    const asked = [...scopes];
+    const granted = parseScope(tokens.scope);
+    const declared = scopeNames(this.#config.options.scopes);
+    const held =
+      this.#asked ??
+      (granted.length > 0
+        ? granted
+        : requiredScopes(this.#config.options.scopes));
+    const asked = held.filter((scope) => declared.includes(scope));
+    if (asked.length === 0) return undefined;
     if (
       granted.includes("offline_access") &&
       !asked.includes("offline_access")
@@ -714,13 +1070,8 @@ export class StoreOAuthProvider implements OAuthClientProvider {
    *   registration endpoint that is neither https nor loopback
    */
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
-    const { clientId, clientSecret } = this.#config.options;
-    if (clientId !== undefined) {
-      return {
-        client_id: clientId,
-        ...(clientSecret !== undefined ? { client_secret: clientSecret } : {}),
-      };
-    }
+    const configured = configuredClient(this.#config.options);
+    if (configured !== undefined) return configured;
     const login = this.#config.login;
     if (login === undefined) {
       const stored = await this.#config.store.get(this.#owner);
@@ -820,6 +1171,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
       this.#discovery = credential.discovery;
     }
     this.#account = credential.account;
+    this.#asked = credential.scopes;
     // Only a refresh run's own read: a per-request read that lands late
     // must not put another credential's client on the tokens this run saves.
     if (ctx !== undefined) this.#client = credential.client;
@@ -827,10 +1179,12 @@ export class StoreOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: StoredOAuthTokens): Promise<void> {
+    const asked = this.#config.login?.scopes ?? this.#asked;
     const credential: ConnectCredential = {
       tokens,
       ...(this.#discovery !== undefined ? { discovery: this.#discovery } : {}),
       ...(this.#account !== undefined ? { account: this.#account } : {}),
+      ...(asked !== undefined ? { scopes: asked } : {}),
       ...(this.#client !== undefined ? { client: this.#client } : {}),
     };
     if (this.#config.login) {
@@ -1011,6 +1365,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
  */
 export function coalescedAuthProvider(
   provider: StoreOAuthProvider,
+  network: { allowHttp: boolean },
 ): AuthProvider {
   let inFlight: Promise<void> | undefined;
   return {
@@ -1023,7 +1378,7 @@ export function coalescedAuthProvider(
         const { scope } = sdk.extractWWWAuthenticateParams(ctx.response);
         const result = await sdk.auth(provider, {
           serverUrl: ctx.serverUrl,
-          fetchFn: ctx.fetchFn,
+          fetchFn: guardedOAuthFetch(new URL(ctx.serverUrl), network),
           ...(scope !== undefined ? { scope } : {}),
         });
         if (result !== "AUTHORIZED") throw new sdk.UnauthorizedError();
@@ -1047,6 +1402,7 @@ export function storedAuthProvider(
   auth: McpConnectAuth,
   store: CredentialStore,
   onLoginRequired: (reason: string) => void,
+  network: { allowHttp: boolean },
 ): AuthProvider {
   return coalescedAuthProvider(
     new StoreOAuthProvider({
@@ -1055,6 +1411,7 @@ export function storedAuthProvider(
       store,
       onLoginRequired,
     }),
+    network,
   );
 }
 
@@ -1104,9 +1461,14 @@ export function connectLogin(
         options.allowHttp === true,
         `mcpPlugin: clients.${serverId}.url`,
       );
-      const asked = auth.options.scopes;
-      const scope = asked && asked.length > 0 ? { scope: asked.join(" ") } : {};
-      if ((await sdk.auth(provider, { serverUrl, ...scope })) === "AUTHORIZED")
+      const scope = scopeParam(scopeNames(auth.options.scopes));
+      const fetchFn = guardedOAuthFetch(serverUrl, {
+        allowHttp: options.allowHttp === true,
+      });
+      if (
+        (await sdk.auth(provider, { serverUrl, fetchFn, ...scope })) ===
+        "AUTHORIZED"
+      )
         return;
       const callback = await io.waitForCallback();
       const refused = callback.get("error");
@@ -1132,6 +1494,7 @@ export function connectLogin(
       const iss = callback.get("iss");
       await sdk.auth(provider, {
         serverUrl,
+        fetchFn,
         authorizationCode,
         ...(iss !== null ? { iss } : {}),
       });

@@ -12,14 +12,21 @@ import { extractContent } from "./extract-content.ts";
 import { transportFailure } from "./transport-failure.ts";
 import type { McpPinRefusal } from "./pins.ts";
 import type { McpCallerGrant, McpService } from "./port.ts";
-import type { McpHttpConnections } from "./http-connections.ts";
+import type {
+  McpCallerConnection,
+  McpHttpConnections,
+} from "./http-connections.ts";
 import { callsAsCaller } from "./connect.ts";
+import { callerTokenFor, callerTokenOf } from "./caller-token.ts";
 import type { McpCaller } from "./consent.ts";
 import {
   type McpClientAuthOptions,
   type McpClientHttpConfig,
   type McpRawToolResult,
+  type McpRemoteResource,
+  type McpStdioToolCaller,
 } from "./types.ts";
+import { firstInCauses } from "./cause-chain.ts";
 
 /**
  * The trace context a tool call may carry, and what has a say over whether
@@ -211,13 +218,7 @@ export function relayRemoteError(error: unknown, routeId: string): void {
  * ```
  */
 export function remoteErrorTextOf(error: unknown): string | undefined {
-  let current = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    const text = REMOTE_TEXT.get(current);
-    if (text !== undefined) return text;
-    current = current.cause;
-  }
-  return undefined;
+  return firstInCauses(error, (link) => REMOTE_TEXT.get(link));
 }
 
 /**
@@ -299,12 +300,16 @@ const PIN_REFUSALS: Record<McpPinRefusal, string> = {
  *
  * A client declared with `connect()` that calls as its caller uses the
  * credential of `caller`, or of the hop its `owner` picks, and nothing
- * else: no caller, or a caller with no credential, is refused.
+ * else: no caller, or a caller with no credential, is refused. A client
+ * declared with `callerToken()` calls with the token its source answers
+ * for `caller`, on that caller's own connection.
  *
  * @param caller - Who the call is made for, and the authority that admitted them
  * @throws AI2004 when the client is pinned and its pins do not serve the tool
  * @throws AI2005 when the client calls as its caller and the caller has no
  *   credential, or there is no admitted caller
+ * @throws AI2006 when a `callerToken()` source answers that the caller needs
+ *   more access
  * @internal
  */
 export async function dispatchMcpCallRaw(
@@ -332,19 +337,91 @@ export async function dispatchMcpCallRaw(
     sendsTraceContext(trace.context, trace.own, registered)
       ? { ...trace.carrier() }
       : undefined;
+  return await onRemote(
+    service,
+    serverId,
+    caller,
+    {
+      stdio: (manager) => manager.callToolRaw(toolName, args, meta),
+      http: (connections, http, owner) =>
+        connections.callTool(serverId, http, toolName, args, meta, owner),
+    },
+    {
+      stdio: `mcp dispatch: stdio call to "${serverId}:${toolName}" failed.`,
+      http: `mcp dispatch: failed to call tool "${toolName}" on client "${serverId}".`,
+    },
+  );
+}
+
+/**
+ * Read a resource, such as a proxied tool's view, from a registered client
+ * on the credential a call by the same caller would use, and with the same
+ * refusals when there is none.
+ *
+ * @param caller - Who the read is made for, and the authority that admitted them
+ * @throws AI2005 or AI2006 as {@link dispatchMcpCallRaw} does
+ * @internal
+ */
+export async function readRemoteResource(
+  service: McpService | undefined,
+  serverId: string,
+  uri: string,
+  caller?: McpCaller,
+): Promise<McpRemoteResource> {
+  return await onRemote(
+    service,
+    serverId,
+    caller,
+    {
+      stdio: async (manager) => {
+        if (manager.readResource === undefined) {
+          throw new Error(`stdio client "${serverId}" reads no resources`);
+        }
+        return await manager.readResource(uri);
+      },
+      http: (connections, http, owner) =>
+        connections.readResource(serverId, http, uri, owner),
+    },
+    {
+      stdio: `mcp dispatch: stdio read of "${uri}" on "${serverId}" failed.`,
+      http: `mcp dispatch: failed to read "${uri}" on client "${serverId}".`,
+    },
+  );
+}
+
+/**
+ * Run one request on a registered client: on its stdio process, or on the
+ * HTTP connection of the credential the client calls with for `caller`.
+ */
+async function onRemote<T>(
+  service: McpService | undefined,
+  serverId: string,
+  caller: McpCaller | undefined,
+  request: {
+    readonly stdio: (manager: McpStdioToolCaller) => Promise<T>;
+    readonly http: (
+      connections: McpHttpConnections,
+      http: McpClientHttpConfig,
+      owner: McpCallerConnection | undefined,
+    ) => Promise<T>;
+  },
+  failed: { readonly stdio: string; readonly http: string },
+): Promise<T> {
   const manager = service?.stdio.get(serverId);
   if (manager) {
     try {
-      return await manager.callToolRaw(toolName, args, meta);
+      return await request.stdio(manager);
     } catch (cause) {
-      throw transportFailure(
-        cause,
-        `mcp dispatch: stdio call to "${serverId}:${toolName}" failed.`,
-      );
+      throw transportFailure(cause, failed.stdio);
     }
   }
 
   const { http, connections } = resolveHttpConfig(service, serverId);
+  const token = callerTokenOf(http);
+  const tokenGrant =
+    token === undefined
+      ? undefined
+      : await callerTokenFor(serverId, token, caller);
   const auth = callsAsCaller(http.auth) ? http.auth : undefined;
   let grant: McpCallerGrant | undefined;
   if (auth !== undefined) {
@@ -357,23 +434,18 @@ export async function dispatchMcpCallRaw(
     grant = await grants.grantFor(serverId, auth, caller);
   }
   try {
-    return await connections.callTool(
-      serverId,
-      http,
-      toolName,
-      args,
-      meta,
-      grant?.owner,
-    );
+    return await request.http(connections, http, tokenGrant ?? grant?.owner);
   } catch (cause) {
     if (grant !== undefined) {
-      const signIn = await service!.grants!.lostDuring(serverId, caller, grant);
+      const signIn = await service!.grants!.afterFailure(
+        serverId,
+        caller,
+        grant,
+        cause,
+      );
       if (signIn !== undefined) throw signIn;
     }
-    throw transportFailure(
-      cause,
-      `mcp dispatch: failed to call tool "${toolName}" on client "${serverId}".`,
-    );
+    throw transportFailure(cause, failed.http);
   }
 }
 
