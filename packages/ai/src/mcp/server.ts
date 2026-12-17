@@ -92,6 +92,7 @@ import {
 } from "./ui-resource.ts";
 import { buildEnrichedVerifier } from "./userinfo.ts";
 import { CONNECTIONS_TOOL } from "./connections-route.ts";
+import { BoundedMap } from "../agent/session/bounded.ts";
 import { loadMcpServerSdk, loadMcpServerStdioSdk } from "./sdk.ts";
 import {
   advertisedOutputArms,
@@ -387,14 +388,15 @@ export class McpServer {
    */
   private proxyReported = new Set<string>();
 
-  /**
-   * The registry and registration versions the memoized proxy resolution
-   * was computed against, as one key.
-   */
-  private proxyResolvedVersion = "";
+  /** The registry and registration versions the epoch and the views belong to. */
+  private proxyEpoch = "";
 
-  /** Memoized proxy resolution; recomputed only when either version moved. */
-  private proxyResolved: Map<string, McpProxiedEntry> = new Map();
+  /**
+   * The proxy resolution and the client mounts' entries, per set of owners
+   * in scope: a per-caller client resolves against the caller's own list,
+   * so each caller set keeps its own view, cleared when the epoch moves.
+   */
+  private proxyViews = new BoundedMap<string, McpProxyView>(MAX_PROXY_VIEWS);
 
   /**
    * The stdio connections' server instances, told when the advertised tool
@@ -405,12 +407,6 @@ export class McpServer {
 
   /** The exposed tool names last advertised, to tell a change from a refresh. */
   private advertisedNames: string | undefined;
-
-  /** The client mounts' entries, by client, cleared with the proxy resolution. */
-  private readonly clientResolved = new Map<
-    string,
-    Map<string, McpClientEntry>
-  >();
 
   /** Unsubscribes from the client listing events `start` observed. */
   private readonly stopObservingClients: Array<() => void> = [];
@@ -811,22 +807,21 @@ export class McpServer {
           principal !== undefined && (discover !== undefined || stepUp)
             ? await rpcCallOf(request)
             : undefined;
-        if (
+        // A per-caller client's tools are this caller's own listing, for a call as for a list.
+        const owners =
           principal !== undefined &&
           discover !== undefined &&
-          call !== undefined &&
-          call.tool === undefined
-        ) {
-          await discover(
-            {
-              principal: this.host.authority.brand(principal),
-              authority: this.host.authority,
-            },
-            endpoint.mount.kind === "client"
-              ? [endpoint.mount.segment]
-              : undefined,
-          );
-        }
+          call !== undefined
+            ? await discover(
+                {
+                  principal: this.host.authority.brand(principal),
+                  authority: this.host.authority,
+                },
+                endpoint.mount.kind === "client"
+                  ? [endpoint.mount.segment]
+                  : undefined,
+              )
+            : new Map<string, string>();
         if (principal !== undefined && stepUp) {
           if (call !== undefined) {
             grantable = await this.grantableFor(principal);
@@ -843,9 +838,9 @@ export class McpServer {
             }
           }
         }
-        const response = await this.mcpHandlers
-          .get(endpoint.mount.segment)!
-          .fetch(
+        const handler = this.mcpHandlers.get(endpoint.mount.segment)!;
+        const response = await this.service.tools.withOwners(owners, () =>
+          handler.fetch(
             request,
             principal !== undefined && token !== undefined
               ? {
@@ -856,7 +851,8 @@ export class McpServer {
                   ),
                 }
               : {},
-          );
+          ),
+        );
         const headers = new Headers(response.headers);
         for (const [name, value] of Object.entries(corsHeaders)) {
           // Vary must merge with any value the SDK already set, or a shared
@@ -1062,6 +1058,8 @@ export class McpServer {
       if (registration.tool === "*") continue;
       live.add(registration);
       const { serverId, tool, routeId } = registration;
+      // Listed per caller: no list outside a caller's request speaks for the route.
+      if (this.service.tools.isPerOwner(serverId)) continue;
       const listed = this.service.tools.getToolsByServer(serverId);
       const reason = listed.some((entry) => entry.name === tool)
         ? undefined
@@ -1953,8 +1951,8 @@ export class McpServer {
 
   /** A client mount's entries, resolved once per registry and registration version. */
   private clientEntries(serverId: string): Map<string, McpClientEntry> {
-    this.syncProxyCaches();
-    let entries = this.clientResolved.get(serverId);
+    const view = this.proxyView();
+    let entries = view.clients.get(serverId);
     if (entries === undefined) {
       entries = resolveClientEntries(
         this.service,
@@ -1962,7 +1960,7 @@ export class McpServer {
         (key, message, bindings) =>
           this.reportProxyOnce(key, message, bindings),
       );
-      this.clientResolved.set(serverId, entries);
+      view.clients.set(serverId, entries);
     }
     return entries;
   }
@@ -2009,27 +2007,37 @@ export class McpServer {
    * stdio restarts, while steady-state requests reuse the resolution.
    */
   private resolveProxied(): Map<string, McpProxiedEntry> {
-    this.syncProxyCaches();
-    return this.proxyResolved;
+    return this.proxyView().proxied;
   }
 
   /**
-   * Re-resolve the proxied tools, and drop the client mounts' resolution,
-   * when the registry or the registrations changed. A version change also
-   * opens a new warning epoch so a condition that recurs after a client
-   * recovered is logged again rather than silenced forever.
+   * The resolution for the owners in scope. A new registry or registration
+   * version drops every view and opens a new warning epoch, so a condition
+   * that recurs after a client recovered is logged again rather than
+   * silenced forever.
    */
-  private syncProxyCaches(): void {
-    const version = `${this.service.tools.version}:${this.service.proxiesVersion}`;
-    if (version === this.proxyResolvedVersion) return;
-    this.proxyReported.clear();
-    this.clientResolved.clear();
-    this.proxyResolved = resolveProxiedEntries(
-      this.service,
-      (key, message, bindings, level) =>
-        this.reportProxyOnce(key, message, bindings, level),
-    );
-    this.proxyResolvedVersion = version;
+  private proxyView(): McpProxyView {
+    const epoch = `${this.service.tools.version}:${this.service.proxiesVersion}`;
+    if (epoch !== this.proxyEpoch) {
+      this.proxyReported.clear();
+      this.proxyViews = new BoundedMap(MAX_PROXY_VIEWS);
+      this.proxyEpoch = epoch;
+    }
+    const owners = this.service.tools.ownersInScope;
+    const key = owners === undefined ? "" : JSON.stringify([...owners]);
+    let view = this.proxyViews.get(key);
+    if (view === undefined) {
+      view = {
+        proxied: resolveProxiedEntries(
+          this.service,
+          (key, message, bindings, level) =>
+            this.reportProxyOnce(key, message, bindings, level),
+        ),
+        clients: new Map(),
+      };
+      this.proxyViews.set(key, view);
+    }
+    return view;
   }
 
   /** Log a proxy-resolution finding once per dedup key. */
@@ -2439,3 +2447,11 @@ async function rpcCallOf(
   const name = isPlainObject(params) ? params["name"] : undefined;
   return typeof name === "string" ? { tool: name } : undefined;
 }
+
+interface McpProxyView {
+  proxied: Map<string, McpProxiedEntry>;
+  clients: Map<string, Map<string, McpClientEntry>>;
+}
+
+/** Caller sets whose proxy view is kept at once. */
+const MAX_PROXY_VIEWS = 256;

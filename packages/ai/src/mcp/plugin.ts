@@ -13,7 +13,11 @@ import {
   CREDENTIALS_KEY_ENV,
   TOOL_SOURCE,
 } from "@routecraft/routecraft";
-import { rejectStaleOptions } from "@routecraft/routecraft/internal";
+import {
+  isDevelopmentRuntime,
+  rejectStaleOptions,
+  storesUnsealed,
+} from "@routecraft/routecraft/internal";
 import { isMcpAdapter } from "../brand.ts";
 import { McpServer } from "./server.ts";
 import { meterRemoteCalls } from "./usage-meter.ts";
@@ -64,7 +68,7 @@ import {
 import { declaredExactProxies, proxyCoverage } from "./proxy.ts";
 import { mcpRuntime, mcpRuntimeFor } from "./runtime.ts";
 import { McpToolRegistry } from "./tool-registry.ts";
-import { LiveToolLists } from "./live-tools.ts";
+import { LiveToolLists, ownerOf } from "./live-tools.ts";
 import { callerTokenOf, heldCallerToken } from "./caller-token.ts";
 import { mcpTooling } from "./tooling.ts";
 import { isStdioConfig, stdioManagerOptions } from "./client-config.ts";
@@ -144,6 +148,8 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
               interval: refreshInterval(),
               list: (serverId, config, caller) =>
                 listHttpClientTools(c, service, serverId, config, caller),
+              kept: (serverId, owner) =>
+                service.tools.hasOwnerListing(serverId, owner),
             });
       // The maps are shared, so the disposer that removes a manager removes what dispatch sees.
       const service: McpService = createMcpService({
@@ -175,7 +181,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           ? {
               discover: (caller: McpCaller, serverIds?: readonly string[]) =>
                 live.size === 0
-                  ? Promise.resolve()
+                  ? Promise.resolve(new Map<string, string>())
                   : live.discover(caller, serverIds),
             }
           : {}),
@@ -184,9 +190,15 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
         c.onDispose(() => grants.clear());
         c.onDispose(c.require(MCP_BROWSER_IDENTITY).addSource(grants));
         c.routes.register(connectionsRoute(grants, c.require(AUTHORITY)));
-        if (process.env[CREDENTIALS_KEY_ENV] === undefined) {
+        if (storesUnsealed(c.require(CREDENTIALS))) {
+          if (!isDevelopmentRuntime()) {
+            throw rcError("RC5003", undefined, {
+              message: `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the credential store would hold every caller's tokens and keys unsealed in its file.`,
+              suggestion: `Set ${CREDENTIALS_KEY_ENV}, or configure credentials: { store } with a store that protects them itself. For local work, run with NODE_ENV=development.`,
+            });
+          }
           c.logger.warn(
-            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the default credential store then holds every caller's tokens unsealed in its file, and a store of your own must protect them itself.`,
+            `MCP clients keep one credential per caller, and ${CREDENTIALS_KEY_ENV} is not set: the credential store holds every caller's tokens unsealed in its file. Only development allows this.`,
           );
         }
       }
@@ -217,6 +229,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       ): void => {
         if (config.pins === undefined) {
           live?.add(serverId, config);
+          service.tools.listsPerOwner(serverId);
         } else {
           service.tools.setToolsForSource(
             serverId,
@@ -312,6 +325,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
               config.auth,
               c.require(CREDENTIALS),
               (why) => disable(serverId, why),
+              { allowHttp: config.allowHttp === true },
             ),
           );
         }
@@ -505,6 +519,7 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
           store,
           onLoginRequired: (reason) => grants.lost(serverId, owner, reason),
         }),
+        { allowHttp: client.allowHttp === true },
       ),
     };
   }
@@ -696,7 +711,11 @@ export function mcpPlugin(options: McpPluginOptions = {}): Plugin {
       // Disabled while the listing was in flight.
       if (!service.clients.has(serverId)) return false;
       const tools = result.tools ?? [];
-      service.tools.setToolsForSource(serverId, "http", tools);
+      if (caller === undefined) {
+        service.tools.setToolsForSource(serverId, "http", tools);
+      } else {
+        service.tools.setToolsForOwner(serverId, ownerOf(caller), tools);
+      }
 
       c.emit(
         `plugin:mcp:client:${serverId}:tools:listed` as EventName,

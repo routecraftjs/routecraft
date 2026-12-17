@@ -668,6 +668,24 @@ describe("connect() options for a self-registered client", () => {
       expect.objectContaining({ rc: "RC5003" }),
     );
   });
+
+  /**
+   * @case A client secret with no authorization server named
+   * @preconditions clientId and clientSecret set, authorizationServer left out
+   * @expectedResult Refused with RC5003; naming the authorization server is accepted
+   */
+  test("refuses a secret the MCP server could send to an authorization server of its choosing", () => {
+    expect(() => connect({ clientId: "app", clientSecret: "s" })).toThrow(
+      expect.objectContaining({ rc: "RC5003" }),
+    );
+    expect(() =>
+      connect({
+        clientId: "app",
+        clientSecret: "s",
+        authorizationServer: "https://auth.example.com",
+      }),
+    ).not.toThrow();
+  });
 });
 
 describe("a self-registered client's credential under a concurrent sign-in", () => {

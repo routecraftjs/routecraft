@@ -32,6 +32,7 @@ export interface Flow {
     readonly provider: StoreOAuthProvider;
     readonly memory: MemoryCredentialStore;
     readonly serverUrl: URL;
+    readonly fetchFn: typeof fetch;
   };
 }
 

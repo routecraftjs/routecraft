@@ -1887,7 +1887,7 @@ describe("per-caller credentials over the MCP door", () => {
   /**
    * @case A per-caller client without pins lists its tools live
    * @preconditions No pins and no lockfile; Alice lists before and after connecting, then Bob, who never connected, lists
-   * @expectedResult Before any credential only the connections tool is listed; after Alice connects her listing carries the vendor's tool, read on her own credential; Bob then sees it too, and the vendor saw no inbound token
+   * @expectedResult Before any credential only the connections tool is listed; after Alice connects her listing carries the vendor's tools, read on her own credential, and the vendor saw no inbound token; Bob, who holds no credential, still sees only the connections tool, never Alice's list
    */
   test("a client without pins lists its tools on the caller's credential", async () => {
     server = oauthRemote(URL_);
@@ -1907,11 +1907,7 @@ describe("per-caller credentials over the MCP door", () => {
     for (const bearer of server.bearers) expect(bearer).toStartWith("access-");
 
     const bob = token("bob", "bob@acme.test");
-    expect(await listed(port, bob)).toEqual([
-      "connections",
-      "drive_echo",
-      "drive_slow",
-    ]);
+    expect(await listed(port, bob)).toEqual(["connections"]);
   });
 
   /** Counts the live listings of the drive client from now on. */

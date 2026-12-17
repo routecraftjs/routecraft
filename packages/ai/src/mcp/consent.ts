@@ -43,6 +43,7 @@ import {
   type CallerGrantsHost,
 } from "./grant-support.ts";
 import { PendingSignIns, type Flow } from "./pending-sign-ins.ts";
+import { guardedOAuthFetch } from "./oauth-fetch.ts";
 import {
   chosenScopes,
   parseScope,
@@ -649,8 +650,12 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         client.allowHttp === true,
         `mcpPlugin: clients.${flow.serverId}.url`,
       );
+      const fetchFn = guardedOAuthFetch(serverUrl, {
+        allowHttp: client.allowHttp === true,
+      });
       await sdk.auth(provider, {
         serverUrl,
+        fetchFn,
         ...scopeParam(asked),
       });
       if (!this.#pending.holds(flow)) return { status: "expired" };
@@ -666,6 +671,7 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
         provider,
         memory,
         serverUrl,
+        fetchFn,
       });
       return {
         location: redirect,

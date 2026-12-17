@@ -29,6 +29,7 @@ const INTERNAL_NAMES = [
   "principalIdentity",
   "refuseBrowserCredential",
   "rejectStaleOptions",
+  "storesUnsealed",
 ];
 
 /** An import, re-export, `import()` or `require()` of the subpath; a resolver map naming it is none of these. */

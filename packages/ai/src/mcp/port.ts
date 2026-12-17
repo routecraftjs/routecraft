@@ -108,12 +108,16 @@ export interface McpService {
    * List the tools of the per-caller clients without `pins` on this
    * caller's own credential, when their list is due: all of them, or only
    * `serverIds`. A caller who holds no credential lists nothing, and it is
-   * a no-op when no client lists live.
+   * a no-op when no client lists live. Resolves the owner each of those
+   * clients reads for this caller, to pass to `tools.withOwners`.
    *
    * @internal
    */
   readonly discover?:
-    | ((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>)
+    | ((
+        caller: McpCaller,
+        serverIds?: readonly string[],
+      ) => Promise<ReadonlyMap<string, string>>)
     | undefined;
 }
 
@@ -201,7 +205,10 @@ export function createMcpService(
     readonly http?: McpHttpConnections;
     readonly grants?: McpCallerGrants | undefined;
     readonly discover?:
-      | ((caller: McpCaller, serverIds?: readonly string[]) => Promise<void>)
+      | ((
+          caller: McpCaller,
+          serverIds?: readonly string[],
+        ) => Promise<ReadonlyMap<string, string>>)
       | undefined;
     /**
      * The exact proxy declarations, as {@link proxyRegistrationKey} keys.

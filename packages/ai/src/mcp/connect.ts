@@ -17,6 +17,7 @@ import type {
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { assertRemoteUrl, loadMcpClientSdk } from "./sdk.ts";
+import { guardedOAuthFetch } from "./oauth-fetch.ts";
 import {
   parseScope,
   requiredScopes,
@@ -78,8 +79,9 @@ export interface McpConnectSharedOptions {
    * A person always connects for a holder whose own subject they are; this
    * rule adds to that and never takes it away. It is asked about every
    * holder that is not the person themselves, other people included, so name
-   * the holders it admits: a rule that reads only `person` lets that person
-   * connect an account for anyone. A holder read back from the store carries
+   * the holders it admits by issuer and subject both: a subject alone can be
+   * chosen by anyone at another identity provider, and a rule that reads
+   * only `person` lets that person connect an account for anyone. A holder read back from the store carries
    * its issuer and subject only, and the person signed in at the gateway
    * when it is theirs. A rule that runs longer than 15 seconds counts as a
    * refusal; it is not stopped, so it must settle on its own. Only with a
@@ -91,6 +93,7 @@ export interface McpConnectSharedOptions {
    *   clientId: env.GITHUB_CLIENT_ID,
    *   owner: (caller) => caller.actor ?? caller,
    *   mayConnect: (person, holder) =>
+   *     holder.issuer === "https://agents.example.com" &&
    *     holder.subject === "release-bot" &&
    *     person.roles?.includes("admin") === true,
    * })
@@ -139,7 +142,8 @@ export interface McpOAuthConnectOptions extends McpConnectSharedOptions {
   clientId?: string;
   /**
    * The client secret, for an authorization server that issues one even to
-   * an app that runs on the user's machine. Sent in the token request body.
+   * an app that runs on the user's machine. Sent in the token request body,
+   * and only to `authorizationServer`, which it requires.
    */
   clientSecret?: string;
   /**
@@ -337,9 +341,9 @@ export interface McpConnectAuth {
  * followed by `{path}/connect/callback`), and a plugin that provides
  * `MCP_BROWSER_IDENTITY`: the gateway serves no page of its own, and without
  * one the client is disabled with the reason. No credential can list the
- * tools at start, so without `pins` they are listed on the credential of a
- * caller who holds one, as that caller lists tools; with `pins` they come
- * from the lockfile alone.
+ * tools at start, so without `pins` each caller who holds a credential
+ * sees the tools their own account lists, and a caller without one sees
+ * none of them; with `pins` they come from the lockfile alone.
  *
  * With `owner: "client"` the client has one shared credential: a person
  * logs in once with `craft connect <client>`, and a server gets it from a
@@ -388,6 +392,15 @@ export function connect(options: McpConnectOptions): McpConnectAuth {
     throw rcError("RC5003", undefined, {
       message:
         "connect({ clientSecret }) belongs to a clientId registered by hand; set both, or neither for the gateway to register itself.",
+    });
+  }
+  if (
+    options?.clientSecret !== undefined &&
+    options.authorizationServer === undefined
+  ) {
+    throw rcError("RC5003", undefined, {
+      message:
+        "connect({ clientSecret }) needs connect({ authorizationServer }): the secret goes only to the authorization server you name, never to one the MCP server advertises.",
     });
   }
   if (options.authorizationServer !== undefined) {
@@ -1339,6 +1352,7 @@ export class StoreOAuthProvider implements OAuthClientProvider {
  */
 export function coalescedAuthProvider(
   provider: StoreOAuthProvider,
+  network: { allowHttp: boolean },
 ): AuthProvider {
   let inFlight: Promise<void> | undefined;
   return {
@@ -1351,7 +1365,7 @@ export function coalescedAuthProvider(
         const { scope } = sdk.extractWWWAuthenticateParams(ctx.response);
         const result = await sdk.auth(provider, {
           serverUrl: ctx.serverUrl,
-          fetchFn: ctx.fetchFn,
+          fetchFn: guardedOAuthFetch(new URL(ctx.serverUrl), network),
           ...(scope !== undefined ? { scope } : {}),
         });
         if (result !== "AUTHORIZED") throw new sdk.UnauthorizedError();
@@ -1375,6 +1389,7 @@ export function storedAuthProvider(
   auth: McpConnectAuth,
   store: CredentialStore,
   onLoginRequired: (reason: string) => void,
+  network: { allowHttp: boolean },
 ): AuthProvider {
   return coalescedAuthProvider(
     new StoreOAuthProvider({
@@ -1383,6 +1398,7 @@ export function storedAuthProvider(
       store,
       onLoginRequired,
     }),
+    network,
   );
 }
 
@@ -1433,7 +1449,13 @@ export function connectLogin(
         `mcpPlugin: clients.${serverId}.url`,
       );
       const scope = scopeParam(scopeNames(auth.options.scopes));
-      if ((await sdk.auth(provider, { serverUrl, ...scope })) === "AUTHORIZED")
+      const fetchFn = guardedOAuthFetch(serverUrl, {
+        allowHttp: options.allowHttp === true,
+      });
+      if (
+        (await sdk.auth(provider, { serverUrl, fetchFn, ...scope })) ===
+        "AUTHORIZED"
+      )
         return;
       const callback = await io.waitForCallback();
       const refused = callback.get("error");
@@ -1459,6 +1481,7 @@ export function connectLogin(
       const iss = callback.get("iss");
       await sdk.auth(provider, {
         serverUrl,
+        fetchFn,
         authorizationCode,
         ...(iss !== null ? { iss } : {}),
       });

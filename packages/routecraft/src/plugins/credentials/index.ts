@@ -12,6 +12,7 @@ import type { CraftConfig } from "@routecraft/routecraft";
 import type { SqliteDriverLoaders } from "../../shared/sqlite/driver.ts";
 import { MemoryCredentialStore } from "./memory-store.ts";
 import { sealerFromEnv } from "./seal.ts";
+import { STORES_UNSEALED } from "./unsealed.ts";
 import {
   CREDENTIALS_SEED_ENV,
   decodeCredentialSeed,
@@ -88,28 +89,45 @@ export async function openCredentialStore(
   backend: "sqlite" | "memory" | "custom";
   path?: string;
 }> {
-  const env = config.env ?? process.env;
-  const configured = config.store ?? storeFromEnv(env);
-  if (typeof configured === "object" && "get" in configured) {
-    return { store: configured, owned: false, backend: "custom" };
+  const choice = storeChoice(config);
+  if (choice.backend === "custom") {
+    return { store: choice.store, owned: false, backend: "custom" };
   }
-  if (configured === "memory") {
+  if (choice.backend === "memory") {
     return {
       store: new MemoryCredentialStore(),
       owned: true,
       backend: "memory",
     };
   }
+  const store = await SqliteCredentialStore.open({
+    path: choice.path,
+    sealer: sealerFromEnv(config.env ?? process.env),
+    ...(config.loaders ? { loaders: config.loaders } : {}),
+  });
+  return { store, owned: true, backend: "sqlite", path: choice.path };
+}
+
+type StoreChoice =
+  | { backend: "custom"; store: CredentialStore; explicit: true }
+  | { backend: "memory"; explicit: boolean }
+  | { backend: "sqlite"; path: string; explicit: boolean };
+
+/** Which store a configuration names, without opening it. */
+function storeChoice(
+  config: CredentialsConfig & CredentialsTestSeams,
+): StoreChoice {
+  const configured = config.store ?? storeFromEnv(config.env ?? process.env);
+  const explicit = configured !== undefined;
+  if (typeof configured === "object" && "get" in configured) {
+    return { backend: "custom", store: configured, explicit: true };
+  }
+  if (configured === "memory") return { backend: "memory", explicit };
   const path =
     typeof configured === "object"
       ? configured.path
       : (configured ?? DEFAULT_CREDENTIALS_DB_PATH);
-  const store = await SqliteCredentialStore.open({
-    path,
-    sealer: sealerFromEnv(env),
-    ...(config.loaders ? { loaders: config.loaders } : {}),
-  });
-  return { store, owned: true, backend: "sqlite", path };
+  return { backend: "sqlite", path, explicit };
 }
 
 /** The store {@link CREDENTIALS_STORE_ENV} names, or `undefined` when unset or blank. */
@@ -131,6 +149,14 @@ class LazyCredentialStore implements CredentialStore {
     private readonly logger: Logger,
   ) {}
 
+  /** Whether this opens a shipped file store with no key to seal it. */
+  get [STORES_UNSEALED](): boolean {
+    return (
+      storeChoice(this.config).backend === "sqlite" &&
+      sealerFromEnv(this.config.env ?? process.env) === undefined
+    );
+  }
+
   #store(): Promise<CredentialStore> {
     // A failed open is not kept: a lock or a missing mount can clear, and
     // the next call tries again.
@@ -142,9 +168,7 @@ class LazyCredentialStore implements CredentialStore {
   }
 
   async #open(): Promise<CredentialStore> {
-    const explicit =
-      this.config.store !== undefined ||
-      storeFromEnv(this.config.env ?? process.env) !== undefined;
+    const { explicit } = storeChoice(this.config);
     try {
       const opened = await openCredentialStore(this.config);
       this.#owned = opened.owned;
