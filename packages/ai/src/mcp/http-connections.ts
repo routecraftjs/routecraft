@@ -142,8 +142,36 @@ export function createMcpHttpConnections(
   // Connections on callers' credentials, by owner, in least recently used
   // order: one per caller would otherwise grow with every caller ever seen.
   const callers = new Map<string, { serverId: string; used: number }>();
-  // The latest token of each open callerToken() connection, read per request.
-  const tokens = new Map<string, { current: string }>();
+  // The token each callerToken() connection sends, read per request.
+  const tokens = new Map<string, TokenHolder>();
+
+  /**
+   * Hold `token` as its connection's token until the request settles. A
+   * request carrying another token of the same caller waits for those in
+   * flight, so no request is sent with a token another call put there.
+   */
+  async function holdToken(key: string, token: string): Promise<() => void> {
+    for (;;) {
+      let holder = tokens.get(key);
+      if (holder === undefined) {
+        holder = { current: token, active: 0, waiting: [], closed: false };
+        tokens.set(key, holder);
+      }
+      const held = holder;
+      if (held.current === token || held.active === 0) {
+        held.current = token;
+        held.active++;
+        return () => {
+          held.active--;
+          if (held.active > 0) return;
+          if (held.closed && tokens.get(key) === held) tokens.delete(key);
+          for (const wake of held.waiting.splice(0)) wake();
+        };
+      }
+      await new Promise<void>((resolve) => held.waiting.push(resolve));
+    }
+  }
+
   let sweeper: ReturnType<typeof setInterval> | undefined;
 
   function touch(serverId: string, owner: string): void {
@@ -202,18 +230,19 @@ export function createMcpHttpConnections(
           }),
         );
       }
-      const { key, token } = caller;
+      const { key } = caller;
       touch(serverId, key);
-      const held = tokens.get(key);
-      if (held !== undefined) held.current = token;
       return cache.getOrCreate(key, async () => {
         // Kept by the connection, so a retired one still closes its
-        // session with the token it was opened on.
-        const holder = { current: token };
+        // session with the last token it sent.
+        const holder = tokens.get(key)!;
+        holder.closed = false;
         const release = (): void => {
-          if (tokens.get(key) === holder) tokens.delete(key);
+          holder.closed = true;
+          if (tokens.get(key) === holder && holder.active === 0) {
+            tokens.delete(key);
+          }
         };
-        tokens.set(key, holder);
         try {
           return await openConnection(
             config,
@@ -374,11 +403,28 @@ export function createMcpHttpConnections(
     }
   }
 
+  async function useAs<T>(
+    serverId: string,
+    config: McpClientHttpConfig,
+    request: (connection: HttpConnection) => Promise<T>,
+    caller?: McpCallerConnection,
+  ): Promise<T> {
+    if (typeof caller !== "object") {
+      return use(serverId, config, request, caller);
+    }
+    const release = await holdToken(caller.key, caller.token);
+    try {
+      return await use(serverId, config, request, caller);
+    } finally {
+      release();
+    }
+  }
+
   return {
     listTools: (serverId, config, caller) =>
-      use(serverId, config, (connection) => connection.listTools(), caller),
+      useAs(serverId, config, (connection) => connection.listTools(), caller),
     callTool: (serverId, config, toolName, args, meta, caller) =>
-      use(
+      useAs(
         serverId,
         config,
         (connection) =>
@@ -400,6 +446,16 @@ export function createMcpHttpConnections(
       await Promise.all([...open].map((close) => close()));
     },
   };
+}
+
+interface TokenHolder {
+  current: string;
+  /** Requests in flight on `current`. */
+  active: number;
+  /** Requests with another token, waiting for `active` to reach 0. */
+  readonly waiting: Array<() => void>;
+  /** Its connection closed; the holder goes once no request needs it. */
+  closed: boolean;
 }
 
 function keyOf(caller: McpCallerConnection | undefined): string | undefined {

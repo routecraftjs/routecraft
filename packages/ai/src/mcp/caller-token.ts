@@ -62,7 +62,8 @@ export interface McpCallerTokenAuth {
  * decides which token of theirs the vendor gets. Look it up by issuer and
  * subject, as a subject alone can name different people at two issuers.
  *
- * The gateway keeps no credential for these clients, so they need no
+ * The gateway stores no credential for these clients (an open
+ * connection holds its caller's latest token in memory only), so they need no
  * credential store and no sign-in plugin, show no row on the connections
  * page, and emit no `plugin:mcp:grant:*` events. Without `pins`, the tools
  * are listed on the token of a caller who lists tools; `craft mcp pin` has

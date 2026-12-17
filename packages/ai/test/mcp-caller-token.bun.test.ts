@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   authorityOf,
   craft,
@@ -140,6 +141,31 @@ describe("callerToken(): per-caller tokens", () => {
     await call(service, person("alice"));
     tokens.set("alice", "alice-2");
     await call(service, person("alice"));
+    expect(server.used.at(-1)).toBe("alice-2");
+  });
+
+  /**
+   * @case Alice's source answers a new token while her earlier call is still in flight
+   * @preconditions A slow call on her first token is waiting at the vendor
+   * @expectedResult The second call waits for the first to settle, so neither request carries the other's token
+   */
+  test("a new token waits for the caller's requests on the old one", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-1", "alice");
+    server.issue("alice-2", "alice");
+    tokens.set("alice", "alice-1");
+    const service = await start();
+    const slow = dispatchMcpCallRaw(service, "vendor", "slow", {}, undefined, {
+      principal: person("alice"),
+      authority: authorityOf(t!.ctx),
+    });
+    while (server.remote.counts.call === 0) await sleep(5);
+    tokens.set("alice", "alice-2");
+    const echo = call(service, person("alice"));
+    await sleep(50);
+    expect(server.used.at(-1)).toBe("alice-1");
+    server.remote.releaseSlow();
+    await Promise.all([slow, echo]);
     expect(server.used.at(-1)).toBe("alice-2");
   });
 

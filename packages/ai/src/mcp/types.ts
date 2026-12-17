@@ -229,7 +229,7 @@ export interface McpClientHttpConfig {
    * credential per caller, each signing in from the link their first call
    * hands them, or one shared credential that `craft connect` obtains
    * (`owner: "client"`). `callerToken()` sends a token the application
-   * finds for each caller, and keeps nothing.
+   * finds for each caller, and stores nothing.
    */
   auth?: McpClientAuthOptions | McpConnectAuth | McpCallerTokenAuth;
   /**
