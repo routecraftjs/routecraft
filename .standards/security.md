@@ -314,6 +314,16 @@ agent can read `ctx.principal` in a guard or in its own handler and put a
 that argument against its own policy. Never repurpose a credential field as
 a per-user parameter; never reuse a per-user bearer as an MCP credential.
 
+The one exception is `callerToken()`: the application hands the gateway a
+token the vendor issued for the admitted caller, and the gateway sends it on
+that caller's own connection only. It is a token issued for the MCP server,
+never the bearer that admitted the caller: one whose audience names the
+gateway is refused, since forwarding it is token passthrough. A caller who
+acts for someone else is refused before the function runs, so an agent is
+never handed the token of the person it acts for. The gateway keeps no copy
+past the connection, and an error the function throws reaches no log, event
+or error with its text.
+
 When a route proxies the tool (`.from(mcp({ proxy }))`), the agent's
 `MCP(server:tool)` reference runs through that route, and the dispatch
 carries the agent's principal exactly as a `directTool` dispatch does, so
