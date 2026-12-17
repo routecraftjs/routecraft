@@ -63,7 +63,7 @@ import {
 } from "./upstream-account.ts";
 import { VendorReturn } from "./vendor-return.ts";
 import { firstInCauses } from "./cause-chain.ts";
-import { revokeAtVendor } from "./revoke.ts";
+import { remainingGrants, revokeAtVendor } from "./revoke.ts";
 
 /** The longest vendor account name kept beside a grant. */
 const ACCOUNT_NAME_MAX = 200;
@@ -752,7 +752,11 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   ): Promise<void> {
     const auth = this.#host.client(serverId)?.auth;
     if (auth === undefined || isKeyAuth(auth)) return;
-    const revocation = await revokeAtVendor(value, auth.options);
+    const revocation = await revokeAtVendor(
+      value,
+      auth.options,
+      remainingGrants(requireStore(this.#host, serverId), serverId),
+    );
     if (revocation.status !== "failed") return;
     this.#host.logger.warn(
       { serverId, phase: "revoke", reason: revocation.reason },

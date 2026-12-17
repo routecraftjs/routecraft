@@ -211,7 +211,7 @@ export async function disconnectCommand(
     const { removed, value } = await takeCredential(session.store, owner);
     const unrevoked =
       removed && value !== undefined && !options.local
-        ? await revokeRemoved(login, [value])
+        ? await revokeRemoved(login, [value], session.store)
         : "";
     // What the login kept beside the credential goes with it, so the next
     // login starts from nothing.
@@ -293,7 +293,7 @@ async function disconnectCallers(
   }
   let unrevoked = "";
   for (const [login, values] of revoked) {
-    unrevoked += await revokeRemoved(login, values);
+    unrevoked += await revokeRemoved(login, values, session.store);
   }
   const scope = client === undefined ? "every client" : `"${client}"`;
   const who =
@@ -317,18 +317,27 @@ async function disconnectCallers(
 async function revokeRemoved(
   login: CredentialLogin | undefined,
   values: readonly unknown[],
+  remaining: CredentialStore,
 ): Promise<string> {
   if (login?.revoke === undefined) return "";
   const revoke = login.revoke.bind(login);
   const reasons: string[] = [];
+  let shared = 0;
   for (let at = 0; at < values.length; at += REVOKE_CONCURRENCY) {
     const batch = values.slice(at, at + REVOKE_CONCURRENCY);
-    for (const revocation of await Promise.all(batch.map(revoke))) {
+    for (const revocation of await Promise.all(
+      batch.map((value) => revoke(value, remaining)),
+    )) {
       if (revocation.status === "failed") reasons.push(revocation.reason);
+      if (revocation.status === "shared") shared++;
     }
   }
-  if (reasons.length === 0) return "";
-  return `\nThe vendor of "${login.id}" did not confirm it ended ${reasons.length === 1 ? "the grant" : `${reasons.length} grants`} (${[...new Set(reasons)].join(", ")}); ${reasons.length === 1 ? "it stays" : "they stay"} listed there until removed at the vendor or expired.`;
+  const kept =
+    shared === 0
+      ? ""
+      : `\n${shared === 1 ? "One grant was" : `${shared} grants were`} left at the vendor of "${login.id}": another stored credential holds the same vendor account, and ending the grant there would end theirs too.`;
+  if (reasons.length === 0) return kept;
+  return `${kept}\nThe vendor of "${login.id}" did not confirm it ended ${reasons.length === 1 ? "the grant" : `${reasons.length} grants`} (${[...new Set(reasons)].join(", ")}); ${reasons.length === 1 ? "it stays" : "they stay"} listed there until removed at the vendor or expired.`;
 }
 
 interface Session {

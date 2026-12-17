@@ -50,10 +50,10 @@ describe("revokeAtVendor", () => {
    */
   test("presents a configured secret as at the token endpoint", async () => {
     vendor(() => new Response(null, { status: 200 }));
-    const result = await revokeAtVendor(signIn({ access_token: "a-1" }), {
-      clientId: "app",
-      clientSecret: "s3cret",
-    });
+    const result = await revokeAtVendor(
+      { ...signIn({ access_token: "a-1" }), client: { client_id: "app" } },
+      { clientId: "app", clientSecret: "s3cret" },
+    );
     expect(result).toEqual({ status: "revoked" });
     const form = new URLSearchParams(await requests[0]!.text());
     expect(form.get("token")).toBe("a-1");
@@ -118,11 +118,78 @@ describe("revokeAtVendor", () => {
       ...remote,
       discovery: {
         ...(remote["discovery"] as Record<string, unknown>),
-        authorizationServerUrl: "http://localhost:9",
+        authorizationServerUrl: "http://127.0.0.1:9",
       },
     };
     expect(await revokeAtVendor(local, {})).toEqual({ status: "revoked" });
     expect(requests).toHaveLength(1);
+  });
+
+  /**
+   * @case A client moved to another authorization server since the grant was issued
+   * @preconditions The grant came from as.test to registered-1; the configuration now names app with a secret at new-as.test
+   * @expectedResult The grant's own client is presented and the configured secret is sent nowhere
+   */
+  test("never sends the configured secret to the server the grant came from", async () => {
+    vendor(() => new Response(null, { status: 200 }));
+    expect(
+      await revokeAtVendor(signIn({ access_token: "a-1" }), {
+        clientId: "app",
+        clientSecret: "s3cret",
+        authorizationServer: "https://new-as.test",
+      }),
+    ).toEqual({ status: "revoked" });
+    const form = new URLSearchParams(await requests[0]!.text());
+    expect(form.get("client_id")).toBe("registered-1");
+    expect(requests[0]!.headers.get("authorization")).toBeNull();
+    expect(form.get("client_secret")).toBeNull();
+  });
+
+  /**
+   * @case Metadata naming a revocation endpoint on another host
+   * @preconditions The authorization server, issuer and token endpoint are on as.test; the endpoint is on internal.test
+   * @expectedResult failed with reason endpoint, and nothing is sent
+   */
+  test("refuses an endpoint off the authorization server's origin", async () => {
+    vendor(() => new Response(null, { status: 200 }));
+    expect(
+      await revokeAtVendor(
+        signIn(
+          { access_token: "a-1", refresh_token: "r-1" },
+          "https://internal.test/revoke",
+        ),
+        {},
+      ),
+    ).toEqual({ status: "failed", reason: "endpoint" });
+    expect(requests).toHaveLength(0);
+  });
+
+  /**
+   * @case Another stored grant holds the same vendor account for the same client
+   * @preconditions Both grants name account ops@acme.test and client registered-1; a third names another account
+   * @expectedResult shared, with no call; against the other account alone it is revoked
+   */
+  test("leaves a grant another credential holds the same account through", async () => {
+    vendor(() => new Response(null, { status: 200 }));
+    const mine = {
+      ...signIn({ access_token: "a-1", refresh_token: "r-1" }),
+      account: "ops@acme.test",
+    };
+    const theirs = {
+      ...signIn({ access_token: "a-2", refresh_token: "r-2" }),
+      account: "ops@acme.test",
+    };
+    const other = {
+      ...signIn({ access_token: "a-3", refresh_token: "r-3" }),
+      account: "bob@acme.test",
+    };
+    expect(await revokeAtVendor(mine, {}, async () => [other, theirs])).toEqual(
+      { status: "shared" },
+    );
+    expect(requests).toHaveLength(0);
+    expect(await revokeAtVendor(mine, {}, async () => [other])).toEqual({
+      status: "revoked",
+    });
   });
 
   /**

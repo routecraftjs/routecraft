@@ -54,17 +54,24 @@ export interface CredentialLogin {
    * End at its issuer the grant behind a credential `craft disconnect`
    * just removed, where the issuer offers that. Best effort: the credential
    * is already gone, and this never throws.
+   *
+   * @param remaining - The store after the removal, to tell a grant another
+   *   credential still relies on
    */
-  revoke?(value: unknown): Promise<CredentialRevocation>;
+  revoke?(
+    value: unknown,
+    remaining: CredentialStore,
+  ): Promise<CredentialRevocation>;
 }
 
 /**
  * How ending a grant at its issuer went: `unsupported` when the issuer
- * offers no revocation or the value is no grant it issued, `failed` with a
- * reason that carries no secret.
+ * offers no revocation or the value is no grant it issued, `shared` when
+ * another stored credential holds the same account at the issuer and
+ * ending it would end theirs, `failed` with a reason that carries no secret.
  */
 export type CredentialRevocation =
-  | { readonly status: "revoked" | "unsupported" }
+  | { readonly status: "revoked" | "unsupported" | "shared" }
   | { readonly status: "failed"; readonly reason: string };
 
 /** What a tooling command is handed when it runs. */
