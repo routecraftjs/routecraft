@@ -19,6 +19,12 @@ export {
   type McpScopeOption,
   type McpUpstreamAccount,
 } from "./connect.ts";
+export {
+  callerToken,
+  type McpCallerTokenAnswer,
+  type McpCallerTokenAuth,
+  type McpCallerTokenSource,
+} from "./caller-token.ts";
 export { consentUrlOf } from "./consent.ts";
 export {
   fixedBrowserIdentity,

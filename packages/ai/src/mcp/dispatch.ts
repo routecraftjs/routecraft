@@ -14,6 +14,7 @@ import type { McpPinRefusal } from "./pins.ts";
 import type { McpCallerGrant, McpService } from "./port.ts";
 import type { McpHttpConnections } from "./http-connections.ts";
 import { callsAsCaller } from "./connect.ts";
+import { callerTokenFor, callerTokenOf } from "./caller-token.ts";
 import type { McpCaller } from "./consent.ts";
 import {
   type McpClientAuthOptions,
@@ -294,12 +295,16 @@ const PIN_REFUSALS: Record<McpPinRefusal, string> = {
  *
  * A client declared with `connect()` that calls as its caller uses the
  * credential of `caller`, or of the hop its `owner` picks, and nothing
- * else: no caller, or a caller with no credential, is refused.
+ * else: no caller, or a caller with no credential, is refused. A client
+ * declared with `callerToken()` calls with the token its source answers
+ * for `caller`, on that caller's own connection.
  *
  * @param caller - Who the call is made for, and the authority that admitted them
  * @throws AI2004 when the client is pinned and its pins do not serve the tool
  * @throws AI2005 when the client calls as its caller and the caller has no
  *   credential, or there is no admitted caller
+ * @throws AI2006 when a `callerToken()` source answers that the caller needs
+ *   more access
  * @internal
  */
 export async function dispatchMcpCallRaw(
@@ -340,6 +345,11 @@ export async function dispatchMcpCallRaw(
   }
 
   const { http, connections } = resolveHttpConfig(service, serverId);
+  const token = callerTokenOf(http);
+  const tokenGrant =
+    token === undefined
+      ? undefined
+      : await callerTokenFor(serverId, token, caller);
   const auth = callsAsCaller(http.auth) ? http.auth : undefined;
   let grant: McpCallerGrant | undefined;
   if (auth !== undefined) {
@@ -358,7 +368,7 @@ export async function dispatchMcpCallRaw(
       toolName,
       args,
       meta,
-      grant?.owner,
+      tokenGrant ?? grant?.owner,
     );
   } catch (cause) {
     if (grant !== undefined) {

@@ -1,3 +1,4 @@
+import type { McpCallerTokenAuth } from "./caller-token.ts";
 import type { McpConnectAuth } from "./connect.ts";
 import type {
   AuthorizeOptions,
@@ -227,9 +228,10 @@ export interface McpClientHttpConfig {
    * login. The credential store keeps what the login obtains: one
    * credential per caller, each signing in from the link their first call
    * hands them, or one shared credential that `craft connect` obtains
-   * (`owner: "client"`).
+   * (`owner: "client"`). `callerToken()` sends a token the application
+   * finds for each caller, and stores nothing.
    */
-  auth?: McpClientAuthOptions | McpConnectAuth;
+  auth?: McpClientAuthOptions | McpConnectAuth | McpCallerTokenAuth;
   /**
    * Hold this client to the tool definitions approved in `mcp.lock`; see
    * {@link McpPins}. The lockfile is written by `craft mcp pin` and

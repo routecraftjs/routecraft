@@ -92,7 +92,7 @@ A URL that is not on this machine is `https`, on an inline call and on a registe
 
 ## Servers behind a login
 
-Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
+Some MCP servers take no API key: a person logs in with OAuth, and the server accepts the tokens that login produced. Others take a key or personal token per person, which `connect({ key })` [collects from each caller](#a-key-each-person-pastes). And where your application already holds a token the vendor issued to each person for its MCP server, [`callerToken()` sends that token](#the-token-of-the-callers-own-sign-in) and nobody signs in twice. Declare an OAuth client with `connect()`, giving the client id you registered with its authorization server, or [none](#without-registering-an-app-by-hand) for a server the gateway can register itself at. Whose login a call uses is the `owner` option:
 
 | `owner` | Whose credential a call uses | Who logs in, and where |
 |---|---|---|
@@ -295,6 +295,38 @@ Everything else works as for a sign-in. A caller with no key gets the same `AI20
 `account` and `accountName` call the vendor with the pasted key through `upstream.json()`. There is no ID token, so `sameEmail()` cannot be used. A key the `account` rule refuses is not stored, and the screen is told `wrong-account`; a lookup the vendor answers 401 or 403 tells it `invalid`, and a lookup the vendor does not answer usefully (a timeout, a 5xx) tells it `failed` and keeps nothing, so the person tries again. Without an `account` rule any key is kept. When the vendor later answers a call with 401, whatever the reason, the gateway removes that person's key, and only if it is still the key the call was made with and the failing call hands them a link to paste a new one; nobody else is affected and the client stays enabled.
 
 The OAuth options (`clientId`, `clientSecret`, `scopes`, `authorizationServer`, `resourceIndicator`, `authorizationParams`) do not apply to a key, and neither does `owner: 'client'`: one key shared by every caller is `auth: { token }`. `craft mcp pin` has no key to list the tools with, so leave `pins` unset and the tools are listed on a caller's key.
+
+#### The token of the caller's own sign-in \{#the-token-of-the-callers-own-sign-in}
+
+When your application already holds, for each person, a token the vendor issued for its MCP server (for example because its sign-in asked that vendor for its resource and scopes), asking them to connect again would be a second login for nothing. Declare such a client with `callerToken()`, and give it a function that finds the token for the caller:
+
+```ts
+import { callerToken, mcpPlugin } from '@routecraft/ai'
+
+// Stands in for wherever your sign-in keeps each person's access token.
+declare const sessions: {
+  accessTokenOf(issuer: string | undefined, subject: string): Promise<string | undefined>
+}
+
+mcpPlugin({
+  clients: {
+    drive: {
+      url: 'https://drive.example.com/mcp',
+      auth: callerToken(async (caller) =>
+        (await sessions.accessTokenOf(caller.issuer, caller.subject)) ?? {
+          signIn: 'https://app.example.com/sign-in',
+        },
+      ),
+    },
+  },
+})
+```
+
+The function runs for every call, with the principal of the caller, and the token it returns is sent as `Authorization: Bearer <token>` on that caller's own connection and no one else's. Return `{ signIn: url }` when the caller has no usable token, and the call fails with `AI2005` carrying that link, or `{ moreAccess: url }` when their token lacks rights, and it fails with `AI2006`; either reaches the caller exactly as the link of a `connect()` client does, and `consentUrlOf(error)` returns it. A call with no admitted caller fails with `AI2005` before the function runs, and so does a call by an agent acting for someone: an agent is never handed the token of the person it acts for. A function that throws, or a vendor that refuses one person's token, fails that person's call and nobody else's, and the client stays enabled. What the function throws becomes `RC5003` naming only a Routecraft error's code, since its text may hold a token; log inside the function what you need to see. A vendor's 401 is a remote failure, not `AI2005`: the function knows when a token has expired, so answer `{ signIn }` then. The function runs inside the call, so a route's `.timeout()` bounds it.
+
+Return a token the vendor issued for its MCP server, not one it merely accepts: a server that takes tokens issued for someone else takes stolen ones too. Never return the bearer the caller presented to your application, which is token passthrough. A JWT whose audience is one the caller was admitted under is refused with `RC5003`; an opaque token cannot be checked, so that rule is yours to keep. Look the token up by issuer and subject, as above: a subject alone can name two different people at two issuers.
+
+The gateway stores nothing for these clients: an open connection holds its caller's latest token in memory until it closes, and no credential store, no sign-in plugin and no `resource.url` are needed, and the connections screen shows no row for them, since there is nothing to connect or disconnect. No `plugin:mcp:grant:*` event fires, since nothing is granted; the call itself is counted as for any client. Refreshing an expired token is the function's job. Without `pins` the tools are listed on the token of a caller who lists tools, and that list is shared as for any per-caller client; a function that throws while a caller lists tools is logged as a warning. `craft mcp pin` has no caller, so it refuses these clients. `callerToken()` works only on a client registered under `mcpPlugin({ clients })`; an inline `mcp({ url })` refuses it.
 
 #### Operating it
 

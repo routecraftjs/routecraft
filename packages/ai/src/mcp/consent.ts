@@ -150,8 +150,43 @@ export function consentFor(
     : undefined;
 }
 
-function callerIdentity(principal: Principal | undefined): string {
+/**
+ * The caller's principal when the application admitted it, else `undefined`:
+ * the one gate every per-caller credential path passes.
+ *
+ * @internal
+ */
+export function admittedPrincipal(
+  caller: McpCaller | undefined,
+): Principal | undefined {
+  const principal = caller?.principal;
+  return principal !== undefined && caller!.authority.isAuthentic(principal)
+    ? principal
+    : undefined;
+}
+
+/**
+ * Who a sign-in link was made for, as {@link consentFor} compares it.
+ *
+ * @internal
+ */
+export function callerIdentity(principal: Principal | undefined): string {
   return JSON.stringify(principalIdentity(principal));
+}
+
+/**
+ * Bind a sign-in link to the `AI2005` or `AI2006` it rides on, for `caller`
+ * alone.
+ *
+ * @internal
+ */
+export function bindConsent(
+  error: Error,
+  url: string,
+  kind: ConsentKind,
+  caller: Principal,
+): void {
+  CONSENT.set(error, { url, kind, caller: callerIdentity(caller) });
 }
 
 /** One per-caller client as its caller sees it. */
@@ -245,8 +280,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     auth: McpConnectAuth,
     caller: McpCaller | undefined,
   ): Promise<McpCallerGrant> {
-    const principal = caller?.principal;
-    if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
+    const principal = admittedPrincipal(caller);
+    if (principal === undefined) {
       throw rcError("AI2005", undefined, {
         message: `MCP client "${serverId}" calls with each caller's own credential, and this call has no caller the application admitted, so there is no one to sign in.`,
       });
@@ -273,8 +308,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     serverId: string,
     caller: McpCaller | undefined,
   ): Promise<string | undefined> {
-    const principal = caller?.principal;
-    if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
+    const principal = admittedPrincipal(caller);
+    if (principal === undefined) {
       return undefined;
     }
     const held = await this.#listing.own(serverId, principal);
@@ -304,11 +339,12 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const error = rcError("AI2005", undefined, {
       message: `MCP client "${serverId}" holds no credential for this caller; they are handed a link to sign in at the vendor.`,
     });
-    CONSENT.set(error, {
-      url: this.#identity.connectUrl(flow.id).href,
-      kind: "sign-in",
-      caller: callerIdentity(caller),
-    });
+    bindConsent(
+      error,
+      this.#identity.connectUrl(flow.id).href,
+      "sign-in",
+      caller,
+    );
     return error;
   }
 
@@ -338,11 +374,12 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const error = rcError("AI2006", undefined, {
       message: `MCP client "${serverId}" was refused for want of access this caller's vendor account does not grant; they are handed a link to grant it.`,
     });
-    CONSENT.set(error, {
-      url: this.#identity.connectUrl(flow.id).href,
-      kind: "more-access",
-      caller: callerIdentity(caller),
-    });
+    bindConsent(
+      error,
+      this.#identity.connectUrl(flow.id).href,
+      "more-access",
+      caller,
+    );
     return error;
   }
 
@@ -486,8 +523,8 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   async connections(
     caller: McpCaller | undefined,
   ): Promise<{ url: string; clients: McpConnection[] } | undefined> {
-    const principal = caller?.principal;
-    if (principal === undefined || !caller!.authority.isAuthentic(principal)) {
+    const principal = admittedPrincipal(caller);
+    if (principal === undefined) {
       return undefined;
     }
     const clients: McpConnection[] = [];

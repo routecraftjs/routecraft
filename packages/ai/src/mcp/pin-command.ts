@@ -19,6 +19,7 @@ import {
   isKeyAuth,
   storedAuthProvider,
 } from "./connect.ts";
+import { isCallerTokenAuth } from "./caller-token.ts";
 import { createMcpHttpConnections } from "./http-connections.ts";
 import {
   lockfilePath,
@@ -235,6 +236,11 @@ async function listClient(
   );
   const authProviders = new Map<string, AuthProvider>();
   let loginRequired: string | undefined;
+  if (isCallerTokenAuth(client.auth)) {
+    throw new Error(
+      "the client calls with a token the application finds for each caller, and craft mcp pin has no caller to find one for; leave pins unset to list them on a caller's token",
+    );
+  }
   if (isKeyAuth(client.auth)) {
     throw new Error(
       "the client calls with a key each caller pastes, and craft mcp pin has none to list its tools with; leave pins unset to list them on a caller's key",
