@@ -404,7 +404,7 @@ describe("callerToken(): per-caller tokens", () => {
   /**
    * @case A caller who holds a token lists tools of a callerToken client without pins
    * @preconditions No tools are listed at start
-   * @expectedResult The listing runs on the caller's token and publishes the vendor's tools; a caller the source has no token for lists nothing and gets no error
+   * @expectedResult The listing runs on the caller's token and publishes the vendor's tools to that caller alone; a caller the source has no token for lists nothing, sees none of them, and gets no error
    */
   test("tools are listed on a caller's token", async () => {
     server = keyRemote(URL_);
@@ -413,10 +413,24 @@ describe("callerToken(): per-caller tokens", () => {
     const service = await start();
     expect(service.tools.getTools()).toEqual([]);
     const authority = authorityOf(t!.ctx);
-    await service.discover!({ principal: person("bob"), authority });
+    const bob = await service.discover!({
+      principal: person("bob"),
+      authority,
+    });
+    expect(
+      service.tools.withOwners(bob, () => service.tools.getTools()),
+    ).toEqual([]);
+    const alice = await service.discover!({
+      principal: person("alice"),
+      authority,
+    });
+    const names = (owners: ReadonlyMap<string, string>) =>
+      service.tools
+        .withOwners(owners, () => service.tools.getTools())
+        .map((tool) => tool.name);
+    expect(names(alice)).toContain("echo");
+    expect(names(bob)).toEqual([]);
     expect(service.tools.getTools()).toEqual([]);
-    await service.discover!({ principal: person("alice"), authority });
-    expect(service.tools.getTools().map((tool) => tool.name)).toContain("echo");
     expect(server.used.at(-1)).toBe("alice-token");
   });
 
