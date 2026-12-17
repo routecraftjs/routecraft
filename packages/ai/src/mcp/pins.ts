@@ -6,6 +6,7 @@ import { isRecord } from "../shared/is-record.ts";
 import type {
   McpIcon,
   McpPins,
+  McpRemoteView,
   McpTool,
   McpToolAnnotations,
   McpToolClass,
@@ -40,6 +41,8 @@ export interface McpPinnedDefinition {
   outputSchema?: Record<string, unknown>;
   annotations?: McpToolAnnotations;
   icons?: McpIcon[];
+  /** The remote's MCP Apps view, so a changed or added view is a changed definition. */
+  ui?: McpRemoteView;
 }
 
 /** One approved tool in the lockfile. */
@@ -119,7 +122,32 @@ export function pinnedDefinition(tool: McpTool): McpPinnedDefinition {
     definition.annotations = tool.annotations;
   }
   if (tool.icons !== undefined) definition.icons = tool.icons;
+  const ui = remoteViewOf(tool);
+  if (ui !== undefined) definition.ui = ui;
   return definition;
+}
+
+/**
+ * The view a listed tool points at under `_meta.ui`, or `undefined` when it
+ * names none a host could read: only a `ui://` resource is a view.
+ *
+ * @internal
+ */
+export function remoteViewOf(tool: McpTool): McpRemoteView | undefined {
+  const ui: unknown = tool._meta?.ui;
+  if (ui === null || typeof ui !== "object") return undefined;
+  const { resourceUri, visibility } = ui as Record<string, unknown>;
+  if (typeof resourceUri !== "string" || !resourceUri.startsWith("ui://")) {
+    return undefined;
+  }
+  const view: McpRemoteView = { resourceUri };
+  if (
+    Array.isArray(visibility) &&
+    visibility.every((each) => typeof each === "string")
+  ) {
+    view.visibility = visibility as string[];
+  }
+  return view;
 }
 
 /**

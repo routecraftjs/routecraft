@@ -20,6 +20,7 @@ import {
 } from "@routecraft/routecraft";
 import { version as packageVersion } from "../../package.json";
 import { buildAuthHeaders } from "./build-auth-headers.ts";
+import { MCP_APP_MIME_TYPE } from "./ui-resource.ts";
 import type { AuthProvider } from "@modelcontextprotocol/client";
 import type { McpClientAuthOptions } from "./types.ts";
 
@@ -96,6 +97,19 @@ export const MCP_CLIENT_INFO = {
   name: "routecraft-mcp-client",
   version: packageVersion,
 } as const;
+
+/**
+ * What Routecraft declares on every outbound MCP connection: MCP Apps
+ * support, because the MCP server passes a proxied tool's view through to
+ * its own clients. A vendor that gates its views or their data on the
+ * client's support then answers as it would to a host that renders them; a
+ * caller whose host renders no views reads `content` as before.
+ */
+export const MCP_CLIENT_CAPABILITIES = {
+  extensions: {
+    "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME_TYPE] },
+  },
+};
 
 /**
  * Refuse a remote MCP URL that is not https. Plain http is accepted for a
@@ -206,7 +220,7 @@ export async function connectMcpHttpClient(
         },
   );
   const client = new Client(MCP_CLIENT_INFO, {
-    capabilities: {},
+    capabilities: MCP_CLIENT_CAPABILITIES,
     versionNegotiation: MCP_VERSION_NEGOTIATION,
   });
 

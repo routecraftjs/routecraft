@@ -384,6 +384,7 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
       if (discovery?.output !== undefined) {
         registration.output = discovery.output;
       }
+      if (this.options.ui !== undefined) registration.ui = this.options.ui;
     }
     if (discovery?.description !== undefined) {
       if (discovery.description.length === 0) {
@@ -460,10 +461,10 @@ function assertValidProxyOptions(
       'Use proxy: "server:*" for every tool of a registered client, or proxy: "server:tool" for one of them.',
     );
   }
-  if (options.ui !== undefined) {
+  if (options.ui !== undefined && ref.tool === "*") {
     invalid(
-      "a proxy source cannot carry a ui view",
-      "A view is served for a tool this route defines; a proxied tool is defined by the remote. Drop ui, or wrap the one tool in its own .from(mcp()) route.",
+      `a star proxy "${options.proxy}" cannot carry a ui view`,
+      `One view cannot fit every tool of a client. Give the tool its own exact route, proxy: "${ref.serverId}:<tool>", and set ui there.`,
     );
   }
   if (options.prefix !== undefined && typeof options.prefix !== "string") {

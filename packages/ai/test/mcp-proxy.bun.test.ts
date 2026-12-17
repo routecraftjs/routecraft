@@ -1119,7 +1119,7 @@ describe("a route that proxies a remote MCP server", () => {
 
   /**
    * @case Proxy options are validated when mcp() is called
-   * @preconditions name with a star proxy; prefix without proxy; exclude without proxy, with an exact proxy, empty, and with an invalid tool name; ui with proxy; a malformed ref; an invalid name
+   * @preconditions name with a star proxy; prefix without proxy; exclude without proxy, with an exact proxy, empty, and with an invalid tool name; ui with a star proxy; a malformed ref; an invalid name
    * @expectedResult Each throws RC5003 at construction, the exclude cases with a message naming exclude
    */
   test("proxy options are validated at construction", () => {

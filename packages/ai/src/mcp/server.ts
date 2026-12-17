@@ -17,6 +17,7 @@ import {
   isRoutecraftError,
   isDeferred,
   type Authority,
+  rcCodeOf,
   rcError,
   requireWebIngress,
   type CallerRefusalOrigin,
@@ -54,7 +55,9 @@ import type {
   McpLocalToolEntry,
   McpPluginOptions,
   McpProxyRegistration,
+  McpRemoteView,
   McpTool,
+  McpUiOptions,
 } from "./types.ts";
 import { refuseBearer } from "../mount/bearer.ts";
 import { normalizeMcpPath } from "./validate-options.ts";
@@ -72,10 +75,15 @@ import {
 import { ROUTECRAFT_DEFAULT_ICONS } from "./default-icon.ts";
 import { toolFailureText } from "./tool-failure.ts";
 import { consentFor, type ConsentKind } from "./consent.ts";
-import { openHopResult, unalteredHopResult } from "./dispatch.ts";
+import {
+  openHopResult,
+  readRemoteResource,
+  unalteredHopResult,
+} from "./dispatch.ts";
 import {
   loadUiHtml,
   MCP_APP_MIME_TYPE,
+  relayedView,
   uiReadResult,
   uiResourceUri,
 } from "./ui-resource.ts";
@@ -290,6 +298,19 @@ type McpToolStamp = McpToolProvenance & McpToolMount;
 
 /** What a mount serves under one name: the entry, and the hop for a proxied tool. */
 type McpServedTool = { entry: McpLocalToolEntry; proxied?: McpProxiedEntry };
+
+/**
+ * A view a mount serves, under the `ui://` URI it lists it by: a route's
+ * own (`local`), or a proxied tool's view read from its client (`remote`).
+ */
+type McpServedView = {
+  readonly tool: string;
+  readonly title?: string | undefined;
+  readonly uri: string;
+} & (
+  | { readonly local: McpUiOptions }
+  | { readonly remote: { readonly serverId: string; readonly uri: string } }
+);
 
 /**
  * Who a listing is for: the verified principal, and the scopes the
@@ -1208,29 +1229,13 @@ export class McpServer {
       );
     });
 
-    // A view belongs to a tool a route defines, so a client mount, which
-    // lists only proxied tools, has none to serve. A view of a tool the
-    // caller is not listed is not listed either: its name, title and URI
-    // would tell the caller what the tool listing withheld, and neither is
-    // the view of a plugin route a proxied tool took the name of.
-    const viewEntries = (): McpLocalToolEntry[] => {
-      if (mount.kind === "client") return [];
-      const served = this.servedOn(mount);
-      return this.getExposedLocalEntries().filter(
-        (entry) =>
-          served.get(entry.endpoint)?.proxied === undefined &&
-          this.admits(entry.authorize, principal),
-      );
-    };
     server.setRequestHandler("resources/list", () => ({
-      resources: viewEntries()
-        .filter((entry) => entry.ui !== undefined)
-        .map((entry) => ({
-          uri: uiResourceUri(this.options.name, entry.endpoint),
-          name: entry.endpoint,
-          ...(entry.title !== undefined ? { title: entry.title } : {}),
-          mimeType: MCP_APP_MIME_TYPE,
-        })),
+      resources: this.viewsFor(mount, principal).map((view) => ({
+        uri: view.uri,
+        name: view.tool,
+        ...(view.title !== undefined ? { title: view.title } : {}),
+        mimeType: MCP_APP_MIME_TYPE,
+      })),
     }));
 
     server.setRequestHandler("resources/templates/list", () => ({
@@ -1239,7 +1244,12 @@ export class McpServer {
 
     const notFound = this.resourceNotFound;
     server.setRequestHandler("resources/read", (request) =>
-      this.readUiResource(request.params.uri, viewEntries(), notFound),
+      this.readUiResource(
+        request.params.uri,
+        this.viewsFor(mount, principal),
+        principal,
+        notFound,
+      ),
     );
 
     return server;
@@ -1250,43 +1260,57 @@ export class McpServer {
    * pass the `tools` filter, and whose route admits the caller, resolve, so
    * a hidden tool's view is as invisible as the tool.
    *
-   * A loader failure is logged with its cause and answered generically: a
-   * file loader's error names an absolute path on this host, which is the
-   * operator's to see and not the caller's.
+   * A proxied tool's view is read from its client on the credential a call
+   * by the same caller would use, and served as the client wrote it under
+   * this server's URI. A sign-in or more-access refusal reaches the caller
+   * as it would on a call; any other failure, and a loader failure, is
+   * logged with its cause and answered generically: a file loader's error
+   * names an absolute path on this host, and a client's error its address,
+   * which are the operator's to see and not the caller's.
    */
   private async readUiResource(
     uri: string,
-    entries: McpLocalToolEntry[],
+    views: McpServedView[],
+    principal: Principal | undefined,
     notFound: typeof ResourceNotFoundError,
   ): Promise<ReadResourceResult> {
-    const entry = entries.find(
-      (candidate) =>
-        candidate.ui !== undefined &&
-        uiResourceUri(this.options.name, candidate.endpoint) === uri,
-    );
-    const ui = entry?.ui;
-    if (entry === undefined || ui === undefined) {
-      throw new notFound(uri);
-    }
+    const view = views.find((candidate) => candidate.uri === uri);
+    if (view === undefined) throw new notFound(uri);
 
-    let html: string;
+    let result: ReadResourceResult;
     try {
-      html = await loadUiHtml(ui);
+      result =
+        "local" in view
+          ? uiReadResult(uri, view.local, await loadUiHtml(view.local))
+          : relayedView(
+              uri,
+              await readRemoteResource(
+                this.service,
+                view.remote.serverId,
+                view.remote.uri,
+                {
+                  principal:
+                    principal === undefined
+                      ? undefined
+                      : this.host.authority.brand(principal),
+                  authority: this.host.authority,
+                },
+              ),
+            );
     } catch (error) {
+      const code = rcCodeOf(error);
+      if (code === "AI2005" || code === "AI2006") throw error;
       const message = toolErrorLogMessage(error);
-      this.host.logger.error(
-        { tool: entry.endpoint, uri, err: error },
-        message,
-      );
+      this.host.logger.error({ tool: view.tool, uri, err: error }, message);
       this.host.emit("plugin:mcp:ui:failed", {
-        tool: entry.endpoint,
+        tool: view.tool,
         uri,
         error: message,
       });
-      throw new Error(`View for tool "${entry.endpoint}" could not be loaded`);
+      throw new Error(`View for tool "${view.tool}" could not be loaded`);
     }
-    this.host.emit("plugin:mcp:ui:served", { tool: entry.endpoint, uri });
-    return uiReadResult(uri, ui, html);
+    this.host.emit("plugin:mcp:ui:served", { tool: view.tool, uri });
+    return result;
   }
 
   /**
@@ -1611,9 +1635,52 @@ export class McpServer {
       ) {
         continue;
       }
-      tools.push(this.entryToMcpTool(entry));
+      tools.push(this.entryToMcpTool(entry, proxied?.remote.ui));
     }
     return tools;
+  }
+
+  /**
+   * The views a mount serves a caller, one per tool it lists them: a route's
+   * own view, or the view a proxied tool's client lists for it, which an
+   * exact route's `ui` replaces. A tool the caller is not shown has no view
+   * either: its name, title and URI would tell the caller what the tool
+   * listing withheld.
+   */
+  private viewsFor(
+    mount: McpMount,
+    principal: Principal | undefined,
+  ): McpServedView[] {
+    const views: McpServedView[] = [];
+    for (const { entry, proxied } of this.servedOn(mount).values()) {
+      const remote = proxied?.remote.ui;
+      if (entry.ui === undefined && remote === undefined) continue;
+      if (
+        !this.admits(
+          proxied?.registration.authorize ?? entry.authorize,
+          principal,
+        )
+      ) {
+        continue;
+      }
+      const view = {
+        tool: entry.endpoint,
+        title: entry.title,
+        uri: uiResourceUri(this.options.name, entry.endpoint),
+      };
+      views.push(
+        entry.ui !== undefined
+          ? { ...view, local: entry.ui }
+          : {
+              ...view,
+              remote: {
+                serverId: proxied!.registration.serverId,
+                uri: remote!.resourceUri,
+              },
+            },
+      );
+    }
+    return views;
   }
 
   /**
@@ -1955,7 +2022,10 @@ export class McpServer {
    * flattens to `tool.outputSchema`. Header schemas are not part of the MCP
    * spec wire and are not forwarded.
    */
-  private entryToMcpTool(entry: McpLocalToolEntry): McpTool {
+  private entryToMcpTool(
+    entry: McpLocalToolEntry,
+    remoteView?: McpRemoteView,
+  ): McpTool {
     const tool: McpTool = {
       name: entry.endpoint,
       description: entry.description,
@@ -1980,6 +2050,15 @@ export class McpServer {
     if (entry.ui !== undefined) {
       tool._meta = {
         ui: { resourceUri: uiResourceUri(this.options.name, entry.endpoint) },
+      };
+    } else if (remoteView !== undefined) {
+      tool._meta = {
+        ui: {
+          resourceUri: uiResourceUri(this.options.name, entry.endpoint),
+          ...(remoteView.visibility !== undefined
+            ? { visibility: remoteView.visibility }
+            : {}),
+        },
       };
     }
     return tool;
