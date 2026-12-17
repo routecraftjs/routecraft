@@ -296,6 +296,32 @@ Everything else works as for a sign-in. A caller with no key gets the same `AI20
 
 The OAuth options (`clientId`, `clientSecret`, `scopes`, `authorizationServer`, `resourceIndicator`, `authorizationParams`) do not apply to a key, and neither does `owner: 'client'`: one key shared by every caller is `auth: { token }`. `craft mcp pin` has no key to list the tools with, so leave `pins` unset and the tools are listed on a caller's key.
 
+#### The token of the caller's own sign-in \{#the-token-of-the-callers-own-sign-in}
+
+When the application's own sign-in provider is also the vendor's API provider, a person's sign-in already holds a token the vendor accepts, and asking them to connect again would be a second login for nothing. Declare such a client with `callerToken()`, and give it a function that finds the token for the caller:
+
+```ts
+import { callerToken, mcpPlugin } from '@routecraft/ai'
+
+// Stands in for wherever your sign-in keeps each person's access token.
+declare const sessions: { accessTokenOf(subject: string): Promise<string | undefined> }
+
+mcpPlugin({
+  clients: {
+    drive: {
+      url: 'https://drive.example.com/mcp',
+      auth: callerToken(async (caller) =>
+        (await sessions.accessTokenOf(caller.subject)) ?? { signIn: 'https://app.example.com/sign-in' },
+      ),
+    },
+  },
+})
+```
+
+The function runs for every call, with the principal of the caller, and the token it returns is sent as `Authorization: Bearer <token>` on that caller's own connection and no one else's. Return `{ signIn: url }` when the caller has no usable token, and the call fails with `AI2005` carrying that link, or `{ moreAccess: url }` when their token lacks rights, and it fails with `AI2006`; either reaches the caller exactly as the link of a `connect()` client does, and `consentUrlOf(error)` returns it. A call with no admitted caller fails with `AI2005` before the function runs. A function that throws, or a vendor that refuses one person's token, fails that person's call and nobody else's, and the client stays enabled.
+
+The gateway keeps nothing for these clients: no credential store, no sign-in plugin and no `resource.url` are needed, and the connections screen shows no row for them, since there is nothing to connect or disconnect. Refreshing an expired token is the function's job. Without `pins` the tools are listed on the token of a caller who lists tools; `craft mcp pin` has no caller, so it refuses these clients.
+
 #### Operating it
 
 `craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. `--subject` matches the subject at any issuer and at any hop of an actor chain, so it also removes the grants of an agent acting for that person and of a same-named subject from another issuer. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.

@@ -1,5 +1,5 @@
 import type { McpCaller } from "./consent.ts";
-import type { McpCallerGrants } from "./port.ts";
+import type { McpCallerConnection } from "./http-connections.ts";
 import type { McpClientHttpConfig } from "./types.ts";
 
 interface LiveClient {
@@ -13,7 +13,7 @@ interface LiveClient {
 
 /**
  * The tool lists of per-caller clients without `pins`. No credential lists
- * them at start, so a caller who holds a credential lists them on their own
+ * them at start, so a caller who holds a credential or token lists them on their own
  * connection when they list tools, and again once `interval` has passed
  * since the last attempt. A first listing is awaited, so that caller sees
  * the tools; a later one runs in the background, so a slow vendor never
@@ -23,31 +23,38 @@ interface LiveClient {
  */
 export class LiveToolLists {
   readonly #clients = new Map<string, LiveClient>();
-  readonly #grants: McpCallerGrants;
+  readonly #held: (
+    serverId: string,
+    caller: McpCaller,
+  ) => Promise<McpCallerConnection | undefined>;
   readonly #interval: number;
   readonly #retryFloor: number;
   readonly #list: (
     serverId: string,
     config: McpClientHttpConfig,
-    owner: string,
+    caller: McpCallerConnection,
   ) => Promise<boolean>;
 
   /**
+   * @param options.held The connection a caller's credential or token opens for a client, or `undefined` when they hold none.
    * @param options.interval How long a list stays fresh; 0 or less lists once.
    * @param options.retryFloor How long a failed listing waits before the next try when `interval` does not pace it.
-   * @param options.list Lists one client on an owner's connection and publishes the tools; resolves whether it succeeded.
+   * @param options.list Lists one client on a caller's connection and publishes the tools; resolves whether it succeeded.
    */
   constructor(options: {
-    grants: McpCallerGrants;
+    held: (
+      serverId: string,
+      caller: McpCaller,
+    ) => Promise<McpCallerConnection | undefined>;
     interval: number;
     retryFloor?: number;
     list: (
       serverId: string,
       config: McpClientHttpConfig,
-      owner: string,
+      caller: McpCallerConnection,
     ) => Promise<boolean>;
   }) {
-    this.#grants = options.grants;
+    this.#held = options.held;
     this.#interval = options.interval;
     this.#retryFloor = options.retryFloor ?? 60_000;
     this.#list = options.list;
@@ -82,11 +89,11 @@ export class LiveToolLists {
       return;
     }
     if (!this.#due(state)) return;
-    const owner = await this.#grants.heldOwner(serverId, caller);
-    if (owner === undefined) return;
+    const held = await this.#held(serverId, caller);
+    if (held === undefined) return;
     // Another caller may have started it while the owner was read.
     if (state.listing === undefined) {
-      state.listing = this.#list(serverId, state.config, owner)
+      state.listing = this.#list(serverId, state.config, held)
         .then((listed) => {
           if (listed) state.listedAt = Date.now();
         })

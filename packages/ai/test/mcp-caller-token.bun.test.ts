@@ -1,0 +1,268 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  authorityOf,
+  craft,
+  direct,
+  noop,
+  type Principal,
+} from "@routecraft/routecraft";
+import { testContext, type TestContext } from "@routecraft/testing";
+import {
+  callerToken,
+  consentUrlOf,
+  fixedBrowserIdentity,
+  mcpPlugin,
+  type McpCallerTokenSource,
+  type McpConnectionSource,
+} from "../src/index.ts";
+import { MCP, type McpService } from "../src/mcp/port.ts";
+import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
+import { pinMcpClients } from "../src/mcp/pin-command.ts";
+import { keyRemote } from "./helpers/key-remote.ts";
+import { useRealMcpSdk } from "./helpers/real-mcp-sdk.ts";
+
+const URL_ = "https://remote.test/mcp";
+const IDP = "https://idp.test";
+
+await useRealMcpSdk();
+
+describe("callerToken(): declaration", () => {
+  /**
+   * @case callerToken() is given something other than a function
+   * @preconditions None
+   * @expectedResult It throws RC5003 asking for a function of the caller
+   */
+  test("refuses a source that is not a function", () => {
+    expect(() =>
+      callerToken("token" as unknown as McpCallerTokenSource),
+    ).toThrow(expect.objectContaining({ rc: "RC5003" }));
+  });
+});
+
+describe("callerToken(): per-caller tokens", () => {
+  let t: TestContext | undefined;
+  let server: ReturnType<typeof keyRemote> | undefined;
+  let sources: readonly McpConnectionSource[] = [];
+  let seen: string[] = [];
+
+  afterEach(async () => {
+    if (t) await t.stop();
+    t = undefined;
+    server?.restore();
+    server = undefined;
+    sources = [];
+    seen = [];
+    tokens.clear();
+  });
+
+  /** The token each caller holds, by subject, as a sign-in provider would keep it. */
+  const tokens = new Map<string, string>();
+
+  async function start(
+    source: McpCallerTokenSource = (caller) => {
+      seen.push(caller.subject);
+      return tokens.get(caller.subject) ?? { signIn: `${IDP}/sign-in` };
+    },
+  ): Promise<McpService> {
+    const identity = fixedBrowserIdentity({
+      person: { issuer: IDP, subject: "alice" },
+      origin: "https://gw.test",
+    });
+    sources = identity.sources;
+    t = await testContext()
+      .with({
+        plugins: [
+          identity.plugin,
+          mcpPlugin({
+            clients: { vendor: { url: URL_, auth: callerToken(source) } },
+          }),
+        ],
+      })
+      .routes([craft().id("idle").from(direct()).to(noop())])
+      .build();
+    await t.startAndWaitReady();
+    return t.ctx.lookup(MCP)!;
+  }
+
+  function person(subject: string): Principal {
+    return authorityOf(t!.ctx).mint({ scheme: "test", subject, issuer: IDP });
+  }
+
+  function call(service: McpService, principal: Principal | undefined) {
+    return dispatchMcpCallRaw(service, "vendor", "echo", {}, undefined, {
+      principal,
+      authority: authorityOf(t!.ctx),
+    });
+  }
+
+  function failure(promise: Promise<unknown>): Promise<unknown> {
+    return promise.then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+  }
+
+  /**
+   * @case Alice and Bob each call a callerToken client
+   * @preconditions A vendor that accepts each person's token; no credential store and no connect() client
+   * @expectedResult The client registers; each call runs the source once with its caller and reaches the vendor with that caller's token; the gateway offers no connection row
+   */
+  test("each call carries its own caller's token", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-token", "alice");
+    server.issue("bob-token", "bob");
+    tokens.set("alice", "alice-token");
+    tokens.set("bob", "bob-token");
+    const service = await start();
+    expect(service.disabledClients.size).toBe(0);
+    for (const subject of ["alice", "bob", "alice"]) {
+      await call(service, person(subject));
+      expect(server.used.at(-1)).toBe(`${subject}-token`);
+    }
+    expect(seen).toEqual(["alice", "bob", "alice"]);
+    expect(sources).toHaveLength(0);
+  });
+
+  /**
+   * @case A caller's token changes between two calls
+   * @preconditions Alice's first token is accepted; her source then answers a second one
+   * @expectedResult The second call carries the new token on her connection
+   */
+  test("a new token from the source is used on the next call", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-1", "alice");
+    server.issue("alice-2", "alice");
+    tokens.set("alice", "alice-1");
+    const service = await start();
+    await call(service, person("alice"));
+    tokens.set("alice", "alice-2");
+    await call(service, person("alice"));
+    expect(server.used.at(-1)).toBe("alice-2");
+  });
+
+  /**
+   * @case A call with no caller, and one whose principal the application did not admit
+   * @preconditions A callerToken client
+   * @expectedResult Both fail with AI2005 carrying no link, and the source never runs
+   */
+  test("a call with no admitted caller fails closed", async () => {
+    server = keyRemote(URL_);
+    const service = await start();
+    const forged = { scheme: "test", subject: "alice", issuer: IDP };
+    for (const principal of [undefined, forged as Principal]) {
+      const error = await failure(call(service, principal));
+      expect(error).toMatchObject({ rc: "AI2005" });
+      expect(consentUrlOf(error)).toBeUndefined();
+    }
+    expect(seen).toEqual([]);
+  });
+
+  /**
+   * @case The source answers { signIn } for one caller and { moreAccess } for another
+   * @preconditions A callerToken client
+   * @expectedResult The first call fails with AI2005, the second with AI2006, each carrying the link the source gave
+   */
+  test("a link from the source reaches the caller as AI2005 or AI2006", async () => {
+    server = keyRemote(URL_);
+    const service = await start((caller) =>
+      caller.subject === "alice"
+        ? { signIn: `${IDP}/sign-in` }
+        : { moreAccess: `${IDP}/consent?scope=write` },
+    );
+    const signIn = await failure(call(service, person("alice")));
+    expect(signIn).toMatchObject({ rc: "AI2005" });
+    expect(consentUrlOf(signIn)).toBe(`${IDP}/sign-in`);
+    const more = await failure(call(service, person("bob")));
+    expect(more).toMatchObject({ rc: "AI2006" });
+    expect(consentUrlOf(more)).toBe(`${IDP}/consent?scope=write`);
+  });
+
+  /**
+   * @case The source answers an empty token, a link that is no http(s) url, or both links at once
+   * @preconditions A callerToken client
+   * @expectedResult Each call fails with RC5003, and no request reaches the vendor
+   */
+  test("an answer that is neither a token nor a link is refused", async () => {
+    server = keyRemote(URL_);
+    const answers: unknown[] = [
+      "",
+      { signIn: "javascript:alert(1)" },
+      { signIn: "not a url" },
+      { signIn: `${IDP}/a`, moreAccess: `${IDP}/b` },
+      {},
+    ];
+    let next = 0;
+    const service = await start(
+      () => answers[next++] as ReturnType<McpCallerTokenSource>,
+    );
+    for (let i = 0; i < answers.length; i++) {
+      const error = await failure(call(service, person("alice")));
+      expect(error).toMatchObject({ rc: "RC5003" });
+    }
+    expect(server.used).toEqual([]);
+  });
+
+  /**
+   * @case The vendor refuses Bob's token, then Alice calls
+   * @preconditions Alice's token is accepted; Bob's is not
+   * @expectedResult Bob's call fails; Alice's succeeds and the client stays enabled
+   */
+  test("one caller's refused token leaves the others working", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-token", "alice");
+    tokens.set("alice", "alice-token");
+    tokens.set("bob", "revoked");
+    const service = await start();
+    expect(await failure(call(service, person("bob")))).toBeInstanceOf(Error);
+    await call(service, person("alice"));
+    expect(server.used.at(-1)).toBe("alice-token");
+    expect(service.disabledClients.size).toBe(0);
+  });
+
+  /**
+   * @case A caller who holds a token lists tools of a callerToken client without pins
+   * @preconditions No tools are listed at start
+   * @expectedResult The listing runs on the caller's token and publishes the vendor's tools; a caller the source has no token for lists nothing and gets no error
+   */
+  test("tools are listed on a caller's token", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-token", "alice");
+    tokens.set("alice", "alice-token");
+    const service = await start();
+    expect(service.tools.getTools()).toEqual([]);
+    const authority = authorityOf(t!.ctx);
+    await service.discover!({ principal: person("bob"), authority });
+    expect(service.tools.getTools()).toEqual([]);
+    await service.discover!({ principal: person("alice"), authority });
+    expect(service.tools.getTools().map((tool) => tool.name)).toContain("echo");
+    expect(server.used.at(-1)).toBe("alice-token");
+  });
+
+  /**
+   * @case craft mcp pin is run for a callerToken client
+   * @preconditions No caller exists at the command line
+   * @expectedResult The client fails to pin with a reason naming the missing caller, and the source never runs
+   */
+  test("craft mcp pin refuses a callerToken client", async () => {
+    const result = await pinMcpClients(
+      {
+        lockfile: join(tmpdir(), `rc-caller-token-${Date.now()}.lock`),
+        clients: {
+          vendor: {
+            url: URL_,
+            auth: callerToken(() => {
+              seen.push("pin");
+              return "never";
+            }),
+            pins: {},
+          },
+        },
+      },
+      { credentials: async () => undefined as never },
+    );
+    expect(result.failed[0]?.reason).toContain("no caller");
+    expect(seen).toEqual([]);
+  });
+});

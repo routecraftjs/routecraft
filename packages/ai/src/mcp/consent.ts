@@ -150,8 +150,28 @@ export function consentFor(
     : undefined;
 }
 
-function callerIdentity(principal: Principal | undefined): string {
+/**
+ * Who a sign-in link was made for, as {@link consentFor} compares it.
+ *
+ * @internal
+ */
+export function callerIdentity(principal: Principal | undefined): string {
   return JSON.stringify(principalIdentity(principal));
+}
+
+/**
+ * Bind a sign-in link to the `AI2005` or `AI2006` it rides on, for `caller`
+ * alone.
+ *
+ * @internal
+ */
+export function bindConsent(
+  error: Error,
+  url: string,
+  kind: ConsentKind,
+  caller: Principal,
+): void {
+  CONSENT.set(error, { url, kind, caller: callerIdentity(caller) });
 }
 
 /** One per-caller client as its caller sees it. */
@@ -304,11 +324,12 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const error = rcError("AI2005", undefined, {
       message: `MCP client "${serverId}" holds no credential for this caller; they are handed a link to sign in at the vendor.`,
     });
-    CONSENT.set(error, {
-      url: this.#identity.connectUrl(flow.id).href,
-      kind: "sign-in",
-      caller: callerIdentity(caller),
-    });
+    bindConsent(
+      error,
+      this.#identity.connectUrl(flow.id).href,
+      "sign-in",
+      caller,
+    );
     return error;
   }
 
@@ -338,11 +359,12 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const error = rcError("AI2006", undefined, {
       message: `MCP client "${serverId}" was refused for want of access this caller's vendor account does not grant; they are handed a link to grant it.`,
     });
-    CONSENT.set(error, {
-      url: this.#identity.connectUrl(flow.id).href,
-      kind: "more-access",
-      caller: callerIdentity(caller),
-    });
+    bindConsent(
+      error,
+      this.#identity.connectUrl(flow.id).href,
+      "more-access",
+      caller,
+    );
     return error;
   }
 

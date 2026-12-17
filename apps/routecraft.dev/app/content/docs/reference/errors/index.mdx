@@ -1407,6 +1407,8 @@ The client is declared with `connect()` and calls with each caller's own credent
 
 Over MCP the caller is handed a sign-in link: as a URL elicitation when their client declared support for one on MCP revision `2026-07-28` or newer, and in the failed call's text otherwise. The link opens the sign-in plugin's confirm screen, which sends them to the vendor's own login, or for a key client asks them to paste their key; once they sign in, the credential is stored and the call works when it runs again. The link is never in the error's message, because a message reaches logs and events: `consentUrlOf(error)` from `@routecraft/ai` returns it.
 
+A client declared with [`callerToken()`](/docs/advanced/call-an-mcp#the-token-of-the-callers-own-sign-in) raises it when its token function answers `{ signIn: url }`, with that link.
+
 A call with no admitted caller (a timer, a route started by hand, a caller this application did not authenticate) is also `AI2005`, without a link, because there is no one to sign in.
 
 **Suggestion**  
@@ -1423,6 +1425,8 @@ MCP client needs more access for this caller
 The vendor refused a tool call with `403 insufficient_scope`: the caller's connected account does not grant a scope the tool needs, often one they switched off when they connected.
 
 It is raised only when the vendor names a scope the client declares and the connection does not hold, so a new sign-in can grant it; any other `insufficient_scope` fails the call as a remote failure. Over MCP the caller is handed a link, as for [`AI2005`](#ai-2005): it opens the sign-in plugin's confirm screen with those scopes switched on. Their connection keeps working until the new sign-in is stored. `consentUrlOf(error)` from `@routecraft/ai` returns the link.
+
+A client declared with [`callerToken()`](/docs/advanced/call-an-mcp#the-token-of-the-callers-own-sign-in) raises it when its token function answers `{ moreAccess: url }`, with that link.
 
 **Suggestion**  
 - Open the link, allow the access the call needs, and run the call again.

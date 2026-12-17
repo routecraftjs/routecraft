@@ -4,6 +4,7 @@ import {
   type DisposableEntry,
 } from "./http-client-cache.ts";
 import type { AuthProvider } from "@modelcontextprotocol/client";
+import { isCallerTokenAuth, type McpCallerTokenGrant } from "./caller-token.ts";
 import { connectHint, isConnectAuth } from "./connect.ts";
 import { connectMcpHttpClient } from "./sdk.ts";
 import { httpStatusOf, isJsonRpcError } from "./transport-failure.ts";
@@ -30,6 +31,14 @@ export type CallerConnectionAuth =
       readonly refused: () => Promise<void>;
     };
 
+/**
+ * Whose connection a request uses: the store owner of a caller's
+ * credential, or one caller's `callerToken()` grant.
+ *
+ * @internal
+ */
+export type McpCallerConnection = string | McpCallerTokenGrant;
+
 /** What one cached connection can do: the two requests the plugin makes. */
 interface HttpConnection extends DisposableEntry {
   listTools(): Promise<{ tools: McpTool[] }>;
@@ -54,16 +63,16 @@ interface HttpConnection extends DisposableEntry {
 export interface McpHttpConnections {
   /**
    * List a registered client's tools on its connection: the client's own,
-   * or with `owner` the connection on that caller's credential.
+   * or with `caller` the connection on that caller's credential.
    */
   listTools(
     serverId: string,
     config: McpClientHttpConfig,
-    owner?: string,
+    caller?: McpCallerConnection,
   ): Promise<{ tools: McpTool[] }>;
   /**
    * Call a registered client's tool on its connection: the client's own,
-   * or with `owner` the connection on that caller's credential.
+   * or with `caller` the connection on that caller's credential.
    */
   callTool(
     serverId: string,
@@ -71,7 +80,7 @@ export interface McpHttpConnections {
     toolName: string,
     args: Record<string, unknown>,
     meta?: Record<string, string>,
-    owner?: string,
+    caller?: McpCallerConnection,
   ): Promise<McpRawToolResult>;
   /** Drop the connection on one caller's credential, when one is open. */
   evictOwner(owner: string): void;
@@ -132,12 +141,21 @@ export function createMcpHttpConnections(
   const cache = createConnectionCache<HttpConnection>();
   // Connections on callers' credentials, by owner, in least recently used
   // order: one per caller would otherwise grow with every caller ever seen.
-  const callers = new Map<string, { serverId: string; used: number }>();
+  // A callerToken() connection reads its caller's latest token here, so a
+  // token leaves memory with the connection it travels on.
+  const callers = new Map<
+    string,
+    { serverId: string; used: number; token?: string }
+  >();
   let sweeper: ReturnType<typeof setInterval> | undefined;
 
-  function touch(serverId: string, owner: string): void {
+  function touch(serverId: string, owner: string, token?: string): void {
     callers.delete(owner);
-    callers.set(owner, { serverId, used: Date.now() });
+    callers.set(owner, {
+      serverId,
+      used: Date.now(),
+      ...(token !== undefined ? { token } : {}),
+    });
     let held = 0;
     for (const each of callers.values()) if (each.serverId === serverId) held++;
     for (const [key, each] of callers) {
@@ -173,7 +191,7 @@ export function createMcpHttpConnections(
   function connect(
     serverId: string,
     config: McpClientHttpConfig,
-    owner: string | undefined,
+    caller: McpCallerConnection | undefined,
   ): Promise<HttpConnection> {
     if (disposed) {
       return Promise.reject(
@@ -183,6 +201,23 @@ export function createMcpHttpConnections(
       );
     }
     const login = isConnectAuth(config.auth);
+    if (typeof caller === "object") {
+      if (!isCallerTokenAuth(config.auth)) {
+        return Promise.reject(
+          rcError("RC5003", undefined, {
+            message: `mcp dispatch: client "${serverId}" does not call with a token of its caller.`,
+          }),
+        );
+      }
+      const { owner } = caller;
+      touch(serverId, owner, caller.token);
+      return cache.getOrCreate(owner, () =>
+        openConnection(config, {
+          token: () => callers.get(owner)?.token ?? "",
+        }),
+      );
+    }
+    const owner = caller;
     if (owner !== undefined) {
       const callerAuth = options.callerAuth;
       if (!login || callerAuth === undefined) {
@@ -297,10 +332,10 @@ export function createMcpHttpConnections(
     serverId: string,
     config: McpClientHttpConfig,
     request: (connection: HttpConnection) => Promise<T>,
-    owner?: string,
+    caller?: McpCallerConnection,
     resent = false,
   ): Promise<T> {
-    const pending = connect(serverId, config, owner);
+    const pending = connect(serverId, config, caller);
     // A failed handshake evicts itself inside the cache.
     const connection = await pending;
     const sessionId = connection.sessionId;
@@ -312,17 +347,19 @@ export function createMcpHttpConnections(
       if (stale || (status === undefined && !isJsonRpcError(error))) {
         // The entry leaves the cache at once; closing it, which may wait on
         // the remote for the session DELETE, happens off this call's path.
-        void cache.evict(owner ?? serverId, pending).catch(() => undefined);
+        void cache
+          .evict(keyOf(caller) ?? serverId, pending)
+          .catch(() => undefined);
       }
-      if (stale && !resent) return use(serverId, config, request, owner, true);
+      if (stale && !resent) return use(serverId, config, request, caller, true);
       throw error;
     }
   }
 
   return {
-    listTools: (serverId, config, owner) =>
-      use(serverId, config, (connection) => connection.listTools(), owner),
-    callTool: (serverId, config, toolName, args, meta, owner) =>
+    listTools: (serverId, config, caller) =>
+      use(serverId, config, (connection) => connection.listTools(), caller),
+    callTool: (serverId, config, toolName, args, meta, caller) =>
       use(
         serverId,
         config,
@@ -332,7 +369,7 @@ export function createMcpHttpConnections(
             arguments: args,
             ...(meta !== undefined ? { _meta: meta } : {}),
           }),
-        owner,
+        caller,
       ),
     evictOwner: dropOwner,
     async disposeAll(onError) {
@@ -344,6 +381,10 @@ export function createMcpHttpConnections(
       await Promise.all([...open].map((close) => close()));
     },
   };
+}
+
+function keyOf(caller: McpCallerConnection | undefined): string | undefined {
+  return typeof caller === "object" ? caller.owner : caller;
 }
 
 /** How long a connection on a caller's credential stays open unused. */
