@@ -202,7 +202,12 @@ export async function disconnectCommand(
     if (owner === undefined) {
       return { code: 1, error: unknownClient(session.logins, client) };
     }
+    const held = await session.store.get(owner);
     const removed = await session.store.delete(owner);
+    const unrevoked =
+      removed && held !== undefined
+        ? await revokeRemoved(login, [held.value])
+        : "";
     // What the login kept beside the credential goes with it, so the next
     // login starts from nothing.
     for (const kept of login?.keeps ?? []) await session.store.delete(kept);
@@ -216,7 +221,7 @@ export async function disconnectCommand(
     return {
       code: 0,
       output: removed
-        ? `Disconnected "${client}". A running application finds the credential gone on its next call to the client and disables it.`
+        ? `Disconnected "${client}". A running application finds the credential gone on its next call to the client and disables it.${unrevoked}`
         : `"${client}" held no credential.`,
     };
   } catch (error: unknown) {
@@ -262,6 +267,7 @@ async function disconnectCallers(
     base = login.owner;
   }
   let removed = 0;
+  const revoked = new Map<CredentialLogin | undefined, unknown[]>();
   for (const held of await session.store.list()) {
     const parsed = parseCallerCredentialOwner(held.owner);
     if (parsed === undefined) continue;
@@ -272,7 +278,16 @@ async function disconnectCallers(
     ) {
       continue;
     }
-    if (await session.store.delete(held.owner)) removed++;
+    const stored = await session.store.get(held.owner);
+    if (!(await session.store.delete(held.owner))) continue;
+    removed++;
+    if (stored === undefined) continue;
+    const login = session.logins.find((each) => each.owner === parsed.base);
+    revoked.set(login, [...(revoked.get(login) ?? []), stored.value]);
+  }
+  let unrevoked = "";
+  for (const [login, values] of revoked) {
+    unrevoked += await revokeRemoved(login, values);
   }
   const scope = client === undefined ? "every client" : `"${client}"`;
   const who =
@@ -284,8 +299,27 @@ async function disconnectCallers(
     output:
       removed === 0
         ? `No grant of ${who} for ${scope} was stored.`
-        : `Removed ${removed} grant${removed === 1 ? "" : "s"} of ${who} for ${scope}. Each is asked to sign in again on their next call.`,
+        : `Removed ${removed} grant${removed === 1 ? "" : "s"} of ${who} for ${scope}. Each is asked to sign in again on their next call.${unrevoked}`,
   };
+}
+
+/**
+ * End at the vendor the grants behind removed credentials, and say which
+ * the vendor did not confirm: those stay listed there until the person
+ * removes them or they expire. Empty when there is nothing to say.
+ */
+async function revokeRemoved(
+  login: CredentialLogin | undefined,
+  values: readonly unknown[],
+): Promise<string> {
+  if (login?.revoke === undefined) return "";
+  const reasons: string[] = [];
+  for (const value of values) {
+    const revocation = await login.revoke(value);
+    if (revocation.status === "failed") reasons.push(revocation.reason);
+  }
+  if (reasons.length === 0) return "";
+  return `\nThe vendor of "${login.id}" did not confirm it ended ${reasons.length === 1 ? "the grant" : `${reasons.length} grants`} (${[...new Set(reasons)].join(", ")}); ${reasons.length === 1 ? "it stays" : "they stay"} listed there until removed at the vendor or expired.`;
 }
 
 interface Session {

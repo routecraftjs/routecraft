@@ -336,6 +336,10 @@ The gateway stores nothing for these clients: an open connection holds its calle
 
 `craft connect --list` shows, per client, who is signed in and since when. `craft disconnect <client> --subject <sub>` removes one caller's credential, `craft disconnect --subject <sub> --all` removes theirs for every client (run it when someone leaves), and `craft disconnect <client> --all-callers` removes everyone's. `--subject` matches the subject at any issuer and at any hop of an actor chain, so it also removes the grants of an agent acting for that person and of a same-named subject from another issuer. The [`plugin:mcp:grant:*`](/docs/reference/events#client-events) events record each sign-in asked for, stored, refused and lost.
 
+### What a disconnect ends at the vendor
+
+A disconnect, from the connections screen or `craft disconnect`, removes the credential first and then asks the vendor to end the grant, when its authorization server metadata names a `revocation_endpoint` ([RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)). The gateway revokes the refresh token, or the access token when the grant has none, and presents the same client the tokens were issued to. The vendor has five seconds to answer. A vendor that refuses, times out or cannot be reached leaves the grant listed on its side until the person removes it there or it expires: the screen's disconnect emits `plugin:mcp:grant:unrevoked` with the reason and logs a warning, and `craft disconnect` says so in its output. The credential is gone either way. A vendor without the endpoint, and a pasted key, keep the grant listed at the vendor in the same way, with no event.
+
 ### Without registering an app by hand
 
 Leave `clientId` out and the gateway registers itself at the vendor on the first sign-in, where the vendor offers a way to (see the table below), so no one creates an OAuth app by hand:

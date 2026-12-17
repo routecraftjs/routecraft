@@ -62,6 +62,7 @@ import {
 } from "./upstream-account.ts";
 import { VendorReturn } from "./vendor-return.ts";
 import { firstInCauses } from "./cause-chain.ts";
+import { revokeAtVendor } from "./revoke.ts";
 
 /** The longest vendor account name kept beside a grant. */
 const ACCOUNT_NAME_MAX = 200;
@@ -721,9 +722,9 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
     const held = await this.#listing.find(person, rowId);
     if (held === undefined) return false;
     this.#pending.cancel(held.owner);
-    const removed = await requireStore(this.#host, held.serverId).delete(
-      held.owner,
-    );
+    const store = requireStore(this.#host, held.serverId);
+    const stored = await store.get(held.owner);
+    const removed = await store.delete(held.owner);
     this.#host.evict(held.owner);
     if (!removed) return false;
     this.#host.logger.info(
@@ -734,7 +735,31 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
       ...grantOf(held.serverId, held.owner),
       reason: "signed-out",
     });
+    await this.#revoke(held.serverId, held.owner, stored?.value);
     return true;
+  }
+
+  /**
+   * End a removed grant at the vendor, where the vendor offers that. The
+   * local delete has already happened, so a failure here is only reported.
+   */
+  async #revoke(
+    serverId: string,
+    owner: string,
+    value: unknown,
+  ): Promise<void> {
+    const auth = this.#host.client(serverId)?.auth;
+    if (auth === undefined || isKeyAuth(auth)) return;
+    const revocation = await revokeAtVendor(value, auth.options);
+    if (revocation.status !== "failed") return;
+    this.#host.logger.warn(
+      { serverId, phase: "revoke", reason: revocation.reason },
+      "The vendor did not confirm it ended a disconnected grant; it stays listed there until the person removes it or it expires",
+    );
+    this.#host.emit("plugin:mcp:grant:unrevoked", {
+      ...grantOf(serverId, owner),
+      reason: revocation.reason,
+    });
   }
 
   /**

@@ -1,6 +1,7 @@
 import type { CredentialLogin, PluginTooling } from "@routecraft/routecraft";
 import { connectLogin, gatewayClientName, isConnectAuth } from "./connect.ts";
 import { mcpPinCommand } from "./pin-command.ts";
+import { revokeAtVendor } from "./revoke.ts";
 import type { McpPluginOptions } from "./types.ts";
 
 /**
@@ -21,12 +22,14 @@ export function mcpTooling(options: McpPluginOptions): PluginTooling {
           typeof client.url === "string" &&
           isConnectAuth(client.auth)
         ) {
-          logins.push(
-            connectLogin(serverId, client.url, client.auth, {
+          const { auth } = client;
+          logins.push({
+            ...connectLogin(serverId, client.url, auth, {
               allowHttp: client.allowHttp,
               clientName: gatewayClientName(options),
             }),
-          );
+            revoke: (value) => revokeAtVendor(value, auth.options),
+          });
         }
       }
       return logins;

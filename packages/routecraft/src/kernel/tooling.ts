@@ -50,7 +50,22 @@ export interface CredentialLogin {
    *   request, or the authorization server refuses the code
    */
   login(store: CredentialStore, io: CredentialLoginIO): Promise<void>;
+  /**
+   * End at its issuer the grant behind a credential `craft disconnect`
+   * just removed, where the issuer offers that. Best effort: the credential
+   * is already gone, and this never throws.
+   */
+  revoke?(value: unknown): Promise<CredentialRevocation>;
 }
+
+/**
+ * How ending a grant at its issuer went: `unsupported` when the issuer
+ * offers no revocation or the value is no grant it issued, `failed` with a
+ * reason that carries no secret.
+ */
+export type CredentialRevocation =
+  | { readonly status: "revoked" | "unsupported" }
+  | { readonly status: "failed"; readonly reason: string };
 
 /** What a tooling command is handed when it runs. */
 export interface ToolingContext {
