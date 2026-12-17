@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type {
   CredentialLogin,
   CredentialLoginIO,
+  CredentialRevocation,
   CredentialStore,
 } from "@routecraft/routecraft";
 import type { ExecResult } from "./exec.js";
@@ -210,7 +211,7 @@ export async function disconnectCommand(
     const { takeCredential } = await import("@routecraft/routecraft");
     const { removed, value } = await takeCredential(session.store, owner);
     const unrevoked =
-      removed && value !== undefined && !options.local
+      removed && !options.local
         ? await revokeRemoved(login, [value], session.store)
         : "";
     // What the login kept beside the credential goes with it, so the next
@@ -287,7 +288,7 @@ async function disconnectCallers(
     const taken = await takeCredential(session.store, held.owner);
     if (!taken.removed) continue;
     removed++;
-    if (taken.value === undefined || options.local) continue;
+    if (options.local) continue;
     const login = session.logins.find((each) => each.owner === parsed.base);
     revoked.set(login, [...(revoked.get(login) ?? []), taken.value]);
   }
@@ -326,7 +327,11 @@ async function revokeRemoved(
   for (let at = 0; at < values.length; at += REVOKE_CONCURRENCY) {
     const batch = values.slice(at, at + REVOKE_CONCURRENCY);
     for (const revocation of await Promise.all(
-      batch.map((value) => revoke(value, remaining)),
+      batch.map((value): Promise<CredentialRevocation> =>
+        value === undefined
+          ? Promise.resolve({ status: "failed", reason: "unread" })
+          : revoke(value, remaining),
+      ),
     )) {
       if (revocation.status === "failed") reasons.push(revocation.reason);
       if (revocation.status === "shared") shared++;

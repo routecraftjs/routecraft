@@ -23,13 +23,17 @@ const REVOKE_TIMEOUT_MS = 5_000;
  * grant at most vendors, otherwise the access token. The client presents
  * itself as at the token endpoint: the configured `clientId` (and secret)
  * where the tokens were issued to that client by that authorization server,
- * else the client the tokens were issued to. A grant whose vendor account
+ * else the client the tokens were issued to. Many vendors end every token
+ * of an account and client together, so a grant whose vendor account
  * another credential in `remaining` still holds with the same client is
- * left alone: many vendors end every token of an account and client
- * together. Never throws, and never carries a token in what it returns.
+ * left alone, and one whose sharing cannot be ruled out (no account name
+ * beside another grant of the client, or a value that cannot be read) is
+ * not sent and reported as `unconfirmed`. The whole phase, reading
+ * `remaining` included, ends after five seconds. Never throws, and never
+ * carries a token in what it returns.
  *
- * @param remaining - The values still stored for the client, read only
- *   when the grant names its vendor account
+ * @param remaining - The values still stored for the client; rejects when
+ *   any of them cannot be read
  * @internal
  */
 export async function revokeAtVendor(
@@ -44,7 +48,6 @@ export async function revokeAtVendor(
     | {
         readonly revocation_endpoint?: unknown;
         readonly revocation_endpoint_auth_methods_supported?: unknown;
-        readonly [field: string]: unknown;
       }
     | undefined;
   const endpoint =
@@ -56,35 +59,38 @@ export async function revokeAtVendor(
   }
   const client = presentedClient(credential, options);
   if (client === undefined) return { status: "unsupported" };
-  const url = revocationUrl(endpoint, [
+  const url = revocationUrl(
+    endpoint,
     credential.discovery?.authorizationServerUrl,
-    typeof metadata?.["issuer"] === "string" ? metadata["issuer"] : undefined,
-    typeof metadata?.["token_endpoint"] === "string"
-      ? metadata["token_endpoint"]
-      : undefined,
-  ]);
-  if (url === undefined) return { status: "failed", reason: "endpoint" };
-  if (await sharesAccount(credential, client.client_id, remaining)) {
-    return { status: "shared" };
-  }
-  const methods = Array.isArray(
-    metadata?.revocation_endpoint_auth_methods_supported,
-  )
-    ? metadata.revocation_endpoint_auth_methods_supported.filter(
-        (method): method is string => typeof method === "string",
-      )
-    : [];
-  const { refresh_token: refresh, access_token: access } = credential.tokens;
-  const body = new URLSearchParams(
-    refresh !== undefined
-      ? { token: refresh, token_type_hint: "refresh_token" }
-      : { token: access, token_type_hint: "access_token" },
   );
-  const headers = new Headers({
-    "content-type": "application/x-www-form-urlencoded",
-    accept: "application/json",
-  });
+  if (url === undefined) return { status: "failed", reason: "endpoint" };
+  const deadline = AbortSignal.timeout(REVOKE_TIMEOUT_MS);
   try {
+    const sharing = await beforeDeadline(
+      sharingOf(credential, client.client_id, remaining),
+      deadline,
+    );
+    if (sharing === "shared") return { status: "shared" };
+    if (sharing === "unconfirmed") {
+      return { status: "failed", reason: "unconfirmed" };
+    }
+    const methods = Array.isArray(
+      metadata?.revocation_endpoint_auth_methods_supported,
+    )
+      ? metadata.revocation_endpoint_auth_methods_supported.filter(
+          (method): method is string => typeof method === "string",
+        )
+      : [];
+    const { refresh_token: refresh, access_token: access } = credential.tokens;
+    const body = new URLSearchParams(
+      refresh !== undefined
+        ? { token: refresh, token_type_hint: "refresh_token" }
+        : { token: access, token_type_hint: "access_token" },
+    );
+    const headers = new Headers({
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+    });
     const sdk = await loadMcpClientSdk("revoking a grant on disconnect");
     const method = sdk.selectClientAuthMethod(client, methods);
     if (
@@ -112,21 +118,33 @@ export async function revokeAtVendor(
       headers,
       body,
       redirect: "error",
-      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+      signal: deadline,
     });
     await response.body?.cancel();
     return response.ok
       ? { status: "revoked" }
       : { status: "failed", reason: String(response.status) };
   } catch (error) {
-    return {
-      status: "failed",
-      reason:
-        error instanceof DOMException && error.name === "TimeoutError"
-          ? "timeout"
-          : "unreachable",
-    };
+    const timedOut =
+      deadline.aborted ||
+      (error instanceof DOMException && error.name === "TimeoutError");
+    return { status: "failed", reason: timedOut ? "timeout" : "unreachable" };
   }
+}
+
+/** Settles as `work` does, or rejects once `deadline` aborts, whichever is first. */
+function beforeDeadline<T>(
+  work: Promise<T>,
+  deadline: AbortSignal,
+): Promise<T> {
+  if (deadline.aborted) return Promise.reject(deadline.reason);
+  return new Promise((resolve, reject) => {
+    const abort = (): void => reject(deadline.reason);
+    deadline.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => {
+      deadline.removeEventListener("abort", abort);
+    });
+  });
 }
 
 /**
@@ -152,28 +170,40 @@ function presentedClient(
   return sameClient && sameServer ? configured : issuedTo;
 }
 
-/** Whether another stored grant holds the same vendor account for the same client. */
-async function sharesAccount(
+/**
+ * Whether another stored grant of the same client holds the same vendor
+ * account. Without an account name the answer is `unconfirmed` as soon as
+ * any other grant of the client is stored, since it may be the same account.
+ * A `remaining` that rejects answers `unconfirmed` too.
+ */
+async function sharingOf(
   credential: ConnectCredential,
   clientId: string,
   remaining: () => Promise<readonly unknown[]>,
-): Promise<boolean> {
-  if (credential.account === undefined) return false;
-  for (const value of await remaining()) {
+): Promise<"shared" | "unconfirmed" | "alone"> {
+  let others: readonly unknown[];
+  try {
+    others = await remaining();
+  } catch {
+    return "unconfirmed";
+  }
+  let unknown = false;
+  for (const value of others) {
     const other = asConnectCredential(value);
-    if (
-      other?.account === credential.account &&
-      (other.client?.client_id ?? clientId) === clientId
-    ) {
-      return true;
+    if ((other?.client?.client_id ?? clientId) !== clientId) continue;
+    if (credential.account === undefined || other?.account === undefined) {
+      unknown = true;
+    } else if (other.account === credential.account) {
+      return "shared";
     }
   }
-  return false;
+  return unknown ? "unconfirmed" : "alone";
 }
 
 /**
  * The values still stored for a per-caller client, for
- * {@link revokeAtVendor}. A value that cannot be read is skipped.
+ * {@link revokeAtVendor}. Rejects when any of them cannot be read, so an
+ * unread grant is never taken for an absent one.
  *
  * @internal
  */
@@ -187,10 +217,7 @@ export function remainingGrants(
     });
     const values = await Promise.all(
       records.map((record) =>
-        store.get(record.owner).then(
-          (held) => held?.value,
-          () => undefined,
-        ),
+        store.get(record.owner).then((held) => held?.value),
       ),
     );
     return values.filter((value) => value !== undefined);
@@ -207,25 +234,19 @@ function sameOrigin(a: string, b: string | undefined): boolean {
 }
 
 /**
- * Where a token may be sent for revocation: on the origin of the
- * authorization server, its issuer or its token endpoint, so a vendor's
- * metadata cannot aim a person's refresh token and the client's secret at
- * another host. Over https, or plain http only to a loopback host under an
- * authorization server that is itself loopback.
+ * Where a token may be sent for revocation: only on the origin of the
+ * authorization server the grant came from, so a vendor's metadata cannot
+ * aim a person's refresh token and the client's secret at another host.
+ * Over https, or plain http only when that authorization server is itself
+ * on a loopback host.
  */
 function revocationUrl(
   endpoint: string,
-  origins: readonly (string | undefined)[],
+  authorizationServer: string | undefined,
 ): URL | undefined {
-  let url: URL;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    return undefined;
-  }
-  if (!origins.some((origin) => sameOrigin(endpoint, origin))) {
-    return undefined;
-  }
+  if (authorizationServer === undefined) return undefined;
+  if (!sameOrigin(endpoint, authorizationServer)) return undefined;
+  const url = new URL(endpoint);
   if (url.protocol === "https:") return url;
   if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) {
     return undefined;

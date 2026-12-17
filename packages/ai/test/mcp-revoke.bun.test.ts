@@ -193,6 +193,51 @@ describe("revokeAtVendor", () => {
   });
 
   /**
+   * @case Sharing that cannot be ruled out
+   * @preconditions Once the grant has no account name beside another grant of the client; once the other grants cannot be read
+   * @expectedResult failed with reason unconfirmed both times, with no call; with no other grant at all it is revoked
+   */
+  test("does not revoke when sharing cannot be ruled out", async () => {
+    vendor(() => new Response(null, { status: 200 }));
+    const unnamed = signIn({ access_token: "a-1" });
+    const another = { ...signIn({ access_token: "a-2" }), account: "x" };
+    expect(await revokeAtVendor(unnamed, {}, async () => [another])).toEqual({
+      status: "failed",
+      reason: "unconfirmed",
+    });
+    const named = { ...unnamed, account: "ops@acme.test" };
+    expect(
+      await revokeAtVendor(named, {}, () =>
+        Promise.reject(new Error("store unreadable")),
+      ),
+    ).toEqual({ status: "failed", reason: "unconfirmed" });
+    expect(requests).toHaveLength(0);
+    expect(await revokeAtVendor(unnamed, {}, async () => [])).toEqual({
+      status: "revoked",
+    });
+  });
+
+  /**
+   * @case A revocation endpoint on the token endpoint's host, not the authorization server's
+   * @preconditions The authorization server and issuer are on as.test; token and revocation endpoints are on tokens.test
+   * @expectedResult failed with reason endpoint, with no call
+   */
+  test("only the authorization server's own origin may revoke", async () => {
+    vendor(() => new Response(null, { status: 200 }));
+    const grant = signIn({ access_token: "a-1" }, "https://tokens.test/revoke");
+    const discovery = grant["discovery"] as {
+      authorizationServerMetadata: Record<string, unknown>;
+    };
+    discovery.authorizationServerMetadata["token_endpoint"] =
+      "https://tokens.test/token";
+    expect(await revokeAtVendor(grant, {})).toEqual({
+      status: "failed",
+      reason: "endpoint",
+    });
+    expect(requests).toHaveLength(0);
+  });
+
+  /**
    * @case The vendor cannot be reached
    * @preconditions fetch rejects
    * @expectedResult failed with reason unreachable, and nothing is thrown

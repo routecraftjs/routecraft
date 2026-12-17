@@ -4,6 +4,7 @@ import {
   rcError,
   takeCredential,
   type Authority,
+  type CredentialRevocation,
   type PathClaim,
   type Principal,
 } from "@routecraft/routecraft";
@@ -752,11 +753,16 @@ export class CallerGrants implements McpCallerGrants, McpConnectionSource {
   ): Promise<void> {
     const auth = this.#host.client(serverId)?.auth;
     if (auth === undefined || isKeyAuth(auth)) return;
-    const revocation = await revokeAtVendor(
-      value,
-      auth.options,
-      remainingGrants(requireStore(this.#host, serverId), serverId),
-    );
+    // takeCredential falls back to a delete without the value when it cannot
+    // read it, which leaves nothing to send to the vendor.
+    const revocation: CredentialRevocation =
+      value === undefined
+        ? { status: "failed", reason: "unread" }
+        : await revokeAtVendor(
+            value,
+            auth.options,
+            remainingGrants(requireStore(this.#host, serverId), serverId),
+          );
     if (revocation.status !== "failed") return;
     this.#host.logger.warn(
       { serverId, phase: "revoke", reason: revocation.reason },
