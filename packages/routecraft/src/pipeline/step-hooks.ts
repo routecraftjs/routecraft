@@ -240,7 +240,11 @@ async function park(
     site: resolved.site,
     request: deferral.request,
     ...(schema !== undefined ? { schema } : {}),
-    errorPath: { origin: "step", handler: deferral.hook.id },
+    errorPath: {
+      origin: "step",
+      handler: deferral.hook.id,
+      handlerSlot: "step",
+    },
     caller: "info.defer",
   });
 }
