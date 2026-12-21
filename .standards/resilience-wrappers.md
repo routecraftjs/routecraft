@@ -295,7 +295,9 @@ accordingly.
       state.
 - [ ] Dual-mode `.x(...)` builder method on `StepBuilderBase` (step
       scope) with an override on `RouteBuilder` for the pre-from
-      path.
+      path. A plugin wrapper gets the same through its descriptor's
+      `wrappers` and `routeOptions` entries of one name, built with
+      `wrapper(run, identity)`, instead of a builder change.
 - [ ] Route-scope wiring documented (where the runtime applies it).
 - [ ] Events: `route:x:invoked`, `route:x:recovered`, `route:x:failed`
       (or a documented domain-specific family per section 6, e.g.

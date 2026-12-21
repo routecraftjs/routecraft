@@ -404,7 +404,7 @@
   {
     "code": "RC1116",
     "category": "Definition",
-    "message": "Two plugins declare one step",
+    "message": "Two plugins claim one route method",
     "retryable": false
   },
   {

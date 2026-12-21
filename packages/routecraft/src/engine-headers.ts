@@ -86,6 +86,10 @@ const ENGINE_OWNED_HEADERS: ReadonlyMap<string, string> = new Map([
     "A network door stamps the caller's address when it admits the exchange; read it with peerAddressOf(exchange).",
   ],
   [
+    HeadersKeys.TAGS,
+    "Exchange tags only accumulate. Add one with .tag() after .from(), and read them with exchangeTagsOf(exchange).",
+  ],
+  [
     HeadersKeys.SPLIT_HIERARCHY,
     "The split hierarchy is maintained by .split() / .aggregate(). To attach your own grouping metadata, use a custom header key.",
   ],

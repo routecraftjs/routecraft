@@ -49,7 +49,10 @@ type NonChainField =
   // Listing and door metadata stamped at registration, read by the
   // enumerators and the implicit doors, never a chain position.
   | "visibility"
-  | "registeredBy";
+  | "registeredBy"
+  // Read by the plugin that declared the route option, in its own hooks;
+  // the kernel places nothing from it in the chain.
+  | "pluginOptions";
 
 /** A pre-from filter chain position, as carried on the route definition. */
 type ChainField = Exclude<keyof RouteDefinition, NonChainField>;

@@ -8,11 +8,12 @@ import {
   type Exchange,
 } from "../exchange.ts";
 import type { ExchangeHeaders } from "../exchange.ts";
-import { OperationType } from "../exchange.ts";
+import { OperationType, exchangeTagsOf } from "../exchange.ts";
 import type { ForwardFn } from "../route.ts";
 import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Adapter, Step } from "../types.ts";
 import type { Logger } from "../logger.ts";
+import type { PluginOptionValues } from "./steps.ts";
 import {
   isRefusal,
   REFUSAL_KINDS,
@@ -70,7 +71,13 @@ export type RunKind = (typeof RUN_KINDS)[number];
 /** What a hook learns beside the exchange. */
 export interface HookInfo {
   readonly routeId: string;
+  /** The route's tags: `.tag()` before `.from()`. */
   readonly tags: readonly string[];
+  /**
+   * The exchange's tags: `.tag()` after `.from()` on the steps it has passed,
+   * in the order they were added. Empty when it has none.
+   */
+  readonly exchangeTags: readonly string[];
   /** The slot or point the hook is running in. */
   readonly slot: string;
   readonly kind: RunKind;
@@ -278,6 +285,13 @@ interface HookBase {
    * under, whoever resumed it.
    */
   readonly sources?: readonly string[];
+  /**
+   * Only routes that use one of this plugin's builder methods: a step, a
+   * wrapper or a route option it declared. Both this and `routes` / `tags`
+   * must match. A plugin whose route method asks for its hooks this way
+   * leaves every other route as it was, a hook that may park included.
+   */
+  readonly uses?: true;
 }
 
 /** An `observe` hook: reads, never changes. */
@@ -328,6 +342,13 @@ export interface StepView {
    * function-form step and for an adapter whose factory records nothing.
    */
   readonly args?: readonly unknown[];
+  /**
+   * The values plugins' `stepOptions` methods attached to this step, by
+   * plugin id then method name, one entry per call in call order:
+   * `.policy("a").policy("b").to(x)` gives `{ [id]: { policy: [a, b] } }`.
+   * Absent when none did.
+   */
+  readonly options?: PluginOptionValues;
 }
 
 /** What a resumed exchange hands back to the `step` hook that parked it. */
@@ -530,9 +551,10 @@ export class HookTable {
   /** The table is complete once constructed, so a route's selection is too. */
   private readonly selections = new Map<string, InstalledHook[]>();
   private stepHooked: boolean | undefined;
-  /** Per route, read once per step, so split once. */
-  private readonly stepSelections = new Map<
-    string,
+  private readonly usesSlots = new Map<string, boolean>();
+  /** Per selection, read once per step, so split once. */
+  private readonly stepSelections = new WeakMap<
+    readonly InstalledHook[],
     {
       before: readonly InstalledHook[];
       after: readonly InstalledHook[];
@@ -547,6 +569,9 @@ export class HookTable {
     }[],
     private readonly config: HooksConfig,
     private readonly logger: Logger,
+    private readonly routeUses: (
+      routeId: string,
+    ) => ReadonlySet<string> | undefined,
   ) {
     for (const plugin of plugins) {
       for (const point of plugin.points ?? []) {
@@ -620,6 +645,11 @@ export class HookTable {
     if (typeof hook.id !== "string" || hook.id.length === 0) {
       throw rcError("RC1117", undefined, {
         message: `${where} has no id. Every hook names itself, so hooks.order and hooks.disable can address it as "${pluginId}/<id>".`,
+      });
+    }
+    if (hook.uses !== undefined && hook.uses !== true) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares uses as ${JSON.stringify(hook.uses)}; uses is true or left out.`,
       });
     }
     if (hook.runs !== undefined && !Array.isArray(hook.runs)) {
@@ -782,6 +812,30 @@ export class HookTable {
     return this.stepHooked;
   }
 
+  /** Whether a hook of this slot selects routes by `uses`, so a selection reads the route's plugins. */
+  private selectsOnUse(slot: string): boolean {
+    let selects = this.usesSlots.get(slot);
+    if (selects === undefined) {
+      selects = (this.bySlot.get(slot) ?? []).some(
+        (entry) => (entry.hook as HookBase).uses === true,
+      );
+      this.usesSlots.set(slot, selects);
+    }
+    return selects;
+  }
+
+  /** A registered route's plugin set never changes, so it is looked up once. */
+  private usedBy(routeId: string): ReadonlySet<string> | undefined {
+    let used = this.usesByRoute.get(routeId);
+    if (used === undefined) {
+      used = this.routeUses(routeId);
+      if (used !== undefined) this.usesByRoute.set(routeId, used);
+    }
+    return used;
+  }
+
+  private readonly usesByRoute = new Map<string, ReadonlySet<string>>();
+
   /** Whether a point of this name was declared. */
   hasPoint(name: string): boolean {
     return this.points.has(name);
@@ -855,13 +909,17 @@ export class HookTable {
     routeId: string,
     tags: readonly string[],
   ): readonly InstalledHook[] {
-    const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}`;
+    const used = this.selectsOnUse(slot) ? this.usedBy(routeId) : undefined;
+    const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}\u0001${used === undefined ? "" : [...used].join("\u0000")}`;
     const cached = this.selections.get(key);
     if (cached !== undefined) return cached;
     const phases = slot === "perAttempt" ? [undefined] : PHASE_ORDER;
     const selected = phases.flatMap((phase) =>
-      this.ordered(slot, phase).filter((entry) =>
-        appliesTo(entry.hook as HookBase, routeId, tags),
+      this.ordered(slot, phase).filter(
+        (entry) =>
+          appliesTo(entry.hook as HookBase, routeId, tags) &&
+          ((entry.hook as HookBase).uses !== true ||
+            (used?.has(entry.pluginId) ?? false)),
       ),
     );
     this.selections.set(key, selected);
@@ -915,15 +973,14 @@ export class HookTable {
     before: readonly InstalledHook[];
     after: readonly InstalledHook[];
   } {
-    const key = `${routeId}\u0000${tags.join("\u0000")}`;
-    const cached = this.stepSelections.get(key);
-    if (cached !== undefined) return cached;
     const all = this.forRoute("step", routeId, tags);
+    const cached = this.stepSelections.get(all);
+    if (cached !== undefined) return cached;
     const split = {
       before: all.filter((e) => (e.hook as StepHook).when === "before"),
       after: all.filter((e) => (e.hook as StepHook).when === "after"),
     };
-    this.stepSelections.set(key, split);
+    this.stepSelections.set(all, split);
     return split;
   }
 
@@ -1038,8 +1095,19 @@ export function runsOn(
  * @internal
  */
 export interface HookCall {
-  readonly info: HookInfo;
+  readonly info: HookInfoBase;
   readonly force?: boolean;
+}
+
+/** Hook info as a runner builds it; the exchange tags are read per hook. */
+export type HookInfoBase = Omit<HookInfo, "exchangeTags">;
+
+/** The info a hook sees, with the tags the exchange carries at this point. */
+function withExchangeTags<I extends HookInfoBase>(
+  info: I,
+  exchange: Exchange,
+): I & Pick<HookInfo, "exchangeTags"> {
+  return { ...info, exchangeTags: exchangeTagsOf(exchange) };
 }
 
 /**
@@ -1056,7 +1124,7 @@ export async function runExchangeHooks(
   table: HookTable,
   hooks: readonly InstalledHook[],
   exchange: Exchange,
-  base: HookInfo,
+  base: HookInfoBase,
   infoFor?: (entry: InstalledHook, current: Exchange) => HookCall | undefined,
 ): Promise<Exchange> {
   let current = exchange;
@@ -1064,7 +1132,7 @@ export async function runExchangeHooks(
   for (const entry of hooks) {
     const hook = entry.hook as ExchangeHook;
     const call = infoFor?.(entry, current);
-    const info = call?.info ?? base;
+    const info = withExchangeTags(call?.info ?? base, current);
     if (call?.force !== true && !runsOn(hook, base.kind)) continue;
     if (!admittedBy(hook, current)) continue;
     const result = await hook.run(current, info);

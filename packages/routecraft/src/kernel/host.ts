@@ -193,13 +193,21 @@ function validateShape(plugin: unknown, where: string): Plugin {
   if (p.facet !== undefined && typeof p.facet !== "function") {
     invalidPlugin(where, "facet must be a function");
   }
-  if (
-    p.steps !== undefined &&
-    (typeof p.steps !== "object" ||
-      p.steps === null ||
-      !Object.values(p.steps).every((f) => typeof f === "function"))
-  ) {
-    invalidPlugin(where, "steps must be an object of step factories");
+  for (const field of [
+    "steps",
+    "wrappers",
+    "routeOptions",
+    "stepOptions",
+  ] as const) {
+    const entries = p[field];
+    if (
+      entries !== undefined &&
+      (typeof entries !== "object" ||
+        entries === null ||
+        !Object.values(entries).every((f) => typeof f === "function"))
+    ) {
+      invalidPlugin(where, `${field} must be an object of functions`);
+    }
   }
   for (const field of [
     "requires",
@@ -236,7 +244,10 @@ function validateShape(plugin: unknown, where: string): Plugin {
         ["replaces", p.replaces?.length ?? 0],
         ["hooks", p.hooks === undefined ? 0 : Object.keys(p.hooks).length],
         ["points", p.points?.length ?? 0],
-        ["steps", p.steps === undefined ? 0 : Object.keys(p.steps).length],
+        ["steps", Object.keys(p.steps ?? {}).length],
+        ["wrappers", Object.keys(p.wrappers ?? {}).length],
+        ["route options", Object.keys(p.routeOptions ?? {}).length],
+        ["step options", Object.keys(p.stepOptions ?? {}).length],
         ["a facet", p.facet === undefined ? 0 : 1],
         ["tooling commands", Object.keys(p.tooling?.commands ?? {}).length],
       ] as const

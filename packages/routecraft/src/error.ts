@@ -307,9 +307,9 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
   },
   RC1116: {
     category: "Definition",
-    message: "Two plugins declare one step",
+    message: "Two plugins claim one route method",
     suggestion:
-      "A builder method name is declared once. Two plugins declared the same step, or a step shadows a method the builder already has.",
+      "A builder method name is declared once. Two plugins declared the same method (a step, wrapper, route option or step option), a method shadows one the builder already has, or one plugin declared a name as a step and as another kind of method, or as a wrapper and a step option.",
     docs: `${DOCS_BASE}#rc-1116`,
     retryable: false,
   },
@@ -317,7 +317,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Definition",
     message: "Invalid plugin descriptor",
     suggestion:
-      "A plugin is a descriptor built with definePlugin({ id, ... }). The message names the field that is wrong: a missing plugin or hook id, the pre-0.8 apply() shape, a port list holding something other than ports, a repeatable plugin declaring what only one install may, a malformed tooling field, or tooling commands under a verb or subcommand the command line ships.",
+      "A plugin is a descriptor built with definePlugin({ id, ... }). The message names the field that is wrong: a missing plugin or hook id, the pre-0.8 apply() shape, a port list holding something other than ports, a repeatable plugin declaring what only one install may, a wrappers entry whose fold returns something other than a WrapperStep, a malformed tooling field, or tooling commands under a verb or subcommand the command line ships.",
     docs: `${DOCS_BASE}#rc-1117`,
     retryable: false,
   },
@@ -348,7 +348,8 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
   RC2001: {
     category: "DSL",
     message: "Invalid operation type",
-    suggestion: "Use a supported operator and verify the step name",
+    suggestion:
+      "Use a supported operator and verify the step name. A plugin method that applies to the whole route goes before .from(), one that applies to the next step goes after it, and a step must follow it.",
     docs: `${DOCS_BASE}#rc-2001`,
     retryable: false, // DSL error - won't change on retry
   },

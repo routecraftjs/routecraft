@@ -15,6 +15,8 @@ import {
 import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Route } from "../route.ts";
 import type { Adapter, Step, StepOutcome } from "../types.ts";
+import { STEP_OPTIONS } from "../dsl-symbol.ts";
+import type { PluginOptionValues } from "../kernel/steps.ts";
 import type { ExecutorDeps } from "./executor.ts";
 import { parkAtSite } from "./park-at-site.ts";
 
@@ -69,11 +71,15 @@ function viewOf(step: Step<Adapter>): StepView {
   if (view !== undefined) return view;
   const args = getAdapterArgs(step.adapter);
   const adapterId = step.adapter?.adapterId;
+  const options = (step as { [STEP_OPTIONS]?: PluginOptionValues })[
+    STEP_OPTIONS
+  ];
   view = {
     operation: step.operation,
     label: step.label ?? step.operation,
     ...(adapterId !== undefined ? { adapterId } : {}),
     ...(args !== undefined ? { args: Object.freeze([...args]) } : {}),
+    ...(options !== undefined ? { options } : {}),
   };
   VIEWS.set(step, view);
   return view;
@@ -138,7 +144,10 @@ export function stepHooksAround(
       }
       const resume = takeStepHookResume(exchange);
       const canPark = site.kind === "site";
-      const info: StepHookInfo = { ...base, when: "before" };
+      const info: Omit<StepHookInfo, "exchangeTags"> = {
+        ...base,
+        when: "before",
+      };
       let raised: StepHookDeferral | undefined;
       let next: Exchange;
       try {
@@ -167,7 +176,7 @@ export function stepHooksAround(
                     }
                   : {}),
                 ...(resumed !== undefined ? { resumed } : {}),
-              } as StepHookInfo,
+              } as Omit<StepHookInfo, "exchangeTags">,
               // The hook that parked decides its own resume, whatever runs it declared.
               force: resumed !== undefined,
             };
@@ -189,7 +198,10 @@ export function stepHooksAround(
     },
     async after(outcome) {
       if (selection.after.length === 0) return outcome;
-      const info: StepHookInfo = { ...base, when: "after" };
+      const info: Omit<StepHookInfo, "exchangeTags"> = {
+        ...base,
+        when: "after",
+      };
       const check = (exchange: Exchange): Promise<Exchange> =>
         runExchangeHooks(selection.table, selection.after, exchange, info);
       switch (outcome?.kind) {

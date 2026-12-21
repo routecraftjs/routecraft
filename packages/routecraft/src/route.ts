@@ -77,10 +77,11 @@ import {
   describeSteps,
   type InferredNode,
 } from "./kernel/continuation/identity.ts";
-import { STEP_PLUGIN } from "./dsl-symbol.ts";
+import { pluginsUsedBy } from "./kernel/route-uses.ts";
 import type { WrapperStep } from "./operations/wrapper.ts";
 import { DeferralHeaders } from "./kernel/continuation/exchange-state.ts";
 import type { RouteEnablement } from "./enablement.ts";
+import type { PluginOptionValues } from "./kernel/steps.ts";
 
 // Re-exported for existing imports (builder.ts and @internal consumers).
 export { buildCacheCheckStep, buildCacheStoreStep, buildThrottleCheckStep };
@@ -363,6 +364,14 @@ export type RouteDefinition<T = unknown> = {
    * be the application.
    */
   readonly registeredBy?: RouteOrigin;
+
+  /**
+   * What each plugin's route options stored, by plugin id then method name,
+   * one value per call in call order: `.bulkhead({ max: 10 })` before
+   * `.from()` is `{ "acme.bulkhead": { bulkhead: [{ max: 10 }] } }`. Read by
+   * the plugin that declared them, through `c.routes.get(id)`.
+   */
+  readonly pluginOptions?: PluginOptionValues;
 
   /**
    * True when the route declares a route-entry `.authorize()`. Mirrored to
@@ -1029,27 +1038,21 @@ export class DefaultRoute implements Route {
   }
 
   /**
-   * Every plugin step in the route, branches included, comes from a plugin
-   * this application installs.
+   * Every plugin step, wrapper and route option in the route, branches
+   * included, comes from a plugin this application installs.
    *
    * @throws RC1111 naming the missing plugins
    */
   private assertStepPlugins(): void {
-    const missing = new Set<string>();
-    const walk = (steps: ReadonlyArray<Step<Adapter>>): void => {
-      for (const step of steps) {
-        const plugin = (step as { [STEP_PLUGIN]?: string })[STEP_PLUGIN];
-        if (plugin !== undefined && !this.context.hasPlugin(plugin)) {
-          missing.add(plugin);
-        }
-        for (const nested of nestedStepsOf(step)) walk(nested.steps);
-      }
-    };
-    walk(this.definition.steps);
+    const missing = new Set(
+      [...pluginsUsedBy(this.definition)].filter(
+        (plugin) => !this.context.hasPlugin(plugin),
+      ),
+    );
     if (missing.size > 0) {
       const ids = [...missing].map((id) => `"${id}"`).join(", ");
       throw rcError("RC1111", undefined, {
-        message: `Route "${this.definition.id}" uses steps of ${ids}, which this application does not install. Install the plugin, or build the route with the project's craft() so the step is a compile error instead.`,
+        message: `Route "${this.definition.id}" uses methods of ${ids}, which this application does not install. Install the plugin, or build the route with the project's craft() so the method is a compile error instead.`,
       });
     }
   }

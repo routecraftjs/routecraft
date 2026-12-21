@@ -1,3 +1,4 @@
+import { pluginsUsedBy } from "./kernel/route-uses.ts";
 import { AUTHORITY } from "./kernel/authority.ts";
 import { ENFORCEMENT } from "./kernel/positions.ts";
 import { type Duration, parseDuration } from "./shared/duration.ts";
@@ -648,6 +649,12 @@ export class CraftContext {
         host.listed.map((entry) => entry.plugin),
         this.hooksConfig,
         this.logger,
+        (routeId) => {
+          const route = this.getRouteById(routeId);
+          return route === undefined
+            ? undefined
+            : pluginsUsedBy(route.definition);
+        },
       );
       for (const entry of host.ordered) {
         if (!entry.plugin.facet) continue;
