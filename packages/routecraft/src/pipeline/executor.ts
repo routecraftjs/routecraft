@@ -470,492 +470,500 @@ export async function runPipeline(
     },
   };
 
-  while (queue.length > 0) {
-    // An abandoned run's result is already discarded; further steps would only add side effects.
-    if (deps.abortSignal?.aborted) break;
+  // Every exit, early returns and rethrows included, releases the split groups this run opened.
+  try {
+    while (queue.length > 0) {
+      // An abandoned run's result is already discarded; further steps would only add side effects.
+      if (deps.abortSignal?.aborted) break;
 
-    const popped = queue.shift()!;
-    const { steps } = popped;
-    let exchange = popped.exchange;
-    if (steps.length === 0) {
-      // Emit route:exchange:completed for child exchanges when their steps are done
-      if (
-        exchange.id !== parentExchangeId &&
-        seenChildExchanges.has(exchange.id) &&
-        !failedChildExchanges.has(exchange.id)
-      ) {
-        const childStart = childStartTimes.get(exchange.id) ?? startTime;
-        emitExchangeCompleted(
-          deps.context,
-          deps.routeId,
-          exchange,
-          Date.now() - childStart,
-        );
-      }
-      lastProcessedExchange = exchange;
-      continue;
-    }
-
-    // Emit route:exchange:started for child exchanges on first encounter
-    if (
-      exchange.id !== parentExchangeId &&
-      !seenChildExchanges.has(exchange.id)
-    ) {
-      seenChildExchanges.add(exchange.id);
-      const childNow = Date.now();
-      childStartTimes.set(exchange.id, childNow);
-      // On internals so aggregate can read child duration; they survive rewrap.
-      setStartedAt(exchange, childNow);
-      emitExchangeStarted(deps.context, deps.routeId, exchange);
-    }
-
-    const [step, ...remainingSteps] = steps;
-    currentRemaining = remainingSteps;
-
-    let childFailure: RoutecraftError | undefined;
-    const joined =
-      step.operation === OperationType.AGGREGATE
-        ? splitGroupOf(exchange)
-        : undefined;
-    const failures =
-      joined !== undefined ? groupFailures.get(joined) : undefined;
-    if (joined !== undefined && failures !== undefined) {
-      // Siblings still on their way to the join finish their own steps first.
-      const stillRunning = queue.some(
-        (entry) =>
-          splitHierarchyOf(entry.exchange).includes(joined) &&
-          !(
-            splitGroupOf(entry.exchange) === joined &&
-            entry.steps[0]?.operation === OperationType.AGGREGATE
-          ),
-      );
-      if (stillRunning) {
-        queue.push(popped);
+      const popped = queue.shift()!;
+      const { steps } = popped;
+      let exchange = popped.exchange;
+      if (steps.length === 0) {
+        // Emit route:exchange:completed for child exchanges when their steps are done
+        if (
+          exchange.id !== parentExchangeId &&
+          seenChildExchanges.has(exchange.id) &&
+          !failedChildExchanges.has(exchange.id)
+        ) {
+          const childStart = childStartTimes.get(exchange.id) ?? startTime;
+          emitExchangeCompleted(
+            deps.context,
+            deps.routeId,
+            exchange,
+            Date.now() - childStart,
+          );
+        }
+        lastProcessedExchange = exchange;
         continue;
       }
-      const arrived = popped.failed ? [] : [exchange];
-      for (let i = 0; i < queue.length;) {
-        if (splitGroupOf(queue[i].exchange) === joined) {
-          if (!queue[i].failed) arrived.push(queue[i].exchange);
-          queue.splice(i, 1);
-        } else {
-          i++;
-        }
+
+      // Emit route:exchange:started for child exchanges on first encounter
+      if (
+        exchange.id !== parentExchangeId &&
+        !seenChildExchanges.has(exchange.id)
+      ) {
+        seenChildExchanges.add(exchange.id);
+        const childNow = Date.now();
+        childStartTimes.set(exchange.id, childNow);
+        // On internals so aggregate can read child duration; they survive rewrap.
+        setStartedAt(exchange, childNow);
+        emitExchangeStarted(deps.context, deps.routeId, exchange);
       }
-      const parents = splitParents();
-      // The failure is the parent's: its error path and its caller see it.
-      exchange = parents?.get(joined) ?? exchange;
-      parents?.delete(joined);
-      // The aggregate announces its own start; it never runs here.
-      deps.context.emit("route:step:started", {
-        routeId: deps.routeId,
-        exchangeId: exchange.id,
-        correlationId: exchange.headers[HeadersKeys.CORRELATION_ID] as string,
-        operation: step.operation,
-      });
-      for (const child of arrived) {
-        emitExchangeCompleted(
-          deps.context,
-          deps.routeId,
-          child,
-          Date.now() - (getStartedAt(child) ?? startTime),
+
+      const [step, ...remainingSteps] = steps;
+      currentRemaining = remainingSteps;
+
+      let childFailure: RoutecraftError | undefined;
+      const joined =
+        step.operation === OperationType.AGGREGATE
+          ? splitGroupOf(exchange)
+          : undefined;
+      const failures =
+        joined !== undefined ? groupFailures.get(joined) : undefined;
+      if (joined !== undefined && failures !== undefined) {
+        // Siblings still on their way to the join finish their own steps first.
+        const stillRunning = queue.some(
+          (entry) =>
+            splitHierarchyOf(entry.exchange).includes(joined) &&
+            !(
+              splitGroupOf(entry.exchange) === joined &&
+              entry.steps[0]?.operation === OperationType.AGGREGATE
+            ),
         );
-      }
-      groupFailures.delete(joined);
-      childFailure = joinFailure(failures);
-    }
-
-    // Prefer the DSL label (e.g., "log") over the raw OperationType (e.g., "tap")
-    const stepLabel = step.label ?? step.operation;
-
-    // Headers are frozen; rewrap keeps the id and internals.
-    exchange = DefaultExchange.rewrap(exchange, {
-      headers: { ...exchange.headers, [HeadersKeys.OPERATION]: stepLabel },
-    });
-
-    const adapterLabel = getAdapterLabel(step.adapter);
-    exchange.logger.debug(
-      {
-        operation: stepLabel,
-        ...(adapterLabel ? { adapter: adapterLabel } : {}),
-      },
-      "Processing step",
-    );
-
-    const stepStartTime = Date.now();
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
-
-    // Emit route:step:started event unless the step manages its own events
-    if (!step.skipStepEvents) {
-      deps.context.emit("route:step:started", {
-        routeId: deps.routeId,
-        exchangeId: exchange.id,
-        correlationId,
-        operation: stepLabel,
-        ...(adapterLabel ? { adapter: adapterLabel } : {}),
-      });
-    }
-
-    try {
-      if (childFailure) throw childFailure;
-      const stepExchange = exchange;
-      // Resolved by the walk for a built route; a hand-assembled one is asked directly.
-      const declared = resolvedSites
-        ? resolvedSites.declared.get(step)
-        : undefined;
-      const defers =
-        declared !== undefined ||
-        (resolvedSites === undefined && deferDeclarationOf(step) !== undefined);
-      const deferHandle = defers
-        ? deferHandleFor(deps.context, deps.routeId, stepExchange, declared)
-        : undefined;
-      const stepHooks = stepHooksAround(deps, step);
-      let entering = stepExchange;
-      let parked: Exchange | undefined;
-      if (stepHooks) {
-        const decided = await stepHooks.before(stepExchange);
-        if (decided.kind === "parked") parked = decided.exchange;
-        else entering = decided.exchange;
-        // The run may have been abandoned while a hook waited; its step must not start.
-        if (deps.abortSignal?.aborted) break;
-      }
-      const perStep: StepContext = {
-        ...stepContext,
-        forward: deps.buildForward(entering),
-        ...(deferHandle ? { defer: deferHandle } : {}),
-        ...(declaresResume(step)
-          ? { resume: resumeFnFor(deps.context, deps.route, entering) }
-          : {}),
-      };
-      // Same conversion as executeStep, inline so a step costs no extra tick.
-      let outcome: StepOutcome;
-      if (parked !== undefined) {
-        outcome = { kind: "complete", exchange: parked };
-      } else {
-        try {
-          outcome = await step.execute(entering, perStep);
-        } catch (err) {
-          if (!isDeferSignal(err)) throw err;
-          outcome = { kind: "defer", exchange: entering, request: err.ticket };
+        if (stillRunning) {
+          queue.push(popped);
+          continue;
         }
-        if (stepHooks) {
-          if (
-            outcome?.kind === "fanOut" &&
-            step.operation === OperationType.SPLIT
-          ) {
-            // Owned before the after hooks run, so a refused child still releases its group.
-            for (const child of outcome.exchanges) {
-              const opened = splitGroupOf(child);
-              if (opened !== undefined) ownGroups.add(opened);
-            }
-          }
-          const settled = outcome;
-          try {
-            outcome = await stepHooks.after(outcome);
-          } catch (err) {
-            // An aggregate hands back the parent: its refusal is the parent's failure.
-            if (
-              settled !== undefined &&
-              "exchange" in settled &&
-              settled.exchange !== undefined &&
-              settled.exchange.id !== exchange.id
-            ) {
-              exchange = settled.exchange;
-            }
-            throw err;
+        const arrived = popped.failed ? [] : [exchange];
+        for (let i = 0; i < queue.length;) {
+          if (splitGroupOf(queue[i].exchange) === joined) {
+            if (!queue[i].failed) arrived.push(queue[i].exchange);
+            queue.splice(i, 1);
+          } else {
+            i++;
           }
         }
-      }
-      if (deferHandle && outcome?.kind !== "defer") {
-        if (deferWasRaised(deferHandle)) {
-          throw rcError("RC5032", undefined, {
-            message: `Step "${stepLabel}" called ctx.defer() and then returned, so the exchange would have run on past the point it asked to stop at. Await or return the call, and let its rejection through any catch (isDeferSignal).`,
-          });
-        }
-      }
-      if (step === admissionStep) pendingSourceParse = false;
-      if (step === lastPreAdmission) admitted = true;
-      // Cleared only on a settled step, so a thrown attempt keeps the state for its retry.
-      clearRevival(exchange);
-
-      switch (outcome?.kind) {
-        case "continue":
-          queue.push({ exchange: outcome.exchange, steps: remainingSteps });
-          break;
-        case "complete":
-          queue.push({ exchange: outcome.exchange, steps: [] });
-          break;
-        case "branch":
-          queue.push({
-            exchange: outcome.exchange,
-            steps: [...outcome.steps, ...remainingSteps],
-          });
-          break;
-        case "fanOut":
-          for (const child of outcome.exchanges) {
-            if (step.operation === OperationType.SPLIT) {
-              const opened = splitGroupOf(child);
-              if (opened !== undefined) ownGroups.add(opened);
-            }
-            queue.push({ exchange: child, steps: remainingSteps });
-          }
-          break;
-        case "drop":
-          break;
-        case "defer": {
-          if (
-            outcome.exchange?.id !== stepExchange.id ||
-            !redeemDeferTicket(outcome.request, stepExchange.id)
-          ) {
-            throw rcError("RC5032", undefined, {
-              message: `Step "${stepLabel}" returned a "defer" outcome the kernel did not issue for this exchange. A step defers by declaring DEFERS and calling ctx.defer(), which carries where the exchange resumes; a deferral raised for one exchange cannot park another, or the same one twice.`,
-            });
-          }
-          // A cancelled run must not leave a live resume link its caller saw fail.
-          if (deps.abortSignal?.aborted) {
-            throw rcError("RC5054", deps.abortSignal.reason, {
-              message: `Step "${stepLabel}" raised a deferral after its run was cancelled; nothing was deferred.`,
-            });
-          }
-          // Intake as well as the run's own signal, so stop can interrupt a notify hook that never settles.
-          const notifySignal =
-            outcome.request.notify !== undefined
-              ? anySignal(deps.route.intakeSignal, deps.abortSignal)
-              : undefined;
-          const deferred = await deferExchange(
+        const parents = splitParents();
+        // The failure is the parent's: its error path and its caller see it.
+        exchange = parents?.get(joined) ?? exchange;
+        parents?.delete(joined);
+        // The aggregate announces its own start; it never runs here.
+        deps.context.emit("route:step:started", {
+          routeId: deps.routeId,
+          exchangeId: exchange.id,
+          correlationId: exchange.headers[HeadersKeys.CORRELATION_ID] as string,
+          operation: step.operation,
+        });
+        for (const child of arrived) {
+          emitExchangeCompleted(
             deps.context,
-            outcome.exchange,
-            notifySignal
-              ? { ...outcome.request, notifySignal }
-              : outcome.request,
             deps.routeId,
-            deps.abortSignal,
+            child,
+            Date.now() - (getStartedAt(child) ?? startTime),
           );
-          queue.push({ exchange: deferred, steps: [] });
-          break;
         }
-        default:
-          // A kind this engine does not schedule (a plugin built against a
-          // later release, a misspelling) must not read as success with the
-          // tail silently skipped.
-          throw rcError("RC5032", undefined, {
-            message: `Step "${stepLabel}" returned an outcome of kind "${String(
-              (outcome as { kind?: unknown } | null | undefined)?.kind,
-            )}", which this engine cannot schedule. Return continue, complete, drop, branch, fanOut or defer.`,
-          });
+        groupFailures.delete(joined);
+        childFailure = joinFailure(failures);
       }
 
-      // Emit route:step:completed event unless the step manages its own events
+      // Prefer the DSL label (e.g., "log") over the raw OperationType (e.g., "tap")
+      const stepLabel = step.label ?? step.operation;
+
+      // Headers are frozen; rewrap keeps the id and internals.
+      exchange = DefaultExchange.rewrap(exchange, {
+        headers: { ...exchange.headers, [HeadersKeys.OPERATION]: stepLabel },
+      });
+
+      const adapterLabel = getAdapterLabel(step.adapter);
+      exchange.logger.debug(
+        {
+          operation: stepLabel,
+          ...(adapterLabel ? { adapter: adapterLabel } : {}),
+        },
+        "Processing step",
+      );
+
+      const stepStartTime = Date.now();
+      const correlationId = exchange.headers[
+        HeadersKeys.CORRELATION_ID
+      ] as string;
+
+      // Emit route:step:started event unless the step manages its own events
       if (!step.skipStepEvents) {
-        const stepDuration = Date.now() - stepStartTime;
-        const correlationId = exchange.headers[
-          HeadersKeys.CORRELATION_ID
-        ] as string;
-        deps.context.emit("route:step:completed", {
+        deps.context.emit("route:step:started", {
           routeId: deps.routeId,
           exchangeId: exchange.id,
           correlationId,
           operation: stepLabel,
           ...(adapterLabel ? { adapter: adapterLabel } : {}),
-          duration: stepDuration,
-          ...("metadata" in outcome && outcome.metadata
-            ? { metadata: outcome.metadata }
+        });
+      }
+
+      try {
+        if (childFailure) throw childFailure;
+        const stepExchange = exchange;
+        // Resolved by the walk for a built route; a hand-assembled one is asked directly.
+        const declared = resolvedSites
+          ? resolvedSites.declared.get(step)
+          : undefined;
+        const defers =
+          declared !== undefined ||
+          (resolvedSites === undefined &&
+            deferDeclarationOf(step) !== undefined);
+        const deferHandle = defers
+          ? deferHandleFor(deps.context, deps.routeId, stepExchange, declared)
+          : undefined;
+        const stepHooks = stepHooksAround(deps, step);
+        let entering = stepExchange;
+        let parked: Exchange | undefined;
+        if (stepHooks) {
+          const decided = await stepHooks.before(stepExchange);
+          if (decided.kind === "parked") parked = decided.exchange;
+          else entering = decided.exchange;
+          // The run may have been abandoned while a hook waited; its step must not start.
+          if (deps.abortSignal?.aborted) break;
+        }
+        const perStep: StepContext = {
+          ...stepContext,
+          forward: deps.buildForward(entering),
+          ...(deferHandle ? { defer: deferHandle } : {}),
+          ...(declaresResume(step)
+            ? { resume: resumeFnFor(deps.context, deps.route, entering) }
             : {}),
-        });
-      }
-    } catch (error) {
-      const err = processError(error);
-      const correlationId = exchange.headers[
-        HeadersKeys.CORRELATION_ID
-      ] as string;
-      const duration = Date.now() - startTime;
+        };
+        // Same conversion as executeStep, inline so a step costs no extra tick.
+        let outcome: StepOutcome;
+        if (parked !== undefined) {
+          outcome = { kind: "complete", exchange: parked };
+        } else {
+          try {
+            outcome = await step.execute(entering, perStep);
+          } catch (err) {
+            if (!isDeferSignal(err)) throw err;
+            outcome = {
+              kind: "defer",
+              exchange: entering,
+              request: err.ticket,
+            };
+          }
+          if (stepHooks) {
+            if (
+              outcome?.kind === "fanOut" &&
+              step.operation === OperationType.SPLIT
+            ) {
+              // Owned before the after hooks run, so a refused child still releases its group.
+              for (const child of outcome.exchanges) {
+                const opened = splitGroupOf(child);
+                if (opened !== undefined) ownGroups.add(opened);
+              }
+            }
+            const settled = outcome;
+            try {
+              outcome = await stepHooks.after(outcome);
+            } catch (err) {
+              // An aggregate hands back the parent: its refusal is the parent's failure.
+              if (
+                settled !== undefined &&
+                "exchange" in settled &&
+                settled.exchange !== undefined &&
+                settled.exchange.id !== exchange.id
+              ) {
+                exchange = settled.exchange;
+              }
+              throw err;
+            }
+          }
+        }
+        if (deferHandle && outcome?.kind !== "defer") {
+          if (deferWasRaised(deferHandle)) {
+            throw rcError("RC5032", undefined, {
+              message: `Step "${stepLabel}" called ctx.defer() and then returned, so the exchange would have run on past the point it asked to stop at. Await or return the call, and let its rejection through any catch (isDeferSignal).`,
+            });
+          }
+        }
+        if (step === admissionStep) pendingSourceParse = false;
+        if (step === lastPreAdmission) admitted = true;
+        // Cleared only on a settled step, so a thrown attempt keeps the state for its retry.
+        clearRevival(exchange);
 
-      if (!deps.abortSignal?.aborted) {
-        deps.context.emit(
-          "route:step:error",
-          {
+        switch (outcome?.kind) {
+          case "continue":
+            queue.push({ exchange: outcome.exchange, steps: remainingSteps });
+            break;
+          case "complete":
+            queue.push({ exchange: outcome.exchange, steps: [] });
+            break;
+          case "branch":
+            queue.push({
+              exchange: outcome.exchange,
+              steps: [...outcome.steps, ...remainingSteps],
+            });
+            break;
+          case "fanOut":
+            for (const child of outcome.exchanges) {
+              if (step.operation === OperationType.SPLIT) {
+                const opened = splitGroupOf(child);
+                if (opened !== undefined) ownGroups.add(opened);
+              }
+              queue.push({ exchange: child, steps: remainingSteps });
+            }
+            break;
+          case "drop":
+            break;
+          case "defer": {
+            if (
+              outcome.exchange?.id !== stepExchange.id ||
+              !redeemDeferTicket(outcome.request, stepExchange.id)
+            ) {
+              throw rcError("RC5032", undefined, {
+                message: `Step "${stepLabel}" returned a "defer" outcome the kernel did not issue for this exchange. A step defers by declaring DEFERS and calling ctx.defer(), which carries where the exchange resumes; a deferral raised for one exchange cannot park another, or the same one twice.`,
+              });
+            }
+            // A cancelled run must not leave a live resume link its caller saw fail.
+            if (deps.abortSignal?.aborted) {
+              throw rcError("RC5054", deps.abortSignal.reason, {
+                message: `Step "${stepLabel}" raised a deferral after its run was cancelled; nothing was deferred.`,
+              });
+            }
+            // Intake as well as the run's own signal, so stop can interrupt a notify hook that never settles.
+            const notifySignal =
+              outcome.request.notify !== undefined
+                ? anySignal(deps.route.intakeSignal, deps.abortSignal)
+                : undefined;
+            const deferred = await deferExchange(
+              deps.context,
+              outcome.exchange,
+              notifySignal
+                ? { ...outcome.request, notifySignal }
+                : outcome.request,
+              deps.routeId,
+              deps.abortSignal,
+            );
+            queue.push({ exchange: deferred, steps: [] });
+            break;
+          }
+          default:
+            // A kind this engine does not schedule (a plugin built against a
+            // later release, a misspelling) must not read as success with the
+            // tail silently skipped.
+            throw rcError("RC5032", undefined, {
+              message: `Step "${stepLabel}" returned an outcome of kind "${String(
+                (outcome as { kind?: unknown } | null | undefined)?.kind,
+              )}", which this engine cannot schedule. Return continue, complete, drop, branch, fanOut or defer.`,
+            });
+        }
+
+        // Emit route:step:completed event unless the step manages its own events
+        if (!step.skipStepEvents) {
+          const stepDuration = Date.now() - stepStartTime;
+          const correlationId = exchange.headers[
+            HeadersKeys.CORRELATION_ID
+          ] as string;
+          deps.context.emit("route:step:completed", {
             routeId: deps.routeId,
-            error: err,
-            route: deps.route,
             exchangeId: exchange.id,
+            correlationId,
             operation: stepLabel,
-          },
-          exchange,
-        );
-      }
-
-      noteFailingStep(exchange, err, step);
-
-      const isChild = exchange.id !== parentExchangeId;
-      /**
-       * Apply a ring's decision to this run's bookkeeping. A split child's
-       * decision settles that child alone: a recovered child completes with
-       * its own terminal event and never becomes the run's result, and its
-       * siblings and the join after them still run.
-       */
-      const settle = (decision: ErrorDecision): void => {
-        if (decision.kind === "dropped") {
-          if (!isChild) dropped = true;
-          return;
+            ...(adapterLabel ? { adapter: adapterLabel } : {}),
+            duration: stepDuration,
+            ...("metadata" in outcome && outcome.metadata
+              ? { metadata: outcome.metadata }
+              : {}),
+          });
         }
-        if (isChild) {
-          if (decision.kind === "recovered") {
-            queue.push({ exchange: decision.exchange, steps: [] });
-          }
-          return;
-        }
-        lastProcessedExchange = decision.exchange;
-      };
+      } catch (error) {
+        const err = processError(error);
+        const correlationId = exchange.headers[
+          HeadersKeys.CORRELATION_ID
+        ] as string;
+        const duration = Date.now() - startTime;
 
-      if (deps.definition.errorHandler) {
-        deps.context.emit("route:error-handler:invoked", {
-          routeId: deps.routeId,
-          exchangeId: exchange.id,
-          correlationId,
-          originalError: err,
-          failedOperation: stepLabel,
-          scope: "route",
-        });
-
-        try {
-          const forward = deps.buildForward(exchange);
-          const result = await deps.definition.errorHandler(
-            err,
-            exchange,
-            forward,
-          );
-          if (isRecovery(result) && result.kind === "rethrow") {
-            throw err;
-          }
-          settle(
-            await applyErrorDecision(deps, {
-              exchange,
-              originalError: err,
-              result,
-              stepLabel,
-              correlationId,
-              scope: "route",
-              pendingSourceParse,
-              admitted,
-              failingStep: failingStepOf(exchange, err) ?? step,
-              handler: "route",
-              ...(deps.route.definition.errorPathSchema
-                ? { schema: deps.route.definition.errorPathSchema }
-                : {}),
-            }),
-          );
-        } catch (handlerError) {
-          const handlerErr = processError(handlerError);
-          exchange.logger.error(
+        if (!deps.abortSignal?.aborted) {
+          deps.context.emit(
+            "route:step:error",
             {
+              routeId: deps.routeId,
+              error: err,
+              route: deps.route,
+              exchangeId: exchange.id,
               operation: stepLabel,
-              err: handlerErr,
-              context: "error handler",
             },
-            handlerErr.meta.message,
+            exchange,
           );
-          deps.context.emit("route:error-handler:failed", {
+        }
+
+        noteFailingStep(exchange, err, step);
+
+        const isChild = exchange.id !== parentExchangeId;
+        /**
+         * Apply a ring's decision to this run's bookkeeping. A split child's
+         * decision settles that child alone: a recovered child completes with
+         * its own terminal event and never becomes the run's result, and its
+         * siblings and the join after them still run.
+         */
+        const settle = (decision: ErrorDecision): void => {
+          if (decision.kind === "dropped") {
+            if (!isChild) dropped = true;
+            return;
+          }
+          if (isChild) {
+            if (decision.kind === "recovered") {
+              queue.push({ exchange: decision.exchange, steps: [] });
+            }
+            return;
+          }
+          lastProcessedExchange = decision.exchange;
+        };
+
+        if (deps.definition.errorHandler) {
+          deps.context.emit("route:error-handler:invoked", {
             routeId: deps.routeId,
             exchangeId: exchange.id,
             correlationId,
             originalError: err,
             failedOperation: stepLabel,
-            recoveryStrategy: "route-error-handler",
             scope: "route",
           });
 
-          const decided = await runErrorSlot(deps, {
-            exchange,
-            originalError: handlerErr,
-            stepLabel,
-            correlationId,
-            pendingSourceParse,
-            admitted,
-            // Keyed by `err`: the failing-step map has never seen `handlerErr`.
-            failingStep: failingStepOf(exchange, err) ?? step,
-          });
-          if (decided) {
-            settle(decided);
-          } else {
-            announceFailure(deps, exchange, handlerErr, duration, err);
-            if (exchange.id !== parentExchangeId) {
-              noteChildFailure(exchange, handlerErr, step, remainingSteps);
+          try {
+            const forward = deps.buildForward(exchange);
+            const result = await deps.definition.errorHandler(
+              err,
+              exchange,
+              forward,
+            );
+            if (isRecovery(result) && result.kind === "rethrow") {
+              throw err;
+            }
+            settle(
+              await applyErrorDecision(deps, {
+                exchange,
+                originalError: err,
+                result,
+                stepLabel,
+                correlationId,
+                scope: "route",
+                pendingSourceParse,
+                admitted,
+                failingStep: failingStepOf(exchange, err) ?? step,
+                handler: "route",
+                ...(deps.route.definition.errorPathSchema
+                  ? { schema: deps.route.definition.errorPathSchema }
+                  : {}),
+              }),
+            );
+          } catch (handlerError) {
+            const handlerErr = processError(handlerError);
+            exchange.logger.error(
+              {
+                operation: stepLabel,
+                err: handlerErr,
+                context: "error handler",
+              },
+              handlerErr.meta.message,
+            );
+            deps.context.emit("route:error-handler:failed", {
+              routeId: deps.routeId,
+              exchangeId: exchange.id,
+              correlationId,
+              originalError: err,
+              failedOperation: stepLabel,
+              recoveryStrategy: "route-error-handler",
+              scope: "route",
+            });
+
+            const decided = await runErrorSlot(deps, {
+              exchange,
+              originalError: handlerErr,
+              stepLabel,
+              correlationId,
+              pendingSourceParse,
+              admitted,
+              // Keyed by `err`: the failing-step map has never seen `handlerErr`.
+              failingStep: failingStepOf(exchange, err) ?? step,
+            });
+            if (decided) {
+              settle(decided);
             } else {
-              failed = true;
-              stepError = handlerErr;
+              announceFailure(deps, exchange, handlerErr, duration, err);
+              if (exchange.id !== parentExchangeId) {
+                noteChildFailure(exchange, handlerErr, step, remainingSteps);
+              } else {
+                failed = true;
+                stepError = handlerErr;
+              }
             }
           }
+
+          // The pipeline does not resume after the handler, success or failure.
+          if (isChild) continue;
+          return {
+            exchange: lastProcessedExchange,
+            failed,
+            dropped,
+            deferred: isDeferredRun(exchange),
+            error: stepError,
+          };
         }
 
-        // The pipeline does not resume after the handler, success or failure.
-        if (isChild) continue;
-        return {
-          exchange: lastProcessedExchange,
-          failed,
-          dropped,
-          deferred: isDeferredRun(exchange),
-          error: stepError,
-        };
-      }
+        // Above the rethrowUnhandled escape: a parked exchange must not reach a wrapping retry.
+        const decided = await runErrorSlot(deps, {
+          exchange,
+          originalError: err,
+          stepLabel,
+          correlationId,
+          pendingSourceParse,
+          admitted,
+          failingStep: failingStepOf(exchange, err) ?? step,
+        });
+        if (decided) {
+          settle(decided);
+          // Same as after a route handler: the pipeline does not resume.
+          if (isChild) continue;
+          return {
+            exchange: lastProcessedExchange,
+            failed,
+            dropped,
+            deferred: isDeferredRun(exchange),
+            error: stepError,
+          };
+        }
 
-      // Above the rethrowUnhandled escape: a parked exchange must not reach a wrapping retry.
-      const decided = await runErrorSlot(deps, {
-        exchange,
-        originalError: err,
-        stepLabel,
-        correlationId,
-        pendingSourceParse,
-        admitted,
-        failingStep: failingStepOf(exchange, err) ?? step,
-      });
-      if (decided) {
-        settle(decided);
-        // Same as after a route handler: the pipeline does not resume.
-        if (isChild) continue;
-        return {
-          exchange: lastProcessedExchange,
-          failed,
-          dropped,
-          deferred: isDeferredRun(exchange),
-          error: stepError,
-        };
-      }
+        // Inside a nested segment the wrapping step decides, not the default error path.
+        if (deps.rethrowUnhandled && exchange.id === parentExchangeId) {
+          throw err;
+        }
 
-      // Inside a nested segment the wrapping step decides, not the default error path.
-      if (deps.rethrowUnhandled && exchange.id === parentExchangeId) {
-        throw err;
-      }
+        exchange.logger.error(
+          {
+            operation: stepLabel,
+            ...(adapterLabel ? { adapter: adapterLabel } : {}),
+            err,
+          },
+          err.meta.message,
+        );
+        announceFailure(deps, exchange, err, duration);
+        if (exchange.id !== parentExchangeId) {
+          noteChildFailure(exchange, err, step, remainingSteps);
+        } else {
+          failed = true;
+          stepError = err;
+        }
 
-      exchange.logger.error(
-        {
-          operation: stepLabel,
-          ...(adapterLabel ? { adapter: adapterLabel } : {}),
-          err,
-        },
-        err.meta.message,
-      );
-      announceFailure(deps, exchange, err, duration);
-      if (exchange.id !== parentExchangeId) {
-        noteChildFailure(exchange, err, step, remainingSteps);
-      } else {
-        failed = true;
-        stepError = err;
+        // No return: remaining split children still need processing.
       }
-
-      // No return: remaining split children still need processing.
     }
-  }
-
-  const parentMap = splitParents();
-  if (parentMap && parentMap.size > 0) {
-    for (const groupId of ownGroups) {
-      const parentEx = parentMap.get(groupId);
-      if (parentEx) {
-        // Only clean up groups that are NOT part of a nested hierarchy
-        if (!splitHierarchyOf(parentEx).includes(groupId)) {
-          parentMap.delete(groupId);
+  } finally {
+    const parentMap = splitParents();
+    if (parentMap && parentMap.size > 0) {
+      for (const groupId of ownGroups) {
+        const parentEx = parentMap.get(groupId);
+        if (parentEx) {
+          // Only clean up groups that are NOT part of a nested hierarchy
+          if (!splitHierarchyOf(parentEx).includes(groupId)) {
+            parentMap.delete(groupId);
+          }
         }
       }
     }
