@@ -278,6 +278,13 @@ interface HookBase {
    * under, whoever resumed it.
    */
   readonly sources?: readonly string[];
+  /**
+   * Only routes that use one of this plugin's builder methods: a step, a
+   * wrapper or a route option it declared. Both this and `routes` / `tags`
+   * must match. A plugin whose route method asks for its hooks this way
+   * leaves every other route as it was, a hook that may park included.
+   */
+  readonly uses?: true;
 }
 
 /** An `observe` hook: reads, never changes. */
@@ -527,9 +534,9 @@ export class HookTable {
   private readonly declaredConflicts = new Set<string>();
   /** The table is complete once constructed, so a route's selection is too. */
   private readonly selections = new Map<string, InstalledHook[]>();
-  /** Per route, read once per step, so split once. */
-  private readonly stepSelections = new Map<
-    string,
+  /** Per selection, read once per step, so split once. */
+  private readonly stepSelections = new WeakMap<
+    readonly InstalledHook[],
     {
       before: readonly InstalledHook[];
       after: readonly InstalledHook[];
@@ -544,6 +551,9 @@ export class HookTable {
     }[],
     private readonly config: HooksConfig,
     private readonly logger: Logger,
+    private readonly routeUses: (
+      routeId: string,
+    ) => ReadonlySet<string> | undefined = () => undefined,
   ) {
     for (const plugin of plugins) {
       for (const point of plugin.points ?? []) {
@@ -617,6 +627,11 @@ export class HookTable {
     if (typeof hook.id !== "string" || hook.id.length === 0) {
       throw rcError("RC1117", undefined, {
         message: `${where} has no id. Every hook names itself, so hooks.order and hooks.disable can address it as "${pluginId}/<id>".`,
+      });
+    }
+    if (hook.uses !== undefined && hook.uses !== true) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares uses as ${JSON.stringify(hook.uses)}; uses is true or left out.`,
       });
     }
     if (hook.runs !== undefined && !Array.isArray(hook.runs)) {
@@ -775,6 +790,20 @@ export class HookTable {
 
   private stepHooked: boolean | undefined;
 
+  /** Whether a hook of this slot selects routes by `uses`, so a selection reads the route's plugins. */
+  private selectsOnUse(slot: string): boolean {
+    let selects = this.usesSlots.get(slot);
+    if (selects === undefined) {
+      selects = (this.bySlot.get(slot) ?? []).some(
+        (entry) => (entry.hook as HookBase).uses === true,
+      );
+      this.usesSlots.set(slot, selects);
+    }
+    return selects;
+  }
+
+  private readonly usesSlots = new Map<string, boolean>();
+
   /** Whether a point of this name was declared. */
   hasPoint(name: string): boolean {
     return this.points.has(name);
@@ -833,13 +862,17 @@ export class HookTable {
     routeId: string,
     tags: readonly string[],
   ): readonly InstalledHook[] {
-    const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}`;
+    const used = this.selectsOnUse(slot) ? this.routeUses(routeId) : undefined;
+    const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}\u0001${used === undefined ? "" : [...used].join("\u0000")}`;
     const cached = this.selections.get(key);
     if (cached !== undefined) return cached;
     const phases = slot === "perAttempt" ? [undefined] : PHASE_ORDER;
     const selected = phases.flatMap((phase) =>
-      this.ordered(slot, phase).filter((entry) =>
-        appliesTo(entry.hook as HookBase, routeId, tags),
+      this.ordered(slot, phase).filter(
+        (entry) =>
+          appliesTo(entry.hook as HookBase, routeId, tags) &&
+          ((entry.hook as HookBase).uses !== true ||
+            (used?.has(entry.pluginId) ?? false)),
       ),
     );
     this.selections.set(key, selected);
@@ -893,15 +926,14 @@ export class HookTable {
     before: readonly InstalledHook[];
     after: readonly InstalledHook[];
   } {
-    const key = `${routeId}\u0000${tags.join("\u0000")}`;
-    const cached = this.stepSelections.get(key);
-    if (cached !== undefined) return cached;
     const all = this.forRoute("step", routeId, tags);
+    const cached = this.stepSelections.get(all);
+    if (cached !== undefined) return cached;
     const split = {
       before: all.filter((e) => (e.hook as StepHook).when === "before"),
       after: all.filter((e) => (e.hook as StepHook).when === "after"),
     };
-    this.stepSelections.set(key, split);
+    this.stepSelections.set(all, split);
     return split;
   }
 

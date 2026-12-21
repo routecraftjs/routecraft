@@ -369,3 +369,76 @@ export abstract class WrapperStep<
     return outcome;
   }
 }
+
+/**
+ * What a plugin wrapper does around the step it wraps: call `next()` to run
+ * that step and return its outcome, a substitute, or throw.
+ */
+export type WrapperRun = (
+  next: () => Promise<StepOutcome>,
+  exchange: Exchange,
+  ctx: StepContext,
+) => Promise<StepOutcome>;
+
+class PluginWrapperStep<T extends Adapter> extends WrapperStep<T> {
+  protected override readonly wrapperKind: string;
+
+  constructor(
+    inner: Step<T>,
+    private readonly run: WrapperRun,
+    private readonly identity: Identity,
+  ) {
+    super(inner);
+    this.wrapperKind = identity.kind;
+  }
+
+  protected override identityOptions(): Omit<Identity, "kind"> {
+    const { version, options } = this.identity;
+    return {
+      ...(version !== undefined ? { version } : {}),
+      options: options ?? {},
+    };
+  }
+
+  protected override runInner(
+    exchange: Exchange,
+    ctx: StepContext,
+  ): Promise<StepOutcome> {
+    return this.run(() => this.runStep(exchange, ctx), exchange, ctx);
+  }
+}
+
+/**
+ * Build what a plugin's `wrappers` entry returns: the wrapper folded around
+ * the next step. It is a {@link WrapperStep}, so the inner step's events,
+ * the operations no wrapper may wrap (`RC5003`) and the stacking order are
+ * those of the core wrappers.
+ *
+ * The identity enters the continuation digest and a step cache's key: state
+ * in `options` everything that configures the wrapper, and bump `version`
+ * when its behaviour changes in a way the options do not show.
+ *
+ * @param run - What happens around the wrapped step
+ * @param identity - The wrapper's namespaced kind (`acme.bulkhead`), version and options
+ * @returns The fold a `wrappers` entry hands back
+ *
+ * @example
+ * ```ts
+ * definePlugin({
+ *   id: "acme.bulkhead",
+ *   wrappers: {
+ *     bulkhead: (opts: { max: number }) =>
+ *       wrapper((next) => limiter(opts.max).run(next), {
+ *         kind: "acme.bulkhead",
+ *         options: opts,
+ *       }),
+ *   },
+ * });
+ * ```
+ */
+export function wrapper(
+  run: WrapperRun,
+  identity: Identity,
+): (inner: Step<Adapter>) => Step<Adapter> {
+  return (inner) => new PluginWrapperStep(inner, run, identity);
+}

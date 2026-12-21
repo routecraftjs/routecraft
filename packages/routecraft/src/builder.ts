@@ -22,7 +22,7 @@ import {
   type SetBody,
 } from "./step-builder-base.ts";
 import { BUILDER_KIND, CATALOGUE } from "./dsl-symbol.ts";
-import type { StepCatalogue } from "./kernel/steps.ts";
+import type { PluginRouteOptions, StepCatalogue } from "./kernel/steps.ts";
 import { shippedCatalogue, type ShippedPlugins } from "./kernel/steps.ts";
 import {
   type RouteDefinition,
@@ -695,7 +695,11 @@ export interface PreFromStaging<S extends BuilderState = BuilderState> {
  *
  * @template S - The {@link BuilderState} bag carried into the next route
  */
-export interface PreFromBuilder<
+export type PreFromBuilder<S extends BuilderState = BuilderState> =
+  PreFromSurface<S> & PluginRouteOptions<S>;
+
+/** {@link PreFromBuilder} without the plugins' route options. */
+export interface PreFromSurface<
   S extends BuilderState = BuilderState,
 > extends PreFromStaging<S> {
   /**
@@ -720,7 +724,11 @@ export interface PreFromBuilder<
  *
  * @template S - The {@link BuilderState} bag, body already set from the schema
  */
-export interface PreFromTypedBuilder<
+export type PreFromTypedBuilder<S extends BuilderState = BuilderState> =
+  PreFromTypedSurface<S> & PluginRouteOptions<S>;
+
+/** {@link PreFromTypedBuilder} without the plugins' route options. */
+export interface PreFromTypedSurface<
   S extends BuilderState = BuilderState,
 > extends PreFromStaging<S> {
   /**
@@ -768,6 +776,7 @@ export class RouteBuilder<
         enablement?: RouteEnablement;
         authorizers?: AuthorizeOptions[];
         visibility?: RouteVisibility;
+        pluginOptions?: Record<string, Record<string, unknown[]>>;
       }
     | undefined;
 
@@ -775,6 +784,26 @@ export class RouteBuilder<
     super(catalogue);
     setBrand(this, BRAND.RouteBuilder);
     this.installSteps();
+  }
+
+  protected override atRouteScope(): boolean {
+    return this.currentRoute === undefined || this.pendingOptions !== undefined;
+  }
+
+  protected override stageRouteOption(
+    plugin: string,
+    name: string,
+    value: unknown,
+  ): void {
+    this.assertNoPendingWrappers(name);
+    const all = { ...(this.pendingOptions?.pluginOptions ?? {}) };
+    const own = { ...(all[plugin] ?? {}) };
+    own[name] = [...(own[name] ?? []), value];
+    all[plugin] = own;
+    this.pendingOptions = {
+      ...(this.pendingOptions ?? {}),
+      pluginOptions: all,
+    };
   }
 
   /**
@@ -1524,6 +1553,7 @@ export class RouteBuilder<
     const enablement = this.pendingOptions?.enablement;
     const authorizers = this.pendingOptions?.authorizers ?? [];
     const visibility = this.pendingOptions?.visibility;
+    const pluginOptions = this.pendingOptions?.pluginOptions;
 
     const normalizedSources: Source<T>[] = sources.map((source) =>
       toSource(source),
@@ -1561,6 +1591,7 @@ export class RouteBuilder<
       ...(discovery ? { discovery } : {}),
       ...(enablement ? { enablement } : {}),
       ...(visibility ? { visibility } : {}),
+      ...(pluginOptions ? { pluginOptions } : {}),
       // The definition carries what each position should do, never the
       // thing that does it: providers fill the positions per application,
       // in the order `.standards/pre-from-filter-chain.md` fixes.
@@ -2008,7 +2039,7 @@ export class RouteBuilder<
     if (this.pendingStepWrappers.length > 0) {
       throw rcError("RC2001", undefined, {
         message:
-          `Wrapper(s) staged via .error() / .retry() / .timeout() / .throttle() / .circuitBreaker() / .cache() / .delay() / .concurrency() but no step followed before .${method}(). ` +
+          `Wrapper(s) staged via .error() / .retry() / .timeout() / .throttle() / .circuitBreaker() / .cache() / .delay() / .concurrency() or a plugin wrapper but no step followed before .${method}(). ` +
           `A wrapper attaches to the immediately next pipeline step; orphaning one (or letting it leak into the next route) is almost always a mistake.`,
       });
     }
