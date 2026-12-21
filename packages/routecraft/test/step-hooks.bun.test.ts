@@ -401,8 +401,8 @@ describe("step hooks", () => {
 
   /**
    * @case A plugin lists the step hooks that apply to a route
-   * @preconditions A plugin with one before and one after observe step hook, reading routes.hooksOf(id) at start
-   * @expectedResult Both appear in the step slot with their when
+   * @preconditions A plugin with a before validate and an after observe step hook, reading routes.hooksOf(id) at start
+   * @expectedResult Both appear in the step slot with their when, the before hook first as it runs first, though its phase sorts later
    */
   test("hooksOf names when for step hooks", async () => {
     let listed: unknown;
@@ -413,7 +413,7 @@ describe("step hooks", () => {
             id: "test.list",
             hooks: {
               step: [
-                { id: "in", when: "before", phase: "observe", run: () => {} },
+                { id: "in", when: "before", phase: "validate", run: () => {} },
                 { id: "out", when: "after", phase: "observe", run: () => {} },
               ],
             },
@@ -433,7 +433,7 @@ describe("step hooks", () => {
       {
         slot: "step",
         point: false,
-        phase: "observe",
+        phase: "validate",
         when: "before",
         plugin: "test.list",
         id: "test.list/in",
@@ -477,6 +477,225 @@ describe("step hooks", () => {
       .catch((e) => e);
 
     expect(rcCodeOf(thrown)).toBe("RC5052");
+  });
+
+  /**
+   * @case Two parking hooks before one step each get one decision, and the step runs once both approved
+   * @preconditions Two mayDefer validate hooks A then B before the sink, each parking unless resumed with approval; resume A approving, then resume B approving
+   * @expectedResult The first resume parks at B; the second completes, the sink receives once, and A was not asked again
+   */
+  test("a chain of parking hooks finishes", async () => {
+    const sent: string[] = [];
+    const asked: string[] = [];
+    const gate = (name: string): StepHook => ({
+      id: name,
+      when: "before",
+      phase: "validate",
+      mayDefer: true,
+      input: Decision,
+      runs: ["normal", "resume"],
+      run: (_ex, info) => {
+        if (info.step.adapterId !== "test.sink") return undefined;
+        if (info.resumed) return undefined;
+        asked.push(name);
+        return info.defer?.({ ttl: "1h" });
+      },
+    });
+    t = await testContext()
+      .with({
+        deferral: { store: new MemoryDeferralStore(), secret: SECRET },
+        plugins: [stepPlugin("test.gates", [gate("a"), gate("b")])],
+      })
+      .routes([
+        craft().id("work").from(direct()).to(sink("customer", sent)),
+        craft().id("answers").from(direct()).resume(payloadFrom),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const first = asDeferred(await t.client.sendDirect("work", {}));
+    const second = (await t.client.sendDirect("answers", {
+      token: first.token,
+      input: { approved: true },
+    })) as { continuation: { status: string } };
+    expect(second.continuation.status).toBe("deferred");
+    expect(sent).toEqual([]);
+
+    const parked = await t.ctx.continuations.list({ limit: 10 });
+    const waiting = parked.find((record) => record.state === "waiting")!;
+    const token = t.ctx.continuations.mintToken(waiting.id);
+    const third = (await t.client.sendDirect("answers", {
+      token,
+      input: { approved: true },
+    })) as { continuation: { status: string } };
+
+    expect(third.continuation.status).toBe("completed");
+    expect(sent).toEqual(["customer"]);
+    expect(asked).toEqual(["a", "b"]);
+  });
+
+  /**
+   * @case A parked exchange whose parking hook no longer selects its route cannot run the step undecided
+   * @preconditions Two contexts on one deferral store: in the first a mayDefer hook without input parks before the sink; in the second the same hook selects another route only
+   * @expectedResult The resume on the second context is refused with RC5048 and the sink never receives
+   */
+  test("a resume is refused when the parker no longer applies", async () => {
+    const store = new MemoryDeferralStore();
+    const sent: string[] = [];
+    const parker = (routes?: string[]): StepHook => ({
+      id: "ask",
+      when: "before",
+      phase: "validate",
+      mayDefer: true,
+      ...(routes ? { routes } : {}),
+      run: (_ex, info) =>
+        info.step.adapterId === "test.sink" && !info.resumed
+          ? info.defer?.({ ttl: "1h" })
+          : undefined,
+    });
+    const routes = () => [
+      craft().id("work").from(direct()).to(sink("customer", sent)),
+      craft().id("answers").from(direct()).resume(payloadFrom),
+    ];
+    t = await testContext()
+      .with({
+        deferral: { store, secret: SECRET },
+        plugins: [stepPlugin("test.ask", parker())],
+      })
+      .routes(routes())
+      .build();
+    await t.startAndWaitReady();
+    const deferred = asDeferred(await t.client.sendDirect("work", {}));
+    await t.stop();
+
+    t = await testContext()
+      .with({
+        deferral: { store, secret: SECRET },
+        plugins: [stepPlugin("test.ask", parker(["answers"]))],
+      })
+      .routes(routes())
+      .build();
+    await t.startAndWaitReady();
+
+    await expect(
+      t.client.sendDirect("answers", { token: deferred.token, input: {} }),
+    ).rejects.toMatchObject({ rc: "RC5048" });
+    expect(sent).toEqual([]);
+  });
+
+  /**
+   * @case A route abandoned while a before hook waited does not start the step
+   * @preconditions A route-scope .timeout(30) and a before hook that waits 120 ms before the sink
+   * @expectedResult The caller gets RC5011 and, after the hook settles, the sink still has not received
+   */
+  test("an abandoned run does not start the step after its hooks", async () => {
+    const sent: string[] = [];
+    t = await testContext()
+      .with({
+        plugins: [
+          stepPlugin("test.slow", {
+            id: "slow",
+            when: "before",
+            phase: "observe",
+            run: async () => {
+              await new Promise((r) => setTimeout(r, 120));
+            },
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("work")
+          .timeout(30)
+          .from(direct())
+          .to(sink("customer", sent)),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    await expect(t.client.sendDirect("work", {})).rejects.toMatchObject({
+      rc: "RC5011",
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(sent).toEqual([]);
+  });
+
+  /**
+   * @case A header a before mutate hook adds reaches a direct() target
+   * @preconditions A before mutate hook adding x-checked in front of .to(direct("target")); the target records its headers
+   * @expectedResult The target sees x-checked
+   */
+  test("forward carries what the before hooks changed", async () => {
+    let seen: unknown;
+    t = await testContext()
+      .with({
+        plugins: [
+          stepPlugin("test.mark", {
+            id: "mark",
+            when: "before",
+            phase: "mutate",
+            run: (_ex, info) =>
+              info.routeId === "work" && info.step.adapterId !== undefined
+                ? { headers: { "x-checked": "yes" } }
+                : undefined,
+          }),
+        ],
+      })
+      .routes([
+        craft().id("work").from(direct()).to(direct("target")),
+        craft()
+          .id("target")
+          .from(direct())
+          .tap((ex) => {
+            seen = ex.headers["x-checked"];
+          }),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("work", {});
+    await t.drain();
+
+    expect(seen).toBe("yes");
+  });
+
+  /**
+   * @case An after hook refusing a split's children, and one refusing an aggregate's result
+   * @preconditions Route "fan" whose after hook refuses the split outcome; route "join" whose after hook refuses the aggregate outcome; neither has an error handler
+   * @expectedResult Both callers get RC5068, and no split parent stays in the context's store
+   */
+  test("after refusals on split and aggregate fail the caller and release the parent", async () => {
+    t = await testContext()
+      .with({
+        plugins: [
+          stepPlugin("test.deny", {
+            id: "deny",
+            when: "after",
+            phase: "validate",
+            run: (_ex, info) =>
+              (info.routeId === "fan" && info.step.operation === "split") ||
+              (info.routeId === "join" && info.step.operation === "aggregate")
+                ? refuse("No")
+                : undefined,
+          }),
+        ],
+      })
+      .routes([
+        craft().id("fan").from(direct()).split().to(noop()).aggregate(),
+        craft().id("join").from(direct()).split().to(noop()).aggregate(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    await expect(t.client.sendDirect("fan", [1, 2])).rejects.toMatchObject({
+      rc: "RC5068",
+    });
+    await expect(t.client.sendDirect("join", [1, 2])).rejects.toMatchObject({
+      rc: "RC5068",
+    });
+    await t.drain();
+    const parents = t.ctx.getStore("routecraft.split.parents" as never) as
+      Map<string, unknown> | undefined;
+    expect(parents?.size ?? 0).toBe(0);
   });
 });
 

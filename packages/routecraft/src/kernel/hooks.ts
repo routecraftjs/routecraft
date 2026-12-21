@@ -837,8 +837,9 @@ export class HookTable {
 
   /**
    * Every hook that applies to a route, in the order it runs: slot by slot
-   * in chain order and phase by phase within a slot, then the declared
-   * points in declaration order.
+   * in chain order and phase by phase within a slot (the step slot's before
+   * hooks ahead of its after hooks), then the declared points in
+   * declaration order.
    */
   describeRoute(
     routeId: string,
@@ -848,8 +849,18 @@ export class HookTable {
       ...SLOTS.map((slot) => ({ slot, point: false })),
       ...[...this.points.keys()].map((slot) => ({ slot, point: true })),
     ];
+    const whenOf = (entry: InstalledHook): unknown =>
+      (entry.hook as { when?: unknown }).when;
+    const inRunOrder = (slot: string): readonly InstalledHook[] => {
+      const hooks = this.forRoute(slot, routeId, tags);
+      if (slot !== "step") return hooks;
+      return [
+        ...hooks.filter((entry) => whenOf(entry) === "before"),
+        ...hooks.filter((entry) => whenOf(entry) !== "before"),
+      ];
+    };
     return places.flatMap(({ slot, point }) =>
-      this.forRoute(slot, routeId, tags).map((entry) => {
+      inRunOrder(slot).map((entry) => {
         const { phase, when } = entry.hook as {
           phase?: Phase;
           when?: "before" | "after";
@@ -968,12 +979,16 @@ export class HookTable {
   }
 
   /**
-   * The live `step` hook a park names, when it is one that may park:
-   * what a resume validates its payload against and hands the decision
-   * back to.
+   * The live `step` hook a park names, when it still runs before the steps
+   * of that route and may park: what a resume validates its payload against
+   * and hands the decision back to.
    */
-  stepParker(id: string): InstalledHook | undefined {
-    return this.ordered("step").find(
+  stepParker(
+    id: string,
+    routeId: string,
+    tags: readonly string[],
+  ): InstalledHook | undefined {
+    return this.stepHooks(routeId, tags).before.find(
       (entry) => entry.id === id && (entry.hook as StepHook).mayDefer === true,
     );
   }
