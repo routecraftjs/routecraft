@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { tagNames } from "./operations/tag.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { type Duration, parseDuration } from "./shared/duration.ts";
 import {
@@ -55,7 +56,7 @@ import {
   toSource,
 } from "./operations/from.ts";
 import type { Adapter, Step, Consumer, ConsumerType } from "./types.ts";
-import { OperationType } from "./exchange.ts";
+import { OperationType, mergeTags } from "./exchange.ts";
 import {
   alwaysDefers,
   applyResolvedSites,
@@ -627,7 +628,7 @@ export interface PreFromStaging<S extends BuilderState = BuilderState> {
   /** Declare output schemas for the next route. See {@link RouteBuilder.output}. */
   output(schemas: RouteSchemas | StandardSchemaV1): this;
   /** Tag the next route. See {@link RouteBuilder.tag}. */
-  tag(value: Tag | Tag[]): this;
+  tag(value: Tag | readonly Tag[]): this;
   /** Configure batch processing for the next route. See {@link RouteBuilder.batch}. */
   batch(options?: { size?: number; flushInterval?: Duration }): this;
   /**
@@ -1029,9 +1030,11 @@ export class RouteBuilder<
   }
 
   /**
-   * Tag the next route. Accepts a single tag or an array; multiple
-   * `.tag()` calls before `.from()` accumulate (deduplicated, insertion
-   * order preserved). Empty strings are rejected.
+   * Tag the route, or the exchange. Before `.from()`, or once `.id()` has
+   * staged the next route, it tags that route: multiple calls accumulate
+   * (deduplicated, insertion order preserved). After `.from()` it tags the
+   * exchange from that point on (see {@link StepBuilderBase.tag}). Empty
+   * strings are rejected.
    *
    * Tags drive selectors like `tools({ tagged: "read-only" })` in
    * `@routecraft/ai`; use the `KnownTag` literals (`"read-only"`,
@@ -1041,20 +1044,11 @@ export class RouteBuilder<
    * `destructiveHint`, `idempotentHint`, `openWorldHint`), so the same fact is
    * declared once; explicit `annotations` on `mcp()` still override per-key.
    */
-  tag(value: Tag | Tag[]): PreFromBuilder<NextRouteState<S>> {
-    const incoming = (Array.isArray(value) ? value : [value]).map((t) => {
-      if (typeof t !== "string" || t.trim() === "") {
-        throw rcError("RC2001", undefined, {
-          message: `Route .tag() value must be a non-empty string.`,
-        });
-      }
-      return t.trim();
-    });
+  override tag(value: Tag | readonly Tag[]): this {
+    if (!this.atRouteScope()) return super.tag(value);
     const existing = this.pendingOptions?.discovery?.tags ?? [];
-    const merged = [...existing];
-    for (const t of incoming) if (!merged.includes(t)) merged.push(t);
-    this.mergeDiscovery({ tags: merged });
-    return this.prelude();
+    this.mergeDiscovery({ tags: [...mergeTags(existing, tagNames(value))] });
+    return this;
   }
 
   private mergeDiscovery(partial: Partial<RouteDiscovery>): void {

@@ -76,11 +76,12 @@ import {
   type LogStepLevel,
 } from "./operations/log.ts";
 import { HeaderStep } from "./operations/header.ts";
+import { TagStep, tagNames } from "./operations/tag.ts";
 import {
   CorrelateStep,
   type CallableCorrelator,
 } from "./operations/correlate.ts";
-import type { ErrorHandler } from "./route.ts";
+import type { ErrorHandler, Tag } from "./route.ts";
 import {
   BUILDER_KIND,
   BUILDER_STATE,
@@ -1000,6 +1001,31 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
         valueOrFn as ConstructorParameters<typeof HeaderStep<S["body"]>>[1],
       ),
     );
+    return this;
+  }
+
+  /**
+   * Tag the exchange from this point on: every later step and hook of this
+   * exchange sees the tags, through a pause and resume too, and a
+   * split or multicast child inherits them. Tags only accumulate. Hooks
+   * read them as `info.exchangeTags`, beside the route's own `info.tags`;
+   * anything else reads them with `exchangeTagsOf(exchange)`.
+   *
+   * @param value - One tag or several; each a non-empty string
+   * @returns This builder (same subclass, same body type)
+   *
+   * @example
+   * ```typescript
+   * craft()
+   *   .id("report")
+   *   .from(direct())
+   *   .enrich(invoices())
+   *   .tag("finance")
+   *   .to(summarise())
+   * ```
+   */
+  tag(value: Tag | readonly Tag[]): this {
+    this.pushStep(new TagStep(tagNames(value)));
     return this;
   }
 

@@ -228,7 +228,7 @@ describe("plugin wrappers and route options", () => {
   /**
    * @case A method called where it cannot apply
    * @preconditions A wrapper-only method before .from(); a route-option-only method inside a choice branch; a route-option-only method after a step
-   * @expectedResult The first two are RC2001 naming where to call them; the third stages the next route, as .id() and .tag() do
+   * @expectedResult The first two are RC2001 naming where to call them; the third stages the next route, as .id() does
    */
   test("a method in the wrong position is refused or stages the next route", () => {
     const { craft: build } = defineProject({ plugins: [audited, labelled] });

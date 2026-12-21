@@ -144,7 +144,10 @@ export function stepHooksAround(
       }
       const resume = takeStepHookResume(exchange);
       const canPark = site.kind === "site";
-      const info: StepHookInfo = { ...base, when: "before" };
+      const info: Omit<StepHookInfo, "exchangeTags"> = {
+        ...base,
+        when: "before",
+      };
       let raised: StepHookDeferral | undefined;
       let next: Exchange;
       try {
@@ -173,7 +176,7 @@ export function stepHooksAround(
                     }
                   : {}),
                 ...(resumed !== undefined ? { resumed } : {}),
-              } as StepHookInfo,
+              } as Omit<StepHookInfo, "exchangeTags">,
               // The hook that parked decides its own resume, whatever runs it declared.
               force: resumed !== undefined,
             };
@@ -195,7 +198,10 @@ export function stepHooksAround(
     },
     async after(outcome) {
       if (selection.after.length === 0) return outcome;
-      const info: StepHookInfo = { ...base, when: "after" };
+      const info: Omit<StepHookInfo, "exchangeTags"> = {
+        ...base,
+        when: "after",
+      };
       const check = (exchange: Exchange): Promise<Exchange> =>
         runExchangeHooks(selection.table, selection.after, exchange, info);
       switch (outcome?.kind) {

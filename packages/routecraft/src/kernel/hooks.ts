@@ -8,7 +8,7 @@ import {
   type Exchange,
 } from "../exchange.ts";
 import type { ExchangeHeaders } from "../exchange.ts";
-import { OperationType } from "../exchange.ts";
+import { OperationType, exchangeTagsOf } from "../exchange.ts";
 import type { ForwardFn } from "../route.ts";
 import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Adapter, Step } from "../types.ts";
@@ -71,7 +71,13 @@ export type RunKind = (typeof RUN_KINDS)[number];
 /** What a hook learns beside the exchange. */
 export interface HookInfo {
   readonly routeId: string;
+  /** The route's tags: `.tag()` before `.from()`. */
   readonly tags: readonly string[];
+  /**
+   * The exchange's tags: `.tag()` after `.from()` on the steps it has passed,
+   * in the order they were added. Empty when it has none.
+   */
+  readonly exchangeTags: readonly string[];
   /** The slot or point the hook is running in. */
   readonly slot: string;
   readonly kind: RunKind;
@@ -1089,8 +1095,19 @@ export function runsOn(
  * @internal
  */
 export interface HookCall {
-  readonly info: HookInfo;
+  readonly info: HookInfoBase;
   readonly force?: boolean;
+}
+
+/** Hook info as a runner builds it; the exchange tags are read per hook. */
+export type HookInfoBase = Omit<HookInfo, "exchangeTags">;
+
+/** The info a hook sees, with the tags the exchange carries at this point. */
+function withExchangeTags<I extends HookInfoBase>(
+  info: I,
+  exchange: Exchange,
+): I & Pick<HookInfo, "exchangeTags"> {
+  return { ...info, exchangeTags: exchangeTagsOf(exchange) };
 }
 
 /**
@@ -1107,7 +1124,7 @@ export async function runExchangeHooks(
   table: HookTable,
   hooks: readonly InstalledHook[],
   exchange: Exchange,
-  base: HookInfo,
+  base: HookInfoBase,
   infoFor?: (entry: InstalledHook, current: Exchange) => HookCall | undefined,
 ): Promise<Exchange> {
   let current = exchange;
@@ -1115,7 +1132,7 @@ export async function runExchangeHooks(
   for (const entry of hooks) {
     const hook = entry.hook as ExchangeHook;
     const call = infoFor?.(entry, current);
-    const info = call?.info ?? base;
+    const info = withExchangeTags(call?.info ?? base, current);
     if (call?.force !== true && !runsOn(hook, base.kind)) continue;
     if (!admittedBy(hook, current)) continue;
     const result = await hook.run(current, info);

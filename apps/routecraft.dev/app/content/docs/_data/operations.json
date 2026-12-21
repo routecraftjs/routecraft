@@ -45,7 +45,7 @@
     "name": "tag",
     "category": "Route",
     "signature": ".tag(value)",
-    "description": "Attach one or more tags for filtering and discovery."
+    "description": "Before from(), tag the route for filtering and discovery; after from(), tag the exchange from that point on."
   },
   {
     "name": "batch",
