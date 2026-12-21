@@ -705,7 +705,13 @@ export class HookTable {
         message: `${where} declares phase "${String(hook.phase)}"; "${slot}" takes ${allowed.join(", ")}.`,
       });
     }
-    if (slot === "step") this.checkStepShape(where, hook as Partial<StepHook>);
+    if (slot === "step") {
+      this.checkStepShape(where, hook as Partial<StepHook>);
+    } else if ((hook as Partial<StepHook>).when !== undefined) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares when "${String((hook as Partial<StepHook>).when)}", which only a step hook takes. Remove when or move the hook to the step slot.`,
+      });
+    }
     if (
       ADMISSION_SLOTS.includes(slot) &&
       hook.runs !== undefined &&
@@ -1039,7 +1045,7 @@ function appliesTo(
  */
 export function admittedBy(
   hook: { sources?: readonly string[] },
-  exchange: Exchange,
+  exchange: Pick<Exchange, "headers">,
 ): boolean {
   if (hook.sources === undefined) return true;
   const source = sourceOf(exchange);

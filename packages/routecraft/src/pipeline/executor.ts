@@ -74,6 +74,7 @@ import {
   admittedBy,
   runsOn,
   type ErrorHook,
+  type ExchangeHook,
   type InstalledHook,
   type RunKind,
   type WrapperHook,
@@ -1716,7 +1717,7 @@ export function runDetachedPipeline(
       runKind,
     };
     let result = await runPipeline(nested, releaseExchange, start);
-    result = await applyExitSlot(nested, result, runKind);
+    result = await applyExitSlot(nested, result, runKind, "beforeOutput");
 
     result = await applyOutputStage(
       {
@@ -1732,6 +1733,7 @@ export function runDetachedPipeline(
       result,
       start,
     );
+    result = await applyExitSlot(nested, result, runKind, "afterOutput");
 
     // A deferred run already had its terminal event, `route:exchange:deferred`.
     if (!result.failed && !result.dropped && !result.deferred) {
@@ -1778,9 +1780,12 @@ export interface DetachedResult {
 const PER_ATTEMPT_ADAPTER: Adapter = { adapterId: "routecraft.hooks" };
 
 /**
- * The `exit` slot: plugin hooks over an exchange that completed, run before
- * the output stage so what they add is what the caller receives and what the
- * route's `.output()` schema checks.
+ * The `exit` slot: plugin hooks over an exchange that completed, in two
+ * passes around the output stage. `observe` and `mutate` run before it, so
+ * what they add is what the caller receives and what the route's `.output()`
+ * schema checks. `validate` runs after it, over the reply the caller would
+ * receive, so neither a transforming schema nor an `.error()` recovery of an
+ * output failure can hand back a reply the check never saw.
  *
  * Only a completed run reaches it: a run that dropped, parked or failed has
  * nothing to hand the caller. A hook that throws fails the exchange with its
@@ -1797,12 +1802,23 @@ export async function applyExitSlot<
     deferred: boolean;
     error?: unknown;
   },
->(deps: ExecutorDeps, result: R, kind: RunKind): Promise<R> {
+>(
+  deps: ExecutorDeps,
+  result: R,
+  kind: RunKind,
+  pass: "beforeOutput" | "afterOutput",
+): Promise<R> {
   if (result.failed || result.dropped || result.deferred) return result;
   const table = deps.context.hooks;
   if (!table) return result;
   const tags = routeTags(deps.route.definition);
-  const hooks = table.forRoute("exit", deps.routeId, tags);
+  const hooks = table
+    .forRoute("exit", deps.routeId, tags)
+    .filter(
+      (entry) =>
+        ((entry.hook as ExchangeHook).phase === "validate") ===
+        (pass === "afterOutput"),
+    );
   if (hooks.length === 0) return result;
   try {
     const exchange = await runExchangeHooks(table, hooks, result.exchange, {

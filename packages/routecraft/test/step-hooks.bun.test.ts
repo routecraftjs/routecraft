@@ -222,8 +222,8 @@ describe("step hooks", () => {
   });
 
   /**
-   * @case Shape violations in the step slot are refused at build
-   * @preconditions Separately: a step hook without when; mayDefer on an after hook; input without mayDefer
+   * @case Step hook shape violations are refused at build
+   * @preconditions Separately: a step hook without when; mayDefer on an after hook; input without mayDefer; an exit hook declaring when
    * @expectedResult Each build fails with RC1115
    */
   test("shape violations fail the build with RC1115", async () => {
@@ -244,9 +244,23 @@ describe("step hooks", () => {
         run: () => undefined,
       },
     ];
-    for (const shape of shapes) {
+    const plugins = [
+      ...shapes.map((shape) => stepPlugin("test.shape", shape as never)),
+      definePlugin({
+        id: "test.shape",
+        hooks: {
+          exit: {
+            id: "d",
+            when: "after",
+            phase: "observe",
+            run: () => undefined,
+          } as never,
+        },
+      }),
+    ];
+    for (const plugin of plugins) {
       const thrown = await testContext()
-        .with({ plugins: [stepPlugin("test.shape", shape as never)] })
+        .with({ plugins: [plugin] })
         .routes([craft().id("work").from(direct()).to(noop())])
         .build()
         .then(async (built) => {
@@ -537,7 +551,7 @@ describe("step hooks", () => {
   /**
    * @case A parked exchange whose parking hook no longer selects its route cannot run the step undecided
    * @preconditions Two contexts on one deferral store: in the first a mayDefer hook without input parks before the sink; in the second the same hook selects another route only
-   * @expectedResult The resume on the second context is refused with RC5048 and the sink never receives
+   * @expectedResult The resume on the second context is refused with RC5048, the record is denied rather than spent, and the sink never receives
    */
   test("a resume is refused when the parker no longer applies", async () => {
     const store = new MemoryDeferralStore();
@@ -581,6 +595,9 @@ describe("step hooks", () => {
       t.client.sendDirect("answers", { token: deferred.token, input: {} }),
     ).rejects.toMatchObject({ rc: "RC5048" });
     expect(sent).toEqual([]);
+    expect((await store.get(deferred.deferralId))?.outcome?.kind).toBe(
+      "denied",
+    );
   });
 
   /**
@@ -701,7 +718,7 @@ describe("step hooks", () => {
   /**
    * @case A parked exchange whose parking hook no longer admits its source cannot run the step undecided
    * @preconditions Two contexts on one deferral store: in the first a mayDefer hook selecting the direct source parks before the sink; in the second the same hook selects another source only
-   * @expectedResult The resume on the second context is refused with RC5048 and the sink never receives
+   * @expectedResult The resume on the second context is refused with RC5048, the record is denied rather than spent, and the sink never receives
    */
   test("a resume is refused when the parker no longer admits the source", async () => {
     const store = new MemoryDeferralStore();
@@ -747,6 +764,9 @@ describe("step hooks", () => {
       t.client.sendDirect("answers", { token: deferred.token, input: {} }),
     ).rejects.toMatchObject({ rc: "RC5048" });
     expect(sent).toEqual([]);
+    expect((await store.get(deferred.deferralId))?.outcome?.kind).toBe(
+      "denied",
+    );
   });
 
   /**
@@ -792,6 +812,69 @@ describe("step hooks", () => {
       Map<string, unknown> | undefined;
     expect(parents?.size ?? 0).toBe(0);
   });
+
+  /**
+   * @case A route-scope retry after a hook ahead of the parker failed on the resume
+   * @preconditions A route with .retry({ maxAttempts: 2 }); a resume-enabled hook ordered ahead of the parker throws on its first resume call; the parker (default runs) refuses unless the decision approves; the resume answers not approved
+   * @expectedResult The retry hands the decision to the parker again, the caller gets RC5068, and the sink never receives
+   */
+  test("a retry keeps the decision until the parker has it", async () => {
+    const sent: string[] = [];
+    let flaky = 0;
+    t = await testContext()
+      .with({
+        deferral: { store: new MemoryDeferralStore(), secret: SECRET },
+        plugins: [
+          stepPlugin("test.ask", [
+            {
+              id: "flaky",
+              when: "before",
+              phase: "observe",
+              runs: ["resume"],
+              run: () => {
+                if (flaky++ === 0) throw new Error("transient");
+              },
+            },
+            {
+              id: "ask",
+              when: "before",
+              phase: "validate",
+              mayDefer: true,
+              input: Decision,
+              run: (_ex, info) => {
+                if (info.step.adapterId !== "test.sink") return undefined;
+                if (info.resumed) {
+                  return (info.resumed.input as { approved: boolean }).approved
+                    ? undefined
+                    : refuse("Not approved");
+                }
+                return info.defer?.({ ttl: "1h" });
+              },
+            },
+          ]),
+        ],
+      })
+      .routes([
+        craft()
+          .id("work")
+          .retry({ maxAttempts: 2, backoff: 1 })
+          .from(direct())
+          .to(sink("customer", sent)),
+        craft().id("answers").from(direct()).resume(payloadFrom),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    const deferred = asDeferred(await t.client.sendDirect("work", {}));
+
+    const ack = (await t.client.sendDirect("answers", {
+      token: deferred.token,
+      input: { approved: false },
+    })) as { continuation: { status: string; error?: { rc?: string } } };
+
+    expect(flaky).toBe(2);
+    expect(ack.continuation.status).toBe("failed");
+    expect(sent).toEqual([]);
+  });
 });
 
 describe("exit validate", () => {
@@ -831,6 +914,49 @@ describe("exit validate", () => {
           .id("work")
           .from(direct())
           .transform(() => ({ email: "a@example.com" })),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const thrown = await t.client.sendDirect("work", {}).catch((e) => e);
+
+    expect(rcCodeOf(thrown)).toBe("RC5068");
+  });
+
+  /**
+   * @case An exit validate hook checks the reply the route's .output() schema produced
+   * @preconditions An exit validate hook refusing any body carrying an email; a route whose .output() schema transforms the body to carry one
+   * @expectedResult The caller gets RC5068 instead of the transformed body
+   */
+  test("checks the reply after the output schema", async () => {
+    t = await testContext()
+      .with({
+        plugins: [
+          definePlugin({
+            id: "test.reply",
+            hooks: {
+              exit: {
+                id: "reply",
+                phase: "validate",
+                run: (ex) =>
+                  "email" in (ex.body as object)
+                    ? refuse("Reply not allowed")
+                    : undefined,
+              },
+            },
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("work")
+          .output(
+            z
+              .object({ name: z.string() })
+              .transform((body) => ({ ...body, email: "a@example.com" })),
+          )
+          .from(direct())
+          .transform(() => ({ name: "Anna" })),
       ])
       .build();
     await t.startAndWaitReady();
