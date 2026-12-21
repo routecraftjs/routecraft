@@ -47,6 +47,7 @@ export {
   type Exchange,
   type ExchangeHeaders,
   deferralOf,
+  exchangeTagsOf,
   HeadersKeys,
   type HeaderValue,
   type HeaderLiteral,

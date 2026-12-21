@@ -25,7 +25,7 @@ craft()
 
 ### Capability-level (before `.from()`)
 
-Capability-level operations configure the capability itself. They go **before** `.from()` and apply to the whole capability, not to one step: `.id()`, `.title()`, `.description()`, `.input()`, `.output()`, `.tag()`, `.authorize()`, `.enabled()` and `.batch()`, plus any [wrapper](#wrappers) that should cover the whole capability rather than one step.
+Capability-level operations configure the capability itself. They go **before** `.from()` and apply to the whole capability, not to one step: `.id()`, `.title()`, `.description()`, `.input()`, `.output()`, `.tag()`, `.authorize()`, `.enabled()` and `.batch()`, plus any [wrapper](#wrappers) that should cover the whole capability rather than one step. `.tag()` also works after `.from()`, where it tags the exchange instead of the capability.
 
 `.from()` names the source and opens the pipeline. Everything before it is configuration; everything after it operates on exchanges. The checks and wrappers placed before `.from()` run in a fixed order whatever order you write them in; the [filter chain](/docs/advanced/filter-chain) has that order.
 

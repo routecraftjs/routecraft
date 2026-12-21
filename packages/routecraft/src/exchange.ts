@@ -65,6 +65,8 @@ export enum OperationType {
   ENRICH = "enrich",
   /** Set or override a header on the exchange */
   HEADER = "header",
+  /** Add tags to the exchange (`.tag()` after `.from()`) */
+  TAG = "tag",
   /** Conditionally route the exchange through one of several branches */
   CHOICE = "choice",
   /** Fan the exchange out to multiple independent paths in parallel */
@@ -134,6 +136,12 @@ export const HeadersKeys = {
   CAUSATION_ID: "routecraft.causation_id",
   /** The hierarchy of split groups this exchange belongs to */
   SPLIT_HIERARCHY: "routecraft.split_hierarchy",
+  /**
+   * The tags `.tag()` after `.from()` added to this exchange, in the order
+   * they were added. Engine-owned and add-only; read with
+   * `exchangeTagsOf(exchange)`.
+   */
+  TAGS: "routecraft.tags",
   /**
    * Authenticated principal resolved from the request, when available.
    * Carries the structured `Principal` object; `ex.auth.principal` in route
@@ -1414,4 +1422,17 @@ export function restampExchange<T>(
     headers: { ...headers, [HeadersKeys.ID]: prev.id },
     body: prev.body,
   });
+}
+
+/**
+ * The tags `.tag()` after `.from()` added to this exchange, in the order
+ * they were added; empty when none did. The route's own tags are on its
+ * definition, and hooks see both, as `info.tags` and `info.exchangeTags`.
+ *
+ * @param exchange - The exchange to read
+ * @returns The exchange's tags
+ */
+export function exchangeTagsOf(exchange: Exchange): readonly string[] {
+  const tags = exchange.headers[HeadersKeys.TAGS];
+  return Array.isArray(tags) ? (tags as readonly string[]) : [];
 }
