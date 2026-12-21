@@ -81,6 +81,7 @@ The command line reads a project and nothing else: `craft.config.ts` default-exp
 | `steps` | `Record<string, StepFactory>` | Route methods this plugin adds, by name. See [steps](#steps). |
 | `wrappers` | `Record<string, WrapperFactory>` | Methods that wrap the next step, like `.retry()`. See [wrappers and route options](#wrappers-and-route-options). |
 | `routeOptions` | `Record<string, RouteOptionFactory>` | Methods that configure the whole route before `.from()`, like `.authorize()`. See [wrappers and route options](#wrappers-and-route-options). |
+| `stepOptions` | `Record<string, StepOptionFactory>` | Methods that attach a value to the next step, read by the plugin's `step` hooks. See [step options](#step-options). |
 | `facet` | `(exchange) => view` | What `ex.<namespace>` reads. See [facets](#facets). |
 | `tooling` | `{ commands?, logins? }` | What the plugin gives the tools around an application: commands for `craft`, and logins for `craft connect`. Read without binding. See [tooling](#tooling). |
 | `bind(c)` | `(c: PluginContext) => void \| Promise<void>` | Require, provide, observe, register routes. Runs in dependency order. |
@@ -421,6 +422,47 @@ Each entry of `wrappers` becomes a method that wraps the next step, as the core 
 Each entry of `routeOptions` becomes a method that configures the route being staged. It returns the value to store, and may throw to refuse its arguments. The route keeps every call's value in call order under `definition.pluginOptions[pluginId][name]`, which the plugin reads through `c.routes.get(routeId)` in its hooks. A route option that is not also a wrapper stages the next route wherever it is called, as `.id()` and `.tag()` do; inside a branch it is `RC2001`, and so is a wrapper called before `.from()`.
 
 A name in both `wrappers` and `routeOptions` of one plugin is one method whose position picks the mode. The methods are typed by position: wrappers exist after `.from()` and take callbacks typed at the route's body (`Body`), route options exist before it. A name that is also a step, a builder method, or another plugin's method is `RC1116`. A route that uses a plugin's wrapper or route option refuses to start unless the plugin is installed (`RC1111`).
+
+### Step options \{#step-options}
+
+A wrapper runs the next step but cannot refuse it through the chain or park it for an answer. A plugin that needs that declares a step option and does the work in its own [`step` hooks](#slots), which can.
+
+```ts
+import { definePlugin, refuse } from "@routecraft/routecraft";
+
+declare function rulesFor(names: readonly unknown[]): { allows(body: unknown): boolean };
+
+export const checks = definePlugin({
+  id: "acme.checks",
+  routeOptions: { check: (rules: string) => rules },
+  stepOptions: { check: (rules: string) => rules },
+  hooks: {
+    step: {
+      id: "check",
+      when: "before",
+      phase: "validate",
+      run: (exchange, info) => {
+        const names = info.step.options?.["acme.checks"]?.["check"];
+        if (names && !rulesFor(names).allows(exchange.body)) {
+          return refuse("Not allowed here");
+        }
+      },
+    },
+  },
+});
+```
+
+```ts skip="fragment: project installs the checks plugin above"
+project
+  .craft()
+  .check("route-rules") // before .from(): a route option
+  .from(source)
+  .check("no-secrets")
+  .check("customer-mail") // both attach to the next step
+  .to(mail);
+```
+
+Each entry of `stepOptions` becomes a method after `.from()` that returns the value to attach, and may throw to refuse its arguments. Every call before a step attaches to that step, in call order, and the plugin's `step` hooks read them as `info.step.options[pluginId][name]`. The method adds no step of its own. Inside a branch it attaches to the next step of that branch; one called before `.choice()`, `.split()` or `.multicast()` attaches to that step, not to the steps inside it. A step option with no step after it, at the end of a route or of a branch, is `RC2001`. The values enter the continuation digest, so a resume does not cross a change to them. A name in both `routeOptions` and `stepOptions` of one plugin is one method whose position picks the mode; a name in both `wrappers` and `stepOptions` is `RC1116`.
 
 ### Refusing steps \{#refusing-steps}
 

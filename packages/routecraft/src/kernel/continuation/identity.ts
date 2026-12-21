@@ -4,6 +4,7 @@ import { getAdapterArgs } from "../../adapters/shared/factory-tag.ts";
 import {
   NESTED_STEPS,
   STEP_ARGS,
+  STEP_OPTIONS,
   STEP_IDENTITY,
   STEP_NAME,
   STEP_PLUGIN,
@@ -385,6 +386,7 @@ interface StampedStep {
   [STEP_PLUGIN]?: string;
   [STEP_NAME]?: string;
   [STEP_ARGS]?: readonly unknown[];
+  [STEP_OPTIONS]?: Readonly<Record<string, unknown>>;
   [STEP_IDENTITY]?: Pick<Identity, "version" | "options">;
   [NESTED_STEPS]?: () => ReadonlyArray<{
     readonly steps: ReadonlyArray<Step<Adapter>>;
@@ -483,7 +485,29 @@ interface EncodedStep {
   readonly node: unknown;
 }
 
+/**
+ * A step with the values plugins' `stepOptions` attached to it: they change
+ * what the plugin's hooks do at this step, so a resume must not cross them.
+ */
 function encodeStep(
+  step: Step<Adapter> & StampedStep,
+  path: string,
+  walk: Walk,
+): EncodedStep {
+  const encoded = encodeStepItself(step, path, walk);
+  const options = step[STEP_OPTIONS];
+  if (options === undefined) return encoded;
+  return {
+    kind: encoded.kind,
+    node: [
+      "opts",
+      encode(options, `${path}.stepOptions`, 1, walk),
+      encoded.node,
+    ],
+  };
+}
+
+function encodeStepItself(
   step: Step<Adapter> & StampedStep,
   path: string,
   walk: Walk,

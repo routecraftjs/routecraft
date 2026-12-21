@@ -89,13 +89,29 @@ import {
   STEP_PLUGIN,
   STEP_ARGS,
   STEP_NAME,
+  STEP_OPTIONS,
   WRAPPED_BY,
 } from "./dsl-symbol.ts";
 import { rcError } from "./error.ts";
 import { WrapperStep } from "./operations/wrapper.ts";
-import type { CatalogueEntry, StepCatalogue } from "./kernel/steps.ts";
+import type {
+  CatalogueEntry,
+  PluginStepOptions,
+  StepCatalogue,
+} from "./kernel/steps.ts";
 
 const EMPTY_CATALOGUE: StepCatalogue = new Map();
+
+/** Freeze the record and its lists, not the values plugins returned. */
+function deepFreezeOptions(
+  options: Record<string, Record<string, unknown[]>>,
+): PluginStepOptions {
+  for (const own of Object.values(options)) {
+    for (const values of Object.values(own)) Object.freeze(values);
+    Object.freeze(own);
+  }
+  return Object.freeze(options);
+}
 
 /**
  * Builder hook that wraps a single step in a "dual-mode wrapper"
@@ -376,20 +392,30 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
   }
 
   /**
-   * Run a plugin's wrapper or route option method. Before `.from()` (or
-   * while the next route is being staged) a route option stores its value
-   * on the route; after it a wrapper folds around the next step. A method
+   * Run a plugin's wrapper, route option or step option method. Before
+   * `.from()` (or while the next route is being staged) a route option
+   * stores its value on the route; after it a wrapper folds around the next
+   * step and a step option attaches its value to the next step. A method
    * that is only a route option stages the next route wherever it is
    * called, as `.id()` and `.tag()` do.
    */
   private callScoped(name: string, entry: CatalogueEntry, args: never[]): this {
-    const { plugin, wrapper: fold, routeOption } = entry;
+    const { plugin, wrapper: fold, routeOption, stepOption } = entry;
+    const stepScoped = fold !== undefined || stepOption !== undefined;
     if (
       routeOption !== undefined &&
       this.stageRouteOption !== undefined &&
-      (this.atRouteScope() || fold === undefined)
+      (this.atRouteScope() || !stepScoped)
     ) {
       this.stageRouteOption(plugin, name, routeOption(...args));
+      return this;
+    }
+    if (stepOption !== undefined && !this.atRouteScope()) {
+      this.pendingStepOptions.push({
+        plugin,
+        name,
+        value: stepOption(...args),
+      });
       return this;
     }
     if (fold !== undefined && !this.atRouteScope()) {
@@ -408,10 +434,9 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
       return this;
     }
     throw rcError("RC2001", undefined, {
-      message:
-        fold === undefined
-          ? `.${name}() of plugin "${plugin}" configures a whole route: call it before .from().`
-          : `.${name}() of plugin "${plugin}" wraps the next step: call it after .from().`,
+      message: !stepScoped
+        ? `.${name}() of plugin "${plugin}" configures a whole route: call it before .from().`
+        : `.${name}() of plugin "${plugin}" applies to the next step: call it after .from().`,
     });
   }
 
@@ -449,6 +474,42 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
   protected pendingStepWrappers: StepWrapperFactory[] = [];
 
   /**
+   * Plugin step options declared since the last pushed step, in call order.
+   * Attached to the next pushed step by {@link applyPendingWrappers}.
+   *
+   * @internal
+   */
+  protected pendingStepOptions: {
+    readonly plugin: string;
+    readonly name: string;
+    readonly value: unknown;
+  }[] = [];
+
+  /**
+   * Refuse to move on while a wrapper or a step option waits for a step:
+   * it would be dropped, or leak into the next route's first step.
+   * `where` completes "no step followed ...", as in `before .from()`.
+   *
+   * @throws RC2001 when one is pending
+   * @internal
+   */
+  protected assertNoPendingWrappers(where: string): void {
+    if (this.pendingStepWrappers.length > 0) {
+      throw rcError("RC2001", undefined, {
+        message:
+          `Wrapper(s) staged via .error() / .retry() / .timeout() / .throttle() / .circuitBreaker() / .cache() / .delay() / .concurrency() or a plugin wrapper but no step followed ${where}. ` +
+          `A wrapper attaches to the immediately next pipeline step; orphaning one (or letting it leak into the next route) is almost always a mistake.`,
+      });
+    }
+    if (this.pendingStepOptions.length > 0) {
+      const names = this.pendingStepOptions.map((o) => `.${o.name}()`);
+      throw rcError("RC2001", undefined, {
+        message: `${[...new Set(names)].join(", ")} applies to the next step, but no step followed ${where}.`,
+      });
+    }
+  }
+
+  /**
    * Fold any wrappers staged since the last push around `step`,
    * returning the (possibly wrapped) step that subclasses should hand
    * to their target collection. Clears the stack on every call so a
@@ -457,7 +518,12 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    * @internal
    */
   protected applyPendingWrappers<T extends Adapter>(step: Step<T>): Step<T> {
-    if (this.pendingStepWrappers.length === 0) return step;
+    if (
+      this.pendingStepWrappers.length === 0 &&
+      this.pendingStepOptions.length === 0
+    ) {
+      return step;
+    }
     let wrapped: Step<Adapter> = step as Step<Adapter>;
     for (let i = this.pendingStepWrappers.length - 1; i >= 0; i--) {
       const factory = this.pendingStepWrappers[i]!;
@@ -474,6 +540,15 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
     }
     if (wrappedBy.length > 0) {
       (wrapped as { [WRAPPED_BY]?: readonly string[] })[WRAPPED_BY] = wrappedBy;
+    }
+    if (this.pendingStepOptions.length > 0) {
+      const options: Record<string, Record<string, unknown[]>> = {};
+      for (const { plugin, name, value } of this.pendingStepOptions) {
+        ((options[plugin] ??= {})[name] ??= []).push(value);
+      }
+      this.pendingStepOptions = [];
+      (wrapped as { [STEP_OPTIONS]?: PluginStepOptions })[STEP_OPTIONS] =
+        deepFreezeOptions(options);
     }
     if (isDigestExempt(step)) exemptFromDigest(wrapped);
     return wrapped as unknown as Step<T>;

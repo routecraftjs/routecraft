@@ -13,6 +13,7 @@ import type { ForwardFn } from "../route.ts";
 import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Adapter, Step } from "../types.ts";
 import type { Logger } from "../logger.ts";
+import type { PluginStepOptions } from "./steps.ts";
 import {
   isRefusal,
   REFUSAL_KINDS,
@@ -335,6 +336,13 @@ export interface StepView {
    * function-form step and for an adapter whose factory records nothing.
    */
   readonly args?: readonly unknown[];
+  /**
+   * The values plugins' `stepOptions` methods attached to this step, by
+   * plugin id then method name, one entry per call in call order:
+   * `.policy("a").policy("b").to(x)` gives `{ [id]: { policy: [a, b] } }`.
+   * Absent when none did.
+   */
+  readonly options?: PluginStepOptions;
 }
 
 /** What a resumed exchange hands back to the `step` hook that parked it. */

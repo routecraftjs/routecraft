@@ -559,6 +559,8 @@ export {
   type PluginMethods,
   type PluginRouteOptions,
   type RouteOptionFactory,
+  type StepOptionFactory,
+  type PluginStepOptions,
   type StepWrapper,
   type WrapperFactory,
   type StepFactory,

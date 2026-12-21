@@ -60,6 +60,22 @@ export type WrapperFactory = (...args: never[]) => StepWrapper;
 export type RouteOptionFactory = (...args: never[]) => unknown;
 
 /**
+ * What a plugin's `stepOptions` entry is: the method's arguments in, the
+ * value attached to the next step out. `step` hooks read it as
+ * `info.step.options[pluginId][name]`. Validate the arguments here: a throw
+ * fails the build at the call.
+ */
+export type StepOptionFactory = (...args: never[]) => unknown;
+
+/**
+ * The values plugins' `stepOptions` attached to one step: by plugin id, then
+ * method name, one entry per call in call order.
+ */
+export type PluginStepOptions = Readonly<
+  Record<string, Readonly<Record<string, readonly unknown[]>>>
+>;
+
+/**
  * The adapter of a function-form {@link step}: the callback it was built
  * with, kept where the continuation digest reads a step's definition.
  */
@@ -413,12 +429,29 @@ type WrapperMethodsOfPlugin<P, S extends BuilderState, This> = P extends {
     }
   : Nothing;
 
+/**
+ * The methods a plugin's `stepOptions` become after `.from()`: each attaches
+ * a value to the next step and leaves the body as it is.
+ */
+type StepOptionMethodsOfPlugin<P, S extends BuilderState, This> = P extends {
+  readonly stepOptions: infer O;
+}
+  ? {
+      [K in keyof O]: O[K] extends (
+        ...args: infer A extends readonly unknown[]
+      ) => unknown
+        ? (...args: Subst<A, S["body"], FacetsOf<S>>) => Retyped<This, S>
+        : never;
+    }
+  : Nothing;
+
 type MethodsOfPlugin<P, S extends BuilderState, This> = StepMethodsOfPlugin<
   P,
   S,
   This
 > &
-  WrapperMethodsOfPlugin<P, S, This>;
+  WrapperMethodsOfPlugin<P, S, This> &
+  StepOptionMethodsOfPlugin<P, S, This>;
 
 /**
  * The step methods the installed plugins add to a builder at state `S`.
@@ -490,6 +523,7 @@ export interface CatalogueEntry {
   readonly factory?: StepFactory;
   readonly wrapper?: WrapperFactory;
   readonly routeOption?: RouteOptionFactory;
+  readonly stepOption?: StepOptionFactory;
 }
 
 /**
@@ -503,16 +537,19 @@ const CATALOGUE_FIELDS = [
   ["steps", "factory", "a step"],
   ["wrappers", "wrapper", "a wrapper"],
   ["routeOptions", "routeOption", "a route option"],
+  ["stepOptions", "stepOption", "a step option"],
 ] as const;
 
 /**
- * The method catalogue of a plugin list: every `steps`, `wrappers` and
- * `routeOptions` entry, by name, with the plugin that provides it. A name
- * in both `wrappers` and `routeOptions` of one plugin is one method whose
- * position picks the mode, like the core resilience wrappers.
+ * The method catalogue of a plugin list: every `steps`, `wrappers`,
+ * `routeOptions` and `stepOptions` entry, by name, with the plugin that
+ * provides it. A route option of one plugin may share its name with a
+ * wrapper or a step option of the same plugin: one method whose position
+ * picks the mode, like the core resilience wrappers.
  *
- * @throws RC1116 when two plugins provide a method of the same name, or one
- *   plugin names a step that is also a wrapper or a route option
+ * @throws RC1116 when two plugins provide a method of the same name, one
+ *   plugin names a step that is also another kind of method, or a wrapper
+ *   that is also a step option
  * @internal
  */
 export function catalogueOf(plugins: readonly unknown[]): StepCatalogue {
@@ -539,7 +576,15 @@ export function catalogueOf(plugins: readonly unknown[]): StepCatalogue {
         }
         if (held?.factory !== undefined) {
           throw rcError("RC1116", undefined, {
-            message: `Plugin "${id}" declares "${name}" as a step and as ${what}. A step is a method of its own; only a wrapper and a route option may share a name.`,
+            message: `Plugin "${id}" declares "${name}" as a step and as ${what}. A step is a method of its own; a route option may share a name with a wrapper or a step option.`,
+          });
+        }
+        if (
+          (key === "stepOption" && held?.wrapper !== undefined) ||
+          (key === "wrapper" && held?.stepOption !== undefined)
+        ) {
+          throw rcError("RC1116", undefined, {
+            message: `Plugin "${id}" declares "${name}" as a wrapper and as a step option. After .from() a method either wraps the next step or attaches a value to it; pick one.`,
           });
         }
         catalogue.set(name, { ...held, plugin: id, [key]: made });

@@ -17,6 +17,7 @@ import {
   type RouteDefinition,
   type Step,
   type Adapter,
+  type StepHookInfo,
 } from "../src/index.ts";
 import {
   continuationTailHash,
@@ -77,6 +78,45 @@ const audited = definePlugin({
       ),
   },
 });
+
+/**
+ * A check as a plugin: `.check()` before `.from()` is a route option, after
+ * it a step option its own `step` hooks read, so a before hook may park.
+ */
+function checkPlugin(seen: string[] = []) {
+  const record = (_ex: Exchange, info: StepHookInfo): void => {
+    const values = info.step.options?.["test.check"]?.["check"];
+    if (values !== undefined) {
+      seen.push(`${info.when}:${info.step.label}:${values.join("+")}`);
+    }
+  };
+  return definePlugin({
+    id: "test.check",
+    routeOptions: { check: (name: string) => name },
+    stepOptions: {
+      check: (name: string) => {
+        if (name === "") throw new Error("name a rule set");
+        return name;
+      },
+    },
+    hooks: {
+      step: [
+        { id: "check-in", when: "before", phase: "observe", run: record },
+        { id: "check-out", when: "after", phase: "observe", run: record },
+      ],
+    },
+  });
+}
+
+/** What `run` threw, or `undefined` when it returned. */
+function thrownBy(run: () => unknown): unknown {
+  try {
+    run();
+  } catch (err) {
+    return err;
+  }
+  return undefined;
+}
 
 describe("plugin wrappers and route options", () => {
   let t: TestContext | undefined;
@@ -409,5 +449,115 @@ describe("plugin wrapper fingerprints", () => {
     expect(continuationTailHash(tail(1), schema)).toBe(
       continuationTailHash(tail(1), schema),
     );
+  });
+});
+
+describe("plugin step options", () => {
+  let t: TestContext | undefined;
+
+  afterEach(async () => {
+    if (t) await t.stop();
+    t = undefined;
+  });
+
+  /**
+   * @case Step options reach the plugin's step hooks on the next step only
+   * @preconditions The check plugin; a route calls .check("a").check("b") before a transform, .check("c") inside a choice branch, and .check("r") before .from()
+   * @expectedResult The hooks see ["a","b"] on the transform and ["c"] on the branch step, nothing elsewhere; the route option is stored apart; no extra step is described
+   */
+  test("step options attach to the next step", async () => {
+    const seen: string[] = [];
+    const project = defineProject({ plugins: [checkPlugin(seen)] });
+    const route = project
+      .craft()
+      .id("checked")
+      .check("r")
+      .from<string>(direct())
+      .check("a")
+      .check("b")
+      .transform((body) => body.toUpperCase())
+      .choice(otherwise((b) => b.check("c").to(noop())))
+      .to(noop());
+    expectTypeOf<BodyOf<typeof route>>().toEqualTypeOf<string>();
+
+    t = await testContext().with(project.config).routes(route).build();
+    await t.startAndWaitReady();
+
+    expect(await t.client.sendDirect("checked", "x")).toBe("X");
+    expect(seen).toEqual([
+      "before:transform:a+b",
+      "after:transform:a+b",
+      "before:to:c",
+      "after:to:c",
+    ]);
+    const definition = t.ctx.getRouteById("checked")!.definition;
+    expect(definition.pluginOptions).toEqual({
+      "test.check": { check: ["r"] },
+    });
+    expect(definition.steps.map((s) => String(s.operation))).toEqual([
+      "transform",
+      "choice",
+      "to",
+    ]);
+  });
+
+  /**
+   * @case A step option with no step after it
+   * @preconditions The check plugin; one route ends on .check(), one branch ends on .check(), one call passes an empty name
+   * @expectedResult Each is refused at build: RC2001 for the orphans, the factory's own error for the bad argument
+   */
+  test("an orphaned step option is refused", () => {
+    const { craft: build } = defineProject({ plugins: [checkPlugin()] });
+    const atEnd = thrownBy(() => {
+      build().id("end").from(direct()).to(noop()).check("a").build();
+    });
+    const inBranch = thrownBy(() => {
+      build()
+        .id("branch")
+        .from(direct())
+        .choice(otherwise((b) => b.to(noop()).check("a")))
+        .build();
+    });
+
+    expect(rcCodeOf(atEnd)).toBe("RC2001");
+    expect(rcCodeOf(inBranch)).toBe("RC2001");
+    expect(() => build().from(direct()).check("")).toThrow("name a rule set");
+  });
+
+  /**
+   * @case A step option is part of the continuation fingerprint
+   * @preconditions Two routes that differ only in the step option's value
+   * @expectedResult Their tail hashes differ
+   */
+  test("a step option changes the fingerprint", () => {
+    const { craft: build } = defineProject({ plugins: [checkPlugin()] });
+    const tail = (name: string) =>
+      build().id(`c-${name}`).from(direct()).check(name).to(noop()).build()[0]!
+        .steps;
+    const schema = describeSchema();
+
+    expect(continuationTailHash(tail("a"), schema)).not.toBe(
+      continuationTailHash(tail("b"), schema),
+    );
+  });
+
+  /**
+   * @case One plugin declares a name as a wrapper and as a step option
+   * @preconditions A plugin with wrappers.x and stepOptions.x
+   * @expectedResult RC1116
+   */
+  test("a wrapper and a step option may not share a name", () => {
+    const both = definePlugin({
+      id: "test.both",
+      wrappers: {
+        x: () =>
+          wrapper(async (next) => next(), { kind: "test.x", options: {} }),
+      },
+      stepOptions: { x: () => true },
+    });
+    const thrown = thrownBy(() => {
+      defineProject({ plugins: [both] }).craft();
+    });
+    expect(rcCodeOf(thrown)).toBe("RC1116");
   });
 });

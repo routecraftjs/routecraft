@@ -432,6 +432,13 @@ craft().id("orders").from(source).dedupe({ key: (o) => o.id }).to(sink);
   plugin's method is `RC1116`. A hook declared `uses: true` applies only to
   routes that call one of its plugin's methods, so a `mayDefer` hook behind
   a route method leaves every other route undeferrable.
+- `stepOptions` attach a value to the next step instead of folding around
+  it: stamped on the outermost fold, read by the declaring plugin's `step`
+  hooks as `info.step.options[pluginId][name]`, folded into the continuation
+  digest. Use one when the plugin must refuse or park at the step, which a
+  wrapper cannot. A pending one with no step after it is `RC2001`, as a
+  pending wrapper is, in a branch too. One name in `routeOptions` and
+  `stepOptions` is one method; one in `wrappers` and `stepOptions` is `RC1116`.
 - `test/type-budget.bun.test.ts` installs ten plugins and fails when `tsc` over
   the fixture exceeds its time budget or a wrong argument stops producing a
   readable error.

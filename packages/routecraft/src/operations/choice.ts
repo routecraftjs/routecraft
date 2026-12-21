@@ -365,6 +365,7 @@ export class PathBuilder<
    * @internal
    */
   [COLLECT_STEPS](): Step<Adapter>[] {
+    this.assertNoPendingWrappers("before the end of the path");
     return this.steps;
   }
 }

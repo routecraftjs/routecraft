@@ -795,7 +795,7 @@ export class RouteBuilder<
     name: string,
     value: unknown,
   ): void {
-    this.assertNoPendingWrappers(name);
+    this.assertNoPendingWrappers(`before .${name}()`);
     const all = { ...(this.pendingOptions?.pluginOptions ?? {}) };
     const own = { ...(all[plugin] ?? {}) };
     own[name] = [...(own[name] ?? []), value];
@@ -819,7 +819,7 @@ export class RouteBuilder<
    * ```
    */
   id(id: string): PreFromBuilder<NextRouteState<S>> {
-    this.assertNoPendingWrappers("id");
+    this.assertNoPendingWrappers("before .id()");
     this.pendingOptions = { ...(this.pendingOptions ?? {}), id };
     return this.prelude();
   }
@@ -1530,7 +1530,7 @@ export class RouteBuilder<
   // Stays last so a single source still resolves to the inferring overload above.
   from<T>(...sources: SourceList): Retyped<this, SetBody<S, T>>;
   from<T>(...sources: Array<SourceLike<T>>): Retyped<this, SetBody<S, T>> {
-    this.assertNoPendingWrappers("from");
+    this.assertNoPendingWrappers("before .from()");
     if (sources.length === 0) {
       throw rcError("RC2001", undefined, {
         message: `Route .from() requires at least one source.`,
@@ -1998,7 +1998,7 @@ export class RouteBuilder<
         message: `Route metadata staged but never consumed by .from().`,
       });
     }
-    this.assertNoPendingWrappers("build");
+    this.assertNoPendingWrappers("before .build()");
     for (const route of this.routes) {
       // Resolving defer sites is also where a `.defer()` in a position
       // that cannot be revived is refused, so it runs on every build rather
@@ -2021,28 +2021,6 @@ export class RouteBuilder<
       }
     }
     return this.routes;
-  }
-
-  /**
-   * Throw when a step-scope wrapper (`.error()`, `.retry()`, `.timeout()`,
-   * `.throttle()`, `.circuitBreaker()`, `.concurrency()`, `.cache()`,
-   * `.delay()`) was staged but the user is starting a
-   * new route or finalising the build without consuming it. A wrapper
-   * attaches to the immediately next pipeline step; if no step
-   * follows on the current route, the wrapper would silently leak
-   * into the next route's first step. Symmetric with the existing
-   * "metadata staged but never consumed" rule.
-   *
-   * @internal
-   */
-  private assertNoPendingWrappers(method: string): void {
-    if (this.pendingStepWrappers.length > 0) {
-      throw rcError("RC2001", undefined, {
-        message:
-          `Wrapper(s) staged via .error() / .retry() / .timeout() / .throttle() / .circuitBreaker() / .cache() / .delay() / .concurrency() or a plugin wrapper but no step followed before .${method}(). ` +
-          `A wrapper attaches to the immediately next pipeline step; orphaning one (or letting it leak into the next route) is almost always a mistake.`,
-      });
-    }
   }
 }
 
