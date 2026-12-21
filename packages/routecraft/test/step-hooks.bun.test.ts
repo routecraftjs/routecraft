@@ -922,4 +922,47 @@ describe("exit validate", () => {
 
     expect(rcCodeOf(thrown)).toBe("RC5068");
   });
+
+  /**
+   * @case An exit validate hook checks the reply the route's .output() schema produced
+   * @preconditions An exit validate hook refusing any body carrying an email; a route whose .output() schema transforms the body to carry one
+   * @expectedResult The caller gets RC5068 instead of the transformed body
+   */
+  test("checks the reply after the output schema", async () => {
+    t = await testContext()
+      .with({
+        plugins: [
+          definePlugin({
+            id: "test.reply",
+            hooks: {
+              exit: {
+                id: "reply",
+                phase: "validate",
+                run: (ex) =>
+                  "email" in (ex.body as object)
+                    ? refuse("Reply not allowed")
+                    : undefined,
+              },
+            },
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("work")
+          .output(
+            z
+              .object({ name: z.string() })
+              .transform((body) => ({ ...body, email: "a@example.com" })),
+          )
+          .from(direct())
+          .transform(() => ({ name: "Anna" })),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const thrown = await t.client.sendDirect("work", {}).catch((e) => e);
+
+    expect(rcCodeOf(thrown)).toBe("RC5068");
+  });
 });
