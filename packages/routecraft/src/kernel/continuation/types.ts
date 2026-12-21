@@ -558,6 +558,13 @@ export interface ErrorPathRecord {
    * Optional only for records written before the field existed.
    */
   readonly handler?: string;
+  /**
+   * The slot of the hook named by `handler`: a resume hands the decision to
+   * that slot's hook only, so a hook of another slot that later takes the
+   * same id cannot accept a decision it never receives. Absent for the
+   * route's own handler, for error hooks, and on records written before it.
+   */
+  readonly handlerSlot?: "step";
 }
 
 /**

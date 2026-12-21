@@ -453,6 +453,7 @@ export async function reviveDeferral(
     if (live && admittedBy(live.hook as StepHook, deferral.exchange)) {
       stepParker = parker;
     } else if (
+      deferral.errorPath?.handlerSlot === "step" ||
       !context.errorHooks(route).decide.some((entry) => entry.id === parker)
     ) {
       return await refuseContinuation(
@@ -1240,7 +1241,9 @@ function liveErrorPathSchema(
   const hooks = context.errorHooks(route).decide;
   if (errorPath.handler !== undefined) {
     const parker =
-      hooks.find((entry) => entry.id === errorPath.handler) ??
+      (errorPath.handlerSlot === "step"
+        ? undefined
+        : hooks.find((entry) => entry.id === errorPath.handler)) ??
       context.hooks?.stepParker(
         errorPath.handler,
         route.definition.id,

@@ -601,6 +601,65 @@ describe("step hooks", () => {
   });
 
   /**
+   * @case A step hook that parked is replaced by an error hook with the same id
+   * @preconditions Two contexts on one deferral store: in the first a mayDefer step hook "ask" parks before the sink; in the second the plugin has an error mutate hook "ask" and no step hook
+   * @expectedResult The resume is refused with RC5048, the record is denied, and the sink never receives
+   */
+  test("a resume is refused when an error hook took the parker's id", async () => {
+    const store = new MemoryDeferralStore();
+    const sent: string[] = [];
+    const routes = () => [
+      craft().id("work").from(direct()).to(sink("customer", sent)),
+      craft().id("answers").from(direct()).resume(payloadFrom),
+    ];
+    t = await testContext()
+      .with({
+        deferral: { store, secret: SECRET },
+        plugins: [
+          stepPlugin("test.ask", {
+            id: "ask",
+            when: "before",
+            phase: "validate",
+            mayDefer: true,
+            run: (_ex, info) =>
+              info.step.adapterId === "test.sink" && !info.resumed
+                ? info.defer?.({ ttl: "1h" })
+                : undefined,
+          }),
+        ],
+      })
+      .routes(routes())
+      .build();
+    await t.startAndWaitReady();
+    const deferred = asDeferred(await t.client.sendDirect("work", {}));
+    await t.stop();
+
+    t = await testContext()
+      .with({
+        deferral: { store, secret: SECRET },
+        plugins: [
+          definePlugin({
+            id: "test.ask",
+            hooks: {
+              error: { id: "ask", phase: "mutate", run: () => undefined },
+            },
+          }),
+        ],
+      })
+      .routes(routes())
+      .build();
+    await t.startAndWaitReady();
+
+    await expect(
+      t.client.sendDirect("answers", { token: deferred.token, input: {} }),
+    ).rejects.toMatchObject({ rc: "RC5048" });
+    expect(sent).toEqual([]);
+    expect((await store.get(deferred.deferralId))?.outcome?.kind).toBe(
+      "denied",
+    );
+  });
+
+  /**
    * @case A route abandoned while a before hook waited does not start the step
    * @preconditions A route-scope .timeout(30) and a before hook that waits 120 ms before the sink
    * @expectedResult The caller gets RC5011 and, after the hook settles, the sink still has not received
