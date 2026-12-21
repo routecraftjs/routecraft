@@ -697,6 +697,101 @@ describe("step hooks", () => {
       Map<string, unknown> | undefined;
     expect(parents?.size ?? 0).toBe(0);
   });
+
+  /**
+   * @case A parked exchange whose parking hook no longer admits its source cannot run the step undecided
+   * @preconditions Two contexts on one deferral store: in the first a mayDefer hook selecting the direct source parks before the sink; in the second the same hook selects another source only
+   * @expectedResult The resume on the second context is refused with RC5048 and the sink never receives
+   */
+  test("a resume is refused when the parker no longer admits the source", async () => {
+    const store = new MemoryDeferralStore();
+    const sent: string[] = [];
+    const parker = (sources: string[]): StepHook => ({
+      id: "ask",
+      when: "before",
+      phase: "validate",
+      mayDefer: true,
+      sources,
+      run: (_ex, info) =>
+        info.step.adapterId === "test.sink" && !info.resumed
+          ? info.defer?.({ ttl: "1h" })
+          : undefined,
+    });
+    const routes = () => [
+      craft().id("work").from(direct()).to(sink("customer", sent)),
+      craft().id("answers").from(direct()).resume(payloadFrom),
+    ];
+    t = await testContext()
+      .with({
+        deferral: { store, secret: SECRET },
+        plugins: [
+          stepPlugin("test.ask", parker(["routecraft.adapter.direct"])),
+        ],
+      })
+      .routes(routes())
+      .build();
+    await t.startAndWaitReady();
+    const deferred = asDeferred(await t.client.sendDirect("work", {}));
+    await t.stop();
+
+    t = await testContext()
+      .with({
+        deferral: { store, secret: SECRET },
+        plugins: [stepPlugin("test.ask", parker(["test.elsewhere"]))],
+      })
+      .routes(routes())
+      .build();
+    await t.startAndWaitReady();
+
+    await expect(
+      t.client.sendDirect("answers", { token: deferred.token, input: {} }),
+    ).rejects.toMatchObject({ rc: "RC5048" });
+    expect(sent).toEqual([]);
+  });
+
+  /**
+   * @case An after hook refusing a split on a route with its own error handler
+   * @preconditions Route "fan" with .error() recovering, and an after hook refusing its split outcome
+   * @expectedResult The route handler settles the run, and no split parent stays in the context's store
+   */
+  test("an after refusal on a split releases the parent when the route handles the error", async () => {
+    let handled = 0;
+    t = await testContext()
+      .with({
+        plugins: [
+          stepPlugin("test.deny", {
+            id: "deny",
+            when: "after",
+            phase: "validate",
+            run: (_ex, info) =>
+              info.routeId === "fan" && info.step.operation === "split"
+                ? refuse("No")
+                : undefined,
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("fan")
+          .error(() => {
+            handled++;
+            return { recovered: true };
+          })
+          .from(direct())
+          .split()
+          .to(noop())
+          .aggregate(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    await t.client.sendDirect("fan", [1, 2]);
+    await t.drain();
+    expect(handled).toBeGreaterThan(0);
+    const parents = t.ctx.getStore("routecraft.split.parents" as never) as
+      Map<string, unknown> | undefined;
+    expect(parents?.size ?? 0).toBe(0);
+  });
 });
 
 describe("exit validate", () => {

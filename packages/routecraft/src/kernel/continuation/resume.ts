@@ -46,7 +46,12 @@ import {
 } from "./serialize.ts";
 import type { DetachedKind } from "../../pipeline/chain-policy.ts";
 import { type DeferSite, resolvedSitesOf } from "./sites.ts";
-import { routeTags, type ErrorHook, type StepHook } from "../hooks.ts";
+import {
+  admittedBy,
+  routeTags,
+  type ErrorHook,
+  type StepHook,
+} from "../hooks.ts";
 import type { Principal } from "../../principal.ts";
 import { DEFERRAL_FORMAT, MAX_STORED_MESSAGE, resumable } from "./types.ts";
 import type {
@@ -515,7 +520,12 @@ export async function reviveDeferral(
     const parker = deferral.errorPath?.handler;
     if (parker !== undefined && parker !== "route") {
       const tags = routeTags(route.definition);
-      if (context.hooks?.stepParker(parker, deferral.routeId, tags)) {
+      const stepParker = context.hooks?.stepParker(
+        parker,
+        deferral.routeId,
+        tags,
+      );
+      if (stepParker && admittedBy(stepParker.hook as StepHook, exchange)) {
         setStepHookResume(exchange, { hook: parker, input: payload });
       } else if (
         !context.errorHooks(route).decide.some((entry) => entry.id === parker)
