@@ -46,7 +46,7 @@ import {
 } from "./serialize.ts";
 import type { DetachedKind } from "../../pipeline/chain-policy.ts";
 import { type DeferSite, resolvedSitesOf } from "./sites.ts";
-import type { ErrorHook, StepHook } from "../hooks.ts";
+import { routeTags, type ErrorHook, type StepHook } from "../hooks.ts";
 import type { Principal } from "../../principal.ts";
 import { DEFERRAL_FORMAT, MAX_STORED_MESSAGE, resumable } from "./types.ts";
 import type {
@@ -513,8 +513,18 @@ export async function reviveDeferral(
     });
     // The step hook that parked decides the step it parked in front of.
     const parker = deferral.errorPath?.handler;
-    if (parker !== undefined && context.hooks?.stepParker(parker)) {
-      setStepHookResume(exchange, { hook: parker, input: payload });
+    if (parker !== undefined && parker !== "route") {
+      const tags = routeTags(route.definition);
+      if (context.hooks?.stepParker(parker, deferral.routeId, tags)) {
+        setStepHookResume(exchange, { hook: parker, input: payload });
+      } else if (
+        !context.errorHooks(route).decide.some((entry) => entry.id === parker)
+      ) {
+        // Nothing left to hand the decision to: the step must not run without it.
+        throw rcError("RC5048", undefined, {
+          message: `Deferral "${id}" was parked by "${parker}", which no longer decides route "${deferral.routeId}". The resume is refused rather than run the step undecided.`,
+        });
+      }
     }
     // Internals, not headers: step state must not re-serialize into a second deferral.
     // An error-path park re-enters the step that failed, which deferred nothing.
@@ -1212,7 +1222,11 @@ function liveErrorPathSchema(
   if (errorPath.handler !== undefined) {
     const parker =
       hooks.find((entry) => entry.id === errorPath.handler) ??
-      context.hooks?.stepParker(errorPath.handler);
+      context.hooks?.stepParker(
+        errorPath.handler,
+        route.definition.id,
+        routeTags(route.definition),
+      );
     return parker ? (parker.hook as ErrorHook | StepHook).input : undefined;
   }
   const declared = [

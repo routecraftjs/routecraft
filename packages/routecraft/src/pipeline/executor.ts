@@ -611,14 +611,6 @@ export async function runPipeline(
       const deferHandle = defers
         ? deferHandleFor(deps.context, deps.routeId, stepExchange, declared)
         : undefined;
-      const perStep: StepContext = {
-        ...stepContext,
-        forward: deps.buildForward(stepExchange),
-        ...(deferHandle ? { defer: deferHandle } : {}),
-        ...(declaresResume(step)
-          ? { resume: resumeFnFor(deps.context, deps.route, stepExchange) }
-          : {}),
-      };
       const stepHooks = stepHooksAround(deps, step);
       let entering = stepExchange;
       let parked: Exchange | undefined;
@@ -626,7 +618,17 @@ export async function runPipeline(
         const decided = await stepHooks.before(stepExchange);
         if (decided.kind === "parked") parked = decided.exchange;
         else entering = decided.exchange;
+        // The run may have been abandoned while a hook waited; its step must not start.
+        if (deps.abortSignal?.aborted) break;
       }
+      const perStep: StepContext = {
+        ...stepContext,
+        forward: deps.buildForward(entering),
+        ...(deferHandle ? { defer: deferHandle } : {}),
+        ...(declaresResume(step)
+          ? { resume: resumeFnFor(deps.context, deps.route, entering) }
+          : {}),
+      };
       // Same conversion as executeStep, inline so a step costs no extra tick.
       let outcome: StepOutcome;
       if (parked !== undefined) {
@@ -638,7 +640,33 @@ export async function runPipeline(
           if (!isDeferSignal(err)) throw err;
           outcome = { kind: "defer", exchange: entering, request: err.ticket };
         }
-        if (stepHooks) outcome = await stepHooks.after(outcome);
+        if (stepHooks) {
+          if (
+            outcome?.kind === "fanOut" &&
+            step.operation === OperationType.SPLIT
+          ) {
+            // Owned before the after hooks run, so a refused child still releases its group.
+            for (const child of outcome.exchanges) {
+              const opened = splitGroupOf(child);
+              if (opened !== undefined) ownGroups.add(opened);
+            }
+          }
+          const settled = outcome;
+          try {
+            outcome = await stepHooks.after(outcome);
+          } catch (err) {
+            // An aggregate hands back the parent: its refusal is the parent's failure.
+            if (
+              settled !== undefined &&
+              "exchange" in settled &&
+              settled.exchange !== undefined &&
+              settled.exchange.id !== exchange.id
+            ) {
+              exchange = settled.exchange;
+            }
+            throw err;
+          }
+        }
       }
       if (deferHandle && outcome?.kind !== "defer") {
         if (deferWasRaised(deferHandle)) {

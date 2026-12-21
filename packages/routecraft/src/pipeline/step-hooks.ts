@@ -89,6 +89,22 @@ class StepHookDeferral {
 }
 
 /**
+ * The before hooks a resume runs: a parking hook ordered ahead of the one
+ * that parked already let the exchange through, so asking it again would
+ * park the exchange once more and no chain of approvals could finish.
+ */
+function passedParkersDropped(
+  hooks: readonly InstalledHook[],
+  parker: string,
+): readonly InstalledHook[] {
+  const at = hooks.findIndex((entry) => entry.id === parker);
+  if (at <= 0) return hooks;
+  return hooks.filter(
+    (entry, i) => i >= at || (entry.hook as StepHook).mayDefer !== true,
+  );
+}
+
+/**
  * The `step` hooks that run around this step, or `undefined` when none do,
  * so a route nobody hooks pays one cached lookup per step.
  *
@@ -128,7 +144,9 @@ export function stepHooksAround(
       try {
         next = await runExchangeHooks(
           selection.table,
-          selection.before,
+          resume === undefined
+            ? selection.before
+            : passedParkersDropped(selection.before, resume.hook),
           exchange,
           info,
           (entry, current): HookCall | undefined => {
