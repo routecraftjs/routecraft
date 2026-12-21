@@ -77,7 +77,8 @@ As of 0.8 (see [plugin-architecture.md](./plugin-architecture.md) section 3):
   pair are ordinary steps the providers return.
 - **Plugin hooks sit in named slots between positions**: `beforeAuth`
   before `authorize`, `afterAuth` after it, `admitted` once `input` has
-  run, `perAttempt` inside `retry` and outside `timeout`, `exit` after
+  run, `perAttempt` inside `retry` and outside `timeout`, `step` before
+  and after every step the author wrote, `exit` after
   the pipeline and before the output stage, and `error` beside the
   catch boundary. Order within a slot is phase first (observe, mutate,
   validate), then the plugin list; see plugin-architecture.md section 3.

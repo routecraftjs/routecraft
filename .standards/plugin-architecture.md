@@ -258,7 +258,7 @@ The chain around every route has a fixed order. Two kinds of place:
 | `perAttempt`                          | slot      | wrappers                                     |
 | `timeout`, `concurrency`              | positions | `RESILIENCE`                                 |
 | `cacheCheck`                          | position  | the kernel, over `CACHE_STORE` |
-| the pipeline                          |           | the route's steps                            |
+| the pipeline                          |           | the route's steps; `step` hooks around each  |
 | `cacheStore`                          | position  | the kernel, over `CACHE_STORE` |
 | `exit`                                | slot      | hooks, over completed exchanges only         |
 
@@ -272,8 +272,8 @@ A hook names a slot and a phase, never another plugin.
 | `mutate`   | return a changed exchange              |                                                |
 | `validate` | allow, or refuse with `refuse(reason)` | returning a changed exchange is `RC1115`       |
 
-A slot runs observe, then mutate, then validate. `exit` has no validate phase
-(`RC1115` at compile). In the `error` slot `mutate` is the deciding phase: a
+A slot runs observe, then mutate, then validate. A refusal in `exit` stops the
+reply. In the `error` slot `mutate` is the deciding phase: a
 hook answers with a recovery (a body, `recovery.drop`, `recovery.defer`) or
 `undefined` to pass, and the first answer decides. Inside a phase, hooks run in
 the order the application lists the plugins.
@@ -283,6 +283,19 @@ A refusal throws `RC5068` naming the hook (or, for a route's own `.validate()` s
 written for the caller; a refusal from any other step is an ordinary value
 or failure. A refusal is not retryable, so a refusing step should throw an
 outage as a plain error, which `.retry()` still retries.
+
+The `step` slot is the one slot inside the pipeline. Its hooks declare `when:
+"before" | "after"` and run around every step the author wrote, nested branches
+included, and around none of the framework's own steps (positions, slot steps,
+`parse`, `input`). A wrapped step is one step. The hook sees what enters the
+step and what it produced, never what the adapter does inside: adapters stay
+black boxes, and nothing is asked of them beyond the factory arguments they
+already record (`info.step.args`). A `before` `validate` hook that declares
+`mayDefer` parks through `info.defer()` at the step's error-path site, so the
+resume re-runs the step and the parking hook decides it first
+(`info.resumed`). The park reuses the error-path record (`origin: "step"`,
+`handler` the hook id), so the resume door reads the hook's `input` back live
+exactly as it does an error hook's.
 
 Two mutate hooks writing the same header in one slot: the later wins and the
 framework warns once per route naming both. A hook that declares `writes`
@@ -408,6 +421,24 @@ craft().id("orders").from(source).dedupe({ key: (o) => o.id }).to(sink);
 - A step factory builds a new step per call: the method labels and tags what
   it returns, and a step it already returned (or a frozen one) is `RC1116`.
   A step named like a builder method or field is `RC1116` too.
+- `wrappers` and `routeOptions` give a plugin the reach of the core dual-mode
+  wrappers. A `wrappers` entry returns the fold `wrapper(run, identity)` builds
+  (a `WrapperStep`, so `RC5003`, stacking order and the identity walk are the
+  core wrappers'), pushed onto the pending-wrapper stack after `.from()`. A
+  `routeOptions` entry returns a value stored per call under
+  `RouteDefinition.pluginOptions[pluginId][name]`, a non-chain field the
+  declaring plugin reads in its own hooks. One name in both is one method
+  whose position picks the mode; a name that is also a step or another
+  plugin's method is `RC1116`. A hook declared `uses: true` applies only to
+  routes that call one of its plugin's methods, so a `mayDefer` hook behind
+  a route method leaves every other route undeferrable.
+- `stepOptions` attach a value to the next step instead of folding around
+  it: stamped on the outermost fold, read by the declaring plugin's `step`
+  hooks as `info.step.options[pluginId][name]`, folded into the continuation
+  digest. Use one when the plugin must refuse or park at the step, which a
+  wrapper cannot. A pending one with no step after it is `RC2001`, as a
+  pending wrapper is, in a branch too. One name in `routeOptions` and
+  `stepOptions` is one method; one in `wrappers` and `stepOptions` is `RC1116`.
 - `test/type-budget.bun.test.ts` installs ten plugins and fails when `tsc` over
   the fixture exceeds its time budget or a wrong argument stops producing a
   readable error.

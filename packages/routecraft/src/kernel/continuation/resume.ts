@@ -15,6 +15,7 @@ import {
   HeadersKeys,
   setExchangeRoute,
   setRevival,
+  setStepHookResume,
 } from "../../exchange.ts";
 import type { Route } from "../../route.ts";
 import type { Adapter, ExchangeScoped, Step } from "../../types.ts";
@@ -45,7 +46,12 @@ import {
 } from "./serialize.ts";
 import type { DetachedKind } from "../../pipeline/chain-policy.ts";
 import { type DeferSite, resolvedSitesOf } from "./sites.ts";
-import type { ErrorHook } from "../hooks.ts";
+import {
+  admittedBy,
+  routeTags,
+  type ErrorHook,
+  type StepHook,
+} from "../hooks.ts";
 import type { Principal } from "../../principal.ts";
 import { DEFERRAL_FORMAT, MAX_STORED_MESSAGE, resumable } from "./types.ts";
 import type {
@@ -435,6 +441,32 @@ export async function reviveDeferral(
     );
   }
 
+  // Checked before the claim: a decision nobody can apply must not spend the record.
+  const parker = deferral.errorPath?.handler;
+  let stepParker: string | undefined;
+  if (parker !== undefined && parker !== "route") {
+    const live = context.hooks?.stepParker(
+      parker,
+      deferral.routeId,
+      routeTags(route.definition),
+    );
+    if (live && admittedBy(live.hook as StepHook, deferral.exchange)) {
+      stepParker = parker;
+    } else if (
+      deferral.errorPath?.handlerSlot === "step" ||
+      !context.errorHooks(route).decide.some((entry) => entry.id === parker)
+    ) {
+      return await refuseContinuation(
+        context,
+        runtime,
+        route,
+        deferral,
+        "parking hook no longer applies",
+        `Deferral "${id}" was parked by "${parker}", which no longer decides route "${deferral.routeId}". The resume is refused rather than run the step undecided.`,
+      );
+    }
+  }
+
   // A Standard Schema cannot be persisted, so only the live one can validate.
   let payload: unknown = request.input;
   if (site.schema) {
@@ -510,6 +542,10 @@ export async function reviveDeferral(
       ...(request.resumedBy ? { resumedBy: request.resumedBy } : {}),
       ...(runAs ? { elevated: runAs } : {}),
     });
+    if (stepParker !== undefined) {
+      // The step hook that parked decides the step it parked in front of.
+      setStepHookResume(exchange, { hook: stepParker, input: payload });
+    }
     // Internals, not headers: step state must not re-serialize into a second deferral.
     // An error-path park re-enters the step that failed, which deferred nothing.
     if (site.site.reentrant && !deferral.errorPath) {
@@ -1204,8 +1240,16 @@ function liveErrorPathSchema(
   if (errorPath.handler === "route") return route.definition.errorPathSchema;
   const hooks = context.errorHooks(route).decide;
   if (errorPath.handler !== undefined) {
-    const parker = hooks.find((entry) => entry.id === errorPath.handler);
-    return parker ? (parker.hook as ErrorHook).input : undefined;
+    const parker =
+      (errorPath.handlerSlot === "step"
+        ? undefined
+        : hooks.find((entry) => entry.id === errorPath.handler)) ??
+      context.hooks?.stepParker(
+        errorPath.handler,
+        route.definition.id,
+        routeTags(route.definition),
+      );
+    return parker ? (parker.hook as ErrorHook | StepHook).input : undefined;
   }
   const declared = [
     route.definition.errorPathSchema,

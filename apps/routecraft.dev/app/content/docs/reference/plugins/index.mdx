@@ -79,6 +79,9 @@ The command line reads a project and nothing else: `craft.config.ts` default-exp
 | `hooks` | `Hooks` | Hooks in the chain's [slots](#slots), or at a point another plugin declares. |
 | `points` | `{ name: string }[]` | Moments this plugin declares and invokes from its own steps, where other plugins add hooks. |
 | `steps` | `Record<string, StepFactory>` | Route methods this plugin adds, by name. See [steps](#steps). |
+| `wrappers` | `Record<string, WrapperFactory>` | Methods that wrap the next step, like `.retry()`. See [wrappers and route options](#wrappers-and-route-options). |
+| `routeOptions` | `Record<string, RouteOptionFactory>` | Methods that configure the whole route before `.from()`, like `.authorize()`. See [wrappers and route options](#wrappers-and-route-options). |
+| `stepOptions` | `Record<string, StepOptionFactory>` | Methods that attach a value to the next step, read by the plugin's `step` hooks. See [step options](#step-options). |
 | `facet` | `(exchange) => view` | What `ex.<namespace>` reads. See [facets](#facets). |
 | `tooling` | `{ commands?, logins? }` | What the plugin gives the tools around an application: commands for `craft`, and logins for `craft connect`. Read without binding. See [tooling](#tooling). |
 | `bind(c)` | `(c: PluginContext) => void \| Promise<void>` | Require, provide, observe, register routes. Runs in dependency order. |
@@ -276,7 +279,7 @@ The chain around every route runs in a fixed order. **Positions** belong to the 
 | `perAttempt` | slot | wrappers |
 | `timeout`, `concurrency` | positions | `RESILIENCE` |
 | `cacheCheck` | position | the kernel, over `CACHE_STORE` |
-| the pipeline | | the route's steps |
+| the pipeline | | the route's steps; the `step` slot runs before and after each one |
 | `cacheStore` | position | the kernel, over `CACHE_STORE` |
 | `exit` | slot | hooks, over completed exchanges only |
 
@@ -292,7 +295,37 @@ The resilience methods and `.cache()` placed after `.from()` are the same positi
 | `mutate` | return `{ headers?, body? }` to change the exchange, or nothing | writing an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.split_hierarchy`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`) is `RC1115`. A body patch is applied as returned and never re-validated: in `beforeAuth` and `afterAuth` the route's `.input()` validates it afterwards, in `admitted` and `exit` it is trusted, so a hook there adds to the validated shape rather than replacing it, and a hook that must replace the body belongs in `afterAuth` |
 | `validate` | return nothing to allow, or `refuse(reason, { kind? })` to refuse | returning anything else is `RC1115`; a refusal fails the run with [`RC5068`](/docs/reference/errors#rc-5068), and a door answers the caller with the kind (`invalid`, `unauthenticated`, `forbidden` by default, `not_found`, `conflict`, `gone`, `rate_limited`, `unavailable`) and the reason. A route's own [`.validate()`](/docs/reference/operations/validate) step refuses the same way, by returning or throwing `refuse()` |
 
-A slot runs observe, then mutate, then validate. `exit` has no validate phase. In the `error` slot the phases are `observe` and `mutate`, and `mutate` is the deciding phase: a hook answers with a recovery body, `recovery.drop()`, `recovery.defer(...)` or `recovery.rethrow()`, or `undefined` to pass, and the first answer decides. Inside a phase, hooks run in the order the application lists the plugins. When two mutate hooks write the same header in one slot, the later wins and the framework warns once per route naming both.
+A slot runs observe, then mutate, then validate. In `exit`, `observe` and `mutate` run before the route's `.output()` schema and `validate` runs after it, over the reply the caller would receive. A refusal in `exit` stops the reply: the caller gets `RC5068` instead of the body. The work has completed, so neither the route's `.error()` nor the `error` slot sees it and nothing can recover it. In the `error` slot the phases are `observe` and `mutate`, and `mutate` is the deciding phase: a hook answers with a recovery body, `recovery.drop()`, `recovery.defer(...)` or `recovery.rethrow()`, or `undefined` to pass, and the first answer decides. Inside a phase, hooks run in the order the application lists the plugins. When two mutate hooks write the same header in one slot, the later wins and the framework warns once per route naming both.
+
+The `step` slot runs around every step the route's author wrote, steps inside `.choice()`, `.multicast()` and other branches included, and around none of the framework's own (the chain positions, the slot steps, `parse` and `input`). A wrapped step is one step: its hooks run once, outside the wrapper's attempts. Each hook declares `when`. A `before` hook sees the exchange about to enter the step: a `mutate` changes what the step receives, a `validate` refusal means the step never runs. An `after` hook sees what the step produced, before the route continues: a `validate` refusal keeps it from reaching the rest of the route. A split's children are each checked; a step that dropped or parked produced nothing to check. The hook sees what enters and leaves the step, never what the adapter does inside it.
+
+```ts
+import { definePlugin, refuse, type StepView } from '@routecraft/routecraft'
+
+declare function allowed(args: StepView['args']): boolean
+declare function record(step: StepView): void
+
+definePlugin({
+  id: "acme.audit",
+  hooks: {
+    step: [
+      {
+        id: "gate",
+        when: "before",
+        phase: "validate",
+        runs: ["normal", "resume"],
+        run: (ex, info) =>
+          info.step.adapterId === "routecraft.adapter.http" && !allowed(info.step.args)
+            ? refuse("Host not allowed")
+            : undefined,
+      },
+      { id: "trace", when: "after", phase: "observe", run: (ex, info) => record(info.step) },
+    ],
+  },
+});
+```
+
+A `before` `validate` hook that declares `mayDefer` may park the exchange in front of the step with `info.defer(request)`, which takes what `recovery.defer()` takes. The resume re-runs the step's `before` hooks, and the hook that parked runs with `info.resumed.input` set, whatever its `runs` says: it decides the step it parked. A parking hook ordered ahead of it already let the exchange through and is not asked again, so a chain of approvals finishes. When the hook that parked no longer applies to the route (removed, disabled, or no longer selecting it or its source), the resume is refused with [`RC5048`](/docs/reference/errors#rc-5048) rather than run the step undecided. `info.defer` is absent where the step cannot park in place (inside a split, for one); a hook that must park there refuses instead.
 
 `perAttempt` takes wrappers rather than phased hooks: `{ wrap(proceed, exchange, info) }`. A wrapper surrounds every attempt of the route's work at route scope, inside the `.retry()` declared before `.from()` and outside `.timeout()`; it may time, trace or guard an attempt and may throw, but does not change the exchange. A `.retry()` placed after `.from()` is a step inside the route's work, so its attempts run inside one wrapper call. Wrappers run in plugin list order; `hooks.order` does not address `perAttempt`, which has no phases. An observe or mutate hook that throws in an exchange slot fails the exchange; in the `error` slot an observe hook that throws is logged and the rest of the slot still runs.
 
@@ -304,16 +337,18 @@ A slot runs observe, then mutate, then validate. `exit` has no validate phase. I
 | `phase` | all but `perAttempt` | `observe`, `mutate` or `validate`. |
 | `run(exchange, info)` | exchange slots and points | The hook. |
 | `run(error, exchange, info)` | `error` | The error hook. |
+| `when` | `step` | `before` or `after` the step. Required in `step`; anything else is `RC1115`. |
 | `wrap(proceed, exchange, info)` | `perAttempt` | The wrapper. |
 | `routes` | all | Only these route ids. Combined with `tags` as alternatives. |
 | `tags` | all | Only routes carrying one of these tags. |
+| `uses` | all | `true`: only routes that call one of this plugin's steps, wrappers, route options or step options. Must match as well as `routes` / `tags`. A `mayDefer` hook declared this way makes only those routes deferrable. |
 | `sources` | all but `perAttempt` | Only exchanges admitted through one of these sources, by `adapterId` (what `sourceOf(exchange)` returns, for example `routecraft.adapter.argv`). Must match as well as `routes` / `tags`. An empty list, or `sources` in `perAttempt`, is `RC1115`. A selector, never authentication: it says which door an exchange came through, not who sent it. |
 | `runs` | all | The run kinds the hook applies to: `normal`, `resume`, `debounce`, `errorChannel`. Defaults to `normal` only, except in `error`, which defaults to every kind. `beforeAuth`, `afterAuth` and `admitted` see admissions only: a normal run, and an admission resume (a park raised before the route admitted the exchange), which runs `afterAuth` and `admitted` around the `authorize` it re-runs. An admission resume is an admission, so those slots see it as kind `normal` and a hook keeping the default runs on it; the `error` slot, points and `perAttempt` see the same run as kind `resume`. |
 | `writes` | `mutate` | The headers the hook writes, so a conflict is reported at start rather than on the first request. |
-| `mayDefer` | `error` | The hook may answer `recovery.defer()`. Makes every route it applies to deferrable, so the application refuses to start without a deferral runtime ([`RC5052`](/docs/reference/errors#rc-5052)). |
-| `input` | `error` | What a resume payload must satisfy when the hook parks with `recovery.defer(request)`. The request carries the parking options; the schema is this field. Read back live at the resume door and validated there ([`RC5049`](/docs/reference/errors#rc-5049)); a schema that changed or disappeared under a parked exchange refuses the resume ([`RC5048`](/docs/reference/errors#rc-5048)). |
+| `mayDefer` | `error`, `step` | The hook may answer `recovery.defer()`, or in `step` call `info.defer()`; only a `before` `validate` step hook may declare it. Makes every route it applies to deferrable, so the application refuses to start without a deferral runtime ([`RC5052`](/docs/reference/errors#rc-5052)). |
+| `input` | `error`, `step` | What a resume payload must satisfy when the hook parks with `recovery.defer(request)` or `info.defer(request)`; only with `mayDefer`. The request carries the parking options; the schema is this field. Read back live at the resume door and validated there ([`RC5049`](/docs/reference/errors#rc-5049)); a schema that changed or disappeared under a parked exchange refuses the resume ([`RC5048`](/docs/reference/errors#rc-5048)). |
 
-`info` carries `routeId`, `tags`, `slot` and `kind`. An error hook's `info` also carries `execution` (`1` on the first run, `2` once the exchange is a resumed continuation) and `forward`, which sends to a `direct()` endpoint under the failing exchange's principal.
+`info` carries `routeId`, `tags` (the route's tags), `slot` and `kind`, plus `exchangeTags`: the tags a [`.tag()`](/docs/reference/operations/tag) after `.from()` has put on the exchange so far, empty when none. A step hook's `info` also carries `when`, `step` (`operation`, `label`, the adapter's `adapterId`, `args`: the arguments its factory recorded, absent for a function-form step, and `options`: the [step options](#step-options) placed on it), `defer` and `resumed`. An error hook's `info` also carries `execution` (`1` on the first run, `2` once the exchange is a resumed continuation) and `forward`, which sends to a `direct()` endpoint under the failing exchange's principal.
 
 An error hook that throws is reported as `route:error-handler:failed` with `scope: "slot"` and the hook's id under `hook`, and the slot continues to the next hook. A failure an error hook decides reaches neither `context:error` nor `route:exchange:failed`.
 
@@ -348,6 +383,86 @@ Each entry of a plugin's `steps` becomes a builder method of that name. The entr
 | `FacetTypes<S>` | An interface a plugin merges its facet type into, under its namespace, when the facet's type depends on the route's state. |
 
 A route that uses a plugin's step refuses to start unless the plugin is installed (`RC1111`). Two plugins declaring one step, or a step named after a builder method, is `RC1116`. So is a step named `then` or `toJSON`, which the language reads off every object.
+
+### Wrappers and route options \{#wrappers-and-route-options}
+
+```ts
+import { definePlugin, wrapper } from "@routecraft/routecraft";
+
+declare function limiter(max: number): {
+  run<T>(work: () => Promise<T>): Promise<T>;
+};
+
+export const bulkhead = definePlugin({
+  id: "acme.bulkhead",
+  wrappers: {
+    bulkhead: (opts: { max: number }) =>
+      wrapper((next) => limiter(opts.max).run(next), {
+        kind: "acme.bulkhead",
+        options: opts,
+      }),
+  },
+  routeOptions: {
+    bulkhead: (opts: { max: number }) => opts,
+  },
+});
+```
+
+```ts skip="fragment: project installs the bulkhead plugin above"
+project
+  .craft()
+  .bulkhead({ max: 10 }) // before .from(): stored on the route
+  .from(source)
+  .bulkhead({ max: 2 }) // after .from(): wraps the next step
+  .to(slow);
+```
+
+Each entry of `wrappers` becomes a method that wraps the next step, as the core resilience wrappers do: the first-declared wrapper is outermost, and the operations no wrapper may wrap (`aggregate`, `split`, `debounce`, a step that always defers) are [`RC5003`](/docs/reference/errors#rc-5003). The entry takes the method's arguments and returns the fold `wrapper(run, identity)` builds, or a fold that returns a `WrapperStep` subclass; anything else is `RC1117`. `run(next, exchange, ctx)` calls `next()` to run the wrapped step and returns its outcome, a substitute, or throws. The identity's `kind`, `version` and `options` enter the continuation digest and a step cache's key, as a core wrapper's do: state in `options` everything that configures the wrapper.
+
+Each entry of `routeOptions` becomes a method that configures the route being staged. It returns the value to store, and may throw to refuse its arguments. The route keeps every call's value in call order under `definition.pluginOptions[pluginId][name]`, which the plugin reads through `c.routes.get(routeId)` in its hooks. The values are read live: a resumed exchange runs under the route's current values, which are not part of the continuation digest or a cache key, so put anything a resume must not cross in a step option instead. A route option that is not also a wrapper stages the next route wherever it is called, as `.id()` does; inside a branch it is `RC2001`, and so is a wrapper called before `.from()`.
+
+A name in both `wrappers` and `routeOptions` of one plugin is one method whose position picks the mode. The methods are typed by position: wrappers exist after `.from()` and take callbacks typed at the route's body (`Body`), route options exist before it. A name that is also a step, a builder method, or another plugin's method is `RC1116`. A route that uses a plugin's wrapper or route option refuses to start unless the plugin is installed (`RC1111`).
+
+### Step options \{#step-options}
+
+A wrapper runs the next step but cannot refuse it through the chain or park it for an answer. A plugin that needs that declares a step option and does the work in its own [`step` hooks](#slots), which can.
+
+```ts
+import { definePlugin, refuse } from "@routecraft/routecraft";
+
+declare function rulesFor(names: readonly unknown[]): { allows(body: unknown): boolean };
+
+export const checks = definePlugin({
+  id: "acme.checks",
+  routeOptions: { check: (rules: string) => rules },
+  stepOptions: { check: (rules: string) => rules },
+  hooks: {
+    step: {
+      id: "check",
+      when: "before",
+      phase: "validate",
+      run: (exchange, info) => {
+        const names = info.step.options?.["acme.checks"]?.["check"];
+        if (names && !rulesFor(names).allows(exchange.body)) {
+          return refuse("Not allowed here");
+        }
+      },
+    },
+  },
+});
+```
+
+```ts skip="fragment: project installs the checks plugin above"
+project
+  .craft()
+  .check("route-rules") // before .from(): a route option
+  .from(source)
+  .check("no-secrets")
+  .check("customer-mail") // both attach to the next step
+  .to(mail);
+```
+
+Each entry of `stepOptions` becomes a method after `.from()` that returns the value to attach, and may throw to refuse its arguments. Every call before a step attaches to that step, in call order, and the plugin's `step` hooks read them as `info.step.options[pluginId][name]`. The method adds no step of its own. Inside a branch it attaches to the next step of that branch; one called before `.choice()`, `.split()` or `.multicast()` attaches to that step, not to the steps inside it. A step option with no step after it, at the end of a route or of a branch, is `RC2001`. The values enter the continuation digest, so a resume does not cross a change to them. A name in both `routeOptions` and `stepOptions` of one plugin is one method whose position picks the mode; a name in both `wrappers` and `stepOptions` is `RC1116`.
 
 ### Refusing steps \{#refusing-steps}
 

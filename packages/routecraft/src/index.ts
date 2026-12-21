@@ -47,6 +47,7 @@ export {
   type Exchange,
   type ExchangeHeaders,
   deferralOf,
+  exchangeTagsOf,
   HeadersKeys,
   type HeaderValue,
   type HeaderLiteral,
@@ -131,6 +132,10 @@ export {
   type RouteHookView,
   type RunKind,
   type Slot,
+  type StepHook,
+  type StepHookInfo,
+  type StepHookResume,
+  type StepView,
   type ValidateHook,
   type WrapperHook,
 } from "./kernel/hooks.ts";
@@ -466,7 +471,7 @@ export {
   none,
 } from "./operations/enrich.ts";
 
-export { WrapperStep } from "./operations/wrapper.ts";
+export { WrapperStep, wrapper, type WrapperRun } from "./operations/wrapper.ts";
 export { ErrorWrapperStep } from "./operations/error-wrapper.ts";
 export {
   CacheWrapperStep,
@@ -513,8 +518,10 @@ export {
   type AnyRouteBuilder,
   type RoutesArgument,
   type PreFromBuilder,
+  type PreFromSurface,
   type PreFromStaging,
   type PreFromTypedBuilder,
+  type PreFromTypedSurface,
   type RouteOptions,
 } from "./builder.ts";
 
@@ -551,6 +558,12 @@ export {
   type FacetTypes,
   type DerivedStepMethods,
   type PluginMethods,
+  type PluginRouteOptions,
+  type RouteOptionFactory,
+  type StepOptionFactory,
+  type PluginOptionValues,
+  type StepWrapper,
+  type WrapperFactory,
   type StepFactory,
   type StepMethods,
   type TypedStep,

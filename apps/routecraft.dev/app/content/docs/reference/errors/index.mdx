@@ -169,7 +169,7 @@ Move the contribution into `bind(c)`. Work that needs running routes belongs in 
 Route needs a port nobody provides
 
 **Why it happens**  
-A route uses something only a plugin can provide and no installed plugin provides it: a chain position such as `.retry()` or `.authorize()` whose provider was removed, a step such as `.defer()` or a third-party plugin's method on a route started in an application that does not install that plugin, or a read of that plugin's facet (`ex.deferral`) in such a route. A step or position fails the start; a facet fails at the read; a resilience method or `.cache()` wrapping one step after `.from()` fails when the exchange reaches it.
+A route uses something only a plugin can provide and no installed plugin provides it: a chain position such as `.retry()` or `.authorize()` whose provider was removed, a step such as `.defer()` or a third-party plugin's method (a step, wrapper, route option or step option) on a route started in an application that does not install that plugin, or a read of that plugin's facet (`ex.deferral`) in such a route. A step or position fails the start; a facet fails at the read; a resilience method or `.cache()` wrapping one step after `.from()` fails when the exchange reaches it.
 
 **Suggestion**  
 Install the plugin the message names, in the same application that runs the route. A route built with a project's `craft()` must run in a context started from that project's config.
@@ -205,25 +205,25 @@ Give the plugin a different `namespace`.
 Hook broke its phase
 
 **Why it happens**  
-An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`, `routecraft.peer.address`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`exit` and `error` have no `validate`), or a `perAttempt` hook is not a wrapper.
+An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.tags`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`, `routecraft.peer.address`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`error` has no `validate`), a `perAttempt` hook is not a wrapper, a `step` hook omits `when` or declares one other than `before` or `after`, a hook outside `step` declares `when`, or a step hook declares `mayDefer` without being a `before` `validate` hook, or `input` without `mayDefer`.
 
 **Suggestion**  
 Return nothing from `observe`, change the exchange only in `mutate`, and decide only in `validate`. A `perAttempt` hook is `{ wrap(proceed, exchange, info) }` and calls `proceed()` exactly once; calling it twice is this error too.
 
 ## RC1116
-Two plugins declare one step
+Two plugins claim one route method
 
 **Why it happens**  
-Two installed plugins declare a step with the same name, or a plugin declares a step named after a method or field the builder already has (`to`, `transform`, `filter`, ...). A route method can mean one thing. The same code refuses a step factory that returns a step object it already returned, or a frozen one: the method labels and tags what the factory returns, so one shared object would be claimed by every route that used it.
+Two installed plugins declare a route method (a step, wrapper, route option or step option) with the same name, or a plugin declares one named after a method or field the builder already has (`to`, `transform`, `filter`, ...). One plugin may give a route option the name of its own wrapper or step option, since position picks the mode, but not a step the name of anything else, nor a wrapper and a step option one name: after `.from()` the method could mean either. A route method can mean one thing. The same code refuses a step factory that returns a step object it already returned, or a frozen one: the method labels and tags what the factory returns, so one shared object would be claimed by every route that used it.
 
 **Suggestion**  
-Remove one of the plugins, or rename the step. Build a new step on every call of a step factory.
+Remove one of the plugins, or rename the method. Build a new step on every call of a step factory.
 
 ## RC1117
 Invalid plugin descriptor
 
 **Why it happens**  
-Something installed as a plugin is not a valid descriptor: it has no dotted `id`, it still has the pre-0.8 `apply(ctx)` shape, a `requires`, `optional`, `provides` or `replaces` list holds something other than ports, a hook or lifecycle field is not a function, a hook has no `id`, a `repeatable` plugin declares what only one install may (a port it provides or replaces, hooks, points, steps, a facet or tooling commands), or its `tooling` is malformed: a command key that is not one word of letters, digits, `-` and `_`, or `logins` that does not return login objects. Raised before any plugin binds. The command line raises it too, for a plugin that declares commands under a verb `craft` keeps or under the name of a subcommand `craft` ships (see [plugin commands](/docs/reference/cli#plugin-commands)).
+Something installed as a plugin is not a valid descriptor: it has no dotted `id`, it still has the pre-0.8 `apply(ctx)` shape, a `requires`, `optional`, `provides` or `replaces` list holds something other than ports, a hook or lifecycle field is not a function, a hook has no `id`, a `repeatable` plugin declares what only one install may (a port it provides or replaces, hooks, points, steps, wrappers, route or step options, a facet or tooling commands), a `wrappers` entry's fold returns something other than a `WrapperStep` (build it with `wrapper()`), or its `tooling` is malformed: a command key that is not one word of letters, digits, `-` and `_`, or `logins` that does not return login objects. Raised before any plugin binds. The command line raises it too, for a plugin that declares commands under a verb `craft` keeps or under the name of a subcommand `craft` ships (see [plugin commands](/docs/reference/cli#plugin-commands)).
 
 **Suggestion**  
 Build the plugin with `definePlugin({ id, ... })`. The message names the plugin's position, or the plugin that brought it, and the field at fault. Every hook names itself with `id`, because `hooks.order` and `hooks.disable` address it as `pluginId/id` and a name that followed the function or its position would move under that config. A pre-0.8 plugin moves `apply` into `bind(c)` and `teardown` into `stop(c, info)`; see the [0.7 to 0.8 migration guide](/docs/migrating/0.7-to-0.8).
@@ -260,6 +260,8 @@ Invalid operation type
 
 **Why it happens**  
 Either a step received unsupported input (e.g. `split()` on a non-array), or `from()` was called with no sources, or with multiple sources but without a preceding `input({ body })`. Multi-ingress routes share one pipeline, so they need one shared input schema to validate and normalize every channel to the same body type.
+
+A plugin method in the wrong place raises it too: a route option after `.from()` inside a branch, a wrapper or step option before `.from()`, or a wrapper or step option with no step after it, at the end of a route or of a branch.
 
 **Suggestion**  
 Use a supported operator and verify the step name. For a multi-ingress route, declare `input({ body })` before `from()`, or expose each channel as its own single-source route.
@@ -1038,7 +1040,7 @@ Notify by forwarding to a route your application owns rather than calling a mail
 Refused by a validate hook or a step
 
 **Why it happens**  
-A plugin's `validate` hook returned `refuse(reason, { kind })` for this exchange, or the route's own `.validate()` validator returned or threw one, or a plugin step built with `step(fn, { refuses: true })` did. The message names the hook (`pluginId/hookId`) and the slot it ran in, or the step's label, the kind and the reason. The refusal reaches the route's `.error()` and the `error` slot like any other failure.
+A plugin's `validate` hook returned `refuse(reason, { kind })` for this exchange, or the route's own `.validate()` validator returned or threw one, or a plugin step built with `step(fn, { refuses: true })` did. The message names the hook (`pluginId/hookId`) and the slot it ran in, or the step's label, the kind and the reason. The refusal reaches the route's `.error()` and the `error` slot like any other failure, except one raised in `exit`, after the work completed, which goes straight to the caller.
 
 A door that dispatched the route answers the caller with the kind and the reason, never the hook or the step: the `http()` source and the ops dispatch door map the kind to a status (`invalid` 400, `unauthenticated` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `gone` 410, `rate_limited` 429, `unavailable` 503) and answer `{ "error": "<status text>", "code": "RC5068", "reason": "<the refuser's reason>" }`; the MCP server answers a tool error naming the kind and the reason; the ACP mount answers `-32602` for `invalid` and `-32001` for every other kind, with `{ code, kind, reason }` in the error's data. An `unauthenticated` refusal on a door that reads no credential is answered as `forbidden`. The same code raised by a nested `direct()` call stays the instance's and answers as any other failure.
 

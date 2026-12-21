@@ -334,7 +334,7 @@ export class PathBuilder<
 
   constructor(catalogue?: StepCatalogue) {
     super(catalogue);
-    this.installSteps();
+    this.installMethods();
   }
 
   protected override pushStep<T extends Adapter>(step: Step<T>): void {
@@ -365,6 +365,7 @@ export class PathBuilder<
    * @internal
    */
   [COLLECT_STEPS](): Step<Adapter>[] {
+    this.assertNoPendingWrappers("before the end of the path");
     return this.steps;
   }
 }

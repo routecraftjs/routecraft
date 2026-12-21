@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { tagNames } from "./operations/tag.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { type Duration, parseDuration } from "./shared/duration.ts";
 import {
@@ -22,8 +23,12 @@ import {
   type SetBody,
 } from "./step-builder-base.ts";
 import { BUILDER_KIND, CATALOGUE } from "./dsl-symbol.ts";
-import type { StepCatalogue } from "./kernel/steps.ts";
-import { shippedCatalogue, type ShippedPlugins } from "./kernel/steps.ts";
+import type { PluginRouteOptions, StepCatalogue } from "./kernel/steps.ts";
+import {
+  freezeOptionValues,
+  shippedCatalogue,
+  type ShippedPlugins,
+} from "./kernel/steps.ts";
 import {
   type RouteDefinition,
   type ErrorHandler,
@@ -51,7 +56,7 @@ import {
   toSource,
 } from "./operations/from.ts";
 import type { Adapter, Step, Consumer, ConsumerType } from "./types.ts";
-import { OperationType } from "./exchange.ts";
+import { OperationType, mergeTags } from "./exchange.ts";
 import {
   alwaysDefers,
   applyResolvedSites,
@@ -623,7 +628,7 @@ export interface PreFromStaging<S extends BuilderState = BuilderState> {
   /** Declare output schemas for the next route. See {@link RouteBuilder.output}. */
   output(schemas: RouteSchemas | StandardSchemaV1): this;
   /** Tag the next route. See {@link RouteBuilder.tag}. */
-  tag(value: Tag | Tag[]): this;
+  tag(value: Tag | readonly Tag[]): this;
   /** Configure batch processing for the next route. See {@link RouteBuilder.batch}. */
   batch(options?: { size?: number; flushInterval?: Duration }): this;
   /**
@@ -695,7 +700,11 @@ export interface PreFromStaging<S extends BuilderState = BuilderState> {
  *
  * @template S - The {@link BuilderState} bag carried into the next route
  */
-export interface PreFromBuilder<
+export type PreFromBuilder<S extends BuilderState = BuilderState> =
+  PreFromSurface<S> & PluginRouteOptions<S>;
+
+/** {@link PreFromBuilder} without the plugins' route options. */
+export interface PreFromSurface<
   S extends BuilderState = BuilderState,
 > extends PreFromStaging<S> {
   /**
@@ -720,7 +729,11 @@ export interface PreFromBuilder<
  *
  * @template S - The {@link BuilderState} bag, body already set from the schema
  */
-export interface PreFromTypedBuilder<
+export type PreFromTypedBuilder<S extends BuilderState = BuilderState> =
+  PreFromTypedSurface<S> & PluginRouteOptions<S>;
+
+/** {@link PreFromTypedBuilder} without the plugins' route options. */
+export interface PreFromTypedSurface<
   S extends BuilderState = BuilderState,
 > extends PreFromStaging<S> {
   /**
@@ -768,13 +781,34 @@ export class RouteBuilder<
         enablement?: RouteEnablement;
         authorizers?: AuthorizeOptions[];
         visibility?: RouteVisibility;
+        pluginOptions?: Record<string, Record<string, unknown[]>>;
       }
     | undefined;
 
   constructor(catalogue?: StepCatalogue) {
     super(catalogue);
     setBrand(this, BRAND.RouteBuilder);
-    this.installSteps();
+    this.installMethods();
+  }
+
+  protected override atRouteScope(): boolean {
+    return this.currentRoute === undefined || this.pendingOptions !== undefined;
+  }
+
+  protected override stageRouteOption(
+    plugin: string,
+    name: string,
+    value: unknown,
+  ): void {
+    this.assertNoPendingWrappers(`before .${name}()`);
+    const all = { ...(this.pendingOptions?.pluginOptions ?? {}) };
+    const own = { ...(all[plugin] ?? {}) };
+    own[name] = [...(own[name] ?? []), value];
+    all[plugin] = own;
+    this.pendingOptions = {
+      ...(this.pendingOptions ?? {}),
+      pluginOptions: all,
+    };
   }
 
   /**
@@ -790,7 +824,7 @@ export class RouteBuilder<
    * ```
    */
   id(id: string): PreFromBuilder<NextRouteState<S>> {
-    this.assertNoPendingWrappers("id");
+    this.assertNoPendingWrappers("before .id()");
     this.pendingOptions = { ...(this.pendingOptions ?? {}), id };
     return this.prelude();
   }
@@ -996,9 +1030,11 @@ export class RouteBuilder<
   }
 
   /**
-   * Tag the next route. Accepts a single tag or an array; multiple
-   * `.tag()` calls before `.from()` accumulate (deduplicated, insertion
-   * order preserved). Empty strings are rejected.
+   * Tag the route, or the exchange. Before `.from()`, or once `.id()` has
+   * staged the next route, it tags that route: multiple calls accumulate
+   * (deduplicated, insertion order preserved). After `.from()` it tags the
+   * exchange from that point on (see {@link StepBuilderBase.tag}). Empty
+   * strings are rejected.
    *
    * Tags drive selectors like `tools({ tagged: "read-only" })` in
    * `@routecraft/ai`; use the `KnownTag` literals (`"read-only"`,
@@ -1008,20 +1044,11 @@ export class RouteBuilder<
    * `destructiveHint`, `idempotentHint`, `openWorldHint`), so the same fact is
    * declared once; explicit `annotations` on `mcp()` still override per-key.
    */
-  tag(value: Tag | Tag[]): PreFromBuilder<NextRouteState<S>> {
-    const incoming = (Array.isArray(value) ? value : [value]).map((t) => {
-      if (typeof t !== "string" || t.trim() === "") {
-        throw rcError("RC2001", undefined, {
-          message: `Route .tag() value must be a non-empty string.`,
-        });
-      }
-      return t.trim();
-    });
+  override tag(value: Tag | readonly Tag[]): this {
+    if (!this.atRouteScope()) return super.tag(value);
     const existing = this.pendingOptions?.discovery?.tags ?? [];
-    const merged = [...existing];
-    for (const t of incoming) if (!merged.includes(t)) merged.push(t);
-    this.mergeDiscovery({ tags: merged });
-    return this.prelude();
+    this.mergeDiscovery({ tags: [...mergeTags(existing, tagNames(value))] });
+    return this;
   }
 
   private mergeDiscovery(partial: Partial<RouteDiscovery>): void {
@@ -1137,7 +1164,7 @@ export class RouteBuilder<
    */
   override error(handler: ErrorHandler, options: RouteErrorOptions = {}): this {
     rejectStaleOptions(options, "error(handler, ...)", RENAMED_TO_INPUT);
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Pre-`.from()` for the FIRST route, OR staging for the NEXT
       // route in a chained `craft().id(a).from(...).to(...).id(b)
       // .error(h)...` pattern. In both cases `.error()` configures
@@ -1197,7 +1224,7 @@ export class RouteBuilder<
    * expensive step inside such a route.
    */
   override cache(options: CacheOptions<S["body"]> = {}): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config onto pendingOptions so
       // the next `.from()` writes it into the new RouteDefinition.
       this.pendingOptions = {
@@ -1227,7 +1254,7 @@ export class RouteBuilder<
    * work itself.
    */
   override timeout(duration: Duration): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config (validates the deadline
       // at staging time) so the next `.from()` writes it into the new
       // RouteDefinition.
@@ -1267,7 +1294,7 @@ export class RouteBuilder<
    * after the split instead.
    */
   override retry(options: RetryOptions = {}): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config (validates maxAttempts
       // at staging time) so the next `.from()` writes it into the new
       // RouteDefinition, mirroring the `.cache()` staging convention.
@@ -1306,7 +1333,7 @@ export class RouteBuilder<
    *   see {@link StepBuilderBase.throttle} for the step-scope contract.
    */
   override throttle(options: ThrottleOptions): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: append the resolved config (validates at staging
       // time) so the next `.from()` builds one gate per config. Stacking
       // accumulates rather than overwriting, so independent limits
@@ -1346,7 +1373,7 @@ export class RouteBuilder<
    * `.from()` overwrites the first.
    */
   override circuitBreaker(options: CircuitBreakerOptions): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config (validates the options at
       // staging time) so the next `.from()` builds one controller per
       // RouteDefinition.
@@ -1377,7 +1404,7 @@ export class RouteBuilder<
    *   see {@link StepBuilderBase.concurrency} for the step-scope contract.
    */
   override concurrency(options: ConcurrencyOptions): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: append the resolved config (validates at staging time)
       // so the next `.from()` builds one controller per config. Stacking
       // accumulates rather than overwriting, so independent limits compose.
@@ -1501,7 +1528,7 @@ export class RouteBuilder<
   // Stays last so a single source still resolves to the inferring overload above.
   from<T>(...sources: SourceList): Retyped<this, SetBody<S, T>>;
   from<T>(...sources: Array<SourceLike<T>>): Retyped<this, SetBody<S, T>> {
-    this.assertNoPendingWrappers("from");
+    this.assertNoPendingWrappers("before .from()");
     if (sources.length === 0) {
       throw rcError("RC2001", undefined, {
         message: `Route .from() requires at least one source.`,
@@ -1524,6 +1551,8 @@ export class RouteBuilder<
     const enablement = this.pendingOptions?.enablement;
     const authorizers = this.pendingOptions?.authorizers ?? [];
     const visibility = this.pendingOptions?.visibility;
+    const staged = this.pendingOptions?.pluginOptions;
+    const pluginOptions = staged ? freezeOptionValues(staged) : undefined;
 
     const normalizedSources: Source<T>[] = sources.map((source) =>
       toSource(source),
@@ -1561,6 +1590,7 @@ export class RouteBuilder<
       ...(discovery ? { discovery } : {}),
       ...(enablement ? { enablement } : {}),
       ...(visibility ? { visibility } : {}),
+      ...(pluginOptions ? { pluginOptions } : {}),
       // The definition carries what each position should do, never the
       // thing that does it: providers fill the positions per application,
       // in the order `.standards/pre-from-filter-chain.md` fixes.
@@ -1967,7 +1997,7 @@ export class RouteBuilder<
         message: `Route metadata staged but never consumed by .from().`,
       });
     }
-    this.assertNoPendingWrappers("build");
+    this.assertNoPendingWrappers("before .build()");
     for (const route of this.routes) {
       // Resolving defer sites is also where a `.defer()` in a position
       // that cannot be revived is refused, so it runs on every build rather
@@ -1990,28 +2020,6 @@ export class RouteBuilder<
       }
     }
     return this.routes;
-  }
-
-  /**
-   * Throw when a step-scope wrapper (`.error()`, `.retry()`, `.timeout()`,
-   * `.throttle()`, `.circuitBreaker()`, `.concurrency()`, `.cache()`,
-   * `.delay()`) was staged but the user is starting a
-   * new route or finalising the build without consuming it. A wrapper
-   * attaches to the immediately next pipeline step; if no step
-   * follows on the current route, the wrapper would silently leak
-   * into the next route's first step. Symmetric with the existing
-   * "metadata staged but never consumed" rule.
-   *
-   * @internal
-   */
-  private assertNoPendingWrappers(method: string): void {
-    if (this.pendingStepWrappers.length > 0) {
-      throw rcError("RC2001", undefined, {
-        message:
-          `Wrapper(s) staged via .error() / .retry() / .timeout() / .throttle() / .circuitBreaker() / .cache() / .delay() / .concurrency() but no step followed before .${method}(). ` +
-          `A wrapper attaches to the immediately next pipeline step; orphaning one (or letting it leak into the next route) is almost always a mistake.`,
-      });
-    }
   }
 }
 

@@ -8,10 +8,12 @@ import {
   type Exchange,
 } from "../exchange.ts";
 import type { ExchangeHeaders } from "../exchange.ts";
-import { OperationType } from "../exchange.ts";
+import { OperationType, exchangeTagsOf } from "../exchange.ts";
 import type { ForwardFn } from "../route.ts";
+import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Adapter, Step } from "../types.ts";
 import type { Logger } from "../logger.ts";
+import type { PluginOptionValues } from "./steps.ts";
 import {
   isRefusal,
   REFUSAL_KINDS,
@@ -32,6 +34,7 @@ export const SLOTS = [
   "afterAuth",
   "admitted",
   "perAttempt",
+  "step",
   "exit",
 ] as const;
 
@@ -68,7 +71,13 @@ export type RunKind = (typeof RUN_KINDS)[number];
 /** What a hook learns beside the exchange. */
 export interface HookInfo {
   readonly routeId: string;
+  /** The route's tags: `.tag()` before `.from()`. */
   readonly tags: readonly string[];
+  /**
+   * The exchange's tags: `.tag()` after `.from()` on the steps it has passed,
+   * in the order they were added. Empty when it has none.
+   */
+  readonly exchangeTags: readonly string[];
   /** The slot or point the hook is running in. */
   readonly slot: string;
   readonly kind: RunKind;
@@ -276,16 +285,23 @@ interface HookBase {
    * under, whoever resumed it.
    */
   readonly sources?: readonly string[];
+  /**
+   * Only routes that use one of this plugin's builder methods: a step, a
+   * wrapper or a route option it declared. Both this and `routes` / `tags`
+   * must match. A plugin whose route method asks for its hooks this way
+   * leaves every other route as it was, a hook that may park included.
+   */
+  readonly uses?: true;
 }
 
 /** An `observe` hook: reads, never changes. */
-export interface ObserveHook extends HookBase {
+export interface ObserveHook<I extends HookInfo = HookInfo> extends HookBase {
   readonly phase: "observe";
-  run(exchange: Exchange, info: HookInfo): void | Promise<void>;
+  run(exchange: Exchange, info: I): void | Promise<void>;
 }
 
 /** A `mutate` hook: returns the headers and body it changes, or nothing. */
-export interface MutateHook extends HookBase {
+export interface MutateHook<I extends HookInfo = HookInfo> extends HookBase {
   readonly phase: "mutate";
   /**
    * The headers this hook writes. Declared, two hooks writing one header in
@@ -295,21 +311,97 @@ export interface MutateHook extends HookBase {
   readonly writes?: readonly string[];
   run(
     exchange: Exchange,
-    info: HookInfo,
+    info: I,
   ): ExchangePatch | void | Promise<ExchangePatch | void>;
 }
 
 /** A `validate` hook: allows by returning nothing, refuses with {@link refuse}. */
-export interface ValidateHook extends HookBase {
+export interface ValidateHook<I extends HookInfo = HookInfo> extends HookBase {
   readonly phase: "validate";
-  run(
-    exchange: Exchange,
-    info: HookInfo,
-  ): Refusal | void | Promise<Refusal | void>;
+  run(exchange: Exchange, info: I): Refusal | void | Promise<Refusal | void>;
 }
 
 /** A hook in an exchange slot or a declared point. */
 export type ExchangeHook = ObserveHook | MutateHook | ValidateHook;
+
+/**
+ * The step a `step` slot hook runs around, as the hook may read it. The
+ * adapter's own behaviour stays out of reach: a hook sees what enters the
+ * step and what comes back, never what the adapter does in between.
+ */
+export interface StepView {
+  /** The step's operation: `to`, `enrich`, `transform`, `tap`, ... */
+  readonly operation: string;
+  /** The step's DSL label, or its operation when it has none. */
+  readonly label: string;
+  /** The adapter's id, when the step runs one. */
+  readonly adapterId?: string;
+  /**
+   * The arguments the adapter's factory was called with, as the factory
+   * recorded them: `http({ url })` records `[{ url }]`. Absent for a
+   * function-form step and for an adapter whose factory records nothing.
+   */
+  readonly args?: readonly unknown[];
+  /**
+   * The values plugins' `stepOptions` methods attached to this step, by
+   * plugin id then method name, one entry per call in call order:
+   * `.policy("a").policy("b").to(x)` gives `{ [id]: { policy: [a, b] } }`.
+   * Absent when none did.
+   */
+  readonly options?: PluginOptionValues;
+}
+
+/** What a resumed exchange hands back to the `step` hook that parked it. */
+export interface StepHookResume {
+  /** The resume payload, validated against the hook's `input`. */
+  readonly input: unknown;
+}
+
+/** What a `step` slot hook learns beside the exchange. */
+export interface StepHookInfo extends HookInfo {
+  readonly slot: "step";
+  /** Whether the hook runs before the step or after it. */
+  readonly when: "before" | "after";
+  readonly step: StepView;
+  /**
+   * Park the exchange at this step and end the run. A resume re-runs the
+   * step, and this hook runs first with {@link StepHookInfo.resumed} set.
+   * Present only for a `before` hook that declared `mayDefer`, at a step
+   * that can park in place: absent inside a split, a tap's copy, or any
+   * other position a deferral cannot be revived from.
+   */
+  readonly defer?: (request?: ErrorPathDeferRequest) => never;
+  /**
+   * Set on the one run where this hook parked the exchange and it was
+   * resumed: the step is about to run again and this hook decides it.
+   */
+  readonly resumed?: StepHookResume;
+}
+
+interface StepHookFields {
+  /** Run before the step receives the exchange, or after it produced one. */
+  readonly when: "before" | "after";
+  /**
+   * This hook may park the exchange through `info.defer()`. Declared
+   * rather than detected, as on an `error` hook, because it makes every
+   * route the hook applies to deferrable. A `before` `validate` hook only.
+   */
+  readonly mayDefer?: boolean;
+  /** What a resume payload must satisfy when this hook parked the exchange. */
+  readonly input?: StandardSchemaV1;
+}
+
+/**
+ * A hook in the `step` slot. It runs around every step of the pipeline,
+ * nested sub-pipelines included. `before` sees the exchange about to enter
+ * the step: a `validate` refusal stops the step from running. `after` sees
+ * what the step produced, before the route continues with it: a `validate`
+ * refusal keeps it from reaching the rest of the route.
+ */
+export type StepHook =
+  | (ObserveHook<StepHookInfo> & StepHookFields)
+  | (MutateHook<StepHookInfo> & StepHookFields)
+  | (ValidateHook<StepHookInfo> & StepHookFields);
 
 /**
  * A wrapper in the `perAttempt` slot. It surrounds every attempt of the
@@ -376,7 +468,8 @@ export interface Hooks {
   readonly afterAuth?: OneOrMany<ExchangeHook>;
   readonly admitted?: OneOrMany<ExchangeHook>;
   readonly perAttempt?: OneOrMany<WrapperHook>;
-  readonly exit?: OneOrMany<ObserveHook | MutateHook>;
+  readonly step?: OneOrMany<StepHook>;
+  readonly exit?: OneOrMany<ExchangeHook>;
   /**
    * Hooks at points other plugins declare, by point name. Kept apart from
    * the slots so a misspelled slot is a compile error rather than a point
@@ -408,7 +501,9 @@ export interface HooksConfig {
  *
  * @internal
  */
-export interface InstalledHook<H = ExchangeHook | WrapperHook | ErrorHook> {
+export interface InstalledHook<
+  H = ExchangeHook | WrapperHook | ErrorHook | StepHook,
+> {
   readonly pluginId: string;
   /** `pluginId/name`. */
   readonly id: string;
@@ -428,6 +523,8 @@ export interface RouteHookView {
   readonly point: boolean;
   /** Absent for a `perAttempt` wrapper, which has no phase. */
   readonly phase?: Phase;
+  /** For a `step` hook: whether it runs before or after each step. */
+  readonly when?: "before" | "after";
   readonly plugin: string;
   /** `pluginId/hookId`, the name `hooks.order` and `hooks.disable` address. */
   readonly id: string;
@@ -453,6 +550,16 @@ export class HookTable {
   private readonly declaredConflicts = new Set<string>();
   /** The table is complete once constructed, so a route's selection is too. */
   private readonly selections = new Map<string, InstalledHook[]>();
+  private stepHooked: boolean | undefined;
+  private readonly usesSlots = new Map<string, boolean>();
+  /** Per selection, read once per step, so split once. */
+  private readonly stepSelections = new WeakMap<
+    readonly InstalledHook[],
+    {
+      before: readonly InstalledHook[];
+      after: readonly InstalledHook[];
+    }
+  >();
 
   constructor(
     plugins: readonly {
@@ -462,6 +569,9 @@ export class HookTable {
     }[],
     private readonly config: HooksConfig,
     private readonly logger: Logger,
+    private readonly routeUses: (
+      routeId: string,
+    ) => ReadonlySet<string> | undefined,
   ) {
     for (const plugin of plugins) {
       for (const point of plugin.points ?? []) {
@@ -537,6 +647,11 @@ export class HookTable {
         message: `${where} has no id. Every hook names itself, so hooks.order and hooks.disable can address it as "${pluginId}/<id>".`,
       });
     }
+    if (hook.uses !== undefined && hook.uses !== true) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares uses as ${JSON.stringify(hook.uses)}; uses is true or left out.`,
+      });
+    }
     if (hook.runs !== undefined && !Array.isArray(hook.runs)) {
       throw rcError("RC1115", undefined, {
         message: `${where} declares runs as ${typeof hook.runs}; runs is an array of run kinds (${RUN_KINDS.join(", ")}).`,
@@ -584,14 +699,17 @@ export class HookTable {
       });
     }
     const allowed: readonly string[] =
-      slot === "error"
-        ? ["observe", "mutate"]
-        : slot === "exit"
-          ? ["observe", "mutate"]
-          : PHASE_ORDER;
+      slot === "error" ? ["observe", "mutate"] : PHASE_ORDER;
     if (!allowed.includes(hook.phase as string)) {
       throw rcError("RC1115", undefined, {
         message: `${where} declares phase "${String(hook.phase)}"; "${slot}" takes ${allowed.join(", ")}.`,
+      });
+    }
+    if (slot === "step") {
+      this.checkStepShape(where, hook as Partial<StepHook>);
+    } else if ((hook as Partial<StepHook>).when !== undefined) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares when "${String((hook as Partial<StepHook>).when)}", which only a step hook takes. Remove when or move the hook to the step slot.`,
       });
     }
     if (
@@ -601,6 +719,27 @@ export class HookTable {
     ) {
       throw rcError("RC1115", undefined, {
         message: `${where} declares runs [${hook.runs.join(", ")}] without "normal". afterAuth and admitted see every admission, a resumed one included, as a normal run, and beforeAuth sees first runs only, so this hook would never run. Drop runs or include "normal".`,
+      });
+    }
+  }
+
+  private checkStepShape(where: string, hook: Partial<StepHook>): void {
+    if (hook.when !== "before" && hook.when !== "after") {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares when "${String(hook.when)}"; a step hook runs "before" or "after" the step.`,
+      });
+    }
+    if (
+      hook.mayDefer === true &&
+      (hook.when !== "before" || hook.phase !== "validate")
+    ) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares mayDefer as a ${hook.when} ${String(hook.phase)} hook. Only a before validate hook decides whether a step runs, so only it may park the exchange in front of the step.`,
+      });
+    }
+    if (hook.input !== undefined && hook.mayDefer !== true) {
+      throw rcError("RC1115", undefined, {
+        message: `${where} declares input without mayDefer. input is what a resume payload must satisfy after this hook parked the exchange, and a hook that never parks never receives one.`,
       });
     }
   }
@@ -667,6 +806,36 @@ export class HookTable {
     }
   }
 
+  /** Whether any plugin hooks the `step` slot, so a route nobody hooks skips the lookup. */
+  get hasStepHooks(): boolean {
+    this.stepHooked ??= this.ordered("step").length > 0;
+    return this.stepHooked;
+  }
+
+  /** Whether a hook of this slot selects routes by `uses`, so a selection reads the route's plugins. */
+  private selectsOnUse(slot: string): boolean {
+    let selects = this.usesSlots.get(slot);
+    if (selects === undefined) {
+      selects = (this.bySlot.get(slot) ?? []).some(
+        (entry) => (entry.hook as HookBase).uses === true,
+      );
+      this.usesSlots.set(slot, selects);
+    }
+    return selects;
+  }
+
+  /** A registered route's plugin set never changes, so it is looked up once. */
+  private usedBy(routeId: string): ReadonlySet<string> | undefined {
+    let used = this.usesByRoute.get(routeId);
+    if (used === undefined) {
+      used = this.routeUses(routeId);
+      if (used !== undefined) this.usesByRoute.set(routeId, used);
+    }
+    return used;
+  }
+
+  private readonly usesByRoute = new Map<string, ReadonlySet<string>>();
+
   /** Whether a point of this name was declared. */
   hasPoint(name: string): boolean {
     return this.points.has(name);
@@ -674,8 +843,9 @@ export class HookTable {
 
   /**
    * Every hook that applies to a route, in the order it runs: slot by slot
-   * in chain order and phase by phase within a slot, then the declared
-   * points in declaration order.
+   * in chain order and phase by phase within a slot (the step slot's before
+   * hooks ahead of its after hooks), then the declared points in
+   * declaration order.
    */
   describeRoute(
     routeId: string,
@@ -685,13 +855,27 @@ export class HookTable {
       ...SLOTS.map((slot) => ({ slot, point: false })),
       ...[...this.points.keys()].map((slot) => ({ slot, point: true })),
     ];
+    const whenOf = (entry: InstalledHook): unknown =>
+      (entry.hook as { when?: unknown }).when;
+    const inRunOrder = (slot: string): readonly InstalledHook[] => {
+      const hooks = this.forRoute(slot, routeId, tags);
+      if (slot !== "step") return hooks;
+      return [
+        ...hooks.filter((entry) => whenOf(entry) === "before"),
+        ...hooks.filter((entry) => whenOf(entry) !== "before"),
+      ];
+    };
     return places.flatMap(({ slot, point }) =>
-      this.forRoute(slot, routeId, tags).map((entry) => {
-        const phase = (entry.hook as { phase?: Phase }).phase;
+      inRunOrder(slot).map((entry) => {
+        const { phase, when } = entry.hook as {
+          phase?: Phase;
+          when?: "before" | "after";
+        };
         return {
           slot,
           point,
           ...(phase !== undefined ? { phase } : {}),
+          ...(when !== undefined ? { when } : {}),
           plugin: entry.pluginId,
           id: entry.id,
         };
@@ -725,13 +909,17 @@ export class HookTable {
     routeId: string,
     tags: readonly string[],
   ): readonly InstalledHook[] {
-    const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}`;
+    const used = this.selectsOnUse(slot) ? this.usedBy(routeId) : undefined;
+    const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}\u0001${used === undefined ? "" : [...used].join("\u0000")}`;
     const cached = this.selections.get(key);
     if (cached !== undefined) return cached;
     const phases = slot === "perAttempt" ? [undefined] : PHASE_ORDER;
     const selected = phases.flatMap((phase) =>
-      this.ordered(slot, phase).filter((entry) =>
-        appliesTo(entry.hook as HookBase, routeId, tags),
+      this.ordered(slot, phase).filter(
+        (entry) =>
+          appliesTo(entry.hook as HookBase, routeId, tags) &&
+          ((entry.hook as HookBase).uses !== true ||
+            (used?.has(entry.pluginId) ?? false)),
       ),
     );
     this.selections.set(key, selected);
@@ -764,8 +952,50 @@ export class HookTable {
    * and leaves every other route as it was.
    */
   mayDefer(routeId: string, tags: readonly string[]): boolean {
-    return this.forRoute("error", routeId, tags).some(
-      (entry) => (entry.hook as ErrorHook).mayDefer === true,
+    return (
+      this.forRoute("error", routeId, tags).some(
+        (entry) => (entry.hook as ErrorHook).mayDefer === true,
+      ) ||
+      this.forRoute("step", routeId, tags).some(
+        (entry) => (entry.hook as StepHook).mayDefer === true,
+      )
+    );
+  }
+
+  /**
+   * The `step` slot hooks that apply to one route, split by when they run,
+   * each list in phase order.
+   */
+  stepHooks(
+    routeId: string,
+    tags: readonly string[],
+  ): {
+    before: readonly InstalledHook[];
+    after: readonly InstalledHook[];
+  } {
+    const all = this.forRoute("step", routeId, tags);
+    const cached = this.stepSelections.get(all);
+    if (cached !== undefined) return cached;
+    const split = {
+      before: all.filter((e) => (e.hook as StepHook).when === "before"),
+      after: all.filter((e) => (e.hook as StepHook).when === "after"),
+    };
+    this.stepSelections.set(all, split);
+    return split;
+  }
+
+  /**
+   * The live `step` hook a park names, when it still runs before the steps
+   * of that route and may park: what a resume validates its payload against
+   * and hands the decision back to.
+   */
+  stepParker(
+    id: string,
+    routeId: string,
+    tags: readonly string[],
+  ): InstalledHook | undefined {
+    return this.stepHooks(routeId, tags).before.find(
+      (entry) => entry.id === id && (entry.hook as StepHook).mayDefer === true,
     );
   }
 
@@ -815,7 +1045,7 @@ function appliesTo(
  */
 export function admittedBy(
   hook: { sources?: readonly string[] },
-  exchange: Exchange,
+  exchange: Pick<Exchange, "headers">,
 ): boolean {
   if (hook.sources === undefined) return true;
   const source = sourceOf(exchange);
@@ -859,8 +1089,33 @@ export function runsOn(
 }
 
 /**
+ * What a caller of {@link runExchangeHooks} hands one hook: its own info,
+ * and `force` to run it whatever its `runs` declares.
+ *
+ * @internal
+ */
+export interface HookCall {
+  readonly info: HookInfoBase;
+  readonly force?: boolean;
+}
+
+/** Hook info as a runner builds it; the exchange tags are read per hook. */
+export type HookInfoBase = Omit<HookInfo, "exchangeTags">;
+
+/** The info a hook sees, with the tags the exchange carries at this point. */
+function withExchangeTags<I extends HookInfoBase>(
+  info: I,
+  exchange: Exchange,
+): I & Pick<HookInfo, "exchangeTags"> {
+  return { ...info, exchangeTags: exchangeTagsOf(exchange) };
+}
+
+/**
  * Run the exchange hooks of one slot or point over an exchange, phase by
  * phase, and return the exchange as the last mutate left it.
+ *
+ * `infoFor` gives a hook its own info where it differs per hook: a `step`
+ * hook's `defer` handle and resume decision belong to that hook alone.
  *
  * @throws RC5068 when a validate hook refuses; RC1115 when a hook breaks its phase
  * @internal
@@ -869,13 +1124,17 @@ export async function runExchangeHooks(
   table: HookTable,
   hooks: readonly InstalledHook[],
   exchange: Exchange,
-  info: HookInfo,
+  base: HookInfoBase,
+  infoFor?: (entry: InstalledHook, current: Exchange) => HookCall | undefined,
 ): Promise<Exchange> {
   let current = exchange;
   const wroteBy = new Map<string, string>();
   for (const entry of hooks) {
     const hook = entry.hook as ExchangeHook;
-    if (!runsOn(hook, info.kind) || !admittedBy(hook, current)) continue;
+    const call = infoFor?.(entry, current);
+    const info = withExchangeTags(call?.info ?? base, current);
+    if (call?.force !== true && !runsOn(hook, base.kind)) continue;
+    if (!admittedBy(hook, current)) continue;
     const result = await hook.run(current, info);
     if (hook.phase === "observe") {
       if (result !== undefined) {

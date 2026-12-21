@@ -27,7 +27,10 @@ const project = defineProject({ plugins, deferral: { store: "memory" } });
 export const route = project
   .craft()
   .id("budget")
+  .alphaGuard(5)
   .from<Order>(direct())
+  .bravoGuard((order) => order.id)
+  .alphaMark("checked")
   .alphaKeep((order) => order.id)
   .bravoOrder(0.1)
   .charlieKeep((order) => `${order.rate}`)
@@ -37,7 +40,11 @@ export const route = project
   .choice<Order & { readonly rate: number }>(
     when(
       (ex) => ex.body.total > 10,
-      (b) => b.golfOrder(0.3).hotelKeep((order) => order.id),
+      (b) =>
+        b
+          .golfOrder(0.3)
+          .bravoMark("branch")
+          .hotelKeep((order) => order.id),
     ),
     otherwise((b) => b.indiaOrder(0)),
   )

@@ -14,6 +14,7 @@ import {
   type StepSignalContext,
 } from "../types.ts";
 import type { BuilderState, Retyped, SetBody } from "../step-builder-base.ts";
+import type { WrapperStep } from "../operations/wrapper.ts";
 
 declare const BODY: unique symbol;
 
@@ -42,6 +43,55 @@ export interface TypedStep<In, Out> extends Step<Adapter> {
 
 /** What a plugin's `steps` entry is: the method's arguments in, a step out. */
 export type StepFactory = (...args: never[]) => Step<Adapter>;
+
+/** Folds a wrapper around the step it wraps. Built with `wrapper()`. */
+export type StepWrapper = (inner: Step<Adapter>) => WrapperStep<Adapter>;
+
+/**
+ * What a plugin's `wrappers` entry is: the method's arguments in, the
+ * {@link StepWrapper} for the next step out.
+ */
+export type WrapperFactory = (...args: never[]) => StepWrapper;
+
+/**
+ * What a plugin's `routeOptions` entry is: the method's arguments in, the
+ * value stored on the route out. Validate the arguments here: a throw fails
+ * the build at the call.
+ */
+export type RouteOptionFactory = (...args: never[]) => unknown;
+
+/**
+ * What a plugin's `stepOptions` entry is: the method's arguments in, the
+ * value attached to the next step out. `step` hooks read it as
+ * `info.step.options[pluginId][name]`. Validate the arguments here: a throw
+ * fails the build at the call.
+ */
+export type StepOptionFactory = (...args: never[]) => unknown;
+
+/**
+ * What plugins' `routeOptions` stored on a route, or their `stepOptions`
+ * attached to one step: by plugin id, then method name, one entry per call
+ * in call order.
+ */
+export type PluginOptionValues = Readonly<
+  Record<string, Readonly<Record<string, readonly unknown[]>>>
+>;
+
+/**
+ * Freeze option values as they are recorded: the record and its lists, not
+ * the values the plugin's factories returned.
+ *
+ * @internal
+ */
+export function freezeOptionValues(
+  options: Record<string, Record<string, unknown[]>>,
+): PluginOptionValues {
+  for (const own of Object.values(options)) {
+    for (const values of Object.values(own)) Object.freeze(values);
+    Object.freeze(own);
+  }
+  return Object.freeze(options);
+}
 
 /**
  * The adapter of a function-form {@link step}: the callback it was built
@@ -373,13 +423,53 @@ export type DerivedStepMethods<St, S extends BuilderState, This> = {
  */
 type Nothing = Record<never, never>;
 
-type MethodsOfPlugin<P, S extends BuilderState, This> = P extends {
+type StepMethodsOfPlugin<P, S extends BuilderState, This> = P extends {
   readonly steps: infer St;
 }
   ? NamespaceOf<P> extends keyof StepMethods<S, This>
     ? StepMethods<S, This>[NamespaceOf<P>]
     : DerivedStepMethods<St, S, This>
   : Nothing;
+
+/**
+ * The methods a plugin's `wrappers` become after `.from()`: each wraps the
+ * next step and leaves the body as it is.
+ */
+type WrapperMethodsOfPlugin<P, S extends BuilderState, This> = P extends {
+  readonly wrappers: infer W;
+}
+  ? {
+      [K in keyof W]: W[K] extends (
+        ...args: infer A extends readonly unknown[]
+      ) => StepWrapper
+        ? (...args: Subst<A, S["body"], FacetsOf<S>>) => Retyped<This, S>
+        : never;
+    }
+  : Nothing;
+
+/**
+ * The methods a plugin's `stepOptions` become after `.from()`: each attaches
+ * a value to the next step and leaves the body as it is.
+ */
+type StepOptionMethodsOfPlugin<P, S extends BuilderState, This> = P extends {
+  readonly stepOptions: infer O;
+}
+  ? {
+      [K in keyof O]: O[K] extends (
+        ...args: infer A extends readonly unknown[]
+      ) => unknown
+        ? (...args: Subst<A, S["body"], FacetsOf<S>>) => Retyped<This, S>
+        : never;
+    }
+  : Nothing;
+
+type MethodsOfPlugin<P, S extends BuilderState, This> = StepMethodsOfPlugin<
+  P,
+  S,
+  This
+> &
+  WrapperMethodsOfPlugin<P, S, This> &
+  StepOptionMethodsOfPlugin<P, S, This>;
 
 /**
  * The step methods the installed plugins add to a builder at state `S`.
@@ -390,6 +480,28 @@ type MethodsOfPlugin<P, S extends BuilderState, This> = P extends {
  */
 export type PluginMethods<S extends BuilderState, This> = UnionToIntersection<
   MethodsOfPlugin<PluginsOf<S>, S, This>
+>;
+
+type RouteOptionsOfPlugin<P, S extends BuilderState> = P extends {
+  readonly routeOptions: infer R;
+}
+  ? {
+      [K in keyof R]: R[K] extends (
+        ...args: infer A extends readonly unknown[]
+      ) => unknown
+        ? <This>(this: This, ...args: Subst<A, S["body"], FacetsOf<S>>) => This
+        : never;
+    }
+  : Nothing;
+
+/**
+ * The route-scope methods the installed plugins add before `.from()`: one
+ * per `routeOptions` entry, each returning the builder it was called on.
+ *
+ * @template S - The state carried into the next route
+ */
+export type PluginRouteOptions<S extends BuilderState> = UnionToIntersection<
+  RouteOptionsOfPlugin<PluginsOf<S>, S>
 >;
 
 type FacetOfPlugin<P, S extends BuilderState> = P extends {
@@ -418,44 +530,83 @@ type PluginsOf<S extends BuilderState> = S extends {
   : never;
 
 /**
- * Every plugin step a builder can install, by method name.
+ * What one builder method a plugin adds does: a step it pushes, a wrapper
+ * it folds around the next step, a value it stores on the route, or the
+ * last two by position (before `.from()` or after it).
  *
  * @internal
  */
-export type StepCatalogue = ReadonlyMap<
-  string,
-  { readonly plugin: string; readonly factory: StepFactory }
->;
+export interface CatalogueEntry {
+  readonly plugin: string;
+  readonly factory?: StepFactory;
+  readonly wrapper?: WrapperFactory;
+  readonly routeOption?: RouteOptionFactory;
+  readonly stepOption?: StepOptionFactory;
+}
 
 /**
- * The step catalogue of a plugin list: every `steps` entry, by name, with
- * the plugin that provides it.
+ * Every plugin method a builder can install, by method name.
  *
- * @throws RC1116 when two plugins provide a step of the same name
+ * @internal
+ */
+export type StepCatalogue = ReadonlyMap<string, CatalogueEntry>;
+
+const CATALOGUE_FIELDS = [
+  ["steps", "factory", "a step"],
+  ["wrappers", "wrapper", "a wrapper"],
+  ["routeOptions", "routeOption", "a route option"],
+  ["stepOptions", "stepOption", "a step option"],
+] as const;
+
+/**
+ * The method catalogue of a plugin list: every `steps`, `wrappers`,
+ * `routeOptions` and `stepOptions` entry, by name, with the plugin that
+ * provides it. A route option of one plugin may share its name with a
+ * wrapper or a step option of the same plugin: one method whose position
+ * picks the mode, like the core resilience wrappers.
+ *
+ * @throws RC1116 when two plugins provide a method of the same name, one
+ *   plugin names a step that is also another kind of method, or a wrapper
+ *   that is also a step option
  * @internal
  */
 export function catalogueOf(plugins: readonly unknown[]): StepCatalogue {
-  const catalogue = new Map<string, { plugin: string; factory: StepFactory }>();
+  const catalogue = new Map<string, CatalogueEntry>();
   for (const plugin of plugins) {
     if (typeof plugin !== "object" || plugin === null) continue;
-    const { id, steps } = plugin as {
-      id?: unknown;
-      steps?: Record<string, StepFactory>;
-    };
-    if (typeof id !== "string" || !steps) continue;
-    for (const [name, factory] of Object.entries(steps)) {
-      if (PROTOCOL_NAMES.has(name)) {
-        throw rcError("RC1116", undefined, {
-          message: `Plugin "${id}" declares a step named "${name}", which the language reads off every object: await calls then, JSON.stringify calls toJSON. A builder with that method hangs or serialises wrong. Rename the step.`,
-        });
+    const { id } = plugin as { id?: unknown };
+    if (typeof id !== "string") continue;
+    for (const [field, key, what] of CATALOGUE_FIELDS) {
+      const entries = (plugin as Record<string, unknown>)[field] as
+        Record<string, (...args: never[]) => unknown> | undefined;
+      if (!entries) continue;
+      for (const [name, made] of Object.entries(entries)) {
+        if (PROTOCOL_NAMES.has(name)) {
+          throw rcError("RC1116", undefined, {
+            message: `Plugin "${id}" declares ${what} named "${name}", which the language reads off every object: await calls then, JSON.stringify calls toJSON. A builder with that method hangs or serialises wrong. Rename it.`,
+          });
+        }
+        const held = catalogue.get(name);
+        if (held && held.plugin !== id) {
+          throw rcError("RC1116", undefined, {
+            message: `Plugins "${held.plugin}" and "${id}" both provide a method named "${name}". A route method can mean one thing; remove one of the plugins.`,
+          });
+        }
+        if (held?.factory !== undefined) {
+          throw rcError("RC1116", undefined, {
+            message: `Plugin "${id}" declares "${name}" as a step and as ${what}. A step is a method of its own; a route option may share a name with a wrapper or a step option.`,
+          });
+        }
+        if (
+          (key === "stepOption" && held?.wrapper !== undefined) ||
+          (key === "wrapper" && held?.stepOption !== undefined)
+        ) {
+          throw rcError("RC1116", undefined, {
+            message: `Plugin "${id}" declares "${name}" as a wrapper and as a step option. After .from() a method either wraps the next step or attaches a value to it; pick one.`,
+          });
+        }
+        catalogue.set(name, { ...held, plugin: id, [key]: made });
       }
-      const held = catalogue.get(name);
-      if (held && held.plugin !== id) {
-        throw rcError("RC1116", undefined, {
-          message: `Plugins "${held.plugin}" and "${id}" both provide a step named "${name}". A route method can mean one thing; remove one of the plugins.`,
-        });
-      }
-      catalogue.set(name, { plugin: id, factory });
     }
   }
   return catalogue;

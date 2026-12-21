@@ -12,7 +12,12 @@ import type { ApplicationKey } from "./application.ts";
 import type { Continuations } from "./continuation/facade.ts";
 import type { AnyPort, Port } from "./port.ts";
 import type { Hooks, PointDeclaration, RouteHookView } from "./hooks.ts";
-import type { StepFactory } from "./steps.ts";
+import type {
+  RouteOptionFactory,
+  StepFactory,
+  StepOptionFactory,
+  WrapperFactory,
+} from "./steps.ts";
 import type { PluginTooling } from "./tooling.ts";
 
 /**
@@ -245,7 +250,8 @@ export interface Plugin {
    * them `id#1`, `id#2`, ... in list order, in events and faults alike.
    *
    * A repeatable plugin cannot provide or replace a port, declare hooks or
-   * points, add steps or declare a facet: two installs would collide on
+   * points, add route methods (steps, wrappers, route or step options) or
+   * declare a facet: two installs would collide on
    * every one of them. It binds ahead of every other plugin that uses the
    * ports it uses, so a reader sees every contribution.
    */
@@ -280,6 +286,21 @@ export interface Plugin {
    * refuses to start unless this plugin is installed (`RC1111`).
    */
   readonly steps?: Readonly<Record<string, StepFactory>>;
+  /**
+   * Methods that wrap the next step after `.from()`, like `.retry()`. Each
+   * entry returns the fold `wrapper(run, identity)` builds.
+   */
+  readonly wrappers?: Readonly<Record<string, WrapperFactory>>;
+  /**
+   * Methods before `.from()` that store a value on the route, under
+   * `RouteDefinition.pluginOptions[id][name]`, one value per call.
+   */
+  readonly routeOptions?: Readonly<Record<string, RouteOptionFactory>>;
+  /**
+   * Methods after `.from()` that attach a value to the next step, read by
+   * this plugin's `step` hooks as `info.step.options[id][name]`.
+   */
+  readonly stepOptions?: Readonly<Record<string, StepOptionFactory>>;
   /**
    * `ex.<namespace>`: what this plugin makes readable on every exchange.
    * Computed from the exchange on each read and never stored, so it can

@@ -65,6 +65,8 @@ export enum OperationType {
   ENRICH = "enrich",
   /** Set or override a header on the exchange */
   HEADER = "header",
+  /** Add tags to the exchange (`.tag()` after `.from()`) */
+  TAG = "tag",
   /** Conditionally route the exchange through one of several branches */
   CHOICE = "choice",
   /** Fan the exchange out to multiple independent paths in parallel */
@@ -134,6 +136,12 @@ export const HeadersKeys = {
   CAUSATION_ID: "routecraft.causation_id",
   /** The hierarchy of split groups this exchange belongs to */
   SPLIT_HIERARCHY: "routecraft.split_hierarchy",
+  /**
+   * The tags `.tag()` after `.from()` added to this exchange, in the order
+   * they were added. Engine-owned and add-only; read with
+   * `exchangeTagsOf(exchange)`.
+   */
+  TAGS: "routecraft.tags",
   /**
    * Authenticated principal resolved from the request, when available.
    * Carries the structured `Principal` object; `ex.auth.principal` in route
@@ -554,6 +562,13 @@ type ExchangeInternals = {
    * @internal
    */
   revival?: DeferRevival;
+  /**
+   * The resume decision for the `step` hook that parked this exchange,
+   * taken by the first step the revived run reaches. In-process only.
+   *
+   * @internal
+   */
+  stepHookResume?: { readonly hook: string; readonly input: unknown };
 };
 
 /**
@@ -682,6 +697,35 @@ export function peekRevival(exchange: Exchange): DeferRevival | undefined {
 export function clearRevival(exchange: Exchange): void {
   const internals = internalsOf(exchange);
   if (internals) delete internals.revival;
+}
+
+/**
+ * Hand a revived exchange the resume decision for the `step` hook that
+ * parked it.
+ *
+ * @internal
+ */
+export function setStepHookResume(
+  exchange: Exchange,
+  resume: { readonly hook: string; readonly input: unknown },
+): void {
+  const internals = internalsOf(exchange);
+  if (internals) internals.stepHookResume = resume;
+}
+
+/**
+ * Take the resume decision a revival attached, once: the step the run
+ * re-enters is the only one it is for.
+ *
+ * @internal
+ */
+export function takeStepHookResume(
+  exchange: Exchange,
+): { readonly hook: string; readonly input: unknown } | undefined {
+  const internals = internalsOf(exchange);
+  const resume = internals?.stepHookResume;
+  if (internals && resume) delete internals.stepHookResume;
+  return resume;
 }
 
 /**
@@ -1324,10 +1368,13 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // preserves.
     const baseHeaders = partial.headers ?? prev.headers;
     const prevSource = prev.headers[HeadersKeys.SOURCE];
+    const prevTags = prev.headers[HeadersKeys.TAGS];
+    const tagsKept = keepsTags(prevTags, baseHeaders[HeadersKeys.TAGS]);
     let newHeaders = baseHeaders;
     if (
       baseHeaders[HeadersKeys.ID] !== prev.id ||
-      baseHeaders[HeadersKeys.SOURCE] !== prevSource
+      baseHeaders[HeadersKeys.SOURCE] !== prevSource ||
+      !tagsKept
     ) {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructure to omit
       const { [HeadersKeys.SOURCE]: _source, ...rest } = baseHeaders;
@@ -1337,6 +1384,7 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
         ...(prevSource === undefined
           ? {}
           : { [HeadersKeys.SOURCE]: prevSource }),
+        ...(tagsKept ? {} : { [HeadersKeys.TAGS]: prevTags }),
       };
     }
     pendingRewrap = {
@@ -1378,4 +1426,40 @@ export function restampExchange<T>(
     headers: { ...headers, [HeadersKeys.ID]: prev.id },
     body: prev.body,
   });
+}
+
+/**
+ * The tags `.tag()` after `.from()` added to this exchange, in the order
+ * they were added; empty when none did. The route's own tags are on its
+ * definition, and hooks see both, as `info.tags` and `info.exchangeTags`.
+ *
+ * @param exchange - The exchange to read
+ * @returns The exchange's tags
+ */
+export function exchangeTagsOf(exchange: Exchange): readonly string[] {
+  const tags = exchange.headers[HeadersKeys.TAGS];
+  return Array.isArray(tags) ? (tags as readonly string[]) : [];
+}
+
+/**
+ * `held` followed by each tag of `added` it does not hold yet, in order;
+ * `held` itself when nothing is new.
+ *
+ * @internal
+ */
+export function mergeTags(
+  held: readonly string[],
+  added: readonly string[],
+): readonly string[] {
+  const fresh = added.filter(
+    (tag, i) => !held.includes(tag) && added.indexOf(tag) === i,
+  );
+  return fresh.length === 0 ? held : [...held, ...fresh];
+}
+
+/** Whether `next` still holds every tag of `held`, in the same order. */
+function keepsTags(held: unknown, next: unknown): boolean {
+  if (!Array.isArray(held)) return true;
+  if (!Array.isArray(next) || next.length < held.length) return false;
+  return held.every((tag, i) => next[i] === tag);
 }

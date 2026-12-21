@@ -47,6 +47,28 @@ export const CATALOGUE: unique symbol = Symbol.for(
 export const STEP_PLUGIN: unique symbol = Symbol.for("routecraft.step.plugin");
 
 /**
+ * The ids of the plugins whose `wrappers` folded a step, stamped on the
+ * outermost fold. A route checks at start that each is installed, and a
+ * hook declared `uses: true` selects the routes that carry one.
+ *
+ * @internal
+ */
+export const WRAPPED_BY: unique symbol = Symbol.for(
+  "routecraft.step.wrappedBy",
+);
+
+/**
+ * The values plugins' `stepOptions` attached to a step, by plugin id and
+ * method name, one entry per call in call order. Stamped on the outermost
+ * fold, which is the step `step` hooks see.
+ *
+ * @internal
+ */
+export const STEP_OPTIONS: unique symbol = Symbol.for(
+  "routecraft.step.options",
+);
+
+/**
  * The arguments a plugin step's factory was called with, stamped on the
  * step it returned so the continuation hash and the cache fingerprint can
  * tell `.withTax(0.1)` from `.withTax(0.2)`: the factory's closure is not

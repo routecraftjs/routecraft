@@ -76,11 +76,12 @@ import {
   type LogStepLevel,
 } from "./operations/log.ts";
 import { HeaderStep } from "./operations/header.ts";
+import { TagStep, tagNames } from "./operations/tag.ts";
 import {
   CorrelateStep,
   type CallableCorrelator,
 } from "./operations/correlate.ts";
-import type { ErrorHandler } from "./route.ts";
+import type { ErrorHandler, Tag } from "./route.ts";
 import {
   BUILDER_KIND,
   BUILDER_STATE,
@@ -89,9 +90,17 @@ import {
   STEP_PLUGIN,
   STEP_ARGS,
   STEP_NAME,
+  STEP_OPTIONS,
+  WRAPPED_BY,
 } from "./dsl-symbol.ts";
 import { rcError } from "./error.ts";
-import type { StepCatalogue } from "./kernel/steps.ts";
+import { WrapperStep } from "./operations/wrapper.ts";
+import {
+  freezeOptionValues,
+  type CatalogueEntry,
+  type PluginOptionValues,
+  type StepCatalogue,
+} from "./kernel/steps.ts";
 
 const EMPTY_CATALOGUE: StepCatalogue = new Map();
 
@@ -323,47 +332,126 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
   }
 
   /**
-   * Install the catalogue's steps as methods. Every concrete builder calls
-   * it at the end of its constructor, once its own fields exist, so a step
-   * named like a field is refused here rather than breaking the field.
+   * Install the catalogue's methods. Every concrete builder calls it at the
+   * end of its constructor, once its own fields exist, so a method named
+   * like a field is refused here rather than breaking the field.
    *
    * The step a factory returns is labelled and tagged in place, so a
    * factory builds a new step per call. One handing back a step it already
    * returned is refused rather than having that step claimed twice.
    *
-   * @throws RC1116 when a step would shadow a builder method or field, or
+   * @throws RC1116 when a method would shadow a builder method or field, or
    *   a factory returns a step it already returned
    */
-  protected installSteps(): void {
-    for (const [name, { plugin, factory }] of this[CATALOGUE]) {
+  protected installMethods(): void {
+    for (const [name, entry] of this[CATALOGUE]) {
+      const { plugin } = entry;
       if (name in this) {
         throw rcError("RC1116", undefined, {
-          message: `Plugin "${plugin}" declares a step named "${name}", which is already a builder method. Rename the step.`,
+          message: `Plugin "${plugin}" declares a method named "${name}", which is already a builder method. Rename it.`,
         });
       }
+      const { factory } = entry;
       Object.defineProperty(this, name, {
         enumerable: false,
-        value: (...args: never[]) => {
-          const built = factory(...args) as Step<Adapter> & {
-            [STEP_PLUGIN]?: string;
-            [STEP_ARGS]?: readonly unknown[];
-            [STEP_NAME]?: string;
-          };
-          if (built[STEP_PLUGIN] !== undefined || Object.isFrozen(built)) {
-            throw rcError("RC1116", undefined, {
-              message: `Step "${name}" of plugin "${plugin}" returned a step object it had already returned, or a frozen one. A step factory builds a new step on every call.`,
-            });
-          }
-          built.label ??= name;
-          built[STEP_PLUGIN] = plugin;
-          built[STEP_ARGS] = args;
-          built[STEP_NAME] = name;
-          this.pushStep(built);
-          return this;
-        },
+        value:
+          factory !== undefined
+            ? (...args: never[]) => {
+                const built = factory(...args) as Step<Adapter> & {
+                  [STEP_PLUGIN]?: string;
+                  [STEP_ARGS]?: readonly unknown[];
+                  [STEP_NAME]?: string;
+                };
+                if (
+                  built[STEP_PLUGIN] !== undefined ||
+                  Object.isFrozen(built)
+                ) {
+                  throw rcError("RC1116", undefined, {
+                    message: `Step "${name}" of plugin "${plugin}" returned a step object it had already returned, or a frozen one. A step factory builds a new step on every call.`,
+                  });
+                }
+                built.label ??= name;
+                built[STEP_PLUGIN] = plugin;
+                built[STEP_ARGS] = args;
+                built[STEP_NAME] = name;
+                this.pushStep(built);
+                return this;
+              }
+            : (...args: never[]) => this.callScoped(name, entry, args),
       });
     }
   }
+
+  /**
+   * Run a plugin's wrapper, route option or step option method. Before
+   * `.from()` (or while the next route is being staged) a route option
+   * stores its value on the route; after it a wrapper folds around the next
+   * step and a step option attaches its value to the next step. A method
+   * that is only a route option stages the next route wherever it is
+   * called, as `.id()` and `.tag()` do.
+   */
+  private callScoped(name: string, entry: CatalogueEntry, args: never[]): this {
+    const { plugin, wrapper: fold, routeOption, stepOption } = entry;
+    const stepScoped = fold !== undefined || stepOption !== undefined;
+    if (
+      routeOption !== undefined &&
+      this.stageRouteOption !== undefined &&
+      (this.atRouteScope() || !stepScoped)
+    ) {
+      this.stageRouteOption(plugin, name, routeOption(...args));
+      return this;
+    }
+    if (stepOption !== undefined && !this.atRouteScope()) {
+      this.pendingStepOptions.push({
+        plugin,
+        name,
+        value: stepOption(...args),
+      });
+      return this;
+    }
+    if (fold !== undefined && !this.atRouteScope()) {
+      const made = fold(...args);
+      const folding = ((inner: Step<Adapter>) => {
+        const wrapped = made(inner);
+        if (!(wrapped instanceof WrapperStep)) {
+          throw rcError("RC1117", undefined, {
+            message: `Wrapper "${name}" of plugin "${plugin}" returned something other than a WrapperStep. Build it with wrapper(), or subclass WrapperStep.`,
+          });
+        }
+        return wrapped;
+      }) as StepWrapperFactory & { [WRAPPED_BY]?: string };
+      folding[WRAPPED_BY] = plugin;
+      this.pendingStepWrappers.push(folding);
+      return this;
+    }
+    throw rcError("RC2001", undefined, {
+      message: !stepScoped
+        ? `.${name}() of plugin "${plugin}" configures a whole route: call it before .from().`
+        : `.${name}() of plugin "${plugin}" applies to the next step: call it after .from().`,
+    });
+  }
+
+  /**
+   * Whether a dual-mode method called now applies to the whole route being
+   * staged rather than to the next step. Only a route builder stages routes.
+   *
+   * @internal
+   */
+  protected atRouteScope(): boolean {
+    return false;
+  }
+
+  /**
+   * Store a plugin's route option on the route being staged. Only a route
+   * builder has routes to stage.
+   *
+   * @internal
+   */
+  protected stageRouteOption?(
+    plugin: string,
+    name: string,
+    value: unknown,
+  ): void;
 
   /**
    * Stack of step-scope wrapper factories declared since the last
@@ -377,6 +465,42 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
   protected pendingStepWrappers: StepWrapperFactory[] = [];
 
   /**
+   * Plugin step options declared since the last pushed step, in call order.
+   * Attached to the next pushed step by {@link applyPendingWrappers}.
+   *
+   * @internal
+   */
+  protected pendingStepOptions: {
+    readonly plugin: string;
+    readonly name: string;
+    readonly value: unknown;
+  }[] = [];
+
+  /**
+   * Refuse to move on while a wrapper or a step option waits for a step:
+   * it would be dropped, or leak into the next route's first step.
+   * `where` completes "no step followed ...", as in `before .from()`.
+   *
+   * @throws RC2001 when one is pending
+   * @internal
+   */
+  protected assertNoPendingWrappers(where: string): void {
+    if (this.pendingStepWrappers.length > 0) {
+      throw rcError("RC2001", undefined, {
+        message:
+          `Wrapper(s) staged via .error() / .retry() / .timeout() / .throttle() / .circuitBreaker() / .cache() / .delay() / .concurrency() or a plugin wrapper but no step followed ${where}. ` +
+          `A wrapper attaches to the immediately next pipeline step; orphaning one (or letting it leak into the next route) is almost always a mistake.`,
+      });
+    }
+    if (this.pendingStepOptions.length > 0) {
+      const names = this.pendingStepOptions.map((o) => `.${o.name}()`);
+      throw rcError("RC2001", undefined, {
+        message: `${[...new Set(names)].join(", ")} applies to the next step, but no step followed ${where}.`,
+      });
+    }
+  }
+
+  /**
    * Fold any wrappers staged since the last push around `step`,
    * returning the (possibly wrapped) step that subclasses should hand
    * to their target collection. Clears the stack on every call so a
@@ -385,17 +509,37 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    * @internal
    */
   protected applyPendingWrappers<T extends Adapter>(step: Step<T>): Step<T> {
-    if (this.pendingStepWrappers.length === 0) return step;
+    if (
+      this.pendingStepWrappers.length === 0 &&
+      this.pendingStepOptions.length === 0
+    ) {
+      return step;
+    }
     let wrapped: Step<Adapter> = step as Step<Adapter>;
     for (let i = this.pendingStepWrappers.length - 1; i >= 0; i--) {
       const factory = this.pendingStepWrappers[i]!;
       wrapped = factory(wrapped);
     }
+    const wrappedBy = this.pendingStepWrappers
+      .map((factory) => (factory as { [WRAPPED_BY]?: string })[WRAPPED_BY])
+      .filter((plugin): plugin is string => plugin !== undefined);
     this.pendingStepWrappers = [];
     // The route's start check finds a plugin step by this tag, wrapped or not.
     const tagged = step as { [STEP_PLUGIN]?: string };
     if (tagged[STEP_PLUGIN] !== undefined) {
       (wrapped as typeof tagged)[STEP_PLUGIN] = tagged[STEP_PLUGIN];
+    }
+    if (wrappedBy.length > 0) {
+      (wrapped as { [WRAPPED_BY]?: readonly string[] })[WRAPPED_BY] = wrappedBy;
+    }
+    if (this.pendingStepOptions.length > 0) {
+      const options: Record<string, Record<string, unknown[]>> = {};
+      for (const { plugin, name, value } of this.pendingStepOptions) {
+        ((options[plugin] ??= {})[name] ??= []).push(value);
+      }
+      this.pendingStepOptions = [];
+      (wrapped as { [STEP_OPTIONS]?: PluginOptionValues })[STEP_OPTIONS] =
+        freezeOptionValues(options);
     }
     if (isDigestExempt(step)) exemptFromDigest(wrapped);
     return wrapped as unknown as Step<T>;
@@ -857,6 +1001,31 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
         valueOrFn as ConstructorParameters<typeof HeaderStep<S["body"]>>[1],
       ),
     );
+    return this;
+  }
+
+  /**
+   * Tag the exchange from this point on: every later step and hook of this
+   * exchange sees the tags, through a pause and resume too, and a
+   * split or multicast child inherits them. Tags only accumulate. Hooks
+   * read them as `info.exchangeTags`, beside the route's own `info.tags`;
+   * anything else reads them with `exchangeTagsOf(exchange)`.
+   *
+   * @param value - One tag or several; each a non-empty string
+   * @returns This builder (same subclass, same body type)
+   *
+   * @example
+   * ```typescript
+   * craft()
+   *   .id("report")
+   *   .from(direct())
+   *   .enrich(invoices())
+   *   .tag("finance")
+   *   .to(summarise())
+   * ```
+   */
+  tag(value: Tag | readonly Tag[]): this {
+    this.pushStep(new TagStep(tagNames(value)));
     return this;
   }
 

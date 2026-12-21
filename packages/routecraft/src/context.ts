@@ -1,3 +1,4 @@
+import { pluginsUsedBy } from "./kernel/route-uses.ts";
 import { AUTHORITY } from "./kernel/authority.ts";
 import { ENFORCEMENT } from "./kernel/positions.ts";
 import { type Duration, parseDuration } from "./shared/duration.ts";
@@ -648,6 +649,12 @@ export class CraftContext {
         host.listed.map((entry) => entry.plugin),
         this.hooksConfig,
         this.logger,
+        (routeId) => {
+          const route = this.getRouteById(routeId);
+          return route === undefined
+            ? undefined
+            : pluginsUsedBy(route.definition);
+        },
       );
       for (const entry of host.ordered) {
         if (!entry.plugin.facet) continue;
@@ -1195,11 +1202,11 @@ export class CraftContext {
     // Before the per-route markers, so a route only a hook can park is
     // reported as the hook's doing rather than as the route's own defer.
     const parked = this.routes.find((route) =>
-      this.hasDeferringErrorHook(route.definition),
+      this.hasDeferringHook(route.definition),
     );
     if (parked) {
       this.refuseWithoutDeferralRuntime(
-        `An error slot hook declared with { mayDefer: true } can park route "${parked.definition.id}", but this application has no deferral runtime. ${CONTINUATIONS_REMEDY}`,
+        `A hook declared with { mayDefer: true } (in the error or step slot) can park route "${parked.definition.id}", but this application has no deferral runtime. ${CONTINUATIONS_REMEDY}`,
       );
     }
     const deferring = this.routes.find((route) =>
@@ -1258,9 +1265,9 @@ export class CraftContext {
   }
 
   /**
-   * Whether an `error` slot hook that applies to this route declared it may
-   * park an exchange, selected by the hook's `routes` and `tags` exactly as
-   * dispatch selects it.
+   * Whether an `error` or `step` slot hook that applies to this route
+   * declared it may park an exchange, selected by the hook's `routes` and
+   * `tags` exactly as dispatch selects it.
    *
    * Read by the startup runtime check and by `routeCanDefer`, because such a
    * hook can defer a route that declares no defer site of its own: a
@@ -1272,7 +1279,7 @@ export class CraftContext {
    *
    * @param definition - The route asked about, by its id and its tags
    */
-  hasDeferringErrorHook(
+  hasDeferringHook(
     definition: Pick<RouteDefinition, "id" | "discovery">,
   ): boolean {
     return (
