@@ -1368,10 +1368,13 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // preserves.
     const baseHeaders = partial.headers ?? prev.headers;
     const prevSource = prev.headers[HeadersKeys.SOURCE];
+    const prevTags = prev.headers[HeadersKeys.TAGS];
+    const tagsKept = keepsTags(prevTags, baseHeaders[HeadersKeys.TAGS]);
     let newHeaders = baseHeaders;
     if (
       baseHeaders[HeadersKeys.ID] !== prev.id ||
-      baseHeaders[HeadersKeys.SOURCE] !== prevSource
+      baseHeaders[HeadersKeys.SOURCE] !== prevSource ||
+      !tagsKept
     ) {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructure to omit
       const { [HeadersKeys.SOURCE]: _source, ...rest } = baseHeaders;
@@ -1381,6 +1384,7 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
         ...(prevSource === undefined
           ? {}
           : { [HeadersKeys.SOURCE]: prevSource }),
+        ...(tagsKept ? {} : { [HeadersKeys.TAGS]: prevTags }),
       };
     }
     pendingRewrap = {
@@ -1435,4 +1439,27 @@ export function restampExchange<T>(
 export function exchangeTagsOf(exchange: Exchange): readonly string[] {
   const tags = exchange.headers[HeadersKeys.TAGS];
   return Array.isArray(tags) ? (tags as readonly string[]) : [];
+}
+
+/**
+ * `held` followed by each tag of `added` it does not hold yet, in order;
+ * `held` itself when nothing is new.
+ *
+ * @internal
+ */
+export function mergeTags(
+  held: readonly string[],
+  added: readonly string[],
+): readonly string[] {
+  const fresh = added.filter(
+    (tag, i) => !held.includes(tag) && added.indexOf(tag) === i,
+  );
+  return fresh.length === 0 ? held : [...held, ...fresh];
+}
+
+/** Whether `next` still holds every tag of `held`, in the same order. */
+function keepsTags(held: unknown, next: unknown): boolean {
+  if (!Array.isArray(held)) return true;
+  if (!Array.isArray(next) || next.length < held.length) return false;
+  return held.every((tag, i) => next[i] === tag);
 }

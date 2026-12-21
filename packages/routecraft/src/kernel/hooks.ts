@@ -75,9 +75,9 @@ export interface HookInfo {
   readonly tags: readonly string[];
   /**
    * The exchange's tags: `.tag()` after `.from()` on the steps it has passed,
-   * in the order they were added. Absent when it has none.
+   * in the order they were added. Empty when it has none.
    */
-  readonly exchangeTags?: readonly string[];
+  readonly exchangeTags: readonly string[];
   /** The slot or point the hook is running in. */
   readonly slot: string;
   readonly kind: RunKind;
@@ -1074,14 +1074,19 @@ export function runsOn(
  * @internal
  */
 export interface HookCall {
-  readonly info: HookInfo;
+  readonly info: HookInfoBase;
   readonly force?: boolean;
 }
 
+/** Hook info as a runner builds it; the exchange tags are read per hook. */
+export type HookInfoBase = Omit<HookInfo, "exchangeTags">;
+
 /** The info a hook sees, with the tags the exchange carries at this point. */
-function withExchangeTags(info: HookInfo, exchange: Exchange): HookInfo {
-  const exchangeTags = exchangeTagsOf(exchange);
-  return exchangeTags.length === 0 ? info : { ...info, exchangeTags };
+function withExchangeTags<I extends HookInfoBase>(
+  info: I,
+  exchange: Exchange,
+): I & Pick<HookInfo, "exchangeTags"> {
+  return { ...info, exchangeTags: exchangeTagsOf(exchange) };
 }
 
 /**
@@ -1098,7 +1103,7 @@ export async function runExchangeHooks(
   table: HookTable,
   hooks: readonly InstalledHook[],
   exchange: Exchange,
-  base: HookInfo,
+  base: HookInfoBase,
   infoFor?: (entry: InstalledHook, current: Exchange) => HookCall | undefined,
 ): Promise<Exchange> {
   let current = exchange;

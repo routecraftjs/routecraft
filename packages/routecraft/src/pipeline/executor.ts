@@ -21,6 +21,7 @@ import {
   emitExchangeStarted,
   emitExchangeCompleted,
   emitExchangeFailed,
+  exchangeTagsOf,
 } from "../exchange.ts";
 import {
   isRecovery,
@@ -1106,6 +1107,7 @@ async function runErrorSlot(
   const info = {
     routeId: deps.routeId,
     tags,
+    exchangeTags: exchangeTagsOf(args.exchange),
     slot: "error",
     kind,
     execution,
@@ -1849,6 +1851,7 @@ function buildPerAttemptSegmentStep(
       const info = {
         routeId: deps.routeId,
         tags: deps.slots?.tags ?? [],
+        exchangeTags: exchangeTagsOf(exchange),
         slot: "perAttempt",
         kind: deps.runKind ?? ("normal" as const),
       };

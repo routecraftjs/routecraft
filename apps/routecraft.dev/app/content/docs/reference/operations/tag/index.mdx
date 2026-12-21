@@ -7,7 +7,7 @@ title: tag
 </Lead>
 
 ```ts skip="signature: a type signature, not a statement"
-tag(value: Tag | Tag[]): RouteBuilder<Current>
+tag(value: Tag | readonly Tag[]): this
 ```
 
 Before `from()`, tag the route. After `from()`, tag the exchange from that point on. Accepts a single tag or an array; tags accumulate in both places (trimmed, deduplicated, insertion order preserved). Empty strings are rejected with `RC2001`.
@@ -42,13 +42,12 @@ craft()
   .from(direct())
   .to(deleteOrder)
 ```
-```
 
 ## Exchange tags
 
-A `.tag()` after `from()` adds tags to the exchange for every step after it. They only accumulate: nothing removes one, and `.header()` cannot set the header that holds them (`RC5003`). They survive a park and resume, and split children and multicast paths inherit the tags held at the fan-out. A tag placed in a `.choice()` branch applies only to the exchange that takes it.
+A `.tag()` after `from()` adds tags to the exchange for every step after it. They only accumulate: nothing removes one, and `.header()` cannot set the header that holds them (`RC5003`). They survive a park and resume, and split children and multicast paths inherit the tags held at the fan-out, and `.aggregate()` joins the tags of every child it combines. A step that returns headers without them gets them back, and a `direct()` callee or `forward()` target inherits them, since they describe the data the exchange carries. A tag placed in a `.choice()` branch applies only to the exchange that takes it. Treat a tag as the author's mark for classification, never as authentication.
 
-Read them with `exchangeTagsOf(exchange)`. Plugin hooks receive them as `info.exchangeTags`, next to the route's own `info.tags`, so a plugin can classify an exchange by what the route has marked it with so far.
+Read them with `exchangeTagsOf(exchange)`. Plugin hooks in every slot receive them as `info.exchangeTags` (empty when none), next to the route's own `info.tags`, so a plugin can classify an exchange by what the route has marked it with so far.
 
 ```ts skip="fragment: lookupCustomer, crm are illustrative"
 import { exchangeTagsOf } from '@routecraft/routecraft'

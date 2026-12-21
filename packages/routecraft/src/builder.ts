@@ -56,7 +56,7 @@ import {
   toSource,
 } from "./operations/from.ts";
 import type { Adapter, Step, Consumer, ConsumerType } from "./types.ts";
-import { OperationType } from "./exchange.ts";
+import { OperationType, mergeTags } from "./exchange.ts";
 import {
   alwaysDefers,
   applyResolvedSites,
@@ -628,7 +628,7 @@ export interface PreFromStaging<S extends BuilderState = BuilderState> {
   /** Declare output schemas for the next route. See {@link RouteBuilder.output}. */
   output(schemas: RouteSchemas | StandardSchemaV1): this;
   /** Tag the next route. See {@link RouteBuilder.tag}. */
-  tag(value: Tag | Tag[]): this;
+  tag(value: Tag | readonly Tag[]): this;
   /** Configure batch processing for the next route. See {@link RouteBuilder.batch}. */
   batch(options?: { size?: number; flushInterval?: Duration }): this;
   /**
@@ -1044,13 +1044,10 @@ export class RouteBuilder<
    * `destructiveHint`, `idempotentHint`, `openWorldHint`), so the same fact is
    * declared once; explicit `annotations` on `mcp()` still override per-key.
    */
-  override tag(value: Tag | Tag[]): this {
+  override tag(value: Tag | readonly Tag[]): this {
     if (!this.atRouteScope()) return super.tag(value);
-    const incoming = tagNames(value);
     const existing = this.pendingOptions?.discovery?.tags ?? [];
-    const merged = [...existing];
-    for (const t of incoming) if (!merged.includes(t)) merged.push(t);
-    this.mergeDiscovery({ tags: merged });
+    this.mergeDiscovery({ tags: [...mergeTags(existing, tagNames(value))] });
     return this;
   }
 

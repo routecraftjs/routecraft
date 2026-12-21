@@ -143,7 +143,7 @@ describe("exchange tags", () => {
     const record = (_ex: Exchange, info: StepHookInfo): void => {
       if (info.step.operation === "tag") return;
       seen.push(
-        `${info.step.label}:${(info.exchangeTags ?? []).join(",")}|${info.tags.join(",")}`,
+        `${info.step.label}:${info.exchangeTags.join(",")}|${info.tags.join(",")}`,
       );
     };
     t = await testContext()
@@ -247,6 +247,133 @@ describe("exchange tags", () => {
     await t.drain();
 
     expect(seen).toEqual([["parent"], ["parent"], ["parent"]]);
+  });
+
+  /**
+   * @case A step that returns headers without the tags cannot drop them
+   * @preconditions A route tags "pii", then a .process() returns the exchange with a fresh header bag, then a step reads the tags
+   * @expectedResult The later step still sees "pii"
+   */
+  test("a step that rebuilds its headers keeps the tags", async () => {
+    let after: readonly string[] = [];
+    t = await testContext()
+      .routes(
+        craft()
+          .id("rebuild")
+          .from(direct())
+          .tag("pii")
+          .process((ex) => ({ ...ex, headers: { "x-a": "1" } }) as never)
+          .tap((ex) => {
+            after = exchangeTagsOf(ex);
+          }),
+      )
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("rebuild", {});
+    await t.drain();
+
+    expect(after).toEqual(["pii"]);
+  });
+
+  /**
+   * @case .aggregate() joins the tags of every child it combines
+   * @preconditions A route tags "parent", splits two items, tags only the second child "pii", aggregates, then reads the tags
+   * @expectedResult The aggregated exchange carries "parent" and "pii"
+   */
+  test("aggregate joins the children's tags", async () => {
+    let after: readonly string[] = [];
+    t = await testContext()
+      .routes(
+        craft()
+          .id("join")
+          .from(direct())
+          .tag("parent")
+          .split()
+          .choice(
+            when(
+              (ex) => ex.body === 2,
+              (b) => b.tag("pii"),
+            ),
+            otherwise((b) => b.to(noop())),
+          )
+          .aggregate()
+          .tap((ex) => {
+            after = exchangeTagsOf(ex);
+          }),
+      )
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("join", [1, 2]);
+    await t.drain();
+
+    expect(after).toEqual(["parent", "pii"]);
+  });
+
+  /**
+   * @case Error hooks see the exchange tags held where the step failed
+   * @preconditions A plugin with an observe error hook recording info.exchangeTags; a route that tags "finance" and then fails in a .process()
+   * @expectedResult The error hook sees "finance"
+   */
+  test("error hooks receive the exchange tags", async () => {
+    const seen: (readonly string[])[] = [];
+    t = await testContext()
+      .with({
+        plugins: [
+          definePlugin({
+            id: "test.errors",
+            hooks: {
+              error: {
+                id: "hear",
+                phase: "observe",
+                run(_error, _ex, info) {
+                  seen.push(info.exchangeTags);
+                },
+              },
+            },
+          }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("failing")
+          .from(direct())
+          .tag("finance")
+          .process(() => {
+            throw new Error("boom");
+          }),
+      )
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("failing", {}).catch(() => undefined);
+    await t.drain();
+
+    expect(seen).toEqual([["finance"]]);
+  });
+
+  /**
+   * @case A direct() callee inherits the caller's exchange tags and adds its own on top
+   * @preconditions Route "caller" tags "pii" and sends to direct("callee"); the callee tags "callee" and reads the tags
+   * @expectedResult The callee sees "pii" then "callee"
+   */
+  test("a direct() callee inherits the tags", async () => {
+    let inCallee: readonly string[] = [];
+    t = await testContext()
+      .routes([
+        craft().id("caller").from(direct()).tag("pii").to(direct("callee")),
+        craft()
+          .id("callee")
+          .from(direct())
+          .tag("callee")
+          .tap((ex) => {
+            inCallee = exchangeTagsOf(ex);
+          }),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("caller", {});
+    await t.drain();
+
+    expect(inCallee).toEqual(["pii", "callee"]);
   });
 
   /**

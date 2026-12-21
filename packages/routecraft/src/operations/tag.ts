@@ -5,6 +5,7 @@ import {
   HeadersKeys,
   OperationType,
   exchangeTagsOf,
+  mergeTags,
   type Exchange,
 } from "../exchange.ts";
 import { rcError } from "../error.ts";
@@ -57,13 +58,10 @@ export class TagStep implements Step<TagAdapter> {
 
   async execute(exchange: Exchange): Promise<StepOutcome> {
     const held = exchangeTagsOf(exchange);
-    const added = this.adapter.tags.filter((tag) => !held.includes(tag));
-    if (added.length === 0) return { kind: "continue", exchange };
+    const tags = mergeTags(held, this.adapter.tags);
+    if (tags === held) return { kind: "continue", exchange };
     const next = DefaultExchange.rewrap(exchange, {
-      headers: {
-        ...exchange.headers,
-        [HeadersKeys.TAGS]: Object.freeze([...held, ...added]),
-      },
+      headers: { ...exchange.headers, [HeadersKeys.TAGS]: Object.freeze(tags) },
     });
     return { kind: "continue", exchange: next };
   }

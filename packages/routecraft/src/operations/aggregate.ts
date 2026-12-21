@@ -9,6 +9,8 @@ import {
   type ExchangeHeaders,
   OperationType,
   HeadersKeys,
+  exchangeTagsOf,
+  mergeTags,
   getExchangeContext,
   getExchangeRoute,
   getStartedAt,
@@ -311,10 +313,19 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- destructure to omit
     const { [HeadersKeys.SPLIT_HIERARCHY]: _stripped, ...restHeaders } =
       aggregated.headers ?? exchange.headers;
-    const finalHeaders =
-      remainingHierarchy.length > 0
-        ? { ...restHeaders, [HeadersKeys.SPLIT_HIERARCHY]: remainingHierarchy }
-        : restHeaders;
+    const childTags = aggregationGroup.reduce<readonly string[]>(
+      (held, child) => mergeTags(held, exchangeTagsOf(child)),
+      exchangeTagsOf(baseExchange),
+    );
+    const finalHeaders = {
+      ...restHeaders,
+      ...(remainingHierarchy.length > 0
+        ? { [HeadersKeys.SPLIT_HIERARCHY]: remainingHierarchy }
+        : {}),
+      ...(childTags.length > 0
+        ? { [HeadersKeys.TAGS]: Object.freeze([...childTags]) }
+        : {}),
+    };
 
     const next = DefaultExchange.rewrap<R>(baseExchange, {
       body: aggregated.body,

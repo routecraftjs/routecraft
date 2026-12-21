@@ -81,7 +81,7 @@ import {
   CorrelateStep,
   type CallableCorrelator,
 } from "./operations/correlate.ts";
-import type { ErrorHandler } from "./route.ts";
+import type { ErrorHandler, Tag } from "./route.ts";
 import {
   BUILDER_KIND,
   BUILDER_STATE,
@@ -1005,8 +1005,8 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
   }
 
   /**
-   * Tag the exchange from this point on: every later step, hook and event
-   * of this exchange sees the tags, through a pause and resume too, and a
+   * Tag the exchange from this point on: every later step and hook of this
+   * exchange sees the tags, through a pause and resume too, and a
    * split or multicast child inherits them. Tags only accumulate. Hooks
    * read them as `info.exchangeTags`, beside the route's own `info.tags`;
    * anything else reads them with `exchangeTagsOf(exchange)`.
@@ -1024,7 +1024,7 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    *   .to(summarise())
    * ```
    */
-  tag(value: string | readonly string[]): this {
+  tag(value: Tag | readonly Tag[]): this {
     this.pushStep(new TagStep(tagNames(value)));
     return this;
   }
