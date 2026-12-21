@@ -1,5 +1,5 @@
 import type { Exchange } from "../exchange.ts";
-import { takeStepHookResume } from "../exchange.ts";
+import { setStepHookResume, takeStepHookResume } from "../exchange.ts";
 import { rcError } from "../error.ts";
 import { getAdapterArgs } from "../adapters/shared/factory-tag.ts";
 import {
@@ -180,7 +180,11 @@ export function stepHooksAround(
           },
         );
       } catch (thrown) {
-        if (!(thrown instanceof StepHookDeferral)) throw thrown;
+        if (!(thrown instanceof StepHookDeferral)) {
+          // A retry re-enters this step, and the parker must still get its decision there.
+          if (resume !== undefined) setStepHookResume(exchange, resume);
+          throw thrown;
+        }
         raised = thrown;
       }
       // A hook that swallowed its own info.defer() still parks: the gate fails closed.

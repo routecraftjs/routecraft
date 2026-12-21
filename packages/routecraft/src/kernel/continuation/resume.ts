@@ -441,6 +441,31 @@ export async function reviveDeferral(
     );
   }
 
+  // Checked before the claim: a decision nobody can apply must not spend the record.
+  const parker = deferral.errorPath?.handler;
+  let stepParker: string | undefined;
+  if (parker !== undefined && parker !== "route") {
+    const live = context.hooks?.stepParker(
+      parker,
+      deferral.routeId,
+      routeTags(route.definition),
+    );
+    if (live && admittedBy(live.hook as StepHook, deferral.exchange)) {
+      stepParker = parker;
+    } else if (
+      !context.errorHooks(route).decide.some((entry) => entry.id === parker)
+    ) {
+      return await refuseContinuation(
+        context,
+        runtime,
+        route,
+        deferral,
+        "parking hook no longer applies",
+        `Deferral "${id}" was parked by "${parker}", which no longer decides route "${deferral.routeId}". The resume is refused rather than run the step undecided.`,
+      );
+    }
+  }
+
   // A Standard Schema cannot be persisted, so only the live one can validate.
   let payload: unknown = request.input;
   if (site.schema) {
@@ -516,25 +541,9 @@ export async function reviveDeferral(
       ...(request.resumedBy ? { resumedBy: request.resumedBy } : {}),
       ...(runAs ? { elevated: runAs } : {}),
     });
-    // The step hook that parked decides the step it parked in front of.
-    const parker = deferral.errorPath?.handler;
-    if (parker !== undefined && parker !== "route") {
-      const tags = routeTags(route.definition);
-      const stepParker = context.hooks?.stepParker(
-        parker,
-        deferral.routeId,
-        tags,
-      );
-      if (stepParker && admittedBy(stepParker.hook as StepHook, exchange)) {
-        setStepHookResume(exchange, { hook: parker, input: payload });
-      } else if (
-        !context.errorHooks(route).decide.some((entry) => entry.id === parker)
-      ) {
-        // Nothing left to hand the decision to: the step must not run without it.
-        throw rcError("RC5048", undefined, {
-          message: `Deferral "${id}" was parked by "${parker}", which no longer decides route "${deferral.routeId}". The resume is refused rather than run the step undecided.`,
-        });
-      }
+    if (stepParker !== undefined) {
+      // The step hook that parked decides the step it parked in front of.
+      setStepHookResume(exchange, { hook: stepParker, input: payload });
     }
     // Internals, not headers: step state must not re-serialize into a second deferral.
     // An error-path park re-enters the step that failed, which deferred nothing.

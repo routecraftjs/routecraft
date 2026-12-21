@@ -1426,12 +1426,22 @@ export class DefaultRoute implements Route {
       exchange,
       startTime,
     ).then(async (piped) => {
-      const result = await applyExitSlot(this.executorDeps(), piped, "normal");
-      const finalResult = await applyOutputStage(
-        this.validationDeps(),
-        this.definition.discovery?.output,
-        result,
-        startTime,
+      const shaped = await applyExitSlot(
+        this.executorDeps(),
+        piped,
+        "normal",
+        "beforeOutput",
+      );
+      const finalResult = await applyExitSlot(
+        this.executorDeps(),
+        await applyOutputStage(
+          this.validationDeps(),
+          this.definition.discovery?.output,
+          shaped,
+          startTime,
+        ),
+        "normal",
+        "afterOutput",
       );
 
       if (
