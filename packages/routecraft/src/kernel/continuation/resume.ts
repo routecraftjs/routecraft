@@ -15,6 +15,7 @@ import {
   HeadersKeys,
   setExchangeRoute,
   setRevival,
+  setStepHookResume,
 } from "../../exchange.ts";
 import type { Route } from "../../route.ts";
 import type { Adapter, ExchangeScoped, Step } from "../../types.ts";
@@ -45,7 +46,7 @@ import {
 } from "./serialize.ts";
 import type { DetachedKind } from "../../pipeline/chain-policy.ts";
 import { type DeferSite, resolvedSitesOf } from "./sites.ts";
-import type { ErrorHook } from "../hooks.ts";
+import type { ErrorHook, StepHook } from "../hooks.ts";
 import type { Principal } from "../../principal.ts";
 import { DEFERRAL_FORMAT, MAX_STORED_MESSAGE, resumable } from "./types.ts";
 import type {
@@ -510,6 +511,11 @@ export async function reviveDeferral(
       ...(request.resumedBy ? { resumedBy: request.resumedBy } : {}),
       ...(runAs ? { elevated: runAs } : {}),
     });
+    // The step hook that parked decides the step it parked in front of.
+    const parker = deferral.errorPath?.handler;
+    if (parker !== undefined && context.hooks?.stepParker(parker)) {
+      setStepHookResume(exchange, { hook: parker, input: payload });
+    }
     // Internals, not headers: step state must not re-serialize into a second deferral.
     // An error-path park re-enters the step that failed, which deferred nothing.
     if (site.site.reentrant && !deferral.errorPath) {
@@ -1204,8 +1210,10 @@ function liveErrorPathSchema(
   if (errorPath.handler === "route") return route.definition.errorPathSchema;
   const hooks = context.errorHooks(route).decide;
   if (errorPath.handler !== undefined) {
-    const parker = hooks.find((entry) => entry.id === errorPath.handler);
-    return parker ? (parker.hook as ErrorHook).input : undefined;
+    const parker =
+      hooks.find((entry) => entry.id === errorPath.handler) ??
+      context.hooks?.stepParker(errorPath.handler);
+    return parker ? (parker.hook as ErrorHook | StepHook).input : undefined;
   }
   const declared = [
     route.definition.errorPathSchema,

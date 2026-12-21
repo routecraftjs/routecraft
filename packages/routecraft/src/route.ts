@@ -957,7 +957,7 @@ export class DefaultRoute implements Route {
     }
     if (
       definition.errorPathSchema !== undefined ||
-      this.context.hasDeferringErrorHook(definition)
+      this.context.hasDeferringHook(definition)
     ) {
       walk(definition.steps, "resume", "on the error path");
     }

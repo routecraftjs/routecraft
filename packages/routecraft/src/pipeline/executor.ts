@@ -9,6 +9,7 @@ import {
   DefaultExchange,
   EXCHANGE_INTERNALS,
   clearRevival,
+  takeStepHookResume,
   isDropped,
   isDeferredRun,
   OperationType,
@@ -75,10 +76,17 @@ import {
   admittedBy,
   runsOn,
   type ErrorHook,
+  type HookTable,
   type InstalledHook,
   type RunKind,
+  type StepHook,
+  type StepHookInfo,
+  type StepView,
   type WrapperHook,
 } from "../kernel/hooks.ts";
+import { getAdapterArgs } from "../adapters/shared/factory-tag.ts";
+import { nestedStepsOf } from "../kernel/continuation/sites.ts";
+import type { ErrorPathDeferRequest } from "../recovery.ts";
 
 /**
  * Dependencies the pipeline executor needs from the owning route. Passed
@@ -619,17 +627,42 @@ export async function runPipeline(
           ? { resume: resumeFnFor(deps.context, deps.route, stepExchange) }
           : {}),
       };
+      const stepHooks = userStepHooks(deps, step);
+      let entering = stepExchange;
+      if (stepHooks && stepHooks.before.length > 0) {
+        const decided = await runBeforeStepHooks(
+          deps,
+          stepHooks.table,
+          stepHooks.before,
+          step,
+          stepExchange,
+        );
+        if (decided.kind === "parked") {
+          queue.push({ exchange: decided.exchange, steps: [] });
+          continue;
+        }
+        entering = decided.exchange;
+      }
       // Same conversion as executeStep, inline so a step costs no extra tick.
       let outcome: StepOutcome;
       try {
-        outcome = await step.execute(stepExchange, perStep);
+        outcome = await step.execute(entering, perStep);
       } catch (err) {
         if (!isDeferSignal(err)) throw err;
         outcome = {
           kind: "defer",
-          exchange: stepExchange,
+          exchange: entering,
           request: err.ticket,
         };
+      }
+      if (stepHooks && stepHooks.after.length > 0) {
+        outcome = await runAfterStepHooks(
+          deps,
+          stepHooks.table,
+          stepHooks.after,
+          step,
+          outcome,
+        );
       }
       if (deferHandle && outcome?.kind !== "defer") {
         if (deferWasRaised(deferHandle)) {
@@ -1429,6 +1462,228 @@ async function parkFromErrorPath(
         },
       },
       args.exchange.id,
+    ),
+    deps.routeId,
+    cancellation,
+  );
+}
+
+/**
+ * The steps a route's author wrote, sub-pipelines included, by route
+ * definition. The `step` slot runs around these and nothing else: the chain
+ * carriers, the slot steps and the admission steps are the framework's own.
+ * A wrapper stands for the step it folds around, so a wrapped step is
+ * hooked once, outside its retries.
+ */
+const USER_STEPS = new WeakMap<object, WeakSet<Step<Adapter>>>();
+
+function userStepsOf(definition: {
+  readonly steps: readonly Step<Adapter>[];
+}): WeakSet<Step<Adapter>> {
+  let set = USER_STEPS.get(definition);
+  if (set !== undefined) return set;
+  const found = new WeakSet<Step<Adapter>>();
+  const visit = (steps: ReadonlyArray<Step<Adapter>>): void => {
+    for (const step of steps) {
+      found.add(step);
+      for (const branch of nestedStepsOf(step)) visit(branch.steps);
+    }
+  };
+  visit(definition.steps);
+  set = found;
+  USER_STEPS.set(definition, set);
+  return set;
+}
+
+/**
+ * The `step` hooks that run around this step, or `undefined` when none do,
+ * so a route nobody hooks pays one lookup per step.
+ */
+function userStepHooks(
+  deps: ExecutorDeps,
+  step: Step<Adapter>,
+):
+  | {
+      table: HookTable;
+      before: readonly InstalledHook[];
+      after: readonly InstalledHook[];
+    }
+  | undefined {
+  const table = deps.context.hooks;
+  if (!table?.hasStepHooks) return undefined;
+  const { before, after } = table.stepHooks(
+    deps.routeId,
+    routeTags(deps.route.definition),
+  );
+  if (before.length === 0 && after.length === 0) return undefined;
+  if (!userStepsOf(deps.route.definition).has(step)) return undefined;
+  return { table, before, after };
+}
+
+function stepViewOf(step: Step<Adapter>): StepView {
+  const args = getAdapterArgs(step.adapter);
+  const adapterId = step.adapter?.adapterId;
+  return {
+    operation: step.operation,
+    label: step.label ?? step.operation,
+    ...(adapterId !== undefined ? { adapterId } : {}),
+    ...(args !== undefined ? { args: Object.freeze([...args]) } : {}),
+  };
+}
+
+/** Raised by `info.defer()` and caught where the step's before hooks run. */
+class StepHookDeferral {
+  constructor(
+    readonly hook: InstalledHook,
+    readonly request: ErrorPathDeferRequest,
+  ) {}
+}
+
+/**
+ * Run the `before` hooks of a step. A refusal throws `RC5068` and the step
+ * never runs; a hook that calls `info.defer()` parks the exchange at the
+ * step, and a resume re-runs the step with that hook deciding first.
+ */
+async function runBeforeStepHooks(
+  deps: ExecutorDeps,
+  table: HookTable,
+  hooks: readonly InstalledHook[],
+  step: Step<Adapter>,
+  exchange: Exchange,
+): Promise<
+  | { kind: "continue"; exchange: Exchange }
+  | { kind: "parked"; exchange: Exchange }
+> {
+  const view = stepViewOf(step);
+  const resume = takeStepHookResume(exchange);
+  const site = deps.route.definition.errorPathSites?.get(step);
+  const canPark = site?.kind === "site";
+  const base: StepHookInfo = {
+    routeId: deps.routeId,
+    tags: routeTags(deps.route.definition),
+    slot: "step",
+    kind: deps.runKind ?? "normal",
+    when: "before",
+    step: view,
+  };
+  try {
+    const next = await runExchangeHooks(
+      table,
+      hooks,
+      exchange,
+      base,
+      (entry) => {
+        const hook = entry.hook as StepHook;
+        const resumed =
+          resume?.hook === entry.id ? { input: resume.input } : undefined;
+        if (!(hook.mayDefer === true && canPark) && resumed === undefined) {
+          return base;
+        }
+        return {
+          ...base,
+          ...(hook.mayDefer === true && canPark
+            ? {
+                defer: (request: ErrorPathDeferRequest = {}): never => {
+                  throw new StepHookDeferral(entry, request);
+                },
+              }
+            : {}),
+          ...(resumed !== undefined ? { resumed } : {}),
+        };
+      },
+    );
+    return { kind: "continue", exchange: next };
+  } catch (thrown) {
+    if (!(thrown instanceof StepHookDeferral)) throw thrown;
+    return {
+      kind: "parked",
+      exchange: await parkAtStepHook(deps, step, exchange, thrown),
+    };
+  }
+}
+
+/**
+ * Run the `after` hooks over what a step produced, before the route
+ * continues with it. A split's children are each checked; a dropped or
+ * parked exchange produced nothing to check.
+ */
+async function runAfterStepHooks(
+  deps: ExecutorDeps,
+  table: HookTable,
+  hooks: readonly InstalledHook[],
+  step: Step<Adapter>,
+  outcome: StepOutcome,
+): Promise<StepOutcome> {
+  const info: StepHookInfo = {
+    routeId: deps.routeId,
+    tags: routeTags(deps.route.definition),
+    slot: "step",
+    kind: deps.runKind ?? "normal",
+    when: "after",
+    step: stepViewOf(step),
+  };
+  const check = (exchange: Exchange): Promise<Exchange> =>
+    runExchangeHooks(table, hooks, exchange, info);
+  switch (outcome?.kind) {
+    case "continue":
+    case "complete":
+    case "branch":
+      return { ...outcome, exchange: await check(outcome.exchange) };
+    case "fanOut": {
+      const exchanges: Exchange[] = [];
+      for (const child of outcome.exchanges) exchanges.push(await check(child));
+      return { ...outcome, exchanges };
+    }
+    default:
+      return outcome;
+  }
+}
+
+/**
+ * Park an exchange a `before` step hook asked to park. The site is the one
+ * the error path would use for the same step, so the resume re-runs the
+ * step and the hook that parked decides it first. The hook's `input` is
+ * what the resume payload is validated against, read back live.
+ */
+async function parkAtStepHook(
+  deps: ExecutorDeps,
+  step: Step<Adapter>,
+  exchange: Exchange,
+  deferral: StepHookDeferral,
+): Promise<Exchange> {
+  const resolved = deps.route.definition.errorPathSites?.get(step);
+  if (resolved?.kind !== "site") {
+    throw rcError("RC5051", undefined, {
+      message: `Step hook ${deferral.hook.id} on route "${deps.routeId}" asked to park at a step that cannot be revived.`,
+    });
+  }
+  const cancellation = anySignal(deps.route.signal, deps.abortSignal);
+  if (cancellation?.aborted) {
+    throw rcError("RC5054", cancellation.reason, {
+      message: `Step hook ${deferral.hook.id} on route "${deps.routeId}" asked to park after the run was cancelled; nothing was deferred.`,
+    });
+  }
+  const { notify, ttl, meta, callBinding, stepState } = deferral.request;
+  const schema = (deferral.hook.hook as StepHook).input;
+  const notifySignal = anySignal(deps.route.intakeSignal, deps.abortSignal);
+  return await deferExchange(
+    deps.context,
+    exchange,
+    mintDeferTicket(
+      {
+        site: resolved.site,
+        ...(notifySignal ? { notifySignal } : {}),
+        ...(schema !== undefined ? { schema } : {}),
+        ...(meta !== undefined ? { meta } : {}),
+        ...(callBinding !== undefined ? { callBinding } : {}),
+        ...(ttl !== undefined
+          ? { expiresInMs: parseDuration(ttl, "info.defer({ ttl })") }
+          : {}),
+        ...(stepState !== undefined ? { stepState } : {}),
+        ...(notify !== undefined ? { notify } : {}),
+        errorPath: { origin: "step", handler: deferral.hook.id },
+      },
+      exchange.id,
     ),
     deps.routeId,
     cancellation,

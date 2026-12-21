@@ -690,7 +690,7 @@ describe("the error slot", () => {
 
     await t.startAndWaitReady();
     const route = t.ctx.getRoutes().find((r) => r.definition.id === "work")!;
-    expect(t.ctx.hasDeferringErrorHook(route.definition)).toBe(false);
+    expect(t.ctx.hasDeferringHook(route.definition)).toBe(false);
     expect(routeCanDefer(route.definition, t.ctx)).toBe(false);
   });
 
@@ -715,7 +715,7 @@ describe("the error slot", () => {
       .routes([craft().id("work").from(direct()).to(noop())])
       .build();
     let route = t.ctx.getRoutes().find((r) => r.definition.id === "work")!;
-    expect(t.ctx.hasDeferringErrorHook(route.definition)).toBe(true);
+    expect(t.ctx.hasDeferringHook(route.definition)).toBe(true);
     expect(routeCanDefer(route.definition, t.ctx)).toBe(true);
     expect(routeCanDefer(route.definition)).toBe(false);
     await t.stop();
@@ -725,7 +725,7 @@ describe("the error slot", () => {
       .routes([craft().id("work").from(direct()).to(noop())])
       .build();
     route = t.ctx.getRoutes().find((r) => r.definition.id === "work")!;
-    expect(t.ctx.hasDeferringErrorHook(route.definition)).toBe(false);
+    expect(t.ctx.hasDeferringHook(route.definition)).toBe(false);
     expect(routeCanDefer(route.definition, t.ctx)).toBe(false);
     await t.startAndWaitReady();
   });

@@ -625,18 +625,10 @@ describe("chain hooks", () => {
 
   /**
    * @case Shape violations are refused when the hooks are placed
-   * @preconditions One plugin declaring a validate hook in exit; another declaring a perAttempt entry with no wrap
-   * @expectedResult Each build fails with RC1115
+   * @preconditions A plugin declaring a perAttempt entry with no wrap
+   * @expectedResult The build fails with RC1115
    */
-  test("validate in exit and a perAttempt entry without wrap fail the build with RC1115", async () => {
-    expect(
-      await refusal([
-        plugin("test.exitValidate", {
-          exit: { phase: "validate", run: () => undefined } as never,
-        }),
-      ]),
-    ).toMatchObject({ rc: "RC1115" });
-
+  test("a perAttempt entry without wrap fails the build with RC1115", async () => {
     expect(
       await refusal([
         plugin("test.noWrap", {

@@ -131,6 +131,10 @@ export {
   type RouteHookView,
   type RunKind,
   type Slot,
+  type StepHook,
+  type StepHookInfo,
+  type StepHookResume,
+  type StepView,
   type ValidateHook,
   type WrapperHook,
 } from "./kernel/hooks.ts";

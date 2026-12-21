@@ -554,6 +554,13 @@ type ExchangeInternals = {
    * @internal
    */
   revival?: DeferRevival;
+  /**
+   * The resume decision for the `step` hook that parked this exchange,
+   * taken by the first step the revived run reaches. In-process only.
+   *
+   * @internal
+   */
+  stepHookResume?: { readonly hook: string; readonly input: unknown };
 };
 
 /**
@@ -682,6 +689,35 @@ export function peekRevival(exchange: Exchange): DeferRevival | undefined {
 export function clearRevival(exchange: Exchange): void {
   const internals = internalsOf(exchange);
   if (internals) delete internals.revival;
+}
+
+/**
+ * Hand a revived exchange the resume decision for the `step` hook that
+ * parked it.
+ *
+ * @internal
+ */
+export function setStepHookResume(
+  exchange: Exchange,
+  resume: { readonly hook: string; readonly input: unknown },
+): void {
+  const internals = internalsOf(exchange);
+  if (internals) internals.stepHookResume = resume;
+}
+
+/**
+ * Take the resume decision a revival attached, once: the step the run
+ * re-enters is the only one it is for.
+ *
+ * @internal
+ */
+export function takeStepHookResume(
+  exchange: Exchange,
+): { readonly hook: string; readonly input: unknown } | undefined {
+  const internals = internalsOf(exchange);
+  const resume = internals?.stepHookResume;
+  if (internals && resume) delete internals.stepHookResume;
+  return resume;
 }
 
 /**

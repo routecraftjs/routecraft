@@ -384,12 +384,12 @@ export interface ResolvedDeferSites {
  */
 export function routeCanDefer(
   definition: RouteDefinition,
-  context?: Pick<CraftContext, "hasDeferringErrorHook">,
+  context?: Pick<CraftContext, "hasDeferringHook">,
 ): boolean {
   for (const declared of resolvedSitesOf(definition)?.declared.values() ?? []) {
     if (declared.kind === "site") return true;
   }
-  return context?.hasDeferringErrorHook(definition) === true;
+  return context?.hasDeferringHook(definition) === true;
 }
 
 /**
