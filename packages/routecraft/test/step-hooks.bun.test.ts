@@ -55,14 +55,16 @@ describe("step hooks", () => {
 
   /**
    * @case Before and after hooks run around every step the author wrote, branches included, and around nothing the framework adds
-   * @preconditions A plugin with an observe hook on each side recording when, label, adapterId and args; a route with a transform, a choice whose branch sends to a tagged sink, and a final noop
-   * @expectedResult Each written step is seen before and after, in order; the tagged sink is seen with its adapter id and recorded argument; no hook sees a synthetic step
+   * @preconditions A plugin with an observe hook on each side recording when, label, adapterId, args and the route tags; a tagged route with a transform, a process, a choice whose branch sends to a sink, and a final noop
+   * @expectedResult Each written step is seen before and after, in order; the sink is seen with its adapter id and recorded argument; every call carries the route tags; no hook sees a synthetic step
    */
   test("run around every written step and expose the step", async () => {
     const seen: string[] = [];
     const args: unknown[] = [];
+    const tags = new Set<string>();
     const record = (_ex: Exchange, info: StepHookInfo): void => {
       seen.push(`${info.when}:${info.step.label}`);
+      tags.add(info.tags.join(","));
       if (info.step.adapterId === "test.sink") args.push(info.step.args);
     };
     t = await testContext()
@@ -77,8 +79,10 @@ describe("step hooks", () => {
       .routes([
         craft()
           .id("work")
+          .tag("finance.invoice")
           .from(direct())
           .transform((body) => body)
+          .process((body) => body)
           .choice(otherwise((b) => b.to(sink("crm.example"))))
           .to(noop()),
       ])
@@ -90,6 +94,8 @@ describe("step hooks", () => {
     expect(seen).toEqual([
       "before:transform",
       "after:transform",
+      "before:process",
+      "after:process",
       "before:choice",
       "after:choice",
       "before:to",
@@ -98,6 +104,7 @@ describe("step hooks", () => {
       "after:to",
     ]);
     expect(args).toEqual([["crm.example"], ["crm.example"]]);
+    expect([...tags]).toEqual(["finance.invoice"]);
   });
 
   /**
@@ -319,6 +326,127 @@ describe("step hooks", () => {
     expect(sent).toEqual(["customer"]);
     expect(decisions).toEqual([{ approved: true }]);
     expect(before).toBe(1);
+  });
+
+  /**
+   * @case A parking hook that swallows its own info.defer() after a mutate hook changed the exchange
+   * @preconditions A before mutate hook (default runs) sets x-checked; a mayDefer validate hook calls info.defer() inside try/catch and returns nothing; the sink records the header it receives
+   * @expectedResult Execution one still parks and the sink has not received; after an approving resume the sink receives the exchange with x-checked set, though the mutate hook did not run on the resume
+   */
+  test("a park keeps earlier mutations and fails closed when swallowed", async () => {
+    const received: unknown[] = [];
+    let mutated = 0;
+    const recorder: Destination<unknown> = tagAdapter(
+      {
+        adapterId: "test.sink",
+        send: async (exchange: Exchange) => {
+          received.push(exchange.headers["x-checked"]);
+        },
+      },
+      sink,
+      factoryArgs("customer"),
+    );
+    t = await testContext()
+      .with({
+        deferral: { store: new MemoryDeferralStore(), secret: SECRET },
+        plugins: [
+          stepPlugin("test.ask", [
+            {
+              id: "mark",
+              when: "before",
+              phase: "mutate",
+              run: (_ex, info) => {
+                if (info.step.adapterId !== "test.sink") return undefined;
+                mutated++;
+                return { headers: { "x-checked": "yes" } };
+              },
+            },
+            {
+              id: "ask",
+              when: "before",
+              phase: "validate",
+              mayDefer: true,
+              input: Decision,
+              run: (_ex, info) => {
+                if (info.step.adapterId !== "test.sink") return undefined;
+                if (info.resumed) return undefined;
+                try {
+                  info.defer?.();
+                } catch {
+                  // Swallowed on purpose: the park must happen anyway.
+                }
+                return undefined;
+              },
+            },
+          ]),
+        ],
+      })
+      .routes([
+        craft().id("work").from(direct()).to(recorder),
+        craft().id("answers").from(direct()).resume(payloadFrom),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const deferred = asDeferred(await t.client.sendDirect("work", {}));
+    expect(received).toEqual([]);
+
+    await t.client.sendDirect("answers", {
+      token: deferred.token,
+      input: { approved: true },
+    });
+    expect(received).toEqual(["yes"]);
+    expect(mutated).toBe(1);
+  });
+
+  /**
+   * @case A plugin lists the step hooks that apply to a route
+   * @preconditions A plugin with one before and one after observe step hook, reading routes.hooksOf(id) at start
+   * @expectedResult Both appear in the step slot with their when
+   */
+  test("hooksOf names when for step hooks", async () => {
+    let listed: unknown;
+    t = await testContext()
+      .with({
+        plugins: [
+          definePlugin({
+            id: "test.list",
+            hooks: {
+              step: [
+                { id: "in", when: "before", phase: "observe", run: () => {} },
+                { id: "out", when: "after", phase: "observe", run: () => {} },
+              ],
+            },
+            start(c) {
+              listed = c.routes
+                .hooksOf("work")
+                .filter((view) => view.slot === "step");
+            },
+          }),
+        ],
+      })
+      .routes([craft().id("work").from(direct()).to(noop())])
+      .build();
+    await t.startAndWaitReady();
+
+    expect(listed).toEqual([
+      {
+        slot: "step",
+        point: false,
+        phase: "observe",
+        when: "before",
+        plugin: "test.list",
+        id: "test.list/in",
+      },
+      {
+        slot: "step",
+        point: false,
+        phase: "observe",
+        when: "after",
+        plugin: "test.list",
+        id: "test.list/out",
+      },
+    ]);
   });
 
   /**
