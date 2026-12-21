@@ -502,6 +502,8 @@ export interface RouteHookView {
   readonly point: boolean;
   /** Absent for a `perAttempt` wrapper, which has no phase. */
   readonly phase?: Phase;
+  /** For a `step` hook: whether it runs before or after each step. */
+  readonly when?: "before" | "after";
   readonly plugin: string;
   /** `pluginId/hookId`, the name `hooks.order` and `hooks.disable` address. */
   readonly id: string;
@@ -527,6 +529,7 @@ export class HookTable {
   private readonly declaredConflicts = new Set<string>();
   /** The table is complete once constructed, so a route's selection is too. */
   private readonly selections = new Map<string, InstalledHook[]>();
+  private stepHooked: boolean | undefined;
   /** Per route, read once per step, so split once. */
   private readonly stepSelections = new Map<
     string,
@@ -773,8 +776,6 @@ export class HookTable {
     return this.stepHooked;
   }
 
-  private stepHooked: boolean | undefined;
-
   /** Whether a point of this name was declared. */
   hasPoint(name: string): boolean {
     return this.points.has(name);
@@ -795,11 +796,15 @@ export class HookTable {
     ];
     return places.flatMap(({ slot, point }) =>
       this.forRoute(slot, routeId, tags).map((entry) => {
-        const phase = (entry.hook as { phase?: Phase }).phase;
+        const { phase, when } = entry.hook as {
+          phase?: Phase;
+          when?: "before" | "after";
+        };
         return {
           slot,
           point,
           ...(phase !== undefined ? { phase } : {}),
+          ...(when !== undefined ? { when } : {}),
           plugin: entry.pluginId,
           id: entry.id,
         };
@@ -1006,6 +1011,17 @@ export function runsOn(
 }
 
 /**
+ * What a caller of {@link runExchangeHooks} hands one hook: its own info,
+ * and `force` to run it whatever its `runs` declares.
+ *
+ * @internal
+ */
+export interface HookCall {
+  readonly info: HookInfo;
+  readonly force?: boolean;
+}
+
+/**
  * Run the exchange hooks of one slot or point over an exchange, phase by
  * phase, and return the exchange as the last mutate left it.
  *
@@ -1020,16 +1036,15 @@ export async function runExchangeHooks(
   hooks: readonly InstalledHook[],
   exchange: Exchange,
   base: HookInfo,
-  infoFor?: (entry: InstalledHook) => HookInfo | undefined,
+  infoFor?: (entry: InstalledHook, current: Exchange) => HookCall | undefined,
 ): Promise<Exchange> {
   let current = exchange;
   const wroteBy = new Map<string, string>();
   for (const entry of hooks) {
     const hook = entry.hook as ExchangeHook;
-    const info = infoFor?.(entry) ?? base;
-    // The hook that parked decides its own resume, whatever runs it declared.
-    const parked = (info as Partial<StepHookInfo>).resumed !== undefined;
-    if (!parked && !runsOn(hook, base.kind)) continue;
+    const call = infoFor?.(entry, current);
+    const info = call?.info ?? base;
+    if (call?.force !== true && !runsOn(hook, base.kind)) continue;
     if (!admittedBy(hook, current)) continue;
     const result = await hook.run(current, info);
     if (hook.phase === "observe") {

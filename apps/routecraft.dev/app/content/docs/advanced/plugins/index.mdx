@@ -222,6 +222,7 @@ The chain around every route has fixed **positions** that belong to the framewor
 | `afterAuth` | after authorize, before the body is parsed and validated |
 | `admitted` | after `.input()` validation, before the resilience positions |
 | `perAttempt` | around every attempt of the route-scope chain, inside `.retry()` and outside `.timeout()` (wrappers); a `.retry()` after `.from()` is inside one attempt |
+| `step` | before or after every step the route's author wrote, branches included (`when: "before" \| "after"`); see the [step slot](/docs/reference/plugins#slots) |
 | `exit` | over completed exchanges, after the pipeline and the cache store |
 
 A hook names a slot and a **phase**, never another plugin. Inside a slot every `observe` hook runs, then every `mutate` hook, then every `validate` hook. Within a phase, hooks run in the order the application lists the plugins.
@@ -300,7 +301,7 @@ export const sameTenant = definePlugin({
 })
 ```
 
-`routes` and `tags` scope a hook to some routes, by id or by tag; with neither it applies to every route, the routes other plugins register and the targets of an `.error()` forward included. A validate hook that demands a principal with no selector refuses the route whose pipeline would have established one with `.authenticate()`, and the direct endpoint its error handler forwards to; scope such a hook by tag. `exit` has no validate phase.
+`routes` and `tags` scope a hook to some routes, by id or by tag; with neither it applies to every route, the routes other plugins register and the targets of an `.error()` forward included. A validate hook that demands a principal with no selector refuses the route whose pipeline would have established one with `.authenticate()`, and the direct endpoint its error handler forwards to; scope such a hook by tag.
 
 `sources` narrows a hook further, to the exchanges one kind of source admitted: `sources: ["routecraft.adapter.argv"]` runs for a `craft run` command line and not for a `direct()` or `mcp()` call to the same route. It must match as well as `routes` and `tags`, and inside any hook `sourceOf(exchange)` reads the same value. The source is where the exchange was first admitted, so a resumed exchange keeps it whichever door carried the resume, and a hand-off to another route is a new admission through `direct()`.
 

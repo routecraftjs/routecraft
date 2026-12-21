@@ -301,7 +301,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Definition",
     message: "Hook broke its phase",
     suggestion:
-      "An observe hook returned something, a validate hook changed the exchange, or a hook declared a phase its slot does not have. Return nothing from observe, decide only in validate, and change the exchange only in mutate.",
+      'An observe hook returned something, a validate hook changed the exchange, or a hook declared a phase its slot does not have. Return nothing from observe, decide only in validate, and change the exchange only in mutate. A step hook needs when: "before" | "after", and only a before validate step hook may declare mayDefer or input.',
     docs: `${DOCS_BASE}#rc-1115`,
     retryable: false,
   },
