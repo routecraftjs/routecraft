@@ -560,7 +560,7 @@ export {
   type PluginRouteOptions,
   type RouteOptionFactory,
   type StepOptionFactory,
-  type PluginStepOptions,
+  type PluginOptionValues,
   type StepWrapper,
   type WrapperFactory,
   type StepFactory,

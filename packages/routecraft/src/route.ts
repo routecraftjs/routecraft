@@ -81,6 +81,7 @@ import { pluginsUsedBy } from "./kernel/route-uses.ts";
 import type { WrapperStep } from "./operations/wrapper.ts";
 import { DeferralHeaders } from "./kernel/continuation/exchange-state.ts";
 import type { RouteEnablement } from "./enablement.ts";
+import type { PluginOptionValues } from "./kernel/steps.ts";
 
 // Re-exported for existing imports (builder.ts and @internal consumers).
 export { buildCacheCheckStep, buildCacheStoreStep, buildThrottleCheckStep };
@@ -370,9 +371,7 @@ export type RouteDefinition<T = unknown> = {
    * `.from()` is `{ "acme.bulkhead": { bulkhead: [{ max: 10 }] } }`. Read by
    * the plugin that declared them, through `c.routes.get(id)`.
    */
-  readonly pluginOptions?: Readonly<
-    Record<string, Readonly<Record<string, readonly unknown[]>>>
-  >;
+  readonly pluginOptions?: PluginOptionValues;
 
   /**
    * True when the route declares a route-entry `.authorize()`. Mirrored to

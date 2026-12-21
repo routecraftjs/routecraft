@@ -14,6 +14,7 @@ import {
   type StepSignalContext,
 } from "../types.ts";
 import type { BuilderState, Retyped, SetBody } from "../step-builder-base.ts";
+import type { WrapperStep } from "../operations/wrapper.ts";
 
 declare const BODY: unique symbol;
 
@@ -44,7 +45,7 @@ export interface TypedStep<In, Out> extends Step<Adapter> {
 export type StepFactory = (...args: never[]) => Step<Adapter>;
 
 /** Folds a wrapper around the step it wraps. Built with `wrapper()`. */
-export type StepWrapper = (inner: Step<Adapter>) => Step<Adapter>;
+export type StepWrapper = (inner: Step<Adapter>) => WrapperStep<Adapter>;
 
 /**
  * What a plugin's `wrappers` entry is: the method's arguments in, the
@@ -68,12 +69,29 @@ export type RouteOptionFactory = (...args: never[]) => unknown;
 export type StepOptionFactory = (...args: never[]) => unknown;
 
 /**
- * The values plugins' `stepOptions` attached to one step: by plugin id, then
- * method name, one entry per call in call order.
+ * What plugins' `routeOptions` stored on a route, or their `stepOptions`
+ * attached to one step: by plugin id, then method name, one entry per call
+ * in call order.
  */
-export type PluginStepOptions = Readonly<
+export type PluginOptionValues = Readonly<
   Record<string, Readonly<Record<string, readonly unknown[]>>>
 >;
+
+/**
+ * Freeze option values as they are recorded: the record and its lists, not
+ * the values the plugin's factories returned.
+ *
+ * @internal
+ */
+export function freezeOptionValues(
+  options: Record<string, Record<string, unknown[]>>,
+): PluginOptionValues {
+  for (const own of Object.values(options)) {
+    for (const values of Object.values(own)) Object.freeze(values);
+    Object.freeze(own);
+  }
+  return Object.freeze(options);
+}
 
 /**
  * The adapter of a function-form {@link step}: the callback it was built

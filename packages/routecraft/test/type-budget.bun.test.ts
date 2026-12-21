@@ -42,9 +42,9 @@ async function tsc(config: string): Promise<TscRun> {
  */
 describe("the type budget of plugin steps", () => {
   /**
-   * @case A project installing ten plugins with two steps each type-checks within budget
-   * @preconditions The fixture project chains thirteen plugin and built-in steps across a choice, a defer and authenticate; a baseline fixture builds one bare route
-   * @expectedResult The fixture compiles clean, adds fewer than 200k instantiations over the baseline, and checks in under 15 seconds
+   * @case A project installing ten plugins with two steps each, two of them also with a wrapper, a route option and a step option, type-checks within budget
+   * @preconditions The fixture project chains thirteen plugin and built-in steps, a route option, a wrapper and two step options across a choice, a defer and authenticate; a baseline fixture builds one bare route
+   * @expectedResult The fixture compiles clean, adds fewer than 250k instantiations over the baseline, and checks in under 15 seconds
    */
   test(
     "ten plugins stay inside the budget",
@@ -56,7 +56,7 @@ describe("the type budget of plugin steps", () => {
 
       expect(project.output).not.toContain("error TS");
       expect(project.instantiations - baseline.instantiations).toBeLessThan(
-        200_000,
+        250_000,
       );
       expect(project.checkSeconds).toBeLessThan(15);
     },

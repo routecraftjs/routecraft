@@ -13,7 +13,7 @@ import type { ForwardFn } from "../route.ts";
 import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Adapter, Step } from "../types.ts";
 import type { Logger } from "../logger.ts";
-import type { PluginStepOptions } from "./steps.ts";
+import type { PluginOptionValues } from "./steps.ts";
 import {
   isRefusal,
   REFUSAL_KINDS,
@@ -342,7 +342,7 @@ export interface StepView {
    * `.policy("a").policy("b").to(x)` gives `{ [id]: { policy: [a, b] } }`.
    * Absent when none did.
    */
-  readonly options?: PluginStepOptions;
+  readonly options?: PluginOptionValues;
 }
 
 /** What a resumed exchange hands back to the `step` hook that parked it. */
@@ -565,7 +565,7 @@ export class HookTable {
     private readonly logger: Logger,
     private readonly routeUses: (
       routeId: string,
-    ) => ReadonlySet<string> | undefined = () => undefined,
+    ) => ReadonlySet<string> | undefined,
   ) {
     for (const plugin of plugins) {
       for (const point of plugin.points ?? []) {
@@ -812,6 +812,18 @@ export class HookTable {
     return selects;
   }
 
+  /** A registered route's plugin set never changes, so it is looked up once. */
+  private usedBy(routeId: string): ReadonlySet<string> | undefined {
+    let used = this.usesByRoute.get(routeId);
+    if (used === undefined) {
+      used = this.routeUses(routeId);
+      if (used !== undefined) this.usesByRoute.set(routeId, used);
+    }
+    return used;
+  }
+
+  private readonly usesByRoute = new Map<string, ReadonlySet<string>>();
+
   /** Whether a point of this name was declared. */
   hasPoint(name: string): boolean {
     return this.points.has(name);
@@ -874,7 +886,7 @@ export class HookTable {
     routeId: string,
     tags: readonly string[],
   ): readonly InstalledHook[] {
-    const used = this.selectsOnUse(slot) ? this.routeUses(routeId) : undefined;
+    const used = this.selectsOnUse(slot) ? this.usedBy(routeId) : undefined;
     const key = `${slot}\u0000${routeId}\u0000${tags.join("\u0000")}\u0001${used === undefined ? "" : [...used].join("\u0000")}`;
     const cached = this.selections.get(key);
     if (cached !== undefined) return cached;

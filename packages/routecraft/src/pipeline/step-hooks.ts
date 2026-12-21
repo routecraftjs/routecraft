@@ -16,7 +16,7 @@ import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Route } from "../route.ts";
 import type { Adapter, Step, StepOutcome } from "../types.ts";
 import { STEP_OPTIONS } from "../dsl-symbol.ts";
-import type { PluginStepOptions } from "../kernel/steps.ts";
+import type { PluginOptionValues } from "../kernel/steps.ts";
 import type { ExecutorDeps } from "./executor.ts";
 import { parkAtSite } from "./park-at-site.ts";
 
@@ -71,7 +71,7 @@ function viewOf(step: Step<Adapter>): StepView {
   if (view !== undefined) return view;
   const args = getAdapterArgs(step.adapter);
   const adapterId = step.adapter?.adapterId;
-  const options = (step as { [STEP_OPTIONS]?: PluginStepOptions })[
+  const options = (step as { [STEP_OPTIONS]?: PluginOptionValues })[
     STEP_OPTIONS
   ];
   view = {

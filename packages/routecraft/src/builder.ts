@@ -23,7 +23,11 @@ import {
 } from "./step-builder-base.ts";
 import { BUILDER_KIND, CATALOGUE } from "./dsl-symbol.ts";
 import type { PluginRouteOptions, StepCatalogue } from "./kernel/steps.ts";
-import { shippedCatalogue, type ShippedPlugins } from "./kernel/steps.ts";
+import {
+  freezeOptionValues,
+  shippedCatalogue,
+  type ShippedPlugins,
+} from "./kernel/steps.ts";
 import {
   type RouteDefinition,
   type ErrorHandler,
@@ -783,7 +787,7 @@ export class RouteBuilder<
   constructor(catalogue?: StepCatalogue) {
     super(catalogue);
     setBrand(this, BRAND.RouteBuilder);
-    this.installSteps();
+    this.installMethods();
   }
 
   protected override atRouteScope(): boolean {
@@ -1166,7 +1170,7 @@ export class RouteBuilder<
    */
   override error(handler: ErrorHandler, options: RouteErrorOptions = {}): this {
     rejectStaleOptions(options, "error(handler, ...)", RENAMED_TO_INPUT);
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Pre-`.from()` for the FIRST route, OR staging for the NEXT
       // route in a chained `craft().id(a).from(...).to(...).id(b)
       // .error(h)...` pattern. In both cases `.error()` configures
@@ -1226,7 +1230,7 @@ export class RouteBuilder<
    * expensive step inside such a route.
    */
   override cache(options: CacheOptions<S["body"]> = {}): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config onto pendingOptions so
       // the next `.from()` writes it into the new RouteDefinition.
       this.pendingOptions = {
@@ -1256,7 +1260,7 @@ export class RouteBuilder<
    * work itself.
    */
   override timeout(duration: Duration): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config (validates the deadline
       // at staging time) so the next `.from()` writes it into the new
       // RouteDefinition.
@@ -1296,7 +1300,7 @@ export class RouteBuilder<
    * after the split instead.
    */
   override retry(options: RetryOptions = {}): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config (validates maxAttempts
       // at staging time) so the next `.from()` writes it into the new
       // RouteDefinition, mirroring the `.cache()` staging convention.
@@ -1335,7 +1339,7 @@ export class RouteBuilder<
    *   see {@link StepBuilderBase.throttle} for the step-scope contract.
    */
   override throttle(options: ThrottleOptions): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: append the resolved config (validates at staging
       // time) so the next `.from()` builds one gate per config. Stacking
       // accumulates rather than overwriting, so independent limits
@@ -1375,7 +1379,7 @@ export class RouteBuilder<
    * `.from()` overwrites the first.
    */
   override circuitBreaker(options: CircuitBreakerOptions): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: stage the resolved config (validates the options at
       // staging time) so the next `.from()` builds one controller per
       // RouteDefinition.
@@ -1406,7 +1410,7 @@ export class RouteBuilder<
    *   see {@link StepBuilderBase.concurrency} for the step-scope contract.
    */
   override concurrency(options: ConcurrencyOptions): this {
-    if (this.currentRoute === undefined || this.pendingOptions !== undefined) {
+    if (this.atRouteScope()) {
       // Route scope: append the resolved config (validates at staging time)
       // so the next `.from()` builds one controller per config. Stacking
       // accumulates rather than overwriting, so independent limits compose.
@@ -1553,7 +1557,8 @@ export class RouteBuilder<
     const enablement = this.pendingOptions?.enablement;
     const authorizers = this.pendingOptions?.authorizers ?? [];
     const visibility = this.pendingOptions?.visibility;
-    const pluginOptions = this.pendingOptions?.pluginOptions;
+    const staged = this.pendingOptions?.pluginOptions;
+    const pluginOptions = staged ? freezeOptionValues(staged) : undefined;
 
     const normalizedSources: Source<T>[] = sources.map((source) =>
       toSource(source),

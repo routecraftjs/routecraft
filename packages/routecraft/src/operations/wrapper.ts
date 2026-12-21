@@ -1,4 +1,5 @@
 import type { Adapter, Step, StepContext, StepOutcome } from "../types.ts";
+import type { StepWrapper } from "../kernel/steps.ts";
 import { getAdapterLabel } from "../types.ts";
 import {
   type Exchange,
@@ -436,9 +437,6 @@ class PluginWrapperStep<T extends Adapter> extends WrapperStep<T> {
  * });
  * ```
  */
-export function wrapper(
-  run: WrapperRun,
-  identity: Identity,
-): (inner: Step<Adapter>) => Step<Adapter> {
+export function wrapper(run: WrapperRun, identity: Identity): StepWrapper {
   return (inner) => new PluginWrapperStep(inner, run, identity);
 }

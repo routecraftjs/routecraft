@@ -494,7 +494,7 @@ function encodeStep(
   path: string,
   walk: Walk,
 ): EncodedStep {
-  const encoded = encodeStepItself(step, path, walk);
+  const encoded = encodeStepBody(step, path, walk);
   const options = step[STEP_OPTIONS];
   if (options === undefined) return encoded;
   return {
@@ -507,7 +507,7 @@ function encodeStep(
   };
 }
 
-function encodeStepItself(
+function encodeStepBody(
   step: Step<Adapter> & StampedStep,
   path: string,
   walk: Walk,

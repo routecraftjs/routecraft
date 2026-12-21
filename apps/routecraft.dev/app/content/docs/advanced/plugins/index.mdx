@@ -607,6 +607,16 @@ import { describeIdentity } from '@routecraft/testing'
 expect(describeIdentity(steps).inferred).toEqual([])
 ```
 
+## Wrappers and options \{#wrappers-and-options}
+
+A step adds work to a route. Three more kinds of method let a plugin shape the steps a route already has, with the reach of the core wrappers like `.retry()`:
+
+- `wrappers` fold around the next step, as `.retry()` and `.timeout()` do.
+- `routeOptions` store a value on the whole route when called before `.from()`, as `.authorize()` does. The plugin reads it back in its own hooks.
+- `stepOptions` attach a value to the next step, which the plugin's `step` hooks read. Use one when the plugin must refuse or pause at that step, which a wrapper cannot.
+
+One name may be a route option and a wrapper or step option at once; its position picks the mode. A hook declared `uses: true` runs only on routes that call one of its plugin's methods. The [plugins reference](/docs/reference/plugins#wrappers-and-route-options) has the details.
+
 ## Facets
 
 A plugin's `facet` makes a typed view of the exchange readable as `ex.<namespace>` in route callables. It is computed from the body and headers on every read and never stored, so it cannot disagree with what it derives from.

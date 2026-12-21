@@ -18,6 +18,7 @@ import {
   type Step,
   type Adapter,
   type StepHookInfo,
+  type WrapperFactory,
 } from "../src/index.ts";
 import {
   continuationTailHash,
@@ -329,15 +330,14 @@ describe("plugin wrappers and route options", () => {
 
   /**
    * @case A plugin wrapper that returns a plain step instead of a wrapper
-   * @preconditions A wrappers entry whose fold returns the inner step unchanged
+   * @preconditions An untyped wrappers entry whose fold returns the inner step unchanged, which the StepWrapper type refuses
    * @expectedResult Building the route fails with RC1117 naming the wrapper
    */
   test("a wrapper must be a WrapperStep", () => {
+    const passthrough = () => (inner: Step<Adapter>) => inner;
     const bare = definePlugin({
       id: "test.bare",
-      wrappers: {
-        passthrough: () => (inner: Step<Adapter>) => inner,
-      },
+      wrappers: { passthrough: passthrough as unknown as WrapperFactory },
     });
     const { craft: build } = defineProject({ plugins: [bare] });
     let caught: unknown;
@@ -539,6 +539,31 @@ describe("plugin step options", () => {
     expect(continuationTailHash(tail("a"), schema)).not.toBe(
       continuationTailHash(tail("b"), schema),
     );
+  });
+
+  /**
+   * @case A repeatable plugin declares a step option, or a plugin declares one that is not a function
+   * @preconditions Two descriptors installed in turn
+   * @expectedResult Each is refused before any plugin binds, with RC1117
+   */
+  test("the host checks the new descriptor fields", async () => {
+    const repeated = definePlugin({
+      id: "test.repeated",
+      repeatable: true,
+      stepOptions: { mark: () => true },
+    });
+    const broken = {
+      id: "test.broken",
+      routeOptions: { mark: "x" },
+    } as unknown as ReturnType<typeof definePlugin>;
+    for (const plugin of [repeated, broken]) {
+      const thrown = await testContext()
+        .with({ plugins: [plugin] })
+        .build()
+        .then((built) => built.startAndWaitReady().then(() => built.stop()))
+        .catch((err: unknown) => err);
+      expect(rcCodeOf(thrown)).toBe("RC1117");
+    }
   });
 
   /**

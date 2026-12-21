@@ -94,24 +94,14 @@ import {
 } from "./dsl-symbol.ts";
 import { rcError } from "./error.ts";
 import { WrapperStep } from "./operations/wrapper.ts";
-import type {
-  CatalogueEntry,
-  PluginStepOptions,
-  StepCatalogue,
+import {
+  freezeOptionValues,
+  type CatalogueEntry,
+  type PluginOptionValues,
+  type StepCatalogue,
 } from "./kernel/steps.ts";
 
 const EMPTY_CATALOGUE: StepCatalogue = new Map();
-
-/** Freeze the record and its lists, not the values plugins returned. */
-function deepFreezeOptions(
-  options: Record<string, Record<string, unknown[]>>,
-): PluginStepOptions {
-  for (const own of Object.values(options)) {
-    for (const values of Object.values(own)) Object.freeze(values);
-    Object.freeze(own);
-  }
-  return Object.freeze(options);
-}
 
 /**
  * Builder hook that wraps a single step in a "dual-mode wrapper"
@@ -352,7 +342,7 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    * @throws RC1116 when a method would shadow a builder method or field, or
    *   a factory returns a step it already returned
    */
-  protected installSteps(): void {
+  protected installMethods(): void {
     for (const [name, entry] of this[CATALOGUE]) {
       const { plugin } = entry;
       if (name in this) {
@@ -547,8 +537,8 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
         ((options[plugin] ??= {})[name] ??= []).push(value);
       }
       this.pendingStepOptions = [];
-      (wrapped as { [STEP_OPTIONS]?: PluginStepOptions })[STEP_OPTIONS] =
-        deepFreezeOptions(options);
+      (wrapped as { [STEP_OPTIONS]?: PluginOptionValues })[STEP_OPTIONS] =
+        freezeOptionValues(options);
     }
     if (isDigestExempt(step)) exemptFromDigest(wrapped);
     return wrapped as unknown as Step<T>;
