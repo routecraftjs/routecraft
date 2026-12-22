@@ -21,9 +21,6 @@ export type SearchTerm =
       readonly operand: number;
     };
 
-/** A word, with any part of it in double quotes, inside which `\"` is a quote. */
-const WORD = /(?:"(?:[^"\\]|\\.)*"|[^\s"]|")+/g;
-
 /** `field:value`. A value that starts with `//` is a URL, not a field. */
 const FIELD = /^([A-Za-z_@][\w@.-]*):(?!\/\/)(.+)$/s;
 
@@ -58,7 +55,7 @@ export function parseSearch(search: string): SearchTerm[] {
   if (search.length > MAX_SEARCH_LENGTH) {
     refuse(`is longer than ${String(MAX_SEARCH_LENGTH)} characters`);
   }
-  const words = search.match(WORD) ?? [];
+  const words = wordsOf(search);
   if (words.length > MAX_TERMS) {
     refuse(`has more than ${String(MAX_TERMS)} terms`);
   }
@@ -67,6 +64,26 @@ export function parseSearch(search: string): SearchTerm[] {
 
 function refuse(problem: string): never {
   throw rcError("RC5059", undefined, { message: `The search ${problem}.` });
+}
+
+/**
+ * The words of a search. Any part of a word can be in double quotes, inside
+ * which `\"` is a quote; an unclosed quote runs to the end.
+ */
+function wordsOf(search: string): string[] {
+  const words = [""];
+  let quoted = false;
+  for (let i = 0; i < search.length; i++) {
+    const char = search[i]!;
+    if (!quoted && /\s/.test(char)) {
+      words.push("");
+      continue;
+    }
+    if (char === '"') quoted = !quoted;
+    const escaped = quoted && char === "\\" ? (search[++i] ?? "") : "";
+    words[words.length - 1] += char + escaped;
+  }
+  return words.filter((word) => word !== "");
 }
 
 function termOf(word: string): SearchTerm | undefined {

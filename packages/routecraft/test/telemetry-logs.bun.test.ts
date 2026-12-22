@@ -804,6 +804,8 @@ describe("reading log lines and events", () => {
       ["request", [2, 1]],
       ["REQUEST done", [2]],
       ['"timed out"', [1]],
+      ['"timed out', [1]],
+      ['"out timed', []],
       ["time*out", [1]],
       ["out timed", [1]],
       ["a%20b", [1]],
