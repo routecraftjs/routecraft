@@ -75,6 +75,13 @@ function assertValidUiOptions(ui: McpUiOptions): void {
     });
   };
   if (typeof ui !== "object" || ui === null) invalid("ui must be an object");
+  if ("visibility" in ui) {
+    throw rcError("RC5003", undefined, {
+      message: "mcp(): visibility is not part of ui",
+      suggestion:
+        'Set it beside ui: mcp({ ui, visibility: ["app"] }). A tool without a view can have one too.',
+    });
+  }
   const { html, csp, prefersBorder } = ui;
   if (typeof html === "string") {
     if (html.trim().length === 0) invalid("ui.html must not be empty");
@@ -100,6 +107,25 @@ function assertValidUiOptions(ui: McpUiOptions): void {
   }
 }
 
+const TOOL_VISIBILITIES: readonly unknown[] = ["model", "app"];
+
+/** Reject a malformed `visibility` option when `mcp()` is called. */
+function assertValidVisibility(visibility: unknown): void {
+  if (
+    Array.isArray(visibility) &&
+    visibility.length > 0 &&
+    new Set(visibility).size === visibility.length &&
+    visibility.every((each) => TOOL_VISIBILITIES.includes(each))
+  ) {
+    return;
+  }
+  throw rcError("RC5003", undefined, {
+    message: `mcp(): visibility must list "model", "app" or both, each once, got ${JSON.stringify(visibility)}`,
+    suggestion:
+      'visibility: ["app"] keeps the tool from the host\'s model. Who may find the route is .visibility() on the route, and who may call it is .authorize().',
+  });
+}
+
 /**
  * McpSourceAdapter exposes a route as an MCP tool.
  *
@@ -108,7 +134,7 @@ function assertValidUiOptions(ui: McpUiOptions): void {
  * from the route's discovery bundle (`.title()` / `.description()` /
  * `.input()` / `.output()`); framework-level input validation is applied
  * before the route handler runs. Adapter options hold only MCP-protocol
- * extras (annotations, icons, an MCP Apps view).
+ * extras (annotations, icons, an MCP Apps view, who the tool is for).
  *
  * Registers in the MCP service's own `local` registry so MCP and
  * direct routes stay fully isolated: a shared endpoint string does not
@@ -137,6 +163,9 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
   ) {
     (this as unknown as Record<symbol, boolean>)[BRAND_MCP_ADAPTER] = true;
     if (options.ui !== undefined) assertValidUiOptions(options.ui);
+    if (options.visibility !== undefined) {
+      assertValidVisibility(options.visibility);
+    }
     this.proxyRef = assertValidProxyOptions(options);
     this.options = options;
   }
@@ -209,6 +238,9 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
     if (discovery?.input !== undefined) entry.input = discovery.input;
     if (discovery?.output !== undefined) entry.output = discovery.output;
     if (this.options.ui !== undefined) entry.ui = this.options.ui;
+    if (this.options.visibility !== undefined) {
+      entry.visibility = this.options.visibility;
+    }
     if (meta.registeredBy !== undefined) entry.registeredBy = meta.registeredBy;
     if (endpoint !== meta.routeId) entry.routeId = meta.routeId;
 
@@ -385,6 +417,9 @@ export class McpSourceAdapter implements Source<McpMessage<undefined>> {
         registration.output = discovery.output;
       }
       if (this.options.ui !== undefined) registration.ui = this.options.ui;
+      if (this.options.visibility !== undefined) {
+        registration.visibility = this.options.visibility;
+      }
     }
     if (discovery?.description !== undefined) {
       if (discovery.description.length === 0) {
@@ -465,6 +500,12 @@ function assertValidProxyOptions(
     invalid(
       `a star proxy "${options.proxy}" cannot carry a ui view`,
       `One view cannot fit every tool of a client. Give the tool its own exact route, proxy: "${ref.serverId}:<tool>", and set ui there.`,
+    );
+  }
+  if (options.visibility !== undefined && ref.tool === "*") {
+    invalid(
+      `a star proxy "${options.proxy}" cannot set visibility`,
+      `One statement cannot fit every tool of a client, and each tool keeps what its server lists. Give the tool its own exact route, proxy: "${ref.serverId}:<tool>", and set visibility there.`,
     );
   }
   if (options.prefix !== undefined && typeof options.prefix !== "string") {

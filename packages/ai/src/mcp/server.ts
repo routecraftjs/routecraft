@@ -311,7 +311,6 @@ type McpServedView = {
   readonly tool: string;
   readonly title?: string | undefined;
   readonly uri: string;
-  readonly visibility?: readonly string[] | undefined;
 } & (
   | { readonly local: McpUiOptions }
   | {
@@ -1697,15 +1696,11 @@ export class McpServer {
       uri: uiResourceUri(this.options.name, entry.endpoint),
     };
     if (entry.ui !== undefined) return { ...base, local: entry.ui };
-    const remote = proxied?.remote.ui;
-    if (proxied === undefined || remote === undefined) return undefined;
+    const resourceUri = proxied?.remote.ui?.resourceUri;
+    if (proxied === undefined || resourceUri === undefined) return undefined;
     return {
       ...base,
-      visibility: remote.visibility,
-      remote: {
-        serverId: proxied.registration.serverId,
-        resourceUri: remote.resourceUri,
-      },
+      remote: { serverId: proxied.registration.serverId, resourceUri },
     };
   }
 
@@ -2083,12 +2078,12 @@ export class McpServer {
     if (icons.length > 0) {
       tool.icons = icons;
     }
-    if (view !== undefined) {
+    if (view !== undefined || entry.visibility !== undefined) {
       tool._meta = {
         ui: {
-          resourceUri: view.uri,
-          ...(view.visibility !== undefined
-            ? { visibility: [...view.visibility] }
+          ...(view !== undefined ? { resourceUri: view.uri } : {}),
+          ...(entry.visibility !== undefined
+            ? { visibility: [...entry.visibility] }
             : {}),
         },
       };

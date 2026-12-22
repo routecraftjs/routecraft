@@ -172,6 +172,34 @@ export function coveringProxy(
     : undefined;
 }
 
+/**
+ * Who a remote tool is for: what the exact route over it says, else what
+ * the remote lists. `undefined` means both.
+ */
+function visibilityOf(
+  registration: McpProxyRegistration | undefined,
+  remote: McpToolRegistryEntry,
+): readonly string[] | undefined {
+  return registration?.visibility ?? remote.ui?.visibility;
+}
+
+/**
+ * Whether a model may be offered a remote tool. A Routecraft agent is the
+ * host of its own model, so MCP Apps has it leave out a tool that is for
+ * views only.
+ *
+ * @internal
+ */
+export function isForModel(
+  service: McpService | undefined,
+  remote: McpToolRegistryEntry,
+): boolean {
+  const exact = service?.proxies.get(
+    proxyRegistrationKey(remote.source, remote.name),
+  );
+  return visibilityOf(exact, remote)?.includes("model") ?? true;
+}
+
 /** Each exclude function's answer per listed tool, or the error it threw. */
 const EXCLUSIONS = new WeakMap<
   McpProxyExclude,
@@ -604,5 +632,7 @@ export function proxiedEntry(
   if (icons !== undefined) entry.icons = icons;
   if (registration.deferrable) entry.deferrable = true;
   if (registration.ui !== undefined) entry.ui = registration.ui;
+  const visibility = visibilityOf(registration, remote);
+  if (visibility !== undefined) entry.visibility = visibility;
   return entry;
 }

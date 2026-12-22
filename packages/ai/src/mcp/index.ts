@@ -85,6 +85,7 @@ export {
   type McpOutput,
   type McpIcon,
   type McpUiCsp,
+  type McpToolVisibility,
   type McpUiOptions,
   type McpToolRegistryEntry,
   type McpToolResult,

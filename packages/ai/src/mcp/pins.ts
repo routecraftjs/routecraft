@@ -41,7 +41,7 @@ export interface McpPinnedDefinition {
   outputSchema?: Record<string, unknown>;
   annotations?: McpToolAnnotations;
   icons?: McpIcon[];
-  /** The remote's MCP Apps view, so a changed or added view is a changed definition. */
+  /** The remote's MCP Apps view and visibility, so a change to either is a changed definition. */
   ui?: McpRemoteView;
 }
 
@@ -140,8 +140,9 @@ export function toolOfPinned(definition: McpPinnedDefinition): McpTool {
 }
 
 /**
- * The view a listed tool points at under `_meta.ui`, or `undefined` when it
- * names none a host could read: only a `ui://` resource is a view.
+ * What a listed tool says under `_meta.ui`: its view, when it names a
+ * `ui://` resource, and who the tool is for. `undefined` when it says
+ * neither in a shape a host could read.
  *
  * @internal
  */
@@ -149,17 +150,17 @@ export function remoteViewOf(tool: McpTool): McpRemoteView | undefined {
   const ui: unknown = tool._meta?.ui;
   if (!isRecord(ui)) return undefined;
   const { resourceUri, visibility } = ui;
-  if (typeof resourceUri !== "string" || !resourceUri.startsWith("ui://")) {
-    return undefined;
+  const view: McpRemoteView = {};
+  if (typeof resourceUri === "string" && resourceUri.startsWith("ui://")) {
+    view.resourceUri = resourceUri;
   }
-  const view: McpRemoteView = { resourceUri };
   if (
     Array.isArray(visibility) &&
     visibility.every((each) => typeof each === "string")
   ) {
     view.visibility = visibility as string[];
   }
-  return view;
+  return Object.keys(view).length === 0 ? undefined : view;
 }
 
 /**
