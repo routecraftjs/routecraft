@@ -262,6 +262,59 @@ describe("storing log lines", () => {
   });
 
   /**
+   * @case A logger that redacts the message itself keeps it out of the store too
+   * @preconditions Loggers redacting `msg` in dot and in bracket form; a secret in the message
+   * @expectedResult The stored message is replaced and the secret is not in the row
+   */
+  test.each(["msg", '["msg"]'])("redacts the message for %s", async (path) => {
+    const built = await build(
+      {},
+      {
+        logger: createLogger({ file: join(dir, "app.log"), redact: [path] }),
+      },
+    );
+    built.ctx.logger.info({ probe: true }, "SECRET");
+    await built.stop();
+    const [line] = await logs({ search: "probe:true" });
+    expect(line?.body).toBe("[Redacted]");
+    expect(JSON.stringify(line)).not.toContain("SECRET");
+  });
+
+  /**
+   * @case What the application bound to its own logger is stored with every line
+   * @preconditions The context's logger is a child bound to a service name
+   * @expectedResult The line carries the service, and not the process id or host name
+   */
+  test("keeps the bindings of the configured logger", async () => {
+    const logger = createLogger({ file: join(dir, "app.log") }).child({
+      service: "api",
+    });
+    const built = await build({}, { logger });
+    built.ctx.logger.info("Called");
+    await built.stop();
+    const [line] = await logs({ search: "service:api called" });
+    expect(line?.attributes["service"]).toBe("api");
+    expect(line?.attributes).not.toHaveProperty("pid");
+    expect(line?.attributes).not.toHaveProperty("hostname");
+  });
+
+  /**
+   * @case A child's bindings are those it was made with
+   * @preconditions The object passed to `child` is changed before the child logs its first line
+   * @expectedResult The stored line has the first value
+   */
+  test("binds a child at the time it is made", async () => {
+    const built = await build({}, {});
+    const bindings = { tenant: "one" };
+    const child = built.ctx.logger.child(bindings);
+    bindings.tenant = "two";
+    child.info("Called");
+    await built.stop();
+    const [line] = await logs({ search: "called" });
+    expect(line?.attributes["tenant"]).toBe("one");
+  });
+
+  /**
    * @case A line of one route that names another belongs to the route it is stored under
    * @preconditions Route "quiet" excluded; a logger bound to "orders" logs a line about "quiet"
    * @expectedResult The line is stored, under "orders"
@@ -558,6 +611,24 @@ describe("a store that cannot keep up", () => {
       "exception.type": "RangeError",
       list: "[truncated]",
     });
+  });
+
+  /**
+   * @case A large message of characters that JSON escapes does not push out what identifies the line
+   * @preconditions A 40,000 character message of control characters on a child bound to an exchange
+   * @expectedResult The row keeps its exchange id and fits the limit
+   */
+  test("counts a cut message as it is stored", async () => {
+    const { sink, writer, connection } = await sinkOver();
+    sink.child({ exchangeId: "ex-1" }).info("\u0001".repeat(40_000));
+    writer.close();
+    const row = connection.db
+      .prepare("SELECT exchange_id, body FROM logs")
+      .get() as { exchange_id: string; body: string };
+    connection.close();
+    expect(row.exchange_id).toBe("ex-1");
+    expect(JSON.stringify(row.body).length).toBeLessThan(8_200);
+    expect(row.body.length).toBeGreaterThan(1_000);
   });
 
   /**
@@ -883,8 +954,8 @@ describe("reading log lines and events", () => {
 
   /**
    * @case A read that runs out of time answers with a cursor that continues it, letting other work run
-   * @preconditions 30,000 lines with one match at the far end, and a budget of zero
-   * @expectedResult Pages come back empty with a cursor until the match; timers fire in between
+   * @preconditions 30,000 lines with one match at the far end, read once in one call and once with a budget of zero
+   * @expectedResult Timers fire while the one call is pending; the other comes back empty with a cursor until the match
    */
   test("stops at its time budget and can be continued", async () => {
     await store(
@@ -903,6 +974,11 @@ describe("reading log lines and events", () => {
     };
     let turns = 0;
     const timer = setInterval(() => turns++, 0);
+    const whole = await readRecords(from, { search: "needle" }, 60_000);
+    clearInterval(timer);
+    expect(whole.items).toHaveLength(1);
+    expect(turns).toBeGreaterThan(0);
+
     let pages = 0;
     let cursor: string | undefined;
     const found: string[] = [];
@@ -915,13 +991,27 @@ describe("reading log lines and events", () => {
       pages++;
       found.push(...page.items.map((r) => r.body));
       cursor = page.next;
-      await new Promise((resolve) => setTimeout(resolve, 0));
     } while (cursor !== undefined && pages < 1_000);
-    clearInterval(timer);
     db.close();
     expect(found).toEqual(["needle"]);
     expect(pages).toBeGreaterThan(1);
-    expect(turns).toBeGreaterThan(0);
+  });
+
+  /**
+   * @case A letter that only JavaScript folds to ASCII is still found
+   * @preconditions One line with the Kelvin sign and one with the Turkish dotted I
+   * @expectedResult Each is found by the plain lower-case letter
+   */
+  test("finds letters SQLite does not fold", async () => {
+    await store(
+      [
+        { at: 1, body: "300 \u212A" },
+        { at: 2, body: "\u0130zmir" },
+      ],
+      [],
+    );
+    expect(await bodies({ search: "k" })).toEqual(["300 \u212A"]);
+    expect(await bodies({ search: "i" })).toEqual(["\u0130zmir"]);
   });
 
   /**

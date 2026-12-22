@@ -26,9 +26,9 @@ const LINE = {
 
 /** The largest line stored, in characters; a longer one is cut down to fit. */
 const MAX_LINE_LENGTH = 32_768;
-/** The longest message a line that was cut keeps. */
+/** The longest message a line that was cut keeps, in characters of its JSON. */
 const MAX_BODY_LENGTH = 8_192;
-/** The longest value a line that was cut keeps whole. */
+/** The longest value a line that was cut keeps whole, in characters of its JSON. */
 const MAX_VALUE_LENGTH = 1_024;
 
 /** One line as the writer buffers it: serialized and redacted, not yet a row. */
@@ -76,6 +76,9 @@ export interface LogSinkHost {
 
 type SerializerOutput = { line: string };
 
+/** The ways a redaction path can name the message of a printed line. */
+const MESSAGE_PATHS = new Set(["msg", '["msg"]', "['msg']", "[`msg`]"]);
+
 /**
  * The serializer behind the sink: a pino logger, so a stored line reads as
  * the printed one does, with the same redaction syntax and error format.
@@ -87,6 +90,11 @@ export function lineSerializer(
   redact: readonly string[],
 ): { readonly logger: Logger; readonly output: SerializerOutput } {
   const output: SerializerOutput = { line: "" };
+  const paths = new Set([...DEFAULT_REDACT, ...redact]);
+  // The message has another key here than in the line these paths are for.
+  if (redact.some((path) => MESSAGE_PATHS.has(path))) {
+    paths.add(`["${LINE.body}"]`);
+  }
   const logger = pino(
     {
       level,
@@ -95,7 +103,7 @@ export function lineSerializer(
       messageKey: LINE.body,
       formatters: { level: (label) => ({ [LINE.level]: label }) },
       serializers: { err: serializeError },
-      redact: [...new Set([...DEFAULT_REDACT, ...redact])],
+      redact: [...paths],
     },
     {
       write(line: string) {
@@ -277,8 +285,15 @@ function cutLine(line: string): string {
   return JSON.stringify(cut);
 }
 
+/** The text cut to `max` characters of JSON, where one can take six. */
 function shortened(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)}...`;
+  let cut = text.slice(0, max);
+  for (;;) {
+    const length = JSON.stringify(cut).length - 2;
+    if (length <= max) break;
+    cut = cut.slice(0, Math.floor((cut.length * max) / length));
+  }
+  return cut === text ? text : `${cut}...`;
 }
 
 function cutValue(value: unknown): unknown {

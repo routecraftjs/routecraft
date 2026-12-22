@@ -271,7 +271,8 @@ export function matchesSearch(
  * through a row that does not match: {@link matchesSearch} decides.
  *
  * A character that JSON escapes, or that `LIKE` does not fold the way
- * JavaScript does, becomes a wildcard.
+ * JavaScript does, becomes a wildcard. That includes `i` and `k`, the lower
+ * case of the Turkish dotted I and of the Kelvin sign.
  */
 export function likePatternOf(term: SearchTerm): string | undefined {
   if (term.kind === "compare") return undefined;
@@ -281,7 +282,7 @@ export function likePatternOf(term: SearchTerm): string | undefined {
   const parts = term.pattern
     .filter((part) => part !== "")
     .map((part) =>
-      part.replace(/[%_|]/g, "|$&").replace(/[^\x20-\x7e]|["\\]/g, "%"),
+      part.replace(/[%_|]/g, "|$&").replace(/[^\x20-\x7e]|["\\ik]/g, "%"),
     );
   return parts.length === 0 ? undefined : `%${parts.join("%")}%`;
 }

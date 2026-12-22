@@ -24,6 +24,7 @@ import {
   defaultLogger,
   childBindings,
   flushLogger,
+  boundFieldsOf,
   redactPathsOf,
   type Logger,
 } from "./logger.ts";
@@ -646,7 +647,10 @@ export class CraftContext {
           host.assertProvided(entry);
           if (host.providerOf(LOG_SINK) === pluginId) {
             this.logTap?.attach(
-              host.lookup(LOG_SINK)?.open(redactPathsOf(this.rootLogger)),
+              host
+                .lookup(LOG_SINK)
+                ?.open(redactPathsOf(this.rootLogger))
+                ?.child(boundFieldsOf(this.rootLogger)),
             );
           }
           this.emit("plugin:bound", { pluginId, pluginIndex });

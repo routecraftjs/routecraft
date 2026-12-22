@@ -336,6 +336,26 @@ export function redactPathsOf(logger: Logger): readonly string[] | undefined {
 }
 
 /**
+ * What a logger binds to every line, for a pino logger or one with pino's
+ * `bindings()`. The process id and host name are left out: they are the
+ * printed line's, not the application's.
+ *
+ * @internal
+ */
+export function boundFieldsOf(logger: Logger): LogBindings {
+  const { bindings } = logger as { readonly bindings?: unknown };
+  if (typeof bindings !== "function") return {};
+  try {
+    const bound = { ...(bindings.call(logger) as LogBindings) };
+    delete bound["pid"];
+    delete bound["hostname"];
+    return bound;
+  } catch {
+    return {};
+  }
+}
+
+/**
  * A file that cannot be opened is said on the logger that was diverted, so
  * the line lands wherever the logs now go, and is handed to `diverted`.
  */

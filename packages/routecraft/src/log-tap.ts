@@ -106,10 +106,13 @@ function tapped(target: Logger, sinkOf: () => Logger | undefined): Logger {
   const flush = target.flush?.bind(target);
   return {
     child: (bindings) => {
+      // Copied: the sink's child is made on its first line, after the caller
+      // may have changed the object.
+      const bound = { ...bindings };
       let sink: Logger | undefined;
       return tapped(
         target.child(bindings),
-        () => (sink ??= sinkOf()?.child(bindings)),
+        () => (sink ??= sinkOf()?.child(bound)),
       );
     },
     isLevelEnabled: (level) =>
