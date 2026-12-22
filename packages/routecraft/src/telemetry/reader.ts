@@ -10,6 +10,29 @@ import type {
   SqliteDatabase,
   SqliteStatement,
 } from "../shared/sqlite/types.ts";
+import {
+  countExchanges,
+  exchangeColumns,
+  exchangeWhere,
+  toExchangeRecord,
+  type ExchangeRow,
+  type ExchangeShape,
+} from "./exchange-rows.ts";
+import type {
+  TelemetryExchangeCount,
+  TelemetryExchangeFilter,
+  TelemetryExchangeGroup,
+  TelemetryExchangePage,
+  TelemetryExchangeQuery,
+  TelemetryExchangeRecord,
+} from "./exchange-types.ts";
+import type {
+  TelemetryJourney,
+  TelemetryJourneyDetail,
+  TelemetryJourneyQuery,
+} from "./journey-types.ts";
+import { readJourney, readJourneys, type JourneyStore } from "./journeys.ts";
+import type { TelemetryPage } from "./page.ts";
 import { isoTime, pageLimit, positiveInt, zonedMs } from "./query-values.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 import { readRecords } from "./records.ts";
@@ -40,70 +63,6 @@ export interface TelemetryRouteSummary {
   readonly droppedExchanges: number;
   /** Mean duration over the recent window, null when nothing ran in it. */
   readonly avgDurationMs: number | null;
-}
-
-/**
- * Where an exchange's run stands or how it ended.
- *
- * - `started`: running, or the process ended before it did.
- * - `completed`, `failed`, `dropped`: how the run ended.
- * - `deferred`: parked at a `.defer()`, waiting to be resumed.
- * - `resumed`, `expired`, `denied`: how a parked run's deferral settled;
- *   a denial carries its reason in `error`. A run resumed in the same
- *   context reads its continuation's outcome instead.
- * - `refused`: the route's own `authorize()` gate refused the caller. A
- *   refusal deeper down, by a route it called, fails this one as `failed`.
- */
-export type TelemetryExchangeStatus =
-  (typeof TELEMETRY_EXCHANGE_STATUSES)[number];
-
-/** Every {@link TelemetryExchangeStatus}, for validating a filter read from outside. */
-export const TELEMETRY_EXCHANGE_STATUSES = [
-  "started",
-  "completed",
-  "failed",
-  "refused",
-  "dropped",
-  "deferred",
-  "resumed",
-  "expired",
-  "denied",
-] as const;
-
-/** Who an exchange ran as. */
-export interface TelemetryPrincipal {
-  readonly subject: string;
-  readonly issuer: string | null;
-  /** The outermost actor, when someone acted on the subject's behalf. */
-  readonly actor: string | null;
-}
-
-/** One exchange row. */
-export interface TelemetryExchangeRecord {
-  readonly id: string;
-  readonly routeId: string;
-  readonly contextId: string;
-  readonly correlationId: string;
-  readonly causationId: string | null;
-  readonly status: TelemetryExchangeStatus;
-  readonly startedAt: string;
-  readonly completedAt: string | null;
-  readonly durationMs: number | null;
-  /** Null for an anonymous exchange, and for rows recorded before callers were. */
-  readonly principal: TelemetryPrincipal | null;
-  /** The deferral the run parked under, when it deferred. */
-  readonly deferralId: string | null;
-  /**
-   * The failure's message, or a drop's reason. Kept apart from the code so
-   * a read can leave it out: a message can quote the data that failed.
-   */
-  readonly error: string | null;
-  /** The failure's `RC` code, when the error carried one. */
-  readonly errorCode: string | null;
-  /** Index of the step that failed, from 0, matching {@link TelemetryStep.index}. */
-  readonly errorStep: number | null;
-  /** Which attempt failed, from 1. */
-  readonly errorAttempt: number | null;
 }
 
 /** One step of an exchange's run, as {@link TelemetryReader.steps} reads it. */
@@ -152,48 +111,6 @@ export interface TelemetryMetrics {
   readonly p90DurationMs: number | null;
   readonly p95DurationMs: number | null;
   readonly p99DurationMs: number | null;
-}
-
-/**
- * One page of a list. `next` is present when more rows follow; pass it back
- * as `cursor` to read them. A cursor belongs to the query that produced it.
- */
-export interface TelemetryPage<T> {
-  readonly items: T[];
-  readonly next?: string;
-}
-
-/**
- * A page of exchanges. The first page (no cursor) also says how many rows
- * the whole filter matches; later pages leave it out, so paging through a
- * large store does not count it again on every page.
- */
-export interface TelemetryExchangePage extends TelemetryPage<TelemetryExchangeRecord> {
-  readonly total?: number;
-}
-
-/**
- * Filters and paging for {@link TelemetryReader.exchanges}, newest first.
- * Filters combine with AND. Times are ISO 8601.
- */
-export interface TelemetryExchangeQuery {
-  readonly routeId?: string;
-  readonly status?: TelemetryExchangeStatus;
-  /** Only exchanges that started at or after this time. */
-  readonly from?: string;
-  /** Only exchanges that started before this time. */
-  readonly to?: string;
-  /** Only exchanges of this journey. */
-  readonly correlationId?: string;
-  /** Only failures with this `RC` code. */
-  readonly errorCode?: string;
-  /** Only exchanges run as this subject, and this issuer when given. */
-  readonly principal?: { readonly subject: string; readonly issuer?: string };
-  /** Only these exchanges. */
-  readonly ids?: readonly string[];
-  /** Rows per page; defaults to 100, at most 1000. */
-  readonly limit?: number;
-  readonly cursor?: string;
 }
 
 /**
@@ -336,6 +253,46 @@ export interface TelemetryReader {
   /** Exchanges, newest first; the first page carries the filter's total. */
   exchanges(query?: TelemetryExchangeQuery): TelemetryExchangePage;
   /**
+   * How many of the exchanges a filter matches share each value, largest
+   * first. Without `from` it counts the last 24 hours, or everything stored
+   * when `correlationId` or `ids` names the exchanges.
+   *
+   * @throws RC5003 when the filter or the group is not valid
+   *
+   * @example
+   * ```typescript
+   * const byStatus = await reader.exchangeCounts({ tag: "mail" }, "status");
+   * ```
+   */
+  exchangeCounts(
+    filter: TelemetryExchangeFilter,
+    by: TelemetryExchangeGroup,
+  ): Promise<TelemetryExchangeCount[]>;
+  /**
+   * Journeys, by their newest exchange in the range: every exchange that
+   * shares a correlation id, as one row.
+   *
+   * The read lets other work run in between, and answers after about a
+   * second with what it has. A page can therefore hold fewer rows than asked
+   * for, even none, while `next` says there is more to read.
+   *
+   * @throws RC5059 when the cursor is not valid
+   * @throws RC5003 when a time or a status is not valid
+   *
+   * @example
+   * ```typescript
+   * const failed = await reader.journeys({ status: "failed", limit: 20 });
+   * ```
+   */
+  journeys(
+    query?: TelemetryJourneyQuery,
+  ): Promise<TelemetryPage<TelemetryJourney>>;
+  /**
+   * One journey with its exchanges, oldest first, or null when none is
+   * stored. A cause that is no longer stored stays as its id.
+   */
+  journey(correlationId: string): Promise<TelemetryJourneyDetail | null>;
+  /**
    * One exchange, or null when it is not recorded. Without `contextId`, the
    * latest run when several contexts recorded the same id.
    */
@@ -417,6 +374,9 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
   return {
     routes: (windowSeconds) => reader.routes(windowSeconds),
     exchanges: (query) => reader.exchanges(query),
+    exchangeCounts: (filter, by) => reader.exchangeCounts(filter, by),
+    journeys: (query) => reader.journeys(query),
+    journey: (correlationId) => reader.journey(correlationId),
     exchange: (id, contextId) => reader.exchange(id, contextId),
     steps: (exchangeId, contextId) => reader.steps(exchangeId, contextId),
     events: (query) => reader.events(query),
@@ -438,6 +398,13 @@ export interface TelemetryReaderOptions {
   readonly dbPath?: string;
   /** Driver loader injection point for tests. */
   readonly loaders?: SqliteDriverLoaders;
+  /**
+   * Whether a context is running, known only to the process that writes the
+   * store.
+   *
+   * @internal
+   */
+  readonly isLive?: (contextId: string) => boolean;
 }
 
 /** The recent window averages and percentiles cover when the caller names none. */
@@ -466,7 +433,10 @@ export async function openTelemetryReader(
     "telemetry reader (sqlite)",
     options.loaders,
   );
-  return new SqliteTelemetryReader(new Database(dbPath, { readonly: true }));
+  return new SqliteTelemetryReader(
+    new Database(dbPath, { readonly: true }),
+    options.isLive,
+  );
 }
 
 /**
@@ -479,7 +449,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
   private readonly shape: StoreShape;
   private closed = false;
 
-  constructor(private readonly db: SqliteDatabase) {
+  constructor(
+    private readonly db: SqliteDatabase,
+    private readonly isLive?: (contextId: string) => boolean,
+  ) {
     this.shape = readShape(db);
   }
 
@@ -531,58 +504,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
   exchanges(query: TelemetryExchangeQuery = {}): TelemetryExchangePage {
     if (!this.shape.exchanges) return { items: [], total: 0 };
     const limit = pageLimit(query.limit);
-    if (
-      query.status !== undefined &&
-      !(TELEMETRY_EXCHANGE_STATUSES as readonly string[]).includes(query.status)
-    ) {
-      throw rcError("RC5003", undefined, {
-        message: `Telemetry filter "status": "${String(query.status)}" is not one of ${TELEMETRY_EXCHANGE_STATUSES.join(", ")}.`,
-      });
-    }
-    const where: string[] = [];
-    const params: unknown[] = [];
-    const caller = this.shape.exchangeCaller;
-    if (query.routeId !== undefined) {
-      where.push("route_id = ?");
-      params.push(query.routeId);
-    }
-    if (query.status !== undefined) {
-      where.push("status = ?");
-      params.push(query.status);
-    }
-    if (query.from !== undefined) {
-      where.push("started_at >= ?");
-      params.push(isoTime(query.from, "from"));
-    }
-    if (query.to !== undefined) {
-      where.push("started_at < ?");
-      params.push(isoTime(query.to, "to"));
-    }
-    if (query.correlationId !== undefined) {
-      where.push("correlation_id = ?");
-      params.push(query.correlationId);
-    }
-    if (query.errorCode !== undefined) {
-      if (!caller) return { items: [], total: 0 };
-      where.push("error_code = ?");
-      params.push(query.errorCode);
-    }
-    if (query.principal !== undefined) {
-      if (!caller) return { items: [], total: 0 };
-      where.push("principal_subject = ?");
-      params.push(query.principal.subject);
-      if (query.principal.issuer !== undefined) {
-        where.push("principal_issuer = ?");
-        params.push(query.principal.issuer);
-      }
-    }
-    if (query.ids !== undefined) {
-      if (query.ids.length === 0) return { items: [], total: 0 };
-      // One bound parameter however many ids, so a long list cannot reach
-      // SQLite's limit on host parameters.
-      where.push("id IN (SELECT value FROM json_each(?))");
-      params.push(JSON.stringify(query.ids));
-    }
+    const matched = exchangeWhere(query, this.shape);
+    if (matched === undefined) return { items: [], total: 0 };
+    const where = [...matched.where];
+    const params = [...matched.params];
     const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const countParams = [...params];
     const scope = exchangeScope(query);
@@ -596,10 +521,15 @@ export class SqliteTelemetryReader implements TelemetryReader {
       where.push("(started_at, id, context_id) < (?, ?, ?)");
       params.push(startedAt, id, contextId);
     }
+    // The page is picked before its columns are read: SQLite computes every
+    // selected column of every match when it has to sort them.
+    const newestFirst = "ORDER BY started_at DESC, id DESC, context_id DESC";
     const page = this.db.prepare(
-      `SELECT ${this.exchangeColumns()} FROM exchanges
-       ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY started_at DESC, id DESC, context_id DESC LIMIT ?`,
+      `SELECT ${exchangeColumns(this.shape)} FROM exchanges
+       WHERE rowid IN (SELECT rowid FROM exchanges
+         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         ${newestFirst} LIMIT ?)
+       ${newestFirst}`,
     );
     if (query.cursor !== undefined) {
       return this.pageOf(
@@ -640,18 +570,47 @@ export class SqliteTelemetryReader implements TelemetryReader {
       : { items };
   }
 
+  async exchangeCounts(
+    filter: TelemetryExchangeFilter,
+    by: TelemetryExchangeGroup,
+  ): Promise<TelemetryExchangeCount[]> {
+    if (!this.shape.exchanges) return [];
+    return countExchanges(this.journeyStore(), filter, by);
+  }
+
+  async journeys(
+    query: TelemetryJourneyQuery = {},
+  ): Promise<TelemetryPage<TelemetryJourney>> {
+    if (!this.shape.exchanges) return { items: [] };
+    return readJourneys(this.journeyStore(), query);
+  }
+
+  async journey(correlationId: string): Promise<TelemetryJourneyDetail | null> {
+    if (!this.shape.exchanges) return null;
+    return readJourney(this.journeyStore(), correlationId);
+  }
+
+  private journeyStore(): JourneyStore {
+    return {
+      db: this.db,
+      shape: this.shape,
+      isLive: this.isLive,
+      closed: () => this.closed,
+    };
+  }
+
   exchange(id: string, contextId?: string): TelemetryExchangeRecord | null {
     if (!this.shape.exchanges) return null;
     const row = (
       contextId === undefined
         ? this.statement(
             "exchange",
-            `SELECT ${this.exchangeColumns()} FROM exchanges WHERE id = ?
+            `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?
              ORDER BY started_at DESC LIMIT 1`,
           ).get(id)
         : this.statement(
             "exchangeInContext",
-            `SELECT ${this.exchangeColumns()} FROM exchanges
+            `SELECT ${exchangeColumns(this.shape)} FROM exchanges
              WHERE id = ? AND context_id = ?`,
           ).get(id, contextId)
     ) as ExchangeRow | undefined;
@@ -1034,24 +993,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return s;
   }
 
-  private exchangeColumns(): string {
-    return `id, route_id AS routeId, context_id AS contextId,
-      correlation_id AS correlationId,
-      ${this.shape.exchangeCausation ? "causation_id" : "NULL"} AS causationId,
-      status, started_at AS startedAt, completed_at AS completedAt,
-      duration_ms AS durationMs, error,
-      ${
-        this.shape.exchangeCaller
-          ? `principal_subject AS principalSubject, principal_issuer AS principalIssuer,
-             actor_subject AS actorSubject, deferral_id AS deferralId,
-             error_code AS errorCode, error_step AS errorStep,
-             error_attempt AS errorAttempt`
-          : `NULL AS principalSubject, NULL AS principalIssuer, NULL AS actorSubject,
-             NULL AS deferralId, NULL AS errorCode, NULL AS errorStep,
-             NULL AS errorAttempt`
-      }`;
-  }
-
   private eventColumns(): string {
     return this.shape.eventIds
       ? `id, timestamp, context_id AS contextId, event_name AS eventName,
@@ -1068,16 +1009,13 @@ export class SqliteTelemetryReader implements TelemetryReader {
 }
 
 /** Which tables and later columns the store has; an older store lacks some. */
-interface StoreShape {
+interface StoreShape extends ExchangeShape {
   readonly events: boolean;
   readonly routes: boolean;
   readonly exchanges: boolean;
   readonly snapshots: boolean;
   /** events.exchange_id and events.correlation_id. */
   readonly eventIds: boolean;
-  readonly exchangeCausation: boolean;
-  /** The caller, deferral and failure columns. */
-  readonly exchangeCaller: boolean;
   readonly rollups: boolean;
   readonly logs: boolean;
 }
@@ -1111,7 +1049,7 @@ function readShape(db: SqliteDatabase): StoreShape {
         )
       : new Set();
   const eventColumns = columns("events");
-  const exchangeColumns = columns("exchanges");
+  const exchange = columns("exchanges");
   return {
     events: tables.has("events"),
     routes: tables.has("routes"),
@@ -1119,8 +1057,10 @@ function readShape(db: SqliteDatabase): StoreShape {
     snapshots: tables.has("exchange_snapshots"),
     eventIds:
       eventColumns.has("exchange_id") && eventColumns.has("correlation_id"),
-    exchangeCausation: exchangeColumns.has("causation_id"),
-    exchangeCaller: CALLER_COLUMNS.every((c) => exchangeColumns.has(c)),
+    exchangeCausation: exchange.has("causation_id"),
+    exchangeCaller: CALLER_COLUMNS.every((c) => exchange.has(c)),
+    exchangeClient: exchange.has("client_id"),
+    exchangeTags: tables.has("exchange_tags"),
     rollups: tables.has("rollups"),
     logs: tables.has("logs"),
   };
@@ -1147,11 +1087,16 @@ function exchangeScope(query: TelemetryExchangeQuery): CursorScope {
   return cursorScope(
     "telemetry.exchanges",
     query.routeId,
-    query.status,
+    typeof query.status === "object"
+      ? JSON.stringify(query.status)
+      : query.status,
     query.from,
     query.to,
     query.correlationId,
     query.errorCode,
+    query.actor,
+    query.clientId,
+    query.tag,
     query.principal === undefined
       ? undefined
       : JSON.stringify([query.principal.subject, query.principal.issuer]),
@@ -1220,28 +1165,6 @@ function percentile(sorted: number[], p: number): number | null {
   const hi = Math.ceil(idx);
   const low = sorted[lo]!;
   return lo === hi ? low : low + (sorted[hi]! - low) * (idx - lo);
-}
-
-/** An exchange row as SQL returns it, before the caller is nested. */
-interface ExchangeRow extends Omit<TelemetryExchangeRecord, "principal"> {
-  readonly principalSubject: string | null;
-  readonly principalIssuer: string | null;
-  readonly actorSubject: string | null;
-}
-
-function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
-  const { principalSubject, principalIssuer, actorSubject, ...rest } = row;
-  return {
-    ...rest,
-    principal:
-      principalSubject === null
-        ? null
-        : {
-            subject: principalSubject,
-            issuer: principalIssuer,
-            actor: actorSubject,
-          },
-  };
 }
 
 /** The events a step trace is read from. */

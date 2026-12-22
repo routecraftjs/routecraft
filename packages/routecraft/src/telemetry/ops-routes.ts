@@ -10,12 +10,14 @@ import {
   AGENT_RUNS_INSTRUMENT,
   AGENT_TOKEN_INSTRUMENTS,
 } from "./agent-usage.ts";
+import {
+  TELEMETRY_EXCHANGE_STATUSES,
+  type TelemetryExchangeRecord,
+} from "./exchange-types.ts";
 import { DAY_MS, ROLLUP_RESOLUTIONS } from "./meter.ts";
 import { parseWithoutSnapshots } from "./query-values.ts";
 import {
-  TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryEventRecord,
-  type TelemetryExchangeRecord,
   type TelemetryMetrics,
   type TelemetryQueries,
   type TelemetryRollups,

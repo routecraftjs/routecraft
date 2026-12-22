@@ -46,9 +46,9 @@ import {
   openTelemetryReader,
   queriesOf,
   TELEMETRY,
-  type TelemetryExchangeStatus,
   type TelemetryReader,
 } from "./reader.ts";
+import type { TelemetryExchangeStatus } from "./exchange-types.ts";
 import {
   DEFAULT_TELEMETRY_DB_PATH,
   type RetentionMs,
@@ -301,7 +301,7 @@ class TelemetryRun {
           this.batchSize,
           this.flushIntervalMs,
         );
-        this.reader = await openReadOnly(sqlite.dbPath, ctx.logger);
+        this.reader = await openReadOnly(conn, sqlite.dbPath, ctx.logger);
         const recorder = new MeterRecorder(ctx.logger);
         this.meter = recorder;
         this.rollupWriter = new SqliteRollupWriter(
@@ -709,15 +709,17 @@ class TelemetryRun {
           exchangeId: string;
           deferralId: string;
           principal?: PrincipalRef;
+          tags?: readonly string[];
         };
       }) => {
-        const { exchangeId, deferralId, principal } = payload.details;
+        const { exchangeId, deferralId, principal, tags } = payload.details;
         this.sinkFor(payload)?.deferExchange(
           exchangeId,
           payload.contextId,
           payload.ts,
           deferralId,
           callerOf(principal),
+          tags,
         );
       }) as EventHandler<EventName>),
     );
@@ -925,10 +927,11 @@ class TelemetryRun {
             routeId: string;
             duration: number;
             principal?: PrincipalRef;
+            tags?: readonly string[];
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, duration, principal } = payload.details;
+          const { exchangeId, duration, principal, tags } = payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           this.progress.delete(key);
@@ -941,6 +944,7 @@ class TelemetryRun {
             payload.ts,
             duration,
             callerOf(principal),
+            tags,
           );
 
           // Snapshot
@@ -978,10 +982,12 @@ class TelemetryRun {
             routeId: string;
             error: unknown;
             principal?: PrincipalRef;
+            tags?: readonly string[];
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, duration, error, principal } = payload.details;
+          const { exchangeId, duration, error, principal, tags } =
+            payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           const errorStr =
@@ -1012,6 +1018,7 @@ class TelemetryRun {
               refused: refusedExchangeOf(error) === exchangeId,
             },
             callerOf(principal),
+            tags,
           );
 
           // Snapshot
@@ -1053,10 +1060,11 @@ class TelemetryRun {
             routeId: string;
             reason?: string;
             principal?: PrincipalRef;
+            tags?: readonly string[];
             _snapshot?: { exchange: ExchangeSnapshot };
           };
         }) => {
-          const { exchangeId, reason, principal } = payload.details;
+          const { exchangeId, reason, principal, tags } = payload.details;
           const exchange = payload.details._snapshot?.exchange;
           const key = `${exchangeId}:${payload.contextId}`;
           this.progress.delete(key);
@@ -1070,6 +1078,7 @@ class TelemetryRun {
             payload.ts,
             dropReason,
             callerOf(principal),
+            tags,
           );
 
           // Snapshot
@@ -1255,6 +1264,7 @@ const EXCLUDED_EXCHANGES_HELD = 10_000;
  * that fails to open costs the readers, never the sink.
  */
 async function openReadOnly(
+  connection: SqliteConnection,
   dbPath: string | undefined,
   logger: PluginContext["logger"],
 ): Promise<TelemetryReader | undefined> {
@@ -1262,7 +1272,10 @@ async function openReadOnly(
     return undefined;
   }
   try {
-    return await openTelemetryReader(dbPath !== undefined ? { dbPath } : {});
+    return await openTelemetryReader({
+      ...(dbPath !== undefined ? { dbPath } : {}),
+      isLive: (contextId) => connection.isLive(contextId),
+    });
   } catch (error: unknown) {
     logger.warn(
       { err: error },
@@ -1307,5 +1320,6 @@ function callerOf(
     principal.actorSubject !== principal.subject
       ? { actor: principal.actorSubject }
       : {}),
+    ...(principal.clientId !== undefined ? { client: principal.clientId } : {}),
   };
 }

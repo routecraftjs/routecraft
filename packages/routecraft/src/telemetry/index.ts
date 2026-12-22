@@ -11,22 +11,15 @@ export {
 export {
   openTelemetryReader,
   TELEMETRY,
-  TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryReader,
   type TelemetryReaderOptions,
   type TelemetryStore,
   type TelemetryQueries,
   type TelemetryRouteSummary,
-  type TelemetryExchangeRecord,
-  type TelemetryExchangeStatus,
-  type TelemetryExchangePage,
-  type TelemetryPrincipal,
   type TelemetryStep,
   type TelemetryEventRecord,
   type TelemetrySnapshotRecord,
   type TelemetryMetrics,
-  type TelemetryPage,
-  type TelemetryExchangeQuery,
   type TelemetryEventQuery,
   type TelemetryTrafficQuery,
   type TelemetryTraffic,
@@ -36,6 +29,27 @@ export {
   type TelemetryRollupSeries,
   type TelemetryRollups,
 } from "./reader.ts";
+export {
+  TELEMETRY_EXCHANGE_STATUSES,
+  type TelemetryPrincipal,
+  type TelemetryExchangeRecord,
+  type TelemetryExchangeStatus,
+  type TelemetryExchangePage,
+  type TelemetryExchangeFilter,
+  type TelemetryExchangeQuery,
+  type TelemetryExchangeGroup,
+  type TelemetryExchangeCount,
+} from "./exchange-types.ts";
+export {
+  type TelemetryJourney,
+  type TelemetryJourneyDetail,
+  type TelemetryJourneyExchange,
+  type TelemetryJourneyExchangeStatus,
+  type TelemetryJourneyQuery,
+  type TelemetryJourneyRoute,
+  type TelemetryJourneyStatus,
+} from "./journey-types.ts";
+export type { TelemetryPage } from "./page.ts";
 export type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 export type {
   TelemetryExclude,

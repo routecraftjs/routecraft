@@ -205,6 +205,15 @@ export class SqliteConnection {
   }
 
   /**
+   * Whether a context runs in this process, on any connection to the file.
+   *
+   * @internal
+   */
+  isLive(contextId: string): boolean {
+    return this.live.has(contextId);
+  }
+
+  /**
    * Run an initial prune and schedule periodic pruning. Always on: minute
    * and hour rollups have a span even when every age is off.
    */
@@ -323,6 +332,7 @@ export class SqliteConnection {
       this.db.exec(
         `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
          DELETE FROM exchange_snapshots WHERE (exchange_id, context_id) IN (${batch});
+         DELETE FROM exchange_tags WHERE (exchange_id, context_id) IN (${batch});
          DELETE FROM exchanges WHERE (id, context_id) IN (${batch});`,
       );
       this.db.exec("COMMIT");

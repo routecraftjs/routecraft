@@ -772,10 +772,12 @@ export interface EventDetailsMap {
     /** Who registered the route. Absent for a route the context does not hold. */
     registeredBy?: RouteOrigin;
   };
+  /** `tags`, here and on the other events that end or park a run, are those `.tag()` added to the exchange; absent when it has none. */
   "route:exchange:completed": ExchangeLifecycle &
     ExchangeSnapshotEnvelope & {
       duration: number;
       principal?: PrincipalRef;
+      tags?: readonly string[];
     };
   "route:exchange:failed": ExchangeLifecycle &
     ExchangeSnapshotEnvelope & {
@@ -784,11 +786,13 @@ export interface EventDetailsMap {
       /** Ids of the split children whose failure failed the aggregate after them. */
       failedChildren?: readonly string[];
       principal?: PrincipalRef;
+      tags?: readonly string[];
     };
   "route:exchange:dropped": ExchangeLifecycle &
     ExchangeSnapshotEnvelope & {
       reason: string;
       principal?: PrincipalRef;
+      tags?: readonly string[];
     };
   "route:exchange:restored": ExchangeLifecycle & { source: string };
   /**
@@ -805,6 +809,7 @@ export interface EventDetailsMap {
     expiresAt?: Date;
     /** Who the exchange ran as, so a parked run is attributable while it waits. */
     principal?: PrincipalRef;
+    tags?: readonly string[];
   };
   /**
    * A deferred exchange was revived and its continuation is about to run.

@@ -62,6 +62,7 @@ import {
 import { applicationPlugins } from "./kernel/defaults.ts";
 import { installFacet } from "./kernel/facets.ts";
 import {
+  exchangeTagsOf,
   HeadersKeys,
   principalOf,
   sourceOf,
@@ -2364,7 +2365,7 @@ export class CraftContext {
  * revived or expired deferral that is not in flight); on
  * `route:exchange:started` the `remoteParent` a door adopted; and on the
  * events in `PRINCIPAL_EVENTS` the `principal`, as a reference to who that
- * exchange ran as. A field with no value is left off, so a chain root's events
+ * exchange ran as; and on those in `TAGGED_EVENTS` its `tags`. A field with no value is left off, so a chain root's events
  * carry no `causationId`.
  */
 function withExchangeFacts<D>(
@@ -2397,6 +2398,10 @@ function withExchangeFacts<D>(
     !("principal" in scoped)
       ? principalOf(exchange)
       : undefined;
+  const tags =
+    exchange !== undefined && TAGGED_EVENTS.has(event) && !("tags" in scoped)
+      ? exchangeTagsOf(exchange)
+      : [];
   const source =
     event === "route:exchange:started" &&
     exchange !== undefined &&
@@ -2414,6 +2419,7 @@ function withExchangeFacts<D>(
     remoteParent === undefined &&
     principal === undefined &&
     source === undefined &&
+    tags.length === 0 &&
     origin === undefined
   ) {
     return details;
@@ -2424,6 +2430,7 @@ function withExchangeFacts<D>(
     ...(remoteParent !== undefined ? { remoteParent } : {}),
     ...(principal !== undefined ? { principal: principalRef(principal) } : {}),
     ...(source !== undefined ? { source } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
     ...(origin?.visibility !== undefined
       ? { visibility: origin.visibility }
       : {}),
@@ -2451,6 +2458,14 @@ function withCorrelation<D>(details: D, exchange: Exchange | undefined): D {
 /** The lifecycle events that say who the exchange ran as. */
 const PRINCIPAL_EVENTS: ReadonlySet<string> = new Set([
   "route:exchange:started",
+  "route:exchange:completed",
+  "route:exchange:failed",
+  "route:exchange:dropped",
+  "route:exchange:deferred",
+]);
+
+/** The lifecycle events that say which tags the exchange carried by then. */
+const TAGGED_EVENTS: ReadonlySet<string> = new Set([
   "route:exchange:completed",
   "route:exchange:failed",
   "route:exchange:dropped",

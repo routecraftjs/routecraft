@@ -9,8 +9,7 @@ import {
   type CursorScope,
 } from "../plugins/ops/pagination.ts";
 import { SEVERITY_NUMBERS } from "./log-sink.ts";
-import { DAY_MS } from "./meter.ts";
-import { isoTime, pageLimit, parseWithoutSnapshots } from "./query-values.ts";
+import { pageLimit, parseWithoutSnapshots } from "./query-values.ts";
 import {
   likePatternOf,
   matchesSearch,
@@ -18,19 +17,12 @@ import {
   type SearchTerm,
 } from "./record-search.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
-
-const DEFAULT_RANGE_MS = DAY_MS;
-
-/** How long one read searches before it answers with what it has. */
-const READ_BUDGET_MS = 1_000;
-
-/**
- * Rows one slice scans, adjusted between these to stay near the target time.
- * It starts at the minimum, since the size of the rows is not known yet.
- */
-const MIN_SLICE_ROWS = 100;
-const MAX_SLICE_ROWS = 10_000;
-const SLICE_TARGET_MS = 10;
+import {
+  betweenSlices,
+  READ_BUDGET_MS,
+  readRange,
+  SliceSize,
+} from "./slices.ts";
 
 /**
  * An event name that reports a failure. `route:error:caught` is not one: the
@@ -160,7 +152,7 @@ class RecordSource {
   readonly #scan: (from: Position, below: Position) => StoredRecord[];
   readonly #filter: Filter;
   #position: Position;
-  #sliceRows = MIN_SLICE_ROWS;
+  readonly #size = new SliceSize();
 
   constructor(
     store: RecordStore,
@@ -256,11 +248,14 @@ class RecordSource {
 
   /** Scan the next rows and keep the matching ones. */
   readSlice(): void {
-    const started = performance.now();
+    this.#size.run((rows) => this.#read(rows));
+  }
+
+  #read(rows: number): void {
     const below = this.#position;
     // The edge is found first and the scan bounded by it, so a row written
     // between the two statements cannot fall outside both slices.
-    const edge = this.#edge(below, this.#sliceRows);
+    const edge = this.#edge(below, rows);
     for (const row of this.#scan(edge, below)) {
       const record = recordOf(this.kind, row);
       const { routeId } = this.#filter.query;
@@ -268,13 +263,6 @@ class RecordSource {
       if (matchesSearch(record, this.#filter.terms)) this.#found.push(record);
     }
     this.#position = edge;
-    const factor = SLICE_TARGET_MS / Math.max(performance.now() - started, 0.1);
-    this.#sliceRows = Math.trunc(
-      Math.min(
-        MAX_SLICE_ROWS,
-        Math.max(MIN_SLICE_ROWS, this.#sliceRows * Math.min(factor, 4)),
-      ),
-    );
   }
 }
 
@@ -368,7 +356,7 @@ export async function readRecords(
     // it found and every page moves on.
     if (stop) break;
     next.readSlice();
-    await new Promise((resolve) => setImmediate(resolve));
+    await betweenSlices();
     stop = store.closed() || performance.now() > deadline;
   }
   if (sources.every((source) => source.done)) return { items };
@@ -404,18 +392,10 @@ type Start = Readonly<Record<RecordKind, Position>> & { readonly from: string };
  */
 function startOf(query: TelemetryRecordQuery, scope: CursorScope): Start {
   if (query.cursor === undefined) {
-    const to =
-      query.to === undefined
-        ? new Date(Date.now() + 1).toISOString()
-        : isoTime(query.to, "to");
-    const named =
-      query.exchangeId !== undefined || query.correlationId !== undefined;
-    const from =
-      query.from !== undefined
-        ? isoTime(query.from, "from")
-        : named
-          ? ""
-          : new Date(Date.parse(to) - DEFAULT_RANGE_MS).toISOString();
+    const { from, to } = readRange(
+      query,
+      query.exchangeId !== undefined || query.correlationId !== undefined,
+    );
     return { from, log: [to, 0], event: [to, 0] };
   }
   let key: unknown;
