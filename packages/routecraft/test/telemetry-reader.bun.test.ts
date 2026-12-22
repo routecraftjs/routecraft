@@ -19,6 +19,7 @@ import {
   type TelemetryStore,
 } from "@routecraft/routecraft";
 import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
+import { SqliteTelemetryReader } from "../src/telemetry/reader.ts";
 
 let testDir: string;
 let dbPath: string;
@@ -574,5 +575,181 @@ describe("TELEMETRY port", () => {
       .build();
     await t.ctx.start();
     expect(seen.store).toEqual({ reader: undefined });
+  });
+});
+
+/**
+ * The plan SQLite picks for the first query a read makes on a table, from the
+ * reader's own SQL. `args` are what the reader binds: the plan depends on them.
+ */
+function plans(db: SqliteConnection["db"]) {
+  let sql: string[] = [];
+  const reads = new SqliteTelemetryReader(
+    new Proxy(db, {
+      get(target, key) {
+        if (key === "prepare") {
+          return (text: string) => {
+            sql.push(text);
+            return target.prepare(text);
+          };
+        }
+        const value = Reflect.get(target, key) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+  );
+  return (
+    read: (reads: SqliteTelemetryReader) => unknown,
+    table: string,
+    ...args: Array<string | number>
+  ): string => {
+    sql = [];
+    read(reads);
+    const text = sql.find((q) => q.includes(`FROM ${table}`))!;
+    const rows = db.prepare(`EXPLAIN QUERY PLAN ${text}`).all(...args);
+    return (rows as Array<{ detail: string }>).map((r) => r.detail).join("\n");
+  };
+}
+
+describe("telemetry reads on a large store", () => {
+  /** Exchanges by route: status and how many, all started just now, a few events each. */
+  async function seed(
+    routes: Record<string, Partial<Record<string, number>>>,
+  ): Promise<SqliteConnection> {
+    const conn = (await SqliteConnection.open({ dbPath }))!;
+    const now = Date.now();
+    const route = conn.db.prepare(
+      "INSERT INTO routes (id, context_id, registered_at, status) VALUES (?, 'c', ?, 'started')",
+    );
+    const exchange = conn.db.prepare(
+      `INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at, duration_ms)
+       VALUES (?, ?, 'c', ?, ?, ?, 10)`,
+    );
+    const event = conn.db.prepare(
+      `INSERT INTO events (timestamp, context_id, event_name, details, exchange_id, correlation_id)
+       VALUES (?, 'c', ?, '{}', ?, ?)`,
+    );
+    conn.db.exec("BEGIN");
+    let n = 0;
+    for (const [id, counts] of Object.entries(routes)) {
+      route.run(id, new Date(now).toISOString());
+      for (const [status, count] of Object.entries(counts)) {
+        for (let i = 0; i < count!; i++) {
+          const ex = `ex-${n++}`;
+          const at = new Date(now - n).toISOString();
+          exchange.run(ex, id, ex, status, at);
+          for (const name of ["route:step:started", "route:step:completed"]) {
+            event.run(at, name, ex, ex);
+          }
+        }
+      }
+    }
+    conn.db.exec("COMMIT");
+    return conn;
+  }
+
+  /**
+   * @case Route counts over every way an exchange can stand
+   * @preconditions One route with completed, failed, dropped and running exchanges, one with only completed ones, one with none
+   * @expectedResult Each count holds only its own status, the total holds all of them, and the average covers the recent ones
+   */
+  test("counts each route's exchanges by status", async () => {
+    const conn = await seed({
+      mixed: { completed: 5, failed: 3, dropped: 2, running: 1 },
+      clean: { completed: 4 },
+      idle: {},
+    });
+    try {
+      const routes = new SqliteTelemetryReader(conn.db).routes();
+      const counts = Object.fromEntries(
+        routes.map((r) => [
+          r.id,
+          [
+            r.totalExchanges,
+            r.completedExchanges,
+            r.failedExchanges,
+            r.droppedExchanges,
+            r.avgDurationMs,
+          ],
+        ]),
+      );
+      expect(counts).toEqual({
+        mixed: [11, 5, 3, 2, 10],
+        clean: [4, 4, 0, 0, 10],
+        idle: [0, 0, 0, 0, null],
+      });
+    } finally {
+      conn.close();
+    }
+  });
+
+  for (const analyzed of [false, true]) {
+    /**
+     * @case The plans SQLite picks for the reads a screen repeats
+     * @preconditions 1,000 exchanges with two events each, with and without statistics; the plans are of the reader's own SQL
+     * @expectedResult An exchange's events come from the exchange index, the newest page walks started_at, and route counts read no exchange row by row
+     */
+    test(`reads through indexes ${analyzed ? "with" : "without"} statistics`, async () => {
+      const conn = await seed({
+        a: { completed: 600, failed: 40 },
+        b: { completed: 340, dropped: 20 },
+      });
+      try {
+        if (analyzed) conn.db.exec("ANALYZE");
+        const planOf = plans(conn.db);
+        const names = ["route:step:started"];
+        expect(planOf((r) => r.steps("ex-1"), "events", "ex-1", "c")).toContain(
+          "idx_events_trace",
+        );
+        expect(
+          planOf(
+            (r) => r.events({ exchangeId: "ex-1", names }),
+            "events",
+            '["ex-1"]',
+            JSON.stringify(names),
+            51,
+          ),
+        ).toContain("idx_events_trace");
+        const page = planOf((r) => r.exchanges(), "exchanges", 51);
+        expect(page).toContain("idx_exchanges_started_at");
+        expect(page).not.toMatch(/SCAN exchanges(?! USING)/);
+        const routes = planOf(
+          (r) => r.routes(),
+          "exchanges",
+          new Date().toISOString(),
+        );
+        expect(routes).toContain("COVERING INDEX idx_exchanges_route");
+        expect(routes).toContain("idx_exchanges_status (status<?)");
+        expect(routes).toContain("idx_exchanges_status (status>?)");
+        expect(routes).not.toMatch(/SCAN exchanges(?! USING COVERING)/);
+      } finally {
+        conn.close();
+      }
+    });
+  }
+
+  /**
+   * @case An exchange's events by name in a store from before events carried their exchange's id
+   * @preconditions An events table with the name index and no exchange_id column
+   * @expectedResult The name index is used, since there is no exchange index to prefer
+   */
+  test("uses the name index on a store without exchange ids", () => {
+    const db = new Database(dbPath);
+    try {
+      db.exec(`CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
+        context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL);
+        CREATE INDEX idx_events_event_name ON events(event_name)`);
+      const names = ["route:step:started"];
+      const plan = plans(db as unknown as SqliteConnection["db"])(
+        (r) => r.events({ exchangeId: "ex-1", names }),
+        "events",
+        '["ex-1"]',
+        JSON.stringify(names),
+        51,
+      );
+      expect(plan).toContain("idx_events_event_name");
+    } finally {
+      db.close();
+    }
   });
 });
