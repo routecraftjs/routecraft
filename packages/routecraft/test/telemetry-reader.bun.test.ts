@@ -19,6 +19,7 @@ import {
   type TelemetryStore,
 } from "@routecraft/routecraft";
 import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
+import { SqliteTelemetryReader } from "../src/telemetry/reader.ts";
 
 let testDir: string;
 let dbPath: string;
@@ -575,4 +576,141 @@ describe("TELEMETRY port", () => {
     await t.ctx.start();
     expect(seen.store).toEqual({ reader: undefined });
   });
+});
+
+describe("telemetry reads on a large store", () => {
+  /** Exchanges by route: status and how many, all started just now, a few events each. */
+  async function seed(
+    routes: Record<string, Partial<Record<string, number>>>,
+  ): Promise<SqliteConnection> {
+    const conn = (await SqliteConnection.open({ dbPath }))!;
+    const now = Date.now();
+    const route = conn.db.prepare(
+      "INSERT INTO routes (id, context_id, registered_at, status) VALUES (?, 'c', ?, 'started')",
+    );
+    const exchange = conn.db.prepare(
+      `INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at, duration_ms)
+       VALUES (?, ?, 'c', ?, ?, ?, 10)`,
+    );
+    const event = conn.db.prepare(
+      `INSERT INTO events (timestamp, context_id, event_name, details, exchange_id, correlation_id)
+       VALUES (?, 'c', ?, '{}', ?, ?)`,
+    );
+    conn.db.exec("BEGIN");
+    let n = 0;
+    for (const [id, counts] of Object.entries(routes)) {
+      route.run(id, new Date(now).toISOString());
+      for (const [status, count] of Object.entries(counts)) {
+        for (let i = 0; i < count!; i++) {
+          const ex = `ex-${n++}`;
+          const at = new Date(now - n).toISOString();
+          exchange.run(ex, id, ex, status, at);
+          for (const name of ["route:step:started", "route:step:completed"]) {
+            event.run(at, name, ex, ex);
+          }
+        }
+      }
+    }
+    conn.db.exec("COMMIT");
+    return conn;
+  }
+
+  /**
+   * @case Route counts over every way an exchange can stand
+   * @preconditions One route with completed, failed, dropped and running exchanges, one with only completed ones, one with none
+   * @expectedResult Each count holds only its own status, the total holds all of them, and the average covers the recent ones
+   */
+  test("counts each route's exchanges by status", async () => {
+    const conn = await seed({
+      mixed: { completed: 5, failed: 3, dropped: 2, running: 1 },
+      clean: { completed: 4 },
+      idle: {},
+    });
+    try {
+      const routes = new SqliteTelemetryReader(conn.db).routes();
+      const counts = Object.fromEntries(
+        routes.map((r) => [
+          r.id,
+          [
+            r.totalExchanges,
+            r.completedExchanges,
+            r.failedExchanges,
+            r.droppedExchanges,
+            r.avgDurationMs,
+          ],
+        ]),
+      );
+      expect(counts).toEqual({
+        mixed: [11, 5, 3, 2, 10],
+        clean: [4, 4, 0, 0, 10],
+        idle: [0, 0, 0, 0, null],
+      });
+    } finally {
+      conn.close();
+    }
+  });
+
+  for (const analyzed of [false, true]) {
+    /**
+     * @case The plans SQLite picks for the reads a screen repeats
+     * @preconditions 1,000 exchanges with two events each, with and without statistics; the plans are of the reader's own SQL
+     * @expectedResult An exchange's events come from the exchange index, the newest page walks started_at, and route counts read no exchange row by row
+     */
+    test(`reads through indexes ${analyzed ? "with" : "without"} statistics`, async () => {
+      const conn = await seed({
+        a: { completed: 600, failed: 40 },
+        b: { completed: 340, dropped: 20 },
+      });
+      try {
+        if (analyzed) conn.db.exec("ANALYZE");
+        let sql: string[] = [];
+        const reads = new SqliteTelemetryReader(
+          new Proxy(conn.db, {
+            get(db, key) {
+              if (key === "prepare") {
+                return (text: string) => {
+                  sql.push(text);
+                  return db.prepare(text);
+                };
+              }
+              const value = Reflect.get(db, key) as unknown;
+              return typeof value === "function" ? value.bind(db) : value;
+            },
+          }),
+        );
+        const planOf = (read: () => unknown, table: string): string[] => {
+          sql = [];
+          read();
+          const text = sql.find((q) => q.includes(`FROM ${table}`))!;
+          const step = conn.db.prepare(`EXPLAIN QUERY PLAN ${text}`);
+          const args = Array.from(
+            { length: text.split("?").length - 1 },
+            () => "[]",
+          );
+          return (step.all(...args) as Array<{ detail: string }>).map(
+            (row) => row.detail,
+          );
+        };
+        for (const read of [
+          () => reads.steps("ex-1"),
+          () =>
+            reads.events({ exchangeId: "ex-1", names: ["route:step:started"] }),
+        ]) {
+          expect(planOf(read, "events").join("\n")).toContain(
+            "idx_events_trace",
+          );
+        }
+        const page = planOf(() => reads.exchanges(), "exchanges").join("\n");
+        expect(page).toContain("idx_exchanges_started_at");
+        expect(page).not.toMatch(/SCAN exchanges(?! USING)/);
+        const routes = planOf(() => reads.routes(), "exchanges").join("\n");
+        expect(routes).toContain("COVERING INDEX idx_exchanges_route");
+        expect(routes).toContain("idx_exchanges_status (status<?)");
+        expect(routes).toContain("idx_exchanges_status (status>?)");
+        expect(routes).not.toMatch(/SCAN exchanges(?! USING COVERING)/);
+      } finally {
+        conn.close();
+      }
+    });
+  }
 });

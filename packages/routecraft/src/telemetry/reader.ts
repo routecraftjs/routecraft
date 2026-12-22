@@ -248,7 +248,13 @@ export interface TelemetryRollups {
  * empty where that store lacks a table or a column.
  */
 export interface TelemetryReader {
-  /** Every route the store has seen, most recently registered first; `avgDurationMs` over the last `windowSeconds` (default 300). */
+  /**
+   * Every route the store has seen, most recently registered first;
+   * `avgDurationMs` over the last `windowSeconds` (default 300). The counts
+   * cover every exchange the store keeps, so this read grows with the store
+   * and runs in the calling process: do not poll it in an application. For a
+   * screen, {@link rollups} counts `routecraft.exchanges` by route and status.
+   */
   routes(windowSeconds?: number): TelemetryRouteSummary[];
   /** Exchanges, newest first; the first page carries the filter's total. */
   exchanges(query?: TelemetryExchangeQuery): TelemetryExchangePage;
@@ -477,25 +483,28 @@ export class SqliteTelemetryReader implements TelemetryReader {
            ORDER BY r2.registered_at DESC LIMIT 1) AS status
         FROM routes r GROUP BY id
       ),
-      exchange_counts AS (
-        SELECT route_id, COUNT(*) AS total,
-          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
-          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-          SUM(CASE WHEN status = 'dropped' THEN 1 ELSE 0 END) AS dropped
-        FROM exchanges GROUP BY route_id
+      totals AS (
+        SELECT route_id, COUNT(*) AS total FROM exchanges GROUP BY route_id
+      ),
+      not_completed AS (
+        SELECT route_id, COUNT(*) AS n,
+          SUM(status = 'failed') AS failed, SUM(status = 'dropped') AS dropped
+        FROM exchanges WHERE status < 'completed' OR status > 'completed'
+        GROUP BY +route_id
       ),
       recent_avg AS (
         SELECT route_id, AVG(duration_ms) AS avgDur FROM exchanges
-        WHERE started_at >= ? GROUP BY route_id
+        WHERE started_at >= ? GROUP BY +route_id
       )
       SELECT ur.id, ur.status,
-        COALESCE(ec.total, 0) AS totalExchanges,
-        COALESCE(ec.completed, 0) AS completedExchanges,
-        COALESCE(ec.failed, 0) AS failedExchanges,
-        COALESCE(ec.dropped, 0) AS droppedExchanges,
+        COALESCE(t.total, 0) AS totalExchanges,
+        COALESCE(t.total, 0) - COALESCE(nc.n, 0) AS completedExchanges,
+        COALESCE(nc.failed, 0) AS failedExchanges,
+        COALESCE(nc.dropped, 0) AS droppedExchanges,
         ra.avgDur AS avgDurationMs
       FROM unique_routes ur
-      LEFT JOIN exchange_counts ec ON ur.id = ec.route_id
+      LEFT JOIN totals t ON ur.id = t.route_id
+      LEFT JOIN not_completed nc ON ur.id = nc.route_id
       LEFT JOIN recent_avg ra ON ur.id = ra.route_id
       ORDER BY ur.registered_at DESC`,
     ).all(isoSecondsAgo(windowSeconds)) as TelemetryRouteSummary[];
@@ -521,13 +530,16 @@ export class SqliteTelemetryReader implements TelemetryReader {
       where.push("(started_at, id, context_id) < (?, ?, ?)");
       params.push(startedAt, id, contextId);
     }
+    // Always true: with no term to search on, SQLite sorts the whole table
+    // instead of walking the index on started_at.
+    if (where.length === 0) where.push("started_at >= ''");
     // The page is picked before its columns are read: SQLite computes every
     // selected column of every match when it has to sort them.
     const newestFirst = "ORDER BY started_at DESC, id DESC, context_id DESC";
     const page = this.db.prepare(
       `SELECT ${exchangeColumns(this.shape)} FROM exchanges
        WHERE rowid IN (SELECT rowid FROM exchanges
-         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         WHERE ${where.join(" AND ")}
          ${newestFirst} LIMIT ?)
        ${newestFirst}`,
     );
@@ -623,8 +635,8 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const rows = this.statement(
       "steps",
       `SELECT timestamp, event_name AS name, details FROM events
-       WHERE ${this.idColumn("exchange")} = ? AND context_id = ?
-         AND event_name IN (${STEP_EVENTS.map((n) => `'${n}'`).join(", ")})
+       WHERE ${this.idColumn("exchange")} = ? AND ${this.besideExchange("context_id")} = ?
+         AND ${this.besideExchange("event_name")} IN (${STEP_EVENTS.map((n) => `'${n}'`).join(", ")})
        ORDER BY id ASC`,
     ).all(exchangeId, run.contextId) as StepEventRow[];
     return traceSteps(rows, Date.parse(run.startedAt));
@@ -689,7 +701,11 @@ export class SqliteTelemetryReader implements TelemetryReader {
     }
     if (query.names !== undefined) {
       if (query.names.length === 0) return { items: [] };
-      where.push("event_name IN (SELECT value FROM json_each(?))");
+      const name =
+        query.exchangeId === undefined
+          ? "event_name"
+          : this.besideExchange("event_name");
+      where.push(`${name} IN (SELECT value FROM json_each(?))`);
       params.push(JSON.stringify(query.names));
     }
     if (query.namePrefix !== undefined) {
@@ -999,6 +1015,17 @@ export class SqliteTelemetryReader implements TelemetryReader {
          details, exchange_id AS exchangeId, correlation_id AS correlationId`
       : `id, timestamp, context_id AS contextId, event_name AS eventName,
          details, NULL AS exchangeId, NULL AS correlationId`;
+  }
+
+  /**
+   * A column filtered beside an exchange id, kept off its own index. An
+   * exchange has few events, but without statistics SQLite can pick the
+   * index of the other column and walk every event it matches; a unary `+`
+   * leaves only the exchange's. A store that predates the id column has no
+   * index on the exchange to prefer, so there the column stays as it is.
+   */
+  private besideExchange(column: "context_id" | "event_name"): string {
+    return this.shape.eventIds ? `+${column}` : column;
   }
 
   /** The event's exchange or correlation id: its column, or read from `details` on a store that predates the columns. */
