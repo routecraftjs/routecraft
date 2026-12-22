@@ -92,7 +92,7 @@ craft()
   .log("info", "Done", (ex) => ({ result: ex.body }));
 ```
 
-In an agent's tool list, `MCP(team:find-overdue-invoices)` grants one tool and `MCP(team)` every tool of the client. The input schema is the one the team harness advertises, and validation runs where the schema lives: at the team harness's door. The `.output()` on the team's route is what makes the result arrive as an object; without it the tool publishes its body as JSON text and `.enrich()` receives a string.
+In an agent's tool list, `MCP(team:find-overdue-invoices)` grants one tool and `MCP(team)` every tool of the client that is meant for a model. The input schema is the one the team harness advertises, and validation runs where the schema lives: at the team harness's door. The `.output()` on the team's route is what makes the result arrive as an object; without it the tool publishes its body as JSON text and `.enrich()` receives a string.
 
 ## Whose identity the team harness sees
 
