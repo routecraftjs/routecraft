@@ -135,7 +135,7 @@ Two behaviours worth knowing before you reach for a `URL`:
 
 #### Time limits and cancellation
 
-A step [`.timeout()`](/docs/reference/operations/timeout) on `llm()` cancels the request to the provider, so an answer nobody waits for stops costing tokens where the provider honours a closed connection. Every request fires [`route:model:called`](/docs/reference/events#model-calls) with its tokens, duration, outcome and the cost the provider reported.
+A [`.timeout()`](/docs/reference/operations/timeout) on `llm()` cancels the request to the provider, so an answer nobody waits for stops costing tokens where the provider honours a closed connection. Every request fires [`route:model:called`](/docs/reference/events#model-calls) with its tokens, duration, outcome and the cost the provider reported.
 
 #### Reasoning effort
 

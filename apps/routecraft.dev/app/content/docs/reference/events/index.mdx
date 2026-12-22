@@ -368,9 +368,9 @@ Tool input/output (and block-load output) ride in a `_snapshot` envelope. So doe
 
 An agent makes one request to its model per turn, and `route:model:called` fires for each one as it settles. An `llm()` step makes one.
 
-- `turn` counts from 1 and continues across `validate` retries and a resumed run. A request the SDK retries fires once per attempt, each with the same `turn`.
-- `outcome` is `completed`, `failed` or `cancelled`. A request the provider refused or an abort cut short still fires, with whatever `usage` was reported.
-- `usage` is `{ inputTokens?, outputTokens?, totalTokens?, cacheReadTokens?, cacheWriteTokens? }`.
+- `turn` counts from 1 and continues across `validate` retries and a resumed run. A request the SDK retries fires once per attempt, each with the same `turn`. An `llm()` step is always turn 1, also when `.retry()` runs it again.
+- `outcome` is `completed`, `failed` or `cancelled`, and describes the request, not the step: an answer that then fails its schema is `completed`. Why a step failed is on `route:agent:error` or the step's own failure event. A request the provider refused or an abort cut short still fires, with whatever `usage` was reported.
+- `usage` is `{ inputTokens?, outputTokens?, totalTokens?, cacheReadTokens?, cacheWriteTokens? }`. `inputTokens` includes the cached ones, unlike the field of that name on `/ops/usage`.
 - `duration` is the milliseconds from the request to the end of the answer. The time tools take is not in it.
 - `cost` is `{ amount, currency }` as the provider reported it. Today that is `openrouter` only, and what OpenRouter charged your account: with your own key at the upstream provider, the upstream bill is not in it. It is absent when the provider reports nothing, which does not mean the call was free, and Routecraft ships no price table.
 - There is no prompt, answer or error text.

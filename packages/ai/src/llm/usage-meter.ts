@@ -1,14 +1,15 @@
-import type {
-  Meter,
-  MeterLabels,
-  PluginContext,
-  PrincipalRef,
+import {
+  METER,
+  type MeterLabels,
+  type PluginContext,
+  type PrincipalRef,
 } from "@routecraft/routecraft";
 import {
   MODEL_CALLS_INSTRUMENT,
   MODEL_COST_INSTRUMENT,
   MODEL_TOKEN_INSTRUMENTS,
 } from "@routecraft/routecraft/internal";
+import { llmHosts } from "./model-calls.ts";
 
 /**
  * The labels spend is kept apart by. The caller is `subject` with its
@@ -35,13 +36,12 @@ export function callLabels(details: {
   };
 }
 
-/** Meters already fed, so two plugins that both ask count each call once. */
-const fed = new WeakSet<Meter>();
-
 /**
- * Counts model requests, their tokens and their reported cost from
- * `route:model:called`. An agent with an inline model runs without the LLM
- * plugin, so that plugin and the agent runtime both call this.
+ * Sets an application up to report its model requests: `llm()` steps get the
+ * bus they emit `route:model:called` on, and the meter counts the requests,
+ * their tokens and their reported cost from it. An agent with an inline
+ * model runs without the LLM plugin, and another plugin may provide `LLM`,
+ * so the LLM plugin and the agent runtime both call this and the first wins.
  *
  * A provider reports input tokens with the cached ones inside, so `input`
  * counts what is left once cache reads and writes are taken out, and a price
@@ -49,12 +49,15 @@ const fed = new WeakSet<Meter>();
  *
  * @internal
  */
-export function meterModelCalls(
-  c: Pick<PluginContext, "observe">,
-  meter: Meter | undefined,
+export function bindModelCalls(
+  c: Pick<PluginContext, "application" | "emit" | "observe" | "lookup">,
 ): void {
-  if (meter === undefined || fed.has(meter)) return;
-  fed.add(meter);
+  if (llmHosts.get(c.application) !== undefined) return;
+  llmHosts.set(c.application, {
+    emit: (event, details) => c.emit(event, details),
+  });
+  const meter = c.lookup(METER);
+  if (meter === undefined) return;
   const calls = meter.counter(MODEL_CALLS_INSTRUMENT);
   const input = meter.counter(MODEL_TOKEN_INSTRUMENTS.inputTokens);
   const output = meter.counter(MODEL_TOKEN_INSTRUMENTS.outputTokens);

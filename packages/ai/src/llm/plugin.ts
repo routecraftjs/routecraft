@@ -1,6 +1,5 @@
 import { definePlugin, METER, type Plugin } from "@routecraft/routecraft";
-import { llmHosts } from "./model-calls.ts";
-import { meterModelCalls } from "./usage-meter.ts";
+import { bindModelCalls } from "./usage-meter.ts";
 import { LLM, type LlmService } from "./types.ts";
 import type {
   LlmModelConfig,
@@ -47,10 +46,7 @@ export function llmPlugin(
     provides: [LLM],
     optional: [METER],
     bind(c) {
-      llmHosts.set(c.application, {
-        emit: (event, details) => c.emit(event, details),
-      });
-      meterModelCalls(c, c.lookup(METER));
+      bindModelCalls(c);
       const map = new Map<string, LlmModelConfig>();
       for (const providerId of PROVIDER_IDS) {
         const opts = options.providers[providerId];

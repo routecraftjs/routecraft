@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { Meter, MeterLabels } from "@routecraft/routecraft";
+import { METER, type Meter, type MeterLabels } from "@routecraft/routecraft";
 import { meterAgentRuns } from "../src/agent/usage-meter.ts";
-import { meterModelCalls } from "../src/llm/usage-meter.ts";
+import { bindModelCalls } from "../src/llm/usage-meter.ts";
 import { meterRemoteCalls } from "../src/mcp/usage-meter.ts";
 
 /**
@@ -22,11 +22,17 @@ function fakeMeter(taken: Taken): Meter {
   };
 }
 
-function fakeBus() {
+function fakeBus(meter?: Meter) {
   const handlers = new Map<string, (event: { details: unknown }) => void>();
   return {
+    application: {},
+    lookup: (port: unknown) => (port === METER ? meter : undefined),
     observe: (name: string, handler: (event: { details: unknown }) => void) => {
-      handlers.set(name, handler);
+      const before = handlers.get(name);
+      handlers.set(name, (event) => {
+        before?.(event);
+        handler(event);
+      });
     },
     emit: (name: string, details: unknown) => {
       handlers.get(name)?.({ details });
@@ -59,19 +65,16 @@ describe("model call meter", () => {
 
   /**
    * @case A model call reports its tokens and cost
-   * @preconditions A call with input, output and cache-read tokens and a cost, made for a principal with a client; two plugins feed one meter
+   * @preconditions A call with input, output and cache-read tokens and a cost, made for a principal with a client; two plugins of one application both set it up
    * @expectedResult Everything counted once: the call, one add per kind with tokens, input without the cached ones, and the cost with its currency; no label holds the client
    */
   test("counts a call once with its caller", () => {
     const taken: Taken = [];
-    const bus = fakeBus();
-    const meter = fakeMeter(taken);
-    meterModelCalls(bus as never, meter);
-    const other = fakeBus();
-    meterModelCalls(other as never, meter);
+    const bus = fakeBus(fakeMeter(taken));
+    bindModelCalls(bus as never);
+    bindModelCalls(bus as never);
     const details = { ...call, cost: { amount: 0.25, currency: "USD" } };
     bus.emit("route:model:called", details);
-    other.emit("route:model:called", details);
     expect(taken).toEqual([
       ["routecraft.model.calls", 1, base],
       ["routecraft.model.tokens.input", 115, base],
@@ -82,14 +85,32 @@ describe("model call meter", () => {
   });
 
   /**
+   * @case Two applications in one process share a meter
+   * @preconditions One call in each
+   * @expectedResult Both are counted
+   */
+  test("counts every application on a shared meter", () => {
+    const taken: Taken = [];
+    const meter = fakeMeter(taken);
+    for (const bus of [fakeBus(meter), fakeBus(meter)]) {
+      bindModelCalls(bus as never);
+      bus.emit("route:model:called", { ...call, usage: {} });
+    }
+    expect(taken).toEqual([
+      ["routecraft.model.calls", 1, base],
+      ["routecraft.model.calls", 1, base],
+    ]);
+  });
+
+  /**
    * @case Calls without a cost, and with a cost of zero
    * @preconditions A failed call that reported nothing, then a free one
    * @expectedResult The first adds only the call; the second adds a cost of zero
    */
   test("keeps an unknown cost apart from a free call", () => {
     const taken: Taken = [];
-    const bus = fakeBus();
-    meterModelCalls(bus as never, fakeMeter(taken));
+    const bus = fakeBus(fakeMeter(taken));
+    bindModelCalls(bus as never);
     bus.emit("route:model:called", { ...call, outcome: "failed", usage: {} });
     bus.emit("route:model:called", {
       ...call,

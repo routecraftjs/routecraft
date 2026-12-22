@@ -6,8 +6,7 @@ import {
   type RCMeta,
   type RefusalKind,
 } from "@routecraft/routecraft";
-import type { ModelCallCost } from "./llm/model-calls.ts";
-import type { LlmUsage } from "./llm/types.ts";
+import type { ModelCall } from "./llm/model-calls.ts";
 
 /**
  * Error codes owned by `@routecraft/ai` under the `AI` namespace.
@@ -253,32 +252,17 @@ declare module "@routecraft/routecraft" {
      * retries emits once per attempt, all with the same `turn`. Carries no
      * prompt, answer or error text.
      */
-    "route:model:called": ExchangeScoped & {
-      /** The registered agent; absent for an inline agent and for `llm()`. */
-      agentName?: string;
-      /** The provider type, such as `openrouter`. */
-      provider: string;
-      /** The model as the route named it, `providerId:modelName`. */
-      model: string;
-      /**
-       * The turn it was made for, from 1. Counts on across `validate`
-       * retries and a resumed run; always 1 for `llm()`.
-       */
-      turn: number;
-      /** What the provider reported. Empty when it reported nothing. */
-      usage: LlmUsage;
-      /** Milliseconds from the request to the end of the answer, tools left out. */
-      duration: number;
-      outcome: "completed" | "failed" | "cancelled";
-      finishReason?: string;
-      /**
-       * What the provider says it charged. Absent when it says nothing,
-       * which is not zero.
-       */
-      cost?: ModelCallCost;
-      /** Who the call ran for, when its exchange carries a principal. */
-      principal?: PrincipalRef;
-    };
+    "route:model:called": ExchangeScoped &
+      ModelCall & {
+        /** The registered agent; absent for an inline agent and for `llm()`. */
+        agentName?: string;
+        /** The provider type, such as `openrouter`. */
+        provider: string;
+        /** The model as the route named it, `providerId:modelName`. */
+        model: string;
+        /** Who the call ran for, when its exchange carries a principal. */
+        principal?: PrincipalRef;
+      };
     /**
      * Emitted after every successful agent dispatch alongside
      * `route:agent:finished`. Carries the full token breakdown for the

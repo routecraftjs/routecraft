@@ -250,7 +250,7 @@ The framework and the first-party plugins feed these instruments:
 | `routecraft.exchanges` | counter | `route`, `status` (`completed`, `failed`, `refused`, `dropped`, `expired`, `denied`), `error_code` on a failure that carries one |
 | `routecraft.exchange.duration` | histogram, ms | `route`, `status` |
 | `routecraft.agent.runs` | counter | `agent`, `model`, `route`, `subject` and `issuer` of the caller when the run had one; finished runs only |
-| `routecraft.model.calls` | counter | the same; one per request made to a model by an agent or an [`llm()`](/docs/reference/adapters/llm) step, failed and cancelled ones included |
+| `routecraft.model.calls` | counter | the same; one per request made to a model by an agent or an [`llm()`](/docs/reference/adapters/llm) step, failed and cancelled ones included. `embedding()` is not counted |
 | `routecraft.model.tokens.input`, `.output`, `.cache_read`, `.cache_write` | counter, tokens | the same as `routecraft.model.calls`; `input` counts the input neither read from nor written to the cache, so the four sum to every token spent |
 | `routecraft.model.cost` | counter | the same, and `currency`; what the provider reported it charged, so a call whose provider reports nothing adds nothing |
 | `routecraft.mcp.remote.calls` | counter | `server`, `tool`, `policy`, `outcome` |

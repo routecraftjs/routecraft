@@ -1,14 +1,34 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { craft, METER, simple, type Meter } from "@routecraft/routecraft";
-import { spy, testContext, type TestContext } from "@routecraft/testing";
+import {
+  craft,
+  definePlugin,
+  direct,
+  METER,
+  simple,
+  type Meter,
+} from "@routecraft/routecraft";
+import {
+  asDeferred,
+  spy,
+  testContext,
+  type TestContext,
+} from "@routecraft/testing";
 import { APICallError, simulateReadableStream, stepCountIs, tool } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { z } from "zod";
-import { agent, agentPlugin, llm, llmPlugin } from "../src/index.ts";
+import {
+  agent,
+  agentPlugin,
+  llm,
+  LLM,
+  llmPlugin,
+  tools,
+} from "../src/index.ts";
 import { reportModelCalls, type ModelCall } from "../src/llm/model-calls.ts";
 import { callLlm } from "../src/llm/providers/index.ts";
 import type { CallLlmParams } from "../src/llm/providers/llm-utils.ts";
 import { streamLlm } from "../src/llm/providers/stream-llm.ts";
+import { askFn } from "./helpers/defer-fixtures.ts";
 
 /**
  * One report per model request, driven through the real SDK loop: it is what
@@ -168,6 +188,39 @@ describe("reporting model requests", () => {
       duration: expect.any(Number),
     });
     expect(JSON.stringify(calls)).not.toContain("SECRET");
+  });
+
+  /**
+   * @case A model ignores the abort and answers anyway
+   * @preconditions The signal aborts before the answer, which has tokens and a cost
+   * @expectedResult One report with the tokens and cost the provider charged for
+   */
+  test("keeps the tokens of an answer that beats the abort", async () => {
+    const calls: ModelCall[] = [];
+    const controller = new AbortController();
+    const deaf = new MockLanguageModelV3({
+      doGenerate: async () => {
+        controller.abort(new Error("stop"));
+        return {
+          content: [{ type: "text", text: "late" }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: usage(10),
+          providerMetadata: costing(0.5),
+          warnings: [],
+        };
+      },
+    });
+    await callLlm({
+      ...params(deaf, calls),
+      abortSignal: controller.signal,
+    }).catch(() => undefined);
+    expect(calls).toMatchObject([
+      {
+        outcome: "completed",
+        usage: { inputTokens: 10 },
+        cost: { amount: 0.5, currency: "USD" },
+      },
+    ]);
   });
 
   /**
@@ -462,6 +515,111 @@ describe("route:model:called", () => {
     expect(sums.get("routecraft.agent.runs")).toBe(1);
     expect(sums.get("routecraft.model.calls")).toBe(2);
     expect(sums.get("routecraft.model.tokens.input")).toBe(30);
+  });
+
+  /**
+   * @case An agent defers on its first turn and is resumed
+   * @preconditions A tool that asks a person; the answer re-enters the run
+   * @expectedResult The request after the resume is turn 2 of the same exchange
+   */
+  test("continues the turns across a resume", async () => {
+    const events: Called[] = [];
+    let made = 0;
+    const model = new MockLanguageModelV3({
+      doGenerate: async () => {
+        made += 1;
+        return {
+          usage: usage(10),
+          warnings: [],
+          ...(made === 1
+            ? {
+                finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                content: [
+                  {
+                    type: "tool-call",
+                    toolCallId: "call-1",
+                    toolName: "ask",
+                    input: '{"question":"pay?"}',
+                  },
+                ],
+              }
+            : {
+                finishReason: { unified: "stop", raw: "stop" },
+                content: [{ type: "text", text: "paid" }],
+              }),
+        };
+      },
+    });
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          llmPlugin({ providers: { custom: { model } } }),
+          agentPlugin({ functions: { ask: askFn } }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("assistant")
+          .from(direct())
+          .to(
+            agent({
+              model: "custom:mock",
+              system: "Help",
+              tools: tools(["ask"]),
+            }),
+          ),
+        craft().id("answers").from(direct()).resume(),
+      ])
+      .build();
+    t.ctx.on("route:model:called", ({ details }) => {
+      events.push(details as Called);
+    });
+    await t.startAndWaitReady();
+    const { token } = asDeferred(await t.client.sendDirect("assistant", "go"));
+    await t.client.sendDirect("answers", { token, input: { approved: true } });
+    expect(events.map((e) => e.turn)).toEqual([1, 2]);
+    expect(events[1]!.exchangeId).toBe(events[0]!.exchangeId);
+  });
+
+  /**
+   * @case Another plugin provides the models of `llm()`
+   * @preconditions A plugin of the application's own behind the `LLM` port, and the agent plugin
+   * @expectedResult The `llm()` request is still reported
+   */
+  test("covers llm() behind another provider plugin", async () => {
+    const events: Called[] = [];
+    const model = scripted("text");
+    t = await testContext()
+      .with({
+        plugins: [
+          definePlugin({
+            id: "acme.llm",
+            provides: [LLM],
+            bind(c) {
+              c.provide(LLM, {
+                providers: new Map([
+                  ["custom", { provider: "custom" as const, model }],
+                ]),
+              });
+            },
+          }),
+          agentPlugin(),
+        ],
+      })
+      .routes(
+        craft()
+          .id("ask")
+          .from(simple("go"))
+          .enrich(llm("custom:mock"))
+          .to(spy()),
+      )
+      .build();
+    t.ctx.on("route:model:called", ({ details }) => {
+      events.push(details as Called);
+    });
+    await t.test();
+    expect(events.map((e) => e.routeId)).toEqual(["ask"]);
   });
 
   /**

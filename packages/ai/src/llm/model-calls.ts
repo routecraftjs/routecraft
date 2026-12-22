@@ -18,12 +18,23 @@ export interface ModelCallCost {
 
 /** One request to a language model, as it settled. */
 export interface ModelCall {
-  /** The turn within one `callLlm` or `streamLlm`, from 1; a retry repeats it. */
+  /**
+   * The turn it was made for, from 1; a request the SDK retries repeats it.
+   * On the event it counts on across an agent's `validate` retries and a
+   * resumed run, and is always 1 for `llm()`.
+   */
   readonly turn: number;
+  /** What the provider reported. Empty when it reported nothing. */
   readonly usage: LlmUsage;
+  /** Milliseconds from the request to the end of the answer, tools left out. */
   readonly duration: number;
+  /** How the request ended, whatever the step then made of the answer. */
   readonly outcome: "completed" | "failed" | "cancelled";
   readonly finishReason?: string;
+  /**
+   * What the provider says it charged. Absent when it says nothing, which
+   * is not zero.
+   */
   readonly cost?: ModelCallCost;
 }
 
@@ -33,7 +44,7 @@ interface EventSink {
   emit<K extends EventName>(event: K, details: EventDetailsMap[K]): void;
 }
 
-/** The event bus of each application with an LLM plugin, for `llm()` steps. @internal */
+/** The event bus of each application, for `llm()` steps. @internal */
 export const llmHosts = applicationState<EventSink>();
 
 /**
@@ -85,7 +96,8 @@ interface Ending {
  *
  * The SDK runs a whole tool loop, retries included, inside one
  * `generateText`, so the model is the only place each request can be seen on
- * its own, and timed without the tools between them.
+ * its own, and timed without the tools between them. The SDK's
+ * `wrapLanguageModel` relabels a v2 model as v3 and so loses its tokens.
  *
  * @internal
  */
@@ -111,7 +123,6 @@ export function reportModelCalls(
     const settle: Settle = (outcome, ending = {}) => {
       if (!open) return;
       open = false;
-      signal?.removeEventListener("abort", cancelled);
       if (outcome === "completed") completed += 1;
       const finishReason = finishReasonOf(ending.finishReason);
       const cost = costOf(ending.providerMetadata);
@@ -127,9 +138,6 @@ export function reportModelCalls(
         ...(cost !== undefined && { cost }),
       });
     };
-    // The SDK may stop reading a stream on abort without cancelling it.
-    const cancelled = (): void => settle("cancelled");
-    signal?.addEventListener("abort", cancelled, { once: true });
     return settle;
   };
 
@@ -146,7 +154,15 @@ export function reportModelCalls(
       }
     },
     doStream: async (options) => {
-      const settle = begin(options.abortSignal);
+      const signal = options.abortSignal;
+      const report = begin(signal);
+      // The SDK may stop reading a stream on abort without cancelling it.
+      const cancelled = (): void => settle("cancelled");
+      const settle: Settle = (outcome, ending) => {
+        signal?.removeEventListener("abort", cancelled);
+        report(outcome, ending);
+      };
+      signal?.addEventListener("abort", cancelled, { once: true });
       try {
         const result = (await doStream.call(model, options)) as {
           readonly stream: ReadableStream<unknown>;

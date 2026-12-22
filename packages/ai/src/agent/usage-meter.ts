@@ -5,7 +5,7 @@ import { callLabels } from "../llm/usage-meter.ts";
 /**
  * Counts finished agent runs from `route:agent:usage` into
  * `routecraft.agent.runs`. Their tokens are counted per model request, by
- * `meterModelCalls`.
+ * `bindModelCalls`.
  *
  * @internal
  */
