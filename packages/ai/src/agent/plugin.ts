@@ -128,8 +128,9 @@ export interface AgentPluginOptions {
    *
    * Without it, a revival over a principal-bearing exchange is refused:
    * the settlement is still in the inbox, and the session sees it when
-   * something else wakes it. An anonymously dispatched agent revives
-   * either way. One hook per application; a second install setting it
+   * something else wakes it. A person's message queued beside the
+   * settlement is still answered, in a turn without authority. An
+   * anonymously dispatched agent revives either way. One hook per application; a second install setting it
    * throws at context init.
    *
    * Bounded at 30 seconds and by the application stopping, either of
