@@ -450,7 +450,7 @@ describe("HTML Adapter", () => {
           craft()
             .id("html-unpaired-surrogates")
             .from(simple(htmlString))
-            .transform(html({ selector: "p", extract: "text" }))
+            .transform(html({ selector: "p", extract: "outerHtml" }))
             .to(s),
         )
         .build();
@@ -459,7 +459,9 @@ describe("HTML Adapter", () => {
 
       expect(t.errors).toHaveLength(0);
       expect(s.received).toHaveLength(1);
-      expect(s.received[0].body).toBe("a\ufffd\ufffdb \u{1f600}");
+      expect(s.received[0].body).toBe(
+        '<p title="\ufffd\ufffd">a\ufffd\ufffdb \u{1f600}</p>',
+      );
     });
   });
 
