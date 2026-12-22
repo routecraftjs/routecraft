@@ -249,14 +249,16 @@ The framework and the first-party plugins feed these instruments:
 | --- | --- | --- |
 | `routecraft.exchanges` | counter | `route`, `status` (`completed`, `failed`, `refused`, `dropped`, `expired`, `denied`), `error_code` on a failure that carries one |
 | `routecraft.exchange.duration` | histogram, ms | `route`, `status` |
-| `routecraft.agent.runs` | counter | `agent`, `model`, `route`, `subject` and `issuer` of the caller when the run had one |
-| `routecraft.agent.tokens.input`, `.output`, `.cache_read`, `.cache_write` | counter, tokens | the same as `routecraft.agent.runs`; `input` counts the input neither read from nor written to the cache, so the four sum to every token a run spent |
+| `routecraft.agent.runs` | counter | `agent`, `model`, `route`, `subject` and `issuer` of the caller when the run had one; finished runs only |
+| `routecraft.model.calls` | counter | the same; one per request made to a model by an agent or an [`llm()`](/docs/reference/adapters/llm) step, failed and cancelled ones included. `embedding()` is not counted |
+| `routecraft.model.tokens.input`, `.output`, `.cache_read`, `.cache_write` | counter, tokens | the same as `routecraft.model.calls`; `input` counts the input neither read from nor written to the cache, so the four sum to every token spent |
+| `routecraft.model.cost` | counter | the same, and `currency`; what the provider reported it charged, so a call whose provider reports nothing adds nothing |
 | `routecraft.mcp.remote.calls` | counter | `server`, `tool`, `policy`, `outcome` |
 | `routecraft.mcp.remote.duration` | histogram, ms | `server`, `tool`, `outcome` |
 | `routecraft.logs.dropped` | counter | `reason` (`buffer_full`, `write_failed`, `serialize`): log lines the [store](#log-lines) did not keep |
 | `routecraft.mcp.pins` | counter | `server`, `transition` (`held`, `changed`, `removed`) |
 
-The exchange instruments leave out the routes the store excludes; agent and MCP spend is counted on every route, since a cost total that skips routes is wrong. A plugin measures its own work the same way: declare `optional: [METER]`, declare an instrument once in `bind`, and measure. A name is lowercase dotted words; declaring it again with another kind or other bounds is `RC5074`. A label is one series, so give it a bounded set of values, never an argument or error text. The agent instruments are the one exception that labels a caller, so spend can be read per person: each distinct caller adds rows, and those rows keep the caller's `subject` for as long as `retention.rollups`, which is longer than the exchanges they came from. An instrument keeps at most 2,000 label sets per process; past that, new ones count under `{ overflow: true }` and the meter warns once.
+The exchange instruments leave out the routes the store excludes; model and MCP spend is counted on every route, since a cost total that skips routes is wrong. A plugin measures its own work the same way: declare `optional: [METER]`, declare an instrument once in `bind`, and measure. A name is lowercase dotted words; declaring it again with another kind or other bounds is `RC5074`. A label is one series, so give it a bounded set of values, never an argument or error text. The agent and model instruments are the one exception that labels a caller, so spend can be read per person: each distinct caller adds rows, and those rows keep the caller's `subject` for as long as `retention.rollups`, which is longer than the exchanges they came from. An instrument keeps at most 2,000 label sets per process; past that, new ones count under `{ overflow: true }` and the meter warns once.
 
 ```ts
 import { definePlugin, METER } from '@routecraft/routecraft'
@@ -280,7 +282,7 @@ import { openTelemetryReader } from '@routecraft/routecraft'
 
 const reader = await openTelemetryReader()
 const spend = reader.rollups({
-  instrument: 'routecraft.agent.tokens.output',
+  instrument: 'routecraft.model.tokens.output',
   from: '2026-12-01T00:00:00Z',
   resolution: '1d',
   groupBy: ['model'],

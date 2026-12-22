@@ -33,7 +33,8 @@ import {
 import type { AgentToolPolicy } from "./tools/policy.ts";
 import type { AgentDefaultOptions, AgentRegisteredOptions } from "./types.ts";
 import { agentHosts } from "./host.ts";
-import { meterAgentTokens } from "./usage-meter.ts";
+import { bindModelCalls } from "../llm/usage-meter.ts";
+import { meterAgentRuns } from "./usage-meter.ts";
 import {
   isLazyFn,
   resolveFnOptions,
@@ -238,7 +239,8 @@ function createAgentRuntimePlugin(): Plugin {
     installs: [defaultSessionsPlugin()],
     bind(c: PluginContext) {
       const meter = c.lookup(METER);
-      if (meter !== undefined) meterAgentTokens(c, meter);
+      if (meter !== undefined) meterAgentRuns(c, meter);
+      bindModelCalls(c);
       // Opened here rather than on first use, so it is retained on the store
       // and stopped with it on every path, including a first use after stop.
       const runtime: AgentSessionRuntime | undefined =

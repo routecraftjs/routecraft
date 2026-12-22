@@ -64,6 +64,8 @@ export { parseCookies } from "./plugins/http/cookies.ts";
 export { carryAdmission } from "./auth/admission.ts";
 export {
   AGENT_RUNS_INSTRUMENT,
-  AGENT_TOKEN_INSTRUMENTS,
-} from "./telemetry/agent-usage.ts";
+  MODEL_CALLS_INSTRUMENT,
+  MODEL_COST_INSTRUMENT,
+  MODEL_TOKEN_INSTRUMENTS,
+} from "./telemetry/usage-instruments.ts";
 export { storesUnsealed } from "./plugins/credentials/unsealed.ts";

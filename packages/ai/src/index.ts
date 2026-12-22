@@ -103,6 +103,8 @@ export type {
   LlmToolCallSummary,
   LlmUsage,
   LlmUserPromptSource,
+  ModelCall,
+  ModelCallCost,
 } from "./llm/index.ts";
 
 // Auth primitives re-exported from core for convenience.

@@ -28,7 +28,7 @@ import {
 } from "@routecraft/routecraft";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { AgentDelta } from "../agent/events.ts";
-import { correlationOf } from "../agent/run.ts";
+import { correlationOf } from "../shared/correlation.ts";
 import type { AgentRegistry } from "../agent/port.ts";
 import type { AgentSessionRuntime } from "../agent/session/index.ts";
 import type {

@@ -20,8 +20,10 @@ import {
 } from "../src/index.ts";
 import {
   AGENT_RUNS_INSTRUMENT,
-  AGENT_TOKEN_INSTRUMENTS,
-} from "../src/telemetry/agent-usage.ts";
+  MODEL_CALLS_INSTRUMENT,
+  MODEL_COST_INSTRUMENT,
+  MODEL_TOKEN_INSTRUMENTS,
+} from "../src/telemetry/usage-instruments.ts";
 
 /**
  * The telemetry store's reads on the ops mount: exchanges, one exchange
@@ -462,7 +464,7 @@ describe("the telemetry ops reads", () => {
   });
 
   /**
-   * A plugin standing in for the agent plugin: it feeds the two agent
+   * A plugin standing in for the AI package: it feeds the run and model
    * instruments `/ops/usage` reads, so the core suite needs no AI package.
    */
   function agentRuns(): {
@@ -471,12 +473,14 @@ describe("the telemetry ops reads", () => {
       labels: Record<string, string>,
       input: number,
       output: number,
+      cost?: readonly [number, string],
     ) => void;
   } {
     let run: (
       labels: Record<string, string>,
       input: number,
       output: number,
+      cost?: readonly [number, string],
     ) => void = () => undefined;
     const plugin = definePlugin({
       id: "acme.agents",
@@ -484,10 +488,16 @@ describe("the telemetry ops reads", () => {
       bind(c) {
         const meter = c.lookup(METER);
         const runs = meter?.counter(AGENT_RUNS_INSTRUMENT);
-        const input = meter?.counter(AGENT_TOKEN_INSTRUMENTS.inputTokens);
-        const output = meter?.counter(AGENT_TOKEN_INSTRUMENTS.outputTokens);
-        run = (labels, inputTokens, outputTokens) => {
+        const input = meter?.counter(MODEL_TOKEN_INSTRUMENTS.inputTokens);
+        const output = meter?.counter(MODEL_TOKEN_INSTRUMENTS.outputTokens);
+        const calls = meter?.counter(MODEL_CALLS_INSTRUMENT);
+        const costs = meter?.counter(MODEL_COST_INSTRUMENT);
+        run = (labels, inputTokens, outputTokens, cost) => {
           runs?.add(1, labels);
+          calls?.add(1, labels);
+          if (cost !== undefined) {
+            costs?.add(cost[0], { ...labels, currency: cost[1] });
+          }
           input?.add(inputTokens, labels);
           output?.add(outputTokens, labels);
         };
@@ -596,6 +606,39 @@ describe("the telemetry ops reads", () => {
       },
     ]);
     expect((await call("/ops/exchanges", "usage")).status).toBe(403);
+  });
+
+  /**
+   * @case Reported costs read from the rollups
+   * @preconditions Two calls charged in USD and one in EUR on one model, and a model that reports no cost
+   * @expectedResult Each currency has its own sum, and the model without a cost has no cost field rather than zero
+   */
+  test("keeps currencies apart and an unknown cost absent", async () => {
+    const agents = agentRuns();
+    await start({ plugins: [agents.plugin] });
+    agents.run({ model: "paid" }, 1, 1, [0.25, "USD"]);
+    agents.run({ model: "paid" }, 1, 1, [0.5, "USD"]);
+    agents.run({ model: "paid" }, 1, 1, [2, "EUR"]);
+    agents.run({ model: "local" }, 1, 1);
+
+    const usage = await usageOf<{
+      buckets: Array<{
+        group: Record<string, string>;
+        calls: number;
+        cost?: Array<{ amount: number; currency?: string }>;
+      }>;
+    }>("/ops/usage?groupBy=model");
+    const of = (model: string) =>
+      usage.body.buckets.filter((b) => b.group["model"] === model);
+    const sum = (currency: string) =>
+      of("paid")
+        .flatMap((b) => b.cost ?? [])
+        .filter((c) => c.currency === currency)
+        .reduce((n, c) => n + c.amount, 0);
+    expect(of("paid").reduce((n, b) => n + b.calls, 0)).toBe(3);
+    expect([sum("USD"), sum("EUR")]).toEqual([0.75, 2]);
+    expect(of("local")).toHaveLength(1);
+    expect(of("local")[0]).not.toHaveProperty("cost");
   });
 
   /**

@@ -1,4 +1,5 @@
-import { definePlugin, type Plugin } from "@routecraft/routecraft";
+import { definePlugin, METER, type Plugin } from "@routecraft/routecraft";
+import { bindModelCalls } from "./usage-meter.ts";
 import { LLM, type LlmService } from "./types.ts";
 import type {
   LlmModelConfig,
@@ -43,7 +44,9 @@ export function llmPlugin(
   return definePlugin({
     id: "routecraft.ai.llm",
     provides: [LLM],
+    optional: [METER],
     bind(c) {
+      bindModelCalls(c);
       const map = new Map<string, LlmModelConfig>();
       for (const providerId of PROVIDER_IDS) {
         const opts = options.providers[providerId];

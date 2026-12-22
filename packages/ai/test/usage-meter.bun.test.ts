@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { Meter, MeterLabels } from "@routecraft/routecraft";
-import { meterAgentTokens } from "../src/agent/usage-meter.ts";
+import { METER, type Meter, type MeterLabels } from "@routecraft/routecraft";
+import { meterAgentRuns } from "../src/agent/usage-meter.ts";
+import { bindModelCalls } from "../src/llm/usage-meter.ts";
 import { meterRemoteCalls } from "../src/mcp/usage-meter.ts";
 
 /**
- * The instruments `@routecraft/ai` feeds: agent tokens, remote MCP calls
+ * The instruments `@routecraft/ai` feeds: model calls, agent runs, remote MCP calls
  * and pin transitions, each read off the event its plugin already emits.
  */
 
@@ -21,11 +22,17 @@ function fakeMeter(taken: Taken): Meter {
   };
 }
 
-function fakeBus() {
+function fakeBus(meter?: Meter) {
   const handlers = new Map<string, (event: { details: unknown }) => void>();
   return {
+    application: {},
+    lookup: (port: unknown) => (port === METER ? meter : undefined),
     observe: (name: string, handler: (event: { details: unknown }) => void) => {
-      handlers.set(name, handler);
+      const before = handlers.get(name);
+      handlers.set(name, (event) => {
+        before?.(event);
+        handler(event);
+      });
     },
     emit: (name: string, details: unknown) => {
       handlers.get(name)?.({ details });
@@ -33,40 +40,101 @@ function fakeBus() {
   };
 }
 
-describe("agent token meter", () => {
+describe("model call meter", () => {
+  const caller = { subject: "ada", issuer: "https://idp", clientId: "app" };
+  const call = {
+    routeId: "ask",
+    exchangeId: "x",
+    correlationId: "c",
+    agentName: "helper",
+    provider: "openrouter",
+    model: "openrouter:claude",
+    turn: 1,
+    duration: 5,
+    outcome: "completed",
+    usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 5 },
+    principal: caller,
+  };
+  const base = {
+    agent: "helper",
+    model: "openrouter:claude",
+    route: "ask",
+    subject: "ada",
+    issuer: "https://idp",
+  };
+
   /**
-   * @case An agent run reports its usage
-   * @preconditions A run with input, output and cache-read tokens, no cache writes, run for a principal
-   * @expectedResult One run counted, and one add per reported kind on its own counter, labelled by agent, model, route and caller; input counts the tokens not read from the cache (the provider's input total holds them); no add for the missing kind
+   * @case A model call reports its tokens and cost
+   * @preconditions A call with input, output and cache-read tokens and a cost, made for a principal with a client; two plugins of one application both set it up
+   * @expectedResult Everything counted once: the call, one add per kind with tokens, input without the cached ones, and the cost with its currency; no label holds the client
    */
-  test("counts the run and adds each reported kind with the caller", () => {
+  test("counts a call once with its caller", () => {
+    const taken: Taken = [];
+    const bus = fakeBus(fakeMeter(taken));
+    bindModelCalls(bus as never);
+    bindModelCalls(bus as never);
+    const details = { ...call, cost: { amount: 0.25, currency: "USD" } };
+    bus.emit("route:model:called", details);
+    expect(taken).toEqual([
+      ["routecraft.model.calls", 1, base],
+      ["routecraft.model.tokens.input", 115, base],
+      ["routecraft.model.tokens.output", 30, base],
+      ["routecraft.model.tokens.cache_read", 5, base],
+      ["routecraft.model.cost", 0.25, { ...base, currency: "USD" }],
+    ]);
+  });
+
+  /**
+   * @case Two applications in one process share a meter
+   * @preconditions One call in each
+   * @expectedResult Both are counted
+   */
+  test("counts every application on a shared meter", () => {
+    const taken: Taken = [];
+    const meter = fakeMeter(taken);
+    for (const bus of [fakeBus(meter), fakeBus(meter)]) {
+      bindModelCalls(bus as never);
+      bus.emit("route:model:called", { ...call, usage: {} });
+    }
+    expect(taken).toEqual([
+      ["routecraft.model.calls", 1, base],
+      ["routecraft.model.calls", 1, base],
+    ]);
+  });
+
+  /**
+   * @case Calls without a cost, and with a cost of zero
+   * @preconditions A failed call that reported nothing, then a free one
+   * @expectedResult The first adds only the call; the second adds a cost of zero
+   */
+  test("keeps an unknown cost apart from a free call", () => {
+    const taken: Taken = [];
+    const bus = fakeBus(fakeMeter(taken));
+    bindModelCalls(bus as never);
+    bus.emit("route:model:called", { ...call, outcome: "failed", usage: {} });
+    bus.emit("route:model:called", {
+      ...call,
+      usage: {},
+      cost: { amount: 0, currency: "USD" },
+    });
+    expect(taken).toEqual([
+      ["routecraft.model.calls", 1, base],
+      ["routecraft.model.calls", 1, base],
+      ["routecraft.model.cost", 0, { ...base, currency: "USD" }],
+    ]);
+  });
+
+  /**
+   * @case An agent run finishes
+   * @preconditions Its usage event with the tokens of the whole run
+   * @expectedResult One run counted and no tokens, which the calls already counted
+   */
+  test("counts a run without its tokens", () => {
     const taken: Taken = [];
     const bus = fakeBus();
-    meterAgentTokens(bus as never, fakeMeter(taken));
-    bus.emit("route:agent:usage", {
-      routeId: "ask",
-      exchangeId: "x",
-      correlationId: "c",
-      agentName: "helper",
-      model: "anthropic:claude-sonnet-5-5",
-      inputTokens: 120,
-      outputTokens: 30,
-      cacheReadTokens: 5,
-      principal: { subject: "ada", issuer: "https://idp" },
-    });
-    const base = {
-      agent: "helper",
-      model: "anthropic:claude-sonnet-5-5",
-      route: "ask",
-      subject: "ada",
-      issuer: "https://idp",
-    };
-    expect(taken).toEqual([
-      ["routecraft.agent.runs", 1, base],
-      ["routecraft.agent.tokens.input", 115, base],
-      ["routecraft.agent.tokens.output", 30, base],
-      ["routecraft.agent.tokens.cache_read", 5, base],
-    ]);
+    meterAgentRuns(bus as never, fakeMeter(taken));
+    bus.emit("route:agent:usage", { ...call, inputTokens: 120 });
+    expect(taken).toEqual([["routecraft.agent.runs", 1, base]]);
   });
 });
 

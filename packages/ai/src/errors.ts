@@ -6,6 +6,7 @@ import {
   type RCMeta,
   type RefusalKind,
 } from "@routecraft/routecraft";
+import type { ModelCall } from "./llm/model-calls.ts";
 
 /**
  * Error codes owned by `@routecraft/ai` under the `AI` namespace.
@@ -246,11 +247,29 @@ declare module "@routecraft/routecraft" {
       totalTokens?: number;
     };
     /**
+     * One request to a language model settled, made by an agent or an
+     * `llm()` step. An agent run makes one per turn; a request the SDK
+     * retries emits once per attempt, all with the same `turn`. Carries no
+     * prompt, answer or error text.
+     */
+    "route:model:called": ExchangeScoped &
+      ModelCall & {
+        /** The registered agent; absent for an inline agent and for `llm()`. */
+        agentName?: string;
+        /** The provider type, such as `openrouter`. */
+        provider: string;
+        /** The model as the route named it, `providerId:modelName`. */
+        model: string;
+        /** Who the call ran for, when its exchange carries a principal. */
+        principal?: PrincipalRef;
+      };
+    /**
      * Emitted after every successful agent dispatch alongside
      * `route:agent:finished`. Carries the full token breakdown for the
      * run: every model call of its tool loop and its validate retries, plus
-     * what a resumed run spent before it deferred, so consumers can compute
-     * cost without subscribing to the broader lifecycle event.
+     * what a resumed run spent before it deferred. For spend, sum
+     * `route:model:called` instead: it also covers failed runs and
+     * `llm()`, so adding the two counts an agent's tokens twice.
      *
      * Cache fields are present only when the provider reports them (e.g.
      * Anthropic with prompt caching enabled).

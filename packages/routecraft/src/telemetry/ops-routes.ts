@@ -8,8 +8,10 @@ import type { RouteDefinition } from "../route.ts";
 import { rcCodeOf } from "../brand.ts";
 import {
   AGENT_RUNS_INSTRUMENT,
-  AGENT_TOKEN_INSTRUMENTS,
-} from "./agent-usage.ts";
+  MODEL_CALLS_INSTRUMENT,
+  MODEL_COST_INSTRUMENT,
+  MODEL_TOKEN_INSTRUMENTS,
+} from "./usage-instruments.ts";
 import {
   TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryExchangeRecord,
@@ -220,25 +222,43 @@ type UsageQuery = StandardSchemaV1.InferOutput<typeof USAGE_INPUT>;
 export type OpsUsageGroupKey =
   (typeof USAGE_GROUPS)[number] | "issuer" | "overflow";
 
-/** One bucket of agent usage for one group, as `GET /ops/usage` answers it. */
+/** What providers reported they charged, in one currency. */
+export interface OpsUsageCost {
+  amount: number;
+  /**
+   * The ISO 4217 code. Absent only under `overflow`, where the meter no
+   * longer knows it and amounts of several currencies may be together.
+   */
+  currency?: string;
+}
+
+/** One bucket of model usage for one group, as `GET /ops/usage` answers it. */
 export interface OpsUsageBucket {
   start: string;
   /**
    * The `groupBy` labels this bucket holds. Grouping by `subject` adds
-   * `issuer`, since a caller is the two together. A label the runs did not
+   * `issuer`, since a caller is the two together. A label the calls did not
    * carry (no agent name, no caller) is left out, and `overflow: "true"`
    * marks usage the meter could no longer keep apart past its series cap.
    */
   group: Partial<Record<OpsUsageGroupKey, string>>;
+  /** Agent runs that finished. */
   runs: number;
+  /** Requests made to a model, by agents and `llm()` steps, failed ones included. */
+  calls: number;
   /** Input tokens neither read from nor written to the cache; the four token fields sum to every token spent. */
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /**
+   * What the providers reported they charged, one entry per currency.
+   * Absent when no call in the bucket reported a cost, which is not zero.
+   */
+  cost?: OpsUsageCost[];
 }
 
-/** Agent usage per bucket and group, oldest first, as `GET /ops/usage` answers it. */
+/** Model usage per bucket and group, oldest first, as `GET /ops/usage` answers it. */
 export interface OpsUsage {
   /** The window read: `from` rounded down to its bucket, `to` as asked or now. */
   from: string;
@@ -249,10 +269,10 @@ export interface OpsUsage {
 }
 
 /**
- * Agent runs and tokens per bucket from the meter's agent rollups, so the
- * totals outlive the stored events.
+ * Agent runs, and model calls with their tokens and cost, per bucket from
+ * the meter's rollups, so the totals outlive the stored events.
  */
-function agentUsage(store: TelemetryQueries, query: UsageQuery): OpsUsage {
+function modelUsage(store: TelemetryQueries, query: UsageQuery): OpsUsage {
   const bucket = query.bucket ?? "1d";
   const width = ROLLUP_RESOLUTIONS[bucket].width * 1000;
   const to = query.to ?? new Date().toISOString();
@@ -264,13 +284,23 @@ function agentUsage(store: TelemetryQueries, query: UsageQuery): OpsUsage {
   const keys: OpsUsageGroupKey[] = [...new Set(query.groupBy ?? [])];
   if (keys.includes("subject")) keys.push("issuer");
   keys.push("overflow");
-  const read = (instrument: string): TelemetryRollups =>
-    store.rollups({ instrument, from, to, resolution: bucket, groupBy: keys });
   const buckets = new Map<string, OpsUsageBucket>();
   const add = (
-    rollups: TelemetryRollups,
-    field: "runs" | keyof typeof AGENT_TOKEN_INSTRUMENTS,
+    instrument: string,
+    into: (
+      entry: OpsUsageBucket,
+      sum: number,
+      labels: TelemetryRollups["series"][number]["labels"],
+    ) => void,
+    more: readonly string[] = [],
   ): void => {
+    const rollups = store.rollups({
+      instrument,
+      from,
+      to,
+      resolution: bucket,
+      groupBy: [...keys, ...more],
+    });
     for (const series of rollups.series) {
       const group: OpsUsageBucket["group"] = {};
       for (const key of keys) {
@@ -285,6 +315,7 @@ function agentUsage(store: TelemetryQueries, query: UsageQuery): OpsUsage {
             start: point.start,
             group,
             runs: 0,
+            calls: 0,
             inputTokens: 0,
             outputTokens: 0,
             cacheReadTokens: 0,
@@ -292,14 +323,31 @@ function agentUsage(store: TelemetryQueries, query: UsageQuery): OpsUsage {
           };
           buckets.set(id, entry);
         }
-        entry[field] += point.sum;
+        into(entry, point.sum, series.labels);
       }
     }
   };
-  add(read(AGENT_RUNS_INSTRUMENT), "runs");
-  for (const [field, instrument] of Object.entries(AGENT_TOKEN_INSTRUMENTS)) {
-    add(read(instrument), field as keyof typeof AGENT_TOKEN_INSTRUMENTS);
+  add(AGENT_RUNS_INSTRUMENT, (entry, sum) => {
+    entry.runs += sum;
+  });
+  add(MODEL_CALLS_INSTRUMENT, (entry, sum) => {
+    entry.calls += sum;
+  });
+  for (const [field, instrument] of Object.entries(MODEL_TOKEN_INSTRUMENTS)) {
+    add(instrument, (entry, sum) => {
+      entry[field as keyof typeof MODEL_TOKEN_INSTRUMENTS] += sum;
+    });
   }
+  add(
+    MODEL_COST_INSTRUMENT,
+    (entry, amount, { currency }) => {
+      (entry.cost ??= []).push({
+        amount,
+        ...(currency !== undefined && { currency: String(currency) }),
+      });
+    },
+    ["currency"],
+  );
   return {
     from,
     to,
@@ -657,9 +705,9 @@ export function registerTelemetryRoutes(
       tool: {
         name: "ops-usage",
         description:
-          "Agent runs and tokens (input, output, cache read, cache write) per hour or day bucket, optionally kept apart by agent, model, route or caller.",
+          "Agent runs, and model calls with their tokens (input, output, cache read, cache write) and reported cost, per hour or day bucket, optionally kept apart by agent, model, route or caller.",
       },
     },
-    readStore(reader, agentUsage),
+    readStore(reader, modelUsage),
   );
 }

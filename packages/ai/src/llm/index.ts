@@ -39,3 +39,4 @@ export type {
   LlmUsage,
   LlmUserPromptSource,
 } from "./types.ts";
+export type { ModelCall, ModelCallCost } from "./model-calls.ts";
