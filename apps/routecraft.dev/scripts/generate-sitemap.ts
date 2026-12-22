@@ -5,8 +5,8 @@
  *
  * The static build serves `public/` as-is, so the sitemap is produced here
  * rather than by a route. It covers the HTML pages a search engine should rank:
- * the home page, the Convoy page, the released docs tree, the blog, the changelog and the cheat
- * sheet.
+ * the home page, the Convoy page, the released docs tree, the blog, the
+ * changelog and the cheat sheet.
  *
  * The `/raw/**` markdown mirrors and the llms.txt bundles are for models, which
  * find them through llms.txt and the copy-page links. Listed here they compete

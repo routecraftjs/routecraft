@@ -102,8 +102,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const isFigures = pathname?.startsWith('/figures') ?? false
   const showDocsSidebar =
     !isHomePage && !isConvoy && !isBlogSection && !isCheatSheet && !isFigures
-  // Home, Convoy and the cheat sheet run their sections edge to edge and place their
-  // own container inside each one, so the shell must not bound them.
+  // Home, Convoy and the cheat sheet run their sections edge to edge and place
+  // their own container inside each one, so the shell must not bound them.
   const useFullWidth = isHomePage || isConvoy || isCheatSheet || isFigures
   // Footer only on marketing-style pages. Docs and blog detail pages have
   // their own scroll behavior (docs sidebar scrolls separately, blog posts

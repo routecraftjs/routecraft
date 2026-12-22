@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import type { ComponentType, ReactNode } from 'react'
 
 import { Actor, Glyph, type GlyphName } from '@/components/convoy/Glyph'
+import type { ModuleId } from '@/components/convoy/modules'
 
 /**
  * Stylised pictures for the Convoy modules. Each shows one idea and none of
@@ -9,9 +10,6 @@ import { Actor, Glyph, type GlyphName } from '@/components/convoy/Glyph'
  * pages. They repeat what the text beside them says, so ModuleVisual hides
  * them from assistive technology.
  */
-
-export type ModuleId =
-  'desk' | 'recall' | 'policy' | 'access' | 'console' | 'records'
 
 function Card({
   children,

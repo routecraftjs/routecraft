@@ -1,15 +1,7 @@
 import clsx from 'clsx'
 
 import { Actor, Glyph } from '@/components/convoy/Glyph'
-
-const MODULE_NAMES = [
-  'Desk',
-  'Recall',
-  'Policy',
-  'Access',
-  'Console',
-  'Records',
-]
+import { MODULES } from '@/components/convoy/modules'
 
 const SYSTEMS = ['Mail', 'CRM', 'ERP', 'Files', 'Calendar']
 
@@ -86,7 +78,7 @@ export function ConvoyStack() {
           note="built, trained and run by DevOptix"
         />
         <ul className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {MODULE_NAMES.map((name) => (
+          {MODULES.map(({ name }) => (
             <li
               key={name}
               className="bg-paper/15 px-3 py-2.5 text-center text-[0.95rem] font-semibold"

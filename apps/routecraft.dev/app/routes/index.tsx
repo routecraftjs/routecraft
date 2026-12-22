@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 
+import { ActionLink } from '@/components/ActionLink'
 import { AppLink } from '@/components/AppLink'
 import { BlogMark } from '@/components/BlogMark'
 import { BlogMeta } from '@/components/BlogMeta'
@@ -138,20 +139,9 @@ function Hero() {
               className="paper-rise mt-10 flex flex-wrap items-center gap-x-8 gap-y-4"
               style={{ animationDelay: '360ms' }}
             >
-              <AppLink
-                href="/docs/introduction/installation"
-                className="group inline-flex items-center gap-3 bg-cobalt-500 px-6 py-3 text-paper transition hover:bg-cobalt-600"
-              >
-                <span className="font-mono text-[0.7rem] tracking-[0.22em] uppercase">
-                  Put your AI to work
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="transition group-hover:translate-x-0.5"
-                >
-                  →
-                </span>
-              </AppLink>
+              <ActionLink href="/docs/introduction/installation">
+                Put your AI to work
+              </ActionLink>
               <WatchFilmButton className="group relative cursor-pointer font-editorial text-[1.05rem] text-ink italic hover:text-cobalt-500">
                 <span className="border-b border-current pb-px transition group-hover:border-cobalt-500">
                   See it in one minute
@@ -199,9 +189,9 @@ function Problem() {
 }
 
 /**
- * The cost, on a tinted band between the two figures in the same light tone as
- * the DevOptix band: the licence line beside its three claims, so the page
- * turns from problem to platform in a single panel.
+ * The cost, on a tinted band between the two figures: the licence line beside
+ * its three claims, so the page turns from problem to platform in a single
+ * panel.
  */
 function Cost() {
   return (
