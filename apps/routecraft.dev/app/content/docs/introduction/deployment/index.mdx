@@ -47,7 +47,7 @@ The image is built to pass the container scan an enterprise registry runs before
 The runtime stage, excerpted from the [scaffolded Dockerfile](https://github.com/routecraftjs/routecraft/blob/main/packages/create-routecraft/templates/base/Dockerfile):
 
 ```dockerfile
-FROM oven/bun:1.3.9-distroless
+FROM oven/bun:1.5.0-distroless
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules

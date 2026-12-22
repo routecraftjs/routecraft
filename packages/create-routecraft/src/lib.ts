@@ -64,7 +64,7 @@ export function routecraftVersion(name: string): string | undefined {
  * The Bun a scaffolded project pins, both in `packageManager` and in its
  * Dockerfile's base images, so the two cannot drift apart.
  */
-const BUN_VERSION = "1.3.9";
+const BUN_VERSION = "1.5.0";
 
 /**
  * Get package manager with version
