@@ -133,6 +133,10 @@ Two behaviours worth knowing before you reach for a `URL`:
 - **A URL part is downloaded by the SDK unless the provider declares it can fetch it itself.** The bytes then travel in the request, from your process. A provider that advertises URL support gets the URL verbatim instead. The framework does not bound that fetch: no size cap, no timeout of its own, no scheme allow-list, unlike the `http()` client which bounds the responses it accepts. A URL derived from an inbound body is therefore an outbound request a stranger chose, and deciding whether a URL is acceptable belongs in the route, where a reader can see it.
 - **An `ArrayBuffer` or a `URL` object cannot cross a deferral boundary.** An agent that defers (a deferring tool, a human approval) persists its thread as JSON data, so an `ArrayBuffer` or a `URL` instance in a part is refused at deferral time with a message naming the exact part. A plain `Uint8Array` or a `Buffer` does cross it: the store carries bytes as base64 and hands back the same kind of value; a subclass or another typed array is refused, and [`RC5042`](/docs/reference/errors#rc-5042) lists what else is. On any route that can defer, pass bytes as a `Uint8Array` or a base64 string, and the URL as a plain string: the SDK reads a URL-shaped string as a URL, and a string survives the store. See [deferral](/docs/reference/plugins).
 
+#### Time limits and cancellation
+
+A step [`.timeout()`](/docs/reference/operations/timeout) on `llm()` cancels the request to the provider, so an answer nobody waits for stops costing tokens where the provider honours a closed connection. Every request fires [`route:model:called`](/docs/reference/events#model-calls) with its tokens, duration, outcome and the cost the provider reported.
+
 #### Reasoning effort
 
 Reasoning effort is the main cost and latency dial on a current model, and it belongs per call rather than per deployment: a narrow classifier and a hard agent turn want opposite settings against the same model id.

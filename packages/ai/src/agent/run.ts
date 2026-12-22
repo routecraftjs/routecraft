@@ -1,6 +1,5 @@
 import {
   authorityOf,
-  HeadersKeys,
   isDeferSignal,
   principalOf,
   principalRef,
@@ -11,6 +10,10 @@ import {
 } from "@routecraft/routecraft";
 import { isBlockLoaderCall, summariseBlockLoads } from "../block/resolve.ts";
 import { callLlm, streamLlm } from "../llm/providers/index.ts";
+import {
+  modelCallEmitter,
+  type ModelCallListener,
+} from "../llm/model-calls.ts";
 import type { CallLlmParams } from "../llm/providers/llm-utils.ts";
 import { assertNotCutOffEmpty } from "../llm/cut-off.ts";
 import { toPromptInput, resolveSampling } from "../llm/shared.ts";
@@ -25,6 +28,7 @@ import type {
 import { toAiOutputSpec } from "../llm/structured-output.ts";
 import type { AgentDeltaListener } from "./events.ts";
 import type { AgentHost } from "./host.ts";
+import { correlationOf } from "../shared/correlation.ts";
 import { closeUnansweredToolCalls } from "./session/render.ts";
 import {
   buildVercelTools,
@@ -76,21 +80,6 @@ export function dispatchIdentityFrom(
     correlationId: correlationOf(exchange),
     routeId,
   };
-}
-
-/**
- * The correlation id this exchange belongs to.
- *
- * The framework runtime sets `routecraft.correlation_id` on every exchange
- * that flows through a real route. A synthetic exchange (mostly tests) may
- * lack it, and falls back to the exchange id so a consumer always has a
- * stable, non-empty value.
- *
- * @internal
- */
-export function correlationOf(exchange: Exchange<unknown>): string {
-  const corr = exchange.headers[HeadersKeys.CORRELATION_ID];
-  return typeof corr === "string" ? corr : exchange.id;
 }
 
 const DEFAULT_MAX_TURNS = 20;
@@ -488,6 +477,7 @@ export class AgentRun<T = unknown> {
                   this.inFlight.clear();
                   await onStep(this.thread);
                 },
+            this.modelCallListener(prepared, turnsUsed),
           );
         } catch (err) {
           // The dispatch signal is the one definition of cancellation:
@@ -749,6 +739,32 @@ export class AgentRun<T = unknown> {
   }
 
   /**
+   * Reports each request of one model call as `route:model:called`, its turn
+   * counted on from the ones this run already spent.
+   *
+   * @internal
+   */
+  private modelCallListener(
+    prepared: PreparedSession,
+    turnsBefore: number,
+  ): ModelCallListener | undefined {
+    const { dispatchIdentity, context, agentName, model, exchange } =
+      this.input;
+    if (!dispatchIdentity) return undefined;
+    return modelCallEmitter(
+      context,
+      {
+        ...dispatchIdentity,
+        ...(agentName !== undefined && { agentName }),
+        provider: prepared.modelConfig.provider,
+        model,
+      },
+      exchange,
+      turnsBefore,
+    );
+  }
+
+  /**
    * Emit `route:agent:finished` on the context bus once the
    * dispatch returns a consolidated result. Carries the agent identity,
    * model, finish reason and the run's token usage: every step of every
@@ -924,6 +940,7 @@ async function callOnce(
   onDelta: AgentDeltaListener | undefined,
   signals: readonly AgentDeferSignalRecord[],
   onStep: CallLlmParams["onStep"],
+  onModelCall: ModelCallListener | undefined,
 ): Promise<LlmResult> {
   const toolExtras =
     Object.keys(prepared.vercelTools).length > 0
@@ -941,6 +958,7 @@ async function callOnce(
     abortSignal,
     ...(prepared.output !== undefined ? { output: prepared.output } : {}),
     ...(onStep !== undefined ? { onStep } : {}),
+    ...(onModelCall !== undefined ? { onModelCall } : {}),
     ...toolExtras,
   };
   return onDelta ? streamLlm({ ...base, onDelta }) : callLlm(base);

@@ -5,7 +5,10 @@ import {
   validateAgainst,
   type Enricher,
   type Exchange,
+  type StepSignalContext,
 } from "@routecraft/routecraft";
+import { correlationOf } from "../shared/correlation.ts";
+import { llmHosts, modelCallEmitter } from "./model-calls.ts";
 import { callLlm } from "./providers/index.ts";
 import { assertNotCutOffEmpty } from "./cut-off.ts";
 import {
@@ -73,7 +76,10 @@ export class LlmEnricherAdapter<
     return { ...store, ...this.options };
   }
 
-  async fetch(exchange: Exchange<T>): Promise<LlmResultWithOutput<S>> {
+  async fetch(
+    exchange: Exchange<T>,
+    ctx?: StepSignalContext,
+  ): Promise<LlmResultWithOutput<S>> {
     const { config, modelName } = resolveModel(
       this.modelId,
       lookupOf(exchange, LLM),
@@ -86,6 +92,9 @@ export class LlmEnricherAdapter<
     const output =
       merged.output !== undefined ? toAiOutputSpec(merged.output) : undefined;
 
+    const host = llmHosts.of(exchange);
+    const routeId = ctx?.route.id;
+
     const result = await callLlm({
       config,
       modelId: modelName,
@@ -93,6 +102,21 @@ export class LlmEnricherAdapter<
       system,
       user: toPromptInput(user),
       output,
+      ...(ctx?.signal !== undefined && { abortSignal: ctx.signal }),
+      ...(host !== undefined &&
+        routeId && {
+          onModelCall: modelCallEmitter(
+            host,
+            {
+              routeId,
+              exchangeId: exchange.id,
+              correlationId: correlationOf(exchange),
+              provider: config.provider,
+              model: this.modelId,
+            },
+            exchange,
+          ),
+        }),
     });
     assertNotCutOffEmpty(result, this.modelId);
 

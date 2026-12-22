@@ -6,6 +6,8 @@ import {
   type RCMeta,
   type RefusalKind,
 } from "@routecraft/routecraft";
+import type { ModelCallCost } from "./llm/model-calls.ts";
+import type { LlmUsage } from "./llm/types.ts";
 
 /**
  * Error codes owned by `@routecraft/ai` under the `AI` namespace.
@@ -246,11 +248,44 @@ declare module "@routecraft/routecraft" {
       totalTokens?: number;
     };
     /**
+     * One request to a language model settled, made by an agent or an
+     * `llm()` step. An agent run makes one per turn; a request the SDK
+     * retries emits once per attempt, all with the same `turn`. Carries no
+     * prompt, answer or error text.
+     */
+    "route:model:called": ExchangeScoped & {
+      /** The registered agent; absent for an inline agent and for `llm()`. */
+      agentName?: string;
+      /** The provider type, such as `openrouter`. */
+      provider: string;
+      /** The model as the route named it, `providerId:modelName`. */
+      model: string;
+      /**
+       * The turn it was made for, from 1. Counts on across `validate`
+       * retries and a resumed run; always 1 for `llm()`.
+       */
+      turn: number;
+      /** What the provider reported. Empty when it reported nothing. */
+      usage: LlmUsage;
+      /** Milliseconds from the request to the end of the answer, tools left out. */
+      duration: number;
+      outcome: "completed" | "failed" | "cancelled";
+      finishReason?: string;
+      /**
+       * What the provider says it charged. Absent when it says nothing,
+       * which is not zero.
+       */
+      cost?: ModelCallCost;
+      /** Who the call ran for, when its exchange carries a principal. */
+      principal?: PrincipalRef;
+    };
+    /**
      * Emitted after every successful agent dispatch alongside
      * `route:agent:finished`. Carries the full token breakdown for the
      * run: every model call of its tool loop and its validate retries, plus
-     * what a resumed run spent before it deferred, so consumers can compute
-     * cost without subscribing to the broader lifecycle event.
+     * what a resumed run spent before it deferred. For spend, sum
+     * `route:model:called` instead: it also covers failed runs and
+     * `llm()`, so adding the two counts an agent's tokens twice.
      *
      * Cache fields are present only when the provider reports them (e.g.
      * Anthropic with prompt caching enabled).
