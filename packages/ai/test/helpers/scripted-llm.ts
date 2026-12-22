@@ -17,6 +17,8 @@ import type { AgentDeltaListener } from "../../src/agent/events.ts";
 export interface ScriptedTurn {
   toolCalls?: Array<{ toolName: string; input?: unknown }>;
   text?: string;
+  /** Fail the call with this message instead of answering, as a provider outage does. */
+  fail?: string;
   usage?: LlmUsage;
   /**
    * Token deltas this turn emits before it does anything else, each after
@@ -111,6 +113,7 @@ export function scriptedLlm(script: ScriptedTurn[]): ScriptedLlm {
       }
       const turn = script.shift();
       if (!turn) throw new Error("scripted llm: script exhausted");
+      if (turn.fail !== undefined) throw new Error(turn.fail);
       usage = addUsage(usage, turn.usage);
 
       for (const delta of turn.deltas ?? []) {
