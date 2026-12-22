@@ -15,7 +15,7 @@ mail(options?: MailClientOptions): Destination<MailSendPayload>
 
 Read email via IMAP, send via SMTP, or perform IMAP operations. Which role you get is selected by the operation keyword and by which keys you supply, never by how many arguments you pass.
 
-Requires optional peers: `imapflow` to read over IMAP, `mailparser` to parse what it reads, and `nodemailer` to send: `bun add imapflow mailparser nodemailer`. A missing peer raises `RC5017` with an install hint the first time the role that needs it runs.
+Requires optional peers: `imapflow` to read over IMAP, `mailparser` to parse what it reads, and `nodemailer` to send: `bun add imapflow mailparser nodemailer@^10.1.4`. A missing peer raises `RC5017` with an install hint the first time the role that needs it runs.
 
 Naming a folder returns one read adapter, `MailFolderAdapter`, that carries both read roles. The operation keyword picks between them: `.from()` subscribes over IMAP IDLE or polling, `.enrich()` fetches a batch mid-route. The second argument only fills in options, so all four combinations below are valid:
 

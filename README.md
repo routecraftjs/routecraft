@@ -127,7 +127,7 @@ Everything Routecraft ships beyond the route grammar is a plugin: direct endpoin
 ```bash
 bunx create-routecraft my-app
 cd my-app
-bun add @routecraft/ai nodemailer
+bun add @routecraft/ai nodemailer@^10.1.4
 ```
 
 The capability above uses `mcp()` from `@routecraft/ai` and sends through `mail()`, which needs `nodemailer`. An adapter that is missing its package names it when it runs. Add `mcp: {}` and a `mail` account to the project's `craft.config.ts`, as shown in [a project declares what it installs](#a-project-declares-what-it-installs).

@@ -462,6 +462,12 @@ export class SqliteTelemetryReader implements TelemetryReader {
     this.shape = readShape(db);
   }
 
+  /**
+   * Most exchanges complete, so the completed ones are counted as the total
+   * less the rest, and only the rest are read. The two ranges on `status`
+   * can use its index where `<>` cannot, and `+route_id` keeps SQLite from
+   * grouping by a route index instead of the one that filters.
+   */
   routes(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryRouteSummary[] {
     if (!this.shape.routes) return [];
     if (!this.shape.exchanges) {

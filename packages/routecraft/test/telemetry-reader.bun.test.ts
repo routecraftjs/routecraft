@@ -578,6 +578,39 @@ describe("TELEMETRY port", () => {
   });
 });
 
+/**
+ * The plan SQLite picks for the first query a read makes on a table, from the
+ * reader's own SQL. `args` are what the reader binds: the plan depends on them.
+ */
+function plans(db: SqliteConnection["db"]) {
+  let sql: string[] = [];
+  const reads = new SqliteTelemetryReader(
+    new Proxy(db, {
+      get(target, key) {
+        if (key === "prepare") {
+          return (text: string) => {
+            sql.push(text);
+            return target.prepare(text);
+          };
+        }
+        const value = Reflect.get(target, key) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+  );
+  return (
+    read: (reads: SqliteTelemetryReader) => unknown,
+    table: string,
+    ...args: Array<string | number>
+  ): string => {
+    sql = [];
+    read(reads);
+    const text = sql.find((q) => q.includes(`FROM ${table}`))!;
+    const rows = db.prepare(`EXPLAIN QUERY PLAN ${text}`).all(...args);
+    return (rows as Array<{ detail: string }>).map((r) => r.detail).join("\n");
+  };
+}
+
 describe("telemetry reads on a large store", () => {
   /** Exchanges by route: status and how many, all started just now, a few events each. */
   async function seed(
@@ -663,47 +696,28 @@ describe("telemetry reads on a large store", () => {
       });
       try {
         if (analyzed) conn.db.exec("ANALYZE");
-        let sql: string[] = [];
-        const reads = new SqliteTelemetryReader(
-          new Proxy(conn.db, {
-            get(db, key) {
-              if (key === "prepare") {
-                return (text: string) => {
-                  sql.push(text);
-                  return db.prepare(text);
-                };
-              }
-              const value = Reflect.get(db, key) as unknown;
-              return typeof value === "function" ? value.bind(db) : value;
-            },
-          }),
+        const planOf = plans(conn.db);
+        const names = ["route:step:started"];
+        expect(planOf((r) => r.steps("ex-1"), "events", "ex-1", "c")).toContain(
+          "idx_events_trace",
         );
-        const planOf = (read: () => unknown, table: string): string[] => {
-          sql = [];
-          read();
-          const text = sql.find((q) => q.includes(`FROM ${table}`))!;
-          const step = conn.db.prepare(`EXPLAIN QUERY PLAN ${text}`);
-          const args = Array.from(
-            { length: text.split("?").length - 1 },
-            () => "[]",
-          );
-          return (step.all(...args) as Array<{ detail: string }>).map(
-            (row) => row.detail,
-          );
-        };
-        for (const read of [
-          () => reads.steps("ex-1"),
-          () =>
-            reads.events({ exchangeId: "ex-1", names: ["route:step:started"] }),
-        ]) {
-          expect(planOf(read, "events").join("\n")).toContain(
-            "idx_events_trace",
-          );
-        }
-        const page = planOf(() => reads.exchanges(), "exchanges").join("\n");
+        expect(
+          planOf(
+            (r) => r.events({ exchangeId: "ex-1", names }),
+            "events",
+            '["ex-1"]',
+            JSON.stringify(names),
+            51,
+          ),
+        ).toContain("idx_events_trace");
+        const page = planOf((r) => r.exchanges(), "exchanges", 51);
         expect(page).toContain("idx_exchanges_started_at");
         expect(page).not.toMatch(/SCAN exchanges(?! USING)/);
-        const routes = planOf(() => reads.routes(), "exchanges").join("\n");
+        const routes = planOf(
+          (r) => r.routes(),
+          "exchanges",
+          new Date().toISOString(),
+        );
         expect(routes).toContain("COVERING INDEX idx_exchanges_route");
         expect(routes).toContain("idx_exchanges_status (status<?)");
         expect(routes).toContain("idx_exchanges_status (status>?)");
@@ -713,4 +727,29 @@ describe("telemetry reads on a large store", () => {
       }
     });
   }
+
+  /**
+   * @case An exchange's events by name in a store from before events carried their exchange's id
+   * @preconditions An events table with the name index and no exchange_id column
+   * @expectedResult The name index is used, since there is no exchange index to prefer
+   */
+  test("uses the name index on a store without exchange ids", () => {
+    const db = new Database(dbPath);
+    try {
+      db.exec(`CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
+        context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL);
+        CREATE INDEX idx_events_event_name ON events(event_name)`);
+      const names = ["route:step:started"];
+      const plan = plans(db as unknown as SqliteConnection["db"])(
+        (r) => r.events({ exchangeId: "ex-1", names }),
+        "events",
+        '["ex-1"]',
+        JSON.stringify(names),
+        51,
+      );
+      expect(plan).toContain("idx_events_event_name");
+    } finally {
+      db.close();
+    }
+  });
 });
