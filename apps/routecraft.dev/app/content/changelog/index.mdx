@@ -89,15 +89,17 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **`http()` cookies** -- `routecraft.http.cookies` reads request cookies by name, and a response header takes an array to send several `Set-Cookie` fields.
 - **`mail({ gmailSearch })`** -- a Gmail search query sent as `X-GM-RAW` and ANDed with the other filters.
 - **An unparseable `Date` header** -- `MailMessage.date` falls back to the time the message was read instead of carrying the raw header string.
+- **`html()` reads malformed Unicode** -- an unpaired surrogate reads as U+FFFD; before, a page holding two in a row could fail the exchange.
 - **`verify: 'strict'` passes long DKIM keys on Bun** -- a key over 255 bytes is split across TXT strings, which Bun's resolver returned as separate records.
 
 ### Packages <Badge color="red">Breaking</Badge>
 
 - **`agentBrowser()` is removed** from `@routecraft/os`. See [agentBrowser](/docs/next/migrating/0.7-to-0.8#11-agent-browser).
-- **Three optional peers need a newer major** -- `mailauth` is `^8.0.6`, `@ai-sdk/openai-compatible` is `^2.0.0` and `@huggingface/transformers` is `^4.3.1`. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
+- **Three optional peers need a newer major** -- `mailauth` is `^8.2.1`, `@ai-sdk/openai-compatible` is `^2.0.0` and `@huggingface/transformers` is `^4.3.1`. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
 
 ### Packages
 
+- **Five optional peers start at a patched release** -- `fast-xml-parser`, `papaparse`, `mailparser`, `yaml` and `nodemailer` 10 no longer accept releases with a known advisory that a later one of the same major fixes. `nodemailer` 6 is still accepted and has open advisories no 6.x release fixes, so prefer 10. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
 - **Three optional peers take a new major beside the old one** -- `croner` 10 or 11, `imapflow` 1 or 2, and `execa` 9 or 10.
 
 ## [v0.7.2](https://github.com/routecraftjs/routecraft/releases/tag/v0.7.2) <Badge color="yellow">Pre-release</Badge>

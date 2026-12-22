@@ -14,7 +14,9 @@
   "overrides": {
     "react": "~19.2.8",
     "@types/react": "19.2.18",
-    "@types/react-dom": "19.2.4"
+    "@types/react-dom": "19.2.4",
+    "esbuild": "^0.28.2",
+    "postcss-selector-parser": "^6.1.6"
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p tsconfig.bun-test.json --noEmit && tsc -p tsconfig.bun-test.registry.json --noEmit",
@@ -50,9 +52,9 @@
     "@eslint/js": "^9.39.5",
     "@size-limit/preset-small-lib": "^12.1.0",
     "@types/k6": "^2.4.1",
-    "@types/node": "^25.9.12",
-    "@typescript-eslint/eslint-plugin": "^8.74.0",
-    "@typescript-eslint/parser": "^8.74.0",
+    "@types/node": "^25.9.13",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "@vitest/coverage-v8": "^4.1.12",
     "bun-types": "1.4.5",
     "comment-parser": "^1.4.11",
@@ -62,12 +64,12 @@
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
     "madge": "^8.0.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "size-limit": "^12.1.0",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.12"
   },

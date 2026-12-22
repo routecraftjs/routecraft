@@ -69,6 +69,10 @@ updates:
       # Lift this when the SDK or bun fixes it.
       - dependency-name: "@typesafe-ai/sdk"
         versions: [">=0.7.0"]
+      # The root `overrides` also lift two pins to a patched release, and cap
+      # that package for every dependent. Drop `esbuild` when tsup accepts
+      # ^0.28.2, and `postcss-selector-parser` when @tailwindcss/typography
+      # stops pinning 6.0.10.
     groups:
       dependencies:
         patterns:

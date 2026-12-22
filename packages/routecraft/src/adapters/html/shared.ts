@@ -54,7 +54,8 @@ export async function extractHtml<T, R>(
   }
 
   const cheerio = await getCheerio();
-  const $ = cheerio.load(htmlString);
+  // parse5 before 8.1.1 throws on two low surrogates in a row (CVE-2026-133245).
+  const $ = cheerio.load(htmlString.toWellFormed());
   const $el = $(selector);
   const length = $el.length;
 

@@ -139,6 +139,7 @@ Passing both `append: true` and `delete: true` throws `RC5003` at construction.
 - **Single match**: Returns string
 - **Multiple matches**: Returns array of strings
 - **No matches**: Returns empty string
+- **Malformed Unicode**: An unpaired surrogate in the input reads as U+FFFD
 - **Source role**: Reads HTML file and extracts data using selector
 - **Destination role**: Writes HTML string (from `exchange.body` or `exchange.body.body`) to file; the body flows through unchanged
 
