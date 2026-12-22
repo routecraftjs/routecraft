@@ -42,6 +42,7 @@ function contentRoutes(directory: string, prefix: string): string[] {
 export function prerenderPages(): string[] {
   return [
     '/',
+    '/convoy/',
     '/blog/',
     '/changelog/',
     '/cheat-sheet/',

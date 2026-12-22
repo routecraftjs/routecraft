@@ -3,7 +3,6 @@ import { createFileRoute } from '@tanstack/react-router'
 import { AppLink } from '@/components/AppLink'
 import { BlogMark } from '@/components/BlogMark'
 import { BlogMeta } from '@/components/BlogMeta'
-import { BuiltWithRoutecraft } from '@/components/BuiltWithRoutecraft'
 import {
   FilmPreview,
   FilmProvider,
@@ -11,11 +10,14 @@ import {
 } from '@/components/film/HeroFilm'
 import { Diagram } from '@/components/figures/Diagram'
 import { Guardrails } from '@/components/Guardrails'
+import { PaperGrain } from '@/components/PaperGrain'
 import {
   HEADLINE_ITALIC,
   HEADLINE_SOFT,
   SectionHeading,
 } from '@/components/SectionHeading'
+import { SectionLabel, SectionRule } from '@/components/SectionLabel'
+import { TwoWaysToRun } from '@/components/TwoWaysToRun'
 import { type BlogPostMeta, getAllBlogPosts, getFeaturedPost } from '@/lib/blog'
 import { absoluteUrl, docVersion } from '@/lib/site'
 
@@ -77,13 +79,14 @@ function LandingPage() {
       <Guardrails />
       <SectionRule numeral="V" label="The path" />
       <Path />
+      <SectionRule numeral="VI" label="Two ways to run it" />
+      <TwoWaysToRun />
       {featuredPost && (
         <>
-          <SectionRule numeral="VI" label="From the blog" />
+          <SectionRule numeral="VII" label="From the blog" />
           <Reading post={featuredPost} />
         </>
       )}
-      <BuiltWithRoutecraft />
     </main>
   )
 }
@@ -352,46 +355,6 @@ function Path() {
         </div>
       </div>
     </section>
-  )
-}
-
-function PaperGrain() {
-  return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 opacity-[0.04] mix-blend-multiply dark:opacity-[0.06] dark:mix-blend-screen"
-      style={{
-        backgroundImage:
-          "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.6 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>\")",
-      }}
-    />
-  )
-}
-
-function SectionRule({ numeral, label }: { numeral?: string; label: string }) {
-  return (
-    <div className="relative">
-      <div className="container-page">
-        <SectionLabel numeral={numeral} label={label} />
-      </div>
-    </div>
-  )
-}
-
-function SectionLabel({ numeral, label }: { numeral?: string; label: string }) {
-  return (
-    <div className="flex items-center gap-4">
-      <span aria-hidden="true" className="h-1.5 w-1.5 bg-cobalt-500" />
-      {numeral && (
-        <span className="font-mono text-[0.65rem] tracking-[0.22em] text-cobalt-500 uppercase tabular-nums">
-          {numeral}
-        </span>
-      )}
-      <span className="font-mono text-[0.65rem] tracking-[0.22em] text-ink/55 uppercase">
-        {label}
-      </span>
-      <span className="h-px flex-1 bg-ink/15" />
-    </div>
   )
 }
 

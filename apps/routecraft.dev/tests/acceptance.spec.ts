@@ -204,6 +204,37 @@ test.describe('site shell', () => {
     await expect(page.locator('h1').first()).toBeVisible()
   })
 
+  /**
+   * @case A visitor on the home page looks for the managed version.
+   * @preconditions A served build.
+   * @expectedResult The home page leads to the Convoy page, which shows every
+   * module and leads on to DevOptix.
+   */
+  test('the home page leads to Convoy, and Convoy to DevOptix', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await page.getByRole('link', { name: 'See Convoy' }).click()
+    await expect(page).toHaveURL(/\/convoy\/$/)
+    await expect(page.locator('h1')).toContainText('groundwork')
+
+    for (const name of [
+      'Desk',
+      'Recall',
+      'Policy',
+      'Access',
+      'Console',
+      'Records',
+    ]) {
+      await expect(
+        page.getByRole('article').filter({ hasText: name }).first(),
+      ).toBeVisible()
+    }
+    await expect(
+      page.getByRole('link', { name: 'Talk to DevOptix' }).first(),
+    ).toHaveAttribute('href', /^https:\/\/devoptix\.nl\/en\//)
+  })
+
   test('the blog index lists posts', async ({ page }) => {
     await page.goto('/blog/')
     expect(await page.locator('a[href^="/blog/"]').count()).toBeGreaterThan(0)
@@ -313,7 +344,12 @@ test.describe('content rendering', () => {
 
   test('every route sets its own title', async ({ page }) => {
     test.slow()
-    for (const route of ['/blog/', '/changelog/', '/cheat-sheet/']) {
+    for (const route of [
+      '/convoy/',
+      '/blog/',
+      '/changelog/',
+      '/cheat-sheet/',
+    ]) {
       await page.goto(route)
       const title = await page.title()
       expect(title, `${route} inherited the root title`).not.toBe(
@@ -330,6 +366,8 @@ test.describe('responsive layout', () => {
       await page.setViewportSize({ width, height: 900 })
 
       for (const route of [
+        '/',
+        '/convoy/',
         '/docs/introduction/',
         '/docs/reference/adapters/cosine/',
         '/blog/',
@@ -374,6 +412,7 @@ test.describe('runtime health', () => {
     // the blog post template shipped one that the docs pages did not.
     for (const route of [
       '/',
+      '/convoy/',
       '/docs/introduction/',
       '/docs/reference/adapters/cosine/',
       '/docs/next/introduction/',

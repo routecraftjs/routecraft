@@ -7,6 +7,7 @@ export const topNavLinks: Array<{
   href: string
   match: RegExp
 }> = [
+  { title: 'Convoy', href: '/convoy', match: /^\/convoy(\/|$)/ },
   { title: 'Blog', href: '/blog', match: /^\/blog(\/|$)/ },
   {
     title: 'Docs',
