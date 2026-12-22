@@ -1,12 +1,22 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { z } from "zod";
 import {
   HeadersKeys,
   MemoryDeferralStore,
   authorityOf,
   craft,
+  definePlugin,
   direct,
   noop,
+  refuse,
   type Principal,
 } from "@routecraft/routecraft";
 import { spy, testContext, type TestContext } from "@routecraft/testing";
@@ -23,6 +33,10 @@ import { scriptedLlm, type ScriptedTurn } from "./helpers/scripted-llm.ts";
 import { MODEL } from "./helpers/defer-fixtures.ts";
 import { sleep, until } from "./helpers/until.ts";
 import { AgentSessionStore } from "../src/agent/session/store.ts";
+import type {
+  AgentInboxMessage,
+  AgentSessionRecord,
+} from "../src/agent/session/types.ts";
 
 const llm = scriptedLlm([]);
 mock.module("../src/llm/providers/index.ts", () => ({
@@ -73,7 +87,7 @@ const HOLD: ScriptedTurn = {
 
 async function start(
   reidentify?: AgentPluginOptions["reidentify"],
-  ttl: "1h" | "300ms" = "1h",
+  plugins: ReadonlyArray<ReturnType<typeof definePlugin>> = [],
 ): Promise<TestContext> {
   t = await testContext()
     .with({
@@ -81,6 +95,7 @@ async function start(
       sessions: { store: recordsFor(store) },
       shutdown: { timeout: 500 },
       plugins: [
+        ...plugins,
         llmPlugin({ providers: { anthropic: { apiKey: "sk-test" } } }),
         agentPlugin({
           ...(reidentify ? { reidentify } : {}),
@@ -109,7 +124,7 @@ async function start(
           });
           return ex;
         })
-        .defer({ input: z.object({ verdict: z.string() }), ttl })
+        .defer({ input: z.object({ verdict: z.string() }), ttl: "1h" })
         .transform((_b, ex) => ex.deferral.input)
         .to(noop())
         .build(),
@@ -195,6 +210,21 @@ async function park(...names: string[]): Promise<void> {
   llm.script.push({ toolCalls: names.map(ask) }, { text: "asked" });
   await send("go");
   await linked(names.length);
+}
+/** Run `around` in place of core's first claim of the chat route's continuation. */
+function onFirstChatClaim(
+  around: (
+    claim: () => ReturnType<MemoryDeferralStore["markResumed"]>,
+  ) => ReturnType<MemoryDeferralStore["markResumed"]>,
+): void {
+  const real = store.markResumed.bind(store);
+  let seen = false;
+  store.markResumed = async (id, by) => {
+    const parked = await store.get(id);
+    if (parked?.routeId !== "chat" || seen) return real(id, by);
+    seen = true;
+    return around(() => real(id, by));
+  };
 }
 const linked = (n: number) =>
   until(async () => {
@@ -439,7 +469,10 @@ describe("settlement orders", () => {
 });
 
 describe("a person's message beside a settlement", () => {
-  async function mixed(hook?: AgentPluginOptions["reidentify"]) {
+  async function mixed(
+    hook?: AgentPluginOptions["reidentify"],
+    by: Principal = alice,
+  ) {
     await start(hook);
     llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" }, ACT, {
       text: "answered",
@@ -447,7 +480,7 @@ describe("a person's message beside a settlement", () => {
     const first = send("go");
     await until(() => held === 1);
     await linked(1);
-    expect((await send("and this?")).session?.status).toBe("queued");
+    expect((await send("and this?", by)).session?.status).toBe("queued");
     await approve("a");
     await until(async () => (await inbox()).inbox.length === 2);
     holds[0]!.open();
@@ -468,6 +501,15 @@ describe("a person's message beside a settlement", () => {
    */
   test("runs re-identified when the hook accepts", async () => {
     await mixed(live);
+    expect(acted).toHaveLength(1);
+  });
+  /**
+   * @case The message beside the approval comes from someone without the scope
+   * @preconditions Bob, who has no scopes, queues the message while alice's turn runs; the hook accepts alice
+   * @expectedResult One turn reads both with alice's authority, whoever queued the message
+   */
+  test("runs as the parked person, whoever queued the message", async () => {
+    await mixed(live, { ...alice, subject: "bob", scopes: [] });
     expect(acted).toHaveLength(1);
   });
   /**
@@ -537,17 +579,16 @@ describe("a message turn that overtakes a revival", () => {
     await start(live);
     await park("a", "b");
     const g = gate();
-    let claimed = 0;
-    const real = store.markResumed.bind(store);
-    store.markResumed = async (id, by) => {
-      const parked = await store.get(id);
-      const out = await real(id, by);
-      if (parked?.routeId === "chat" && ++claimed === 1) await g.opened;
+    let claimed = false;
+    onFirstChatClaim(async (claim) => {
+      const out = await claim();
+      claimed = true;
+      await g.opened;
       return out;
-    };
+    });
     llm.script.push(HOLD, { text: "m" }, ACT, { text: "2" });
     await approve("a");
-    await until(() => claimed === 1);
+    await until(() => claimed);
     const m = send("news?");
     await until(() => held === 1);
     g.open();
@@ -564,6 +605,122 @@ describe("a message turn that overtakes a revival", () => {
       chatSink.received.some((r) => (r.body as AgentResult).text === "2"),
     );
   });
+});
+
+describe("a message turn overtaken in its own first write", () => {
+  /**
+   * @case The revived exchange arrives while the overtaking turn's first session write is pending
+   * @preconditions The claim and that write are both held; the claim is released first
+   * @expectedResult The spent continuation is replaced, so a later approval's reply reaches the route
+   */
+  test("still drops the spent continuation", async () => {
+    await start(live);
+    await park("a", "b");
+    const g = gate();
+    const w = gate();
+    let claimed = false;
+    onFirstChatClaim(async (claim) => {
+      const out = await claim();
+      claimed = true;
+      await g.opened;
+      return out;
+    });
+    llm.script.push(HOLD, { text: "m" }, ACT, { text: "2" });
+    await approve("a");
+    await until(() => claimed);
+    const update = AgentSessionStore.prototype.update;
+    let slowed = false;
+    const slow = spyOn(AgentSessionStore.prototype, "update");
+    slow.mockImplementation(async function (this: AgentSessionStore, ...args) {
+      if (!slowed) {
+        slowed = true;
+        await w.opened;
+      }
+      return update.apply(this, args);
+    });
+    try {
+      const m = send("news?");
+      await until(() => slowed);
+      g.open();
+      await sleep(50);
+      w.open();
+      await until(() => held === 1);
+      expect((await inbox()).deferral).toBeUndefined();
+      await approve("b");
+      await until(async () => (await inbox()).inbox.length === 1);
+      holds[0]!.open();
+      await m;
+      await until(() =>
+        chatSink.received.some((x) => (x.body as AgentResult).text === "2"),
+      );
+      expect(acted).toHaveLength(1);
+    } finally {
+      slow.mockRestore();
+    }
+  });
+});
+
+describe("a revival that ends ahead of the agent step", () => {
+  /** Lets the first chat turn through and stops the first `stops` revived ones. */
+  const stopper = (how: "refuse" | "park", stops: number) => {
+    let seen = 0;
+    return definePlugin({
+      id: "acme.gate",
+      hooks: {
+        step: [
+          {
+            id: "gate",
+            when: "before",
+            phase: "validate",
+            mayDefer: true,
+            runs: ["resume"],
+            run: (ex, info) => {
+              if (
+                ex.headers[HeadersKeys.ROUTE_ID] !== "chat" ||
+                !String(info.step.adapterId).includes("agent") ||
+                ++seen > stops
+              ) {
+                return undefined;
+              }
+              return how === "refuse"
+                ? refuse("no unattended turns")
+                : info.defer!({ ttl: "1h" });
+            },
+          },
+        ],
+      },
+    });
+  };
+
+  for (const how of ["refuse", "park"] as const) {
+    /**
+     * @case A step hook stops the revived agent step, and a second approval lands after it
+     * @preconditions The hook refuses, or parks, the first revived turn; the re-identify hook accepts
+     * @expectedResult No turn runs past the hook for either approval; the next message reads both, and a later approval wakes the session again
+     */
+    test(`a step hook that answers ${how} is not gone past`, async () => {
+      await start(live, [stopper(how, 1)]);
+      await park("a", "b", "c");
+      await approve("a");
+      await sleep(100);
+      await approve("b");
+      await until(async () => (await inbox()).inbox.length === 2);
+      await sleep(100);
+      expect(llm.calls).toHaveLength(1);
+      expect(acted).toHaveLength(0);
+      llm.script.push({ text: "m" }, ACT, { text: "c read" });
+      await send("news?");
+      expect(turnsReading("approved-a")).toBe(1);
+      expect(turnsReading("approved-b")).toBe(1);
+      await approve("c");
+      await until(() => acted.length === 1);
+      await until(() =>
+        chatSink.received.some(
+          (x) => (x.body as AgentResult).text === "c read",
+        ),
+      );
+    });
+  }
 });
 
 describe("an outcome alone is never read without the hook's consent", () => {
@@ -625,6 +782,62 @@ describe("an outcome alone is never read without the hook's consent", () => {
     expect(asks).toBe(2);
     expect(llm.calls).toHaveLength(2);
     expect((await inbox()).inbox).toHaveLength(1);
+  });
+
+  /**
+   * @case A second approval lands after a revival whose refusal was waived was claimed
+   * @preconditions A message waits beside the first approval; the hook declines its first call and accepts its second
+   * @expectedResult The message's turn does not read the second approval; a turn with authority does
+   */
+  test("a waived refusal does not cover an outcome that lands after the claim", async () => {
+    let asks = 0;
+    await start((p, o) => (++asks === 1 ? undefined : live!(p, o)));
+    const g = gate();
+    let claimed = false;
+    onFirstChatClaim(async (claim) => {
+      const out = await claim();
+      claimed = true;
+      await g.opened;
+      return out;
+    });
+    llm.script.push({ toolCalls: [ask("a"), ask("b")] }, HOLD, { text: "0" });
+    llm.script.push({ text: "answered" }, ACT, { text: "2" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(2);
+    await send("and this?");
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 2);
+    holds[0]!.open();
+    await first;
+    await until(() => claimed);
+    await approve("b");
+    await until(async () => (await inbox()).inbox.length === 3);
+    g.open();
+    await until(() => acted.length === 1);
+    expect(asks).toBe(2);
+    expect(turnsReading("approved-b")).toBe(1);
+  });
+
+  /**
+   * @case A person's message is queued behind a turn that then fails
+   * @preconditions No background call is outstanding; the hook would accept
+   * @expectedResult The message is answered on the route, without authority, as behind a turn that succeeds
+   */
+  test("a message queued behind a failed turn is answered on the route", async () => {
+    await start(live);
+    llm.script.push(HOLD, { fail: "outage" }, ACT, { text: "answered" });
+    const first = send("go").catch((err: unknown) => err);
+    await until(() => held === 1);
+    await send("and this?");
+    holds[0]!.open();
+    expect(await first).toBeInstanceOf(Error);
+    await until(() =>
+      chatSink.received.some(
+        (x) => (x.body as AgentResult).text === "answered",
+      ),
+    );
+    expect(acted).toHaveLength(0);
   });
 
   /**
@@ -704,15 +917,11 @@ describe("an outcome that overtakes a message's revival", () => {
     });
     const g = gate();
     let claimed = false;
-    const real = store.markResumed.bind(store);
-    store.markResumed = async (id, by) => {
-      const parked = await store.get(id);
-      if (parked?.routeId === "chat" && !claimed) {
-        claimed = true;
-        await g.opened;
-      }
-      return real(id, by);
-    };
+    onFirstChatClaim(async (claim) => {
+      claimed = true;
+      await g.opened;
+      return claim();
+    });
     const first = send("go");
     await until(() => held === 1);
     await linked(1);
@@ -751,25 +960,49 @@ describe("failure, boot and stop", () => {
     await start(live);
     await park("a", "b");
     const g = gate();
-    let failing = 0;
-    const real = store.markResumed.bind(store);
-    store.markResumed = async (id, by) => {
-      const parked = await store.get(id);
-      if (parked?.routeId === "chat" && ++failing === 1) {
-        await g.opened;
-        throw new Error("store down");
-      }
-      return real(id, by);
-    };
+    let failing = false;
+    onFirstChatClaim(async () => {
+      failing = true;
+      await g.opened;
+      throw new Error("store down");
+    });
     llm.script.push(ACT, { text: "1" });
     await approve("a");
-    await until(() => failing === 1);
+    await until(() => failing);
     await approve("b");
     await until(async () => (await inbox()).inbox.length === 2);
     g.open();
     await until(() => acted.length === 1);
     await until(settledIdle);
     expect(llm.calls).toHaveLength(2);
+  });
+
+  /** Stop on one parked call, and leave the record as a crash mid-turn would. */
+  async function cutShort(
+    left: Pick<AgentSessionRecord, "background" | "inbox">,
+  ): Promise<void> {
+    await park("a");
+    await t!.stop();
+    await updateRecord(
+      new AgentSessionStore(recordsFor(store), store),
+      "s",
+      "max",
+      (r) => ({
+        ...r,
+        ...left,
+        turn: { exchangeId: "gone", startedAt: new Date().toISOString() },
+      }),
+    );
+  }
+  const approved = (): AgentInboxMessage => ({
+    kind: "background",
+    id: "i1",
+    handle: "park:x",
+    tool: "direct__park",
+    by: "alice",
+    at: new Date().toISOString(),
+    status: "completed",
+    result: { verdict: "approved-a" },
   });
 
   /**
@@ -779,34 +1012,50 @@ describe("failure, boot and stop", () => {
    */
   test("a boot after a turn cut short re-identifies for its settlement", async () => {
     await start(live);
-    await park("a");
-    await t!.stop();
-    await updateRecord(
-      new AgentSessionStore(recordsFor(store), store),
-      "s",
-      "max",
-      (r) => ({
-        ...r,
-        background: [],
-        turn: { exchangeId: "gone", startedAt: new Date().toISOString() },
-        inbox: [
-          {
-            kind: "background",
-            id: "i1",
-            handle: "park:x",
-            tool: "direct__park",
-            by: "alice",
-            at: new Date().toISOString(),
-            status: "completed",
-            result: { verdict: "approved-a" },
-          },
-        ],
-      }),
-    );
+    await cutShort({ background: [], inbox: [approved()] });
     llm.script.push(ACT, { text: "1" });
     await start(live);
     await until(() => acted.length === 1);
     await until(settledIdle);
+  });
+
+  /**
+   * @case The same boot in an application without a hook
+   * @preconditions The stored record carries a turn marker and one completed background entry
+   * @expectedResult One refusal is announced, no turn runs, and the approval stays in the inbox
+   */
+  test("a boot after a turn cut short is refused without a hook", async () => {
+    await start();
+    await cutShort({ background: [], inbox: [approved()] });
+    await start();
+    await until(() => refused.length === 1);
+    expect(llm.calls).toHaveLength(1);
+    expect((await inbox()).inbox).toHaveLength(1);
+  });
+
+  /**
+   * @case An application without a hook starts on a session whose running call was lost
+   * @preconditions The stored record carries a turn marker and one call that never parked; the caller had a principal
+   * @expectedResult The turn that reports the loss runs, and no refusal is announced
+   */
+  test("a boot that delivers only a lost call does not ask the hook", async () => {
+    await start();
+    await cutShort({
+      background: [
+        {
+          handle: "hold:x",
+          tool: "direct__hold",
+          by: "alice",
+          startedAt: new Date().toISOString(),
+        },
+      ],
+      inbox: [],
+    });
+    llm.script.push({ text: "noted" });
+    await start();
+    await until(() => llm.calls.length === 2);
+    await until(settledIdle);
+    expect(refused).toHaveLength(0);
   });
 
   /**
