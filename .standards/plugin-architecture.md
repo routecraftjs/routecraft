@@ -154,6 +154,9 @@ The ops plugin's dispatch route is the other: it reaches the http door
 through an internal source (`dispatchingHttpSource`) that lets the door answer
 the dispatched route's caller refusals as its own. No public option sets it,
 because naming which route's refusals a door answers is a trust decision.
+The third is `LOG_SINK`, the internal port through which the context hands
+every log line to telemetry: a plugin that replaces telemetry gets the lines
+only from the `logger` the application passes.
 
 **`@routecraft/routecraft/internal` is not part of equal reach.** It holds
 what sibling `@routecraft/*` packages share (the adapter-override hooks

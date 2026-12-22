@@ -793,7 +793,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Management API request refused",
     suggestion:
-      "The management API refused a paging argument rather than interpreting it. A `limit` must be a positive integer within the server-side maximum: it is refused rather than clamped because a caller that asked for 10000 and silently received a bounded page cannot tell a truncated answer from a complete one. A cursor must be the `nextCursor` from the previous page, passed back unchanged, and it is valid only for the filter that produced it: a cursor pages one result set, so changing a filter starts a new listing rather than resuming an old one under new terms. A telemetry rollup read is refused the same way when its window or resolution cannot be answered whole: send zoned times, narrow the window or widen the resolution.",
+      "The management API refused a paging argument rather than interpreting it. A `limit` must be a positive integer within the server-side maximum: it is refused rather than clamped because a caller that asked for 10000 and silently received a bounded page cannot tell a truncated answer from a complete one. A cursor must be the `nextCursor` from the previous page, passed back unchanged, and it is valid only for the filter that produced it: a cursor pages one result set, so changing a filter starts a new listing rather than resuming an old one under new terms. A telemetry rollup read is refused the same way when its window or resolution cannot be answered whole: send zoned times, narrow the window or widen the resolution. So is a record search that is too long or compares with something that is not a number.",
     docs: `${DOCS_BASE}#rc-5059`,
     retryable: false,
   },

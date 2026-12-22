@@ -97,9 +97,13 @@ export const CREATE_EVENTS_EXCHANGE_ID_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_events_trace ON events(exchange_id, context_id, timestamp);
 DROP INDEX IF EXISTS idx_events_exchange_id`;
 
-/** Index on events.correlation_id for correlation chain event lookups. */
+/**
+ * Index on events by correlation id and time, for reading a journey in order.
+ * It replaces an earlier index on the id alone.
+ */
 export const CREATE_EVENTS_CORRELATION_ID_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_events_correlation_id ON events(correlation_id)`;
+CREATE INDEX IF NOT EXISTS idx_events_journey ON events(correlation_id, timestamp);
+DROP INDEX IF EXISTS idx_events_correlation_id`;
 
 /** Create the exchange_snapshots table for storing exchange headers and body. */
 export const CREATE_EXCHANGE_SNAPSHOTS_TABLE = `
@@ -138,13 +142,13 @@ CREATE TABLE IF NOT EXISTS logs (
 export const CREATE_LOGS_TIMESTAMP_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs(timestamp)`;
 
-/** Index on logs.exchange_id, for the lines of one exchange. */
+/** Index on logs by exchange and time, for the lines of one exchange. */
 export const CREATE_LOGS_EXCHANGE_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_logs_exchange_id ON logs(exchange_id) WHERE exchange_id IS NOT NULL`;
+CREATE INDEX IF NOT EXISTS idx_logs_exchange_id ON logs(exchange_id, timestamp) WHERE exchange_id IS NOT NULL`;
 
-/** Index on logs.correlation_id, for the lines of one journey. */
+/** Index on logs by correlation id and time, for the lines of one journey. */
 export const CREATE_LOGS_CORRELATION_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_logs_correlation_id ON logs(correlation_id) WHERE correlation_id IS NOT NULL`;
+CREATE INDEX IF NOT EXISTS idx_logs_correlation_id ON logs(correlation_id, timestamp) WHERE correlation_id IS NOT NULL`;
 
 /**
  * Create the rollups table: one row per instrument, label set, resolution

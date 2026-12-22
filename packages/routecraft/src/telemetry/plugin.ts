@@ -164,6 +164,11 @@ function resolveLogs(
     });
   }
   if (redact !== undefined) {
+    if (!Array.isArray(redact)) {
+      throw rcError("RC5003", undefined, {
+        message: "telemetry.sqlite.logs.redact must be a list of paths.",
+      });
+    }
     try {
       lineSerializer("info", redact);
     } catch (error: unknown) {

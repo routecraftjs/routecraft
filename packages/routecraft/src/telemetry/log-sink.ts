@@ -110,8 +110,17 @@ function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+/** The route a line's bindings name. */
+function routeOf(bindings: {
+  readonly route?: unknown;
+  readonly routeId?: unknown;
+}): string | undefined {
+  return textOf(bindings.route) ?? textOf(bindings.routeId);
+}
+
 /** What a line's bindings say about where it came from. */
 interface Scope {
+  readonly route: string | undefined;
   readonly routeId: string | undefined;
   readonly exchangeId: string | undefined;
   readonly muted: boolean;
@@ -119,14 +128,15 @@ interface Scope {
 
 function scopeOf(bindings: LogBindings, outer: Scope): Scope {
   return {
-    routeId:
-      textOf(bindings["route"]) ?? textOf(bindings["routeId"]) ?? outer.routeId,
+    route: textOf(bindings["route"]) ?? outer.route,
+    routeId: textOf(bindings["routeId"]) ?? outer.routeId,
     exchangeId: textOf(bindings["exchangeId"]) ?? outer.exchangeId,
     muted: outer.muted || bindings["plugin"] === TELEMETRY_PLUGIN_ID,
   };
 }
 
 const NO_SCOPE: Scope = {
+  route: undefined,
   routeId: undefined,
   exchangeId: undefined,
   muted: false,
@@ -193,10 +203,8 @@ export class LogStoreSink implements Logger {
 
   #wants(scope: Scope): boolean {
     if (scope.muted) return false;
-    if (
-      scope.routeId !== undefined &&
-      this.#host.isRouteExcluded(scope.routeId)
-    ) {
+    const routeId = routeOf(scope);
+    if (routeId !== undefined && this.#host.isRouteExcluded(routeId)) {
       return false;
     }
     return (
@@ -323,8 +331,7 @@ export function rowOf(entry: BufferedLog): LogRow {
     body: body === undefined ? "" : String(body),
     attributes: JSON.stringify(attributes),
     contextId: textOf(attributes["contextId"]) ?? null,
-    routeId:
-      textOf(attributes["route"]) ?? textOf(attributes["routeId"]) ?? null,
+    routeId: routeOf(attributes) ?? null,
     exchangeId: textOf(attributes["exchangeId"]) ?? null,
     correlationId: textOf(attributes["correlationId"]) ?? null,
     traceId: entry.traceId ?? null,

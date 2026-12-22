@@ -44,3 +44,17 @@ export function isoTime(value: string, field: string): string {
   const finer = /[1-9]/.test(fraction.slice(3)) ? 1 : 0;
   return new Date(ms + finer).toISOString();
 }
+
+/**
+ * Stored event details without their `_snapshot` payloads, at every level.
+ * A payload is what a caller sent, which only `ops:snapshots:read` opens.
+ *
+ * @throws SyntaxError when the text is not JSON
+ */
+export function parseWithoutSnapshots(text: string): unknown {
+  return text.includes('"_snapshot"')
+    ? JSON.parse(text, (key, value: unknown) =>
+        key === "_snapshot" ? undefined : value,
+      )
+    : JSON.parse(text);
+}

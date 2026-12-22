@@ -9,7 +9,8 @@ import {
   type CursorScope,
 } from "../plugins/ops/pagination.ts";
 import { SEVERITY_NUMBERS } from "./log-sink.ts";
-import { isoTime, pageLimit } from "./query-values.ts";
+import { DAY_MS } from "./meter.ts";
+import { isoTime, pageLimit, parseWithoutSnapshots } from "./query-values.ts";
 import {
   likePatternOf,
   matchesSearch,
@@ -18,14 +19,16 @@ import {
 } from "./record-search.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 
-const DEFAULT_RANGE_MS = 86_400_000;
+const DEFAULT_RANGE_MS = DAY_MS;
 
 /** How long one read searches before it answers with what it has. */
 const READ_BUDGET_MS = 1_000;
 
-/** Rows one slice scans, adjusted between these to stay near the target time. */
+/**
+ * Rows one slice scans, adjusted between these to stay near the target time.
+ * It starts at the minimum, since the size of the rows is not known yet.
+ */
 const MIN_SLICE_ROWS = 100;
-const FIRST_SLICE_ROWS = 1_000;
 const MAX_SLICE_ROWS = 10_000;
 const SLICE_TARGET_MS = 10;
 
@@ -75,23 +78,26 @@ interface Condition {
   readonly params: readonly unknown[];
 }
 
-/** The conditions an index answers, which bound what a slice scans. */
-function scanConditions(
+/**
+ * What a slice scans: the rows of any of these conditions, each answered by
+ * an index of its own. A journey is two of them, because no single index
+ * orders `exchange = ? OR correlation = ?` by time.
+ */
+function scanBranches(
   { query }: Filter,
   exchange: string,
   correlation: string,
 ): Condition[] {
-  const conditions: Condition[] = [];
-  if (query.exchangeId !== undefined) {
-    conditions.push({ sql: `${exchange} = ?`, params: [query.exchangeId] });
-  }
-  if (query.correlationId !== undefined) {
-    conditions.push({
-      sql: `(${exchange} = ? OR ${correlation} = ?)`,
-      params: [query.correlationId, query.correlationId],
-    });
-  }
-  return conditions;
+  const { exchangeId, correlationId } = query;
+  const ofExchange: Condition = {
+    sql: exchangeId === undefined ? "" : ` AND ${exchange} = ?`,
+    params: exchangeId === undefined ? [] : [exchangeId],
+  };
+  if (correlationId === undefined) return [ofExchange];
+  return [exchange, correlation].map((column) => ({
+    sql: ` AND ${column} = ?${ofExchange.sql}`,
+    params: [correlationId, ...ofExchange.params],
+  }));
 }
 
 /**
@@ -154,7 +160,7 @@ class RecordSource {
   readonly #scan: (from: Position, below: Position) => StoredRecord[];
   readonly #filter: Filter;
   #position: Position;
-  #sliceRows = FIRST_SLICE_ROWS;
+  #sliceRows = MIN_SLICE_ROWS;
 
   constructor(
     store: RecordStore,
@@ -169,17 +175,12 @@ class RecordSource {
     const correlation = isLog
       ? "correlation_id"
       : store.eventIdColumn("correlation");
-    const scanned = scanConditions(filter, exchange, correlation);
+    const branches = scanBranches(filter, exchange, correlation);
     const matched = rowConditions(kind, filter);
-    // The unary plus keeps the planner off the time index, which would walk
-    // the whole range to find the few rows an id index names.
-    const time = scanned.length > 0 ? "+timestamp" : "timestamp";
     const table = isLog ? "logs" : "events";
-    const range = `${time} >= ? AND ${time} <= ? AND (${time}, id) < (?, ?)`;
-    const and = (conditions: readonly Condition[]): string =>
-      conditions.map(({ sql }) => ` AND ${sql}`).join("");
-    const paramsOf = (conditions: readonly Condition[]): unknown[] =>
-      conditions.flatMap(({ params }) => params);
+    const range =
+      "timestamp >= ? AND timestamp <= ? AND (timestamp, id) < (?, ?)";
+    const newestFirst = "ORDER BY timestamp DESC, id DESC";
     const columns = isLog
       ? `severity_text AS level, body, attributes AS text, route_id AS routeId,
          trace_id AS traceId, span_id AS spanId`
@@ -187,13 +188,20 @@ class RecordSource {
          NULL AS traceId, NULL AS spanId`;
 
     const edge = store.db.prepare(
-      `SELECT timestamp, id FROM ${table} WHERE ${range}${and(scanned)}
-       ORDER BY ${time} DESC, id DESC LIMIT 1 OFFSET ?`,
+      `${branches
+        .map(
+          ({ sql }) => `SELECT * FROM (SELECT timestamp, id FROM ${table}
+         WHERE ${range}${sql} ${newestFirst} LIMIT ?)`,
+        )
+        .join(" UNION ")} ${newestFirst} LIMIT 1 OFFSET ?`,
     );
     this.#edge = ([timestamp, id], rows) => {
       const row = edge.get(
-        ...[filter.from, timestamp, timestamp, id],
-        ...paramsOf(scanned),
+        ...branches.flatMap(({ params }) => [
+          ...[filter.from, timestamp, timestamp, id],
+          ...params,
+          rows,
+        ]),
         rows - 1,
       ) as { timestamp: string; id: number } | null | undefined;
       return row ? [row.timestamp, row.id] : END;
@@ -202,15 +210,22 @@ class RecordSource {
       `SELECT id, timestamp, context_id AS contextId, ${exchange} AS exchangeId,
          ${correlation} AS correlationId, ${columns}
        FROM ${table}
-       WHERE ${range} AND (${time}, id) >= (?, ?)${and(scanned)}${and(matched)}
-       ORDER BY ${time} DESC, id DESC`,
+       WHERE id IN (${branches
+         .map(
+           ({ sql }) => `SELECT id FROM ${table}
+         WHERE ${range} AND (timestamp, id) >= (?, ?)${sql}`,
+         )
+         .join(" UNION ")})${matched.map(({ sql }) => ` AND ${sql}`).join("")}
+       ${newestFirst}`,
     );
     this.#scan = (from, [timestamp, id]) =>
       scan.all(
-        ...[from[0] > filter.from ? from[0] : filter.from],
-        ...[timestamp, timestamp, id, ...from],
-        ...paramsOf(scanned),
-        ...paramsOf(matched),
+        ...branches.flatMap(({ params }) => [
+          from[0] > filter.from ? from[0] : filter.from,
+          ...[timestamp, timestamp, id, ...from],
+          ...params,
+        ]),
+        ...matched.flatMap(({ params }) => params),
       ) as StoredRecord[];
   }
 
@@ -284,11 +299,7 @@ function recordOf(kind: RecordKind, row: StoredRecord): TelemetryRecord {
  */
 function attributesOf(text: string): Record<string, unknown> {
   try {
-    const parsed: unknown = text.includes('"_snapshot"')
-      ? JSON.parse(text, (key, value: unknown) =>
-          key === "_snapshot" ? undefined : value,
-        )
-      : JSON.parse(text);
+    const parsed = parseWithoutSnapshots(text);
     return parsed !== null &&
       typeof parsed === "object" &&
       !Array.isArray(parsed)

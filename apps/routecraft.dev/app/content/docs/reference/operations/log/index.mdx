@@ -39,7 +39,7 @@ Keep the message a fixed string and put everything that varies in `bindings`, so
 - **It cannot fail the exchange.** A `level` or `bindings` function that throws, or that tries a write, costs the line and nothing else: one `warn` line, `Log line could not be built`, with the error and the message of the line it replaces, and the route carries on.
 - **It cannot log an error.** The levels stop at `warn`. A failure is logged once, at the boundary that handles it; a step that logged it too would report every failure twice. To add context to a failure, use [`.error()`](/docs/reference/operations/error).
 
-When the logger does not write at the line's level, `bindings` is never called.
+When neither the logger nor the [telemetry store](/docs/introduction/monitoring#log-lines) wants the line's level, `bindings` is never called. The store wants `info` and above by default, so with telemetry on `info` bindings are evaluated even when the logger prints only `warn`.
 
 ## Step events and resumes
 

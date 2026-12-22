@@ -148,7 +148,7 @@ The store keeps the application's log lines beside its events: everything writte
 
 A line is redacted before it is stored: the credential headers of [`DEFAULT_REDACT`](/docs/reference/configuration#redaction), the paths of a logger Routecraft built, and the paths in `logs.redact`. The paths that a logger of your own redacts cannot be read, so repeat them in `logs.redact`. Telemetry warns at start until you do; `redact: []` says there are none.
 
-Lines are written in the background, up to a second after they are logged. A line longer than 32,768 characters is cut and marked with `log.truncated`. Storing never fails the code that logs: a line the store cannot take is dropped and counted on `routecraft.logs.dropped`. Not stored are lines logged before the telemetry plugin starts or after it stops, lines written to `defaultLogger()` or a logger of your own directly, and telemetry's own.
+Lines are written in the background, up to a second after they are logged. A line longer than 32,768 characters is cut and marked with `log.truncated`. Storing never fails the code that logs: a line the store cannot take is dropped and counted on `routecraft.logs.dropped`. Not stored are lines logged before the telemetry plugin binds or after it stops, lines written to `defaultLogger()` or a logger of your own directly, and telemetry's own.
 
 ### Reading the store
 
@@ -208,7 +208,7 @@ It filters by `kind` (`log` or `event`), `level` (the lowest returned), `routeId
 
 A search reads the rows of the range in slices and lets other work run in between. It stops after about a second and returns what it found with a `next` cursor, so a page can be short, or empty, while `next` is set: read on until it is absent. A search holds at most 1,000 characters and 20 terms; one it cannot read is `RC5059`. A `_snapshot` payload in an event is never returned and never matches.
 
-The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it. With the [ops plugin](/docs/reference/plugins/opsplugin#reading-the-telemetry-store) beside it, the same reads are ops routes and MCP tools: `GET /ops/exchanges`, `/ops/events/history`, `/ops/metrics` and the rest.
+The reader returns what is stored and nothing more: a snapshot exists only when `captureSnapshots` was on, and an excluded route has no exchanges to read. `craft tui` reads through it. With the [ops plugin](/docs/reference/plugins/opsplugin#reading-the-telemetry-store) beside it, the same reads are ops routes and MCP tools: `GET /ops/exchanges`, `/ops/events/history`, `/ops/metrics` and the rest. `records()` has no route or tool there yet, and `craft tui` does not show log lines.
 
 ### Meter and rollups \{#meter}
 

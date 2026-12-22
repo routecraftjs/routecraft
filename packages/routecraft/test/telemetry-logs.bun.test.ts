@@ -159,13 +159,20 @@ describe("storing log lines", () => {
 
   /**
    * @case A level the store alone wants reads as enabled
-   * @preconditions A logger at warn, the store at info, and the same without telemetry
-   * @expectedResult info is enabled with telemetry and debug is not; without telemetry the context hands out the logger's own child
+   * @preconditions A logger at warn with the store at info, then the same logger without telemetry
+   * @expectedResult info is enabled with telemetry and debug is not; without telemetry info is not enabled either
    */
   test("reports the lower of the two levels as enabled", async () => {
     const built = await build({}, {}, orders());
     expect(built.ctx.logger.isLevelEnabled("info")).toBe(true);
     expect(built.ctx.logger.isLevelEnabled("debug")).toBe(false);
+    await built.stop();
+
+    t = await testContext()
+      .with({ logger: createLogger({ file: join(dir, "app.log") }) })
+      .routes(orders())
+      .build();
+    expect(t.ctx.logger.isLevelEnabled("info")).toBe(false);
   });
 
   /**
@@ -235,6 +242,42 @@ describe("storing log lines", () => {
     db.close();
     expect(rows).toContain("Mailed");
     expect(rows).not.toContain("SECRET");
+  });
+
+  /**
+   * @case A child of a Routecraft logger given to the context keeps its redaction in the store
+   * @preconditions The context's logger is a child of a logger redacting `token`, and the store redacts another path
+   * @expectedResult The token is replaced in the stored line
+   */
+  test("reads the redaction of a child logger", async () => {
+    const logger = createLogger({
+      file: join(dir, "app.log"),
+      redact: ["token"],
+    }).child({ service: "api" });
+    const built = await build({ logs: { redact: ["other"] } }, { logger });
+    built.ctx.logger.info({ token: "SECRET" }, "Called");
+    await built.stop();
+    const [line] = await logs({ search: "called" });
+    expect(line?.attributes["token"]).toBe("[Redacted]");
+  });
+
+  /**
+   * @case A line of one route that names another belongs to the route it is stored under
+   * @preconditions Route "quiet" excluded; a logger bound to "orders" logs a line about "quiet"
+   * @expectedResult The line is stored, under "orders"
+   */
+  test("judges exclusion by the route the line is stored under", async () => {
+    const built = await build(
+      {},
+      {},
+      craft().id("quiet").tag("ops").from(simple("hello")).to(noop()),
+    );
+    built.ctx.logger
+      .child({ route: "orders" })
+      .info({ routeId: "quiet" }, "Resumed the other");
+    await built.stop();
+    const [line] = await logs({ search: "resumed" });
+    expect(line?.routeId).toBe("orders");
   });
 
   /**
@@ -380,8 +423,8 @@ describe("storing log lines", () => {
 
   /**
    * @case An unusable level or redaction path is refused when the plugin is made
-   * @preconditions A level that is none, and a path pino cannot parse
-   * @expectedResult Both throw RC5003 naming the option
+   * @preconditions A level that is none, a path pino cannot parse, and a path that is not in a list
+   * @expectedResult Each throws RC5003 naming the option
    */
   test("refuses options that cannot work", () => {
     expect(() =>
@@ -389,6 +432,9 @@ describe("storing log lines", () => {
     ).toThrow(/logs\.level/);
     expect(() =>
       telemetryPlugin({ sqlite: { logs: { redact: ["a[b"] } } }),
+    ).toThrow(/logs\.redact/);
+    expect(() =>
+      telemetryPlugin({ sqlite: { logs: { redact: "token" as never } } }),
     ).toThrow(/logs\.redact/);
   });
 });

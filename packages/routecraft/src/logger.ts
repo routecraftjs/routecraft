@@ -322,7 +322,7 @@ function prettyDestination(fd: 1 | 2, required: boolean): unknown {
   }
 }
 
-/** The redaction paths of every logger built here, for {@link redactPathsOf}. */
+/** The redaction paths of every logger built here and of its children, for {@link redactPathsOf}. */
 const REDACT_PATHS = new WeakMap<Logger, readonly string[]>();
 
 /**
@@ -344,6 +344,7 @@ function build(
   prettyRequired: boolean,
   diverted?: (reason: string) => void,
 ): Logger {
+  const redact = [...new Set([...DEFAULT_REDACT, ...(options.redact ?? [])])];
   const settings = {
     level: options.level ?? "warn",
     formatters: {
@@ -352,14 +353,15 @@ function build(
       },
     },
     serializers: { err: serializeError },
-    redact: [...new Set([...DEFAULT_REDACT, ...(options.redact ?? [])])],
+    redact,
+    onChild: (child: Logger) => void REDACT_PATHS.set(child, redact),
   };
   const fd = options.stream === "stderr" ? 2 : 1;
   if (options.pretty === true && options.file === undefined) {
     const pretty = prettyDestination(fd, prettyRequired);
     if (pretty !== undefined) {
       const logger = pino(settings, pretty as Destination);
-      REDACT_PATHS.set(logger, settings.redact);
+      REDACT_PATHS.set(logger, redact);
       return logger;
     }
   }
@@ -368,7 +370,7 @@ function build(
     settings,
     openDestination(options.file, fd, (why) => (reason = why)),
   );
-  REDACT_PATHS.set(logger, settings.redact);
+  REDACT_PATHS.set(logger, redact);
   if (reason !== undefined) {
     logger.warn(
       { file: options.file, reason },
