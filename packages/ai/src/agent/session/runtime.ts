@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   anySignal,
+  authorityOf,
   decodeCursor,
   HeadersKeys,
   rcCodeOf,
@@ -182,11 +183,13 @@ interface Revival {
   /** The latest wake that arrived meanwhile, served if this revival runs no turn. */
   again?: { readonly wokenBy?: string };
   /**
-   * The inbox entries a revival sent off without the hook was judged on. An
-   * outcome that lands after that is not read by its turn, which carries no
-   * authority: the turn's boundary delivers it, re-identified.
+   * The only outcomes a revival sent off without authority may read. The
+   * rest are left for its turn's boundary, which asks the hook. Empty when a
+   * message goes ahead of every outcome.
    */
   judged?: ReadonlySet<string>;
+  /** The exchange whose outcome this revival leaves for the turn after it. */
+  leftBy?: string | undefined;
 }
 
 /** A turn this process is running. */
@@ -504,7 +507,7 @@ export class AgentSessionRuntime {
     if (arrived) {
       this.reviving.delete(k);
       // The outcome this turn leaves in the inbox keeps the run it came from.
-      const by = revival.judged && revival.again?.wokenBy;
+      const by = revival.judged && (revival.again?.wokenBy ?? revival.leftBy);
       if (by !== undefined) this.settledDuring.set(k, by);
     }
     const running = this.active.get(k);
@@ -516,7 +519,7 @@ export class AgentSessionRuntime {
         k,
         req,
         req.message,
-        arrived ? revival.judged : undefined,
+        arrived ? revival.judged : isRestored(req) ? new Set() : undefined,
       ).outcome;
     }
     if (req.message === undefined) {
@@ -573,10 +576,9 @@ export class AgentSessionRuntime {
     // The turn ended while the message was being written, this caller
     // interrupted it, or this caller holds: either way the message is in
     // the inbox and is answered by whichever turn consumes it. Wait for
-    // that turn. A turn
-    // that fails propagates whether or not it read the message: one that
-    // failed before reaching the inbox failed on the store, and starting
-    // another against the same fault would spin.
+    // that turn. A failure propagates from a turn that read the message, and
+    // from one that never reached the inbox: that one failed on the store,
+    // and starting another against the same fault would spin.
     for (;;) {
       // Once shutdown began, a turn nobody is running must not be started
       // here either: the message is in the record for the next process.
@@ -589,8 +591,14 @@ export class AgentSessionRuntime {
       }
       const current = this.active.get(k) ?? (await this.nextTurn(k, req, id));
       if (current === undefined) continue;
-      const result = await current.outcome;
-      if (current.consumed.has(id)) return result;
+      let result: AgentResult | undefined;
+      try {
+        result = await current.outcome;
+      } catch (err: unknown) {
+        // Otherwise it left this message to the turn after it.
+        if (current.consumed.size === 0 || current.consumed.has(id)) throw err;
+      }
+      if (result !== undefined && current.consumed.has(id)) return result;
       if (this.active.has(k)) continue;
       // The turn ended without reading this message and no follow-up took
       // over. Only a message still in the inbox has a turn to wait for; one
@@ -1400,6 +1408,7 @@ export class AgentSessionRuntime {
     judged: ReadonlySet<string> | undefined,
   ): Promise<AgentResult> {
     const { key, exchange, executor } = req;
+    const reidentified = isReidentified(req);
     // What an append landing on this session while it is idle runs on.
     this.lastRequests.set(k, req as AgentTurnRequest<unknown>);
     this.lastRequests.unpin(k);
@@ -1457,11 +1466,11 @@ export class AgentSessionRuntime {
         if (spent !== undefined && next.deferral?.deferralId === spent) {
           next = withoutDeferral(next);
         }
-        const late = (entry: AgentInboxMessage): boolean =>
-          judged !== undefined &&
-          entry.kind === "background" &&
-          !judged.has(entry.id);
-        const inbox = next.inbox.filter((entry) => !late(entry));
+        const left = (entry: AgentInboxMessage): boolean =>
+          entry.kind === "message"
+            ? reidentified
+            : judged !== undefined && !judged.has(entry.id);
+        const inbox = next.inbox.filter((entry) => !left(entry));
         if (incoming === undefined && inbox.length === 0) {
           // A revival with nothing left to consume: another turn got to
           // the inbox first. No model call for an empty user message.
@@ -1477,7 +1486,7 @@ export class AgentSessionRuntime {
           // field gates who may list and read the session.
           ...(next.owner === undefined ? { owner: req.by } : {}),
           messages: [...next.messages, user],
-          inbox: next.inbox.filter(late),
+          inbox: next.inbox.filter(left),
           turn: {
             exchangeId: exchange.id,
             startedAt: new Date().toISOString(),
@@ -1517,7 +1526,7 @@ export class AgentSessionRuntime {
             agent: req.agent,
             id: key,
             status: "idle",
-            queued: 0,
+            queued: after.inbox.length,
           },
         };
       }
@@ -1625,6 +1634,9 @@ export class AgentSessionRuntime {
             fallback: { k, req },
             wokenBy,
           });
+        } else if (reidentified && wakeOf(boundary.inbox) === "message") {
+          this.active.delete(k);
+          this.logMessageWaits(req);
         } else {
           this.followUpInProcess(k, req);
         }
@@ -1753,14 +1765,15 @@ export class AgentSessionRuntime {
    * because that turn's boundary does this itself.
    *
    * A wake that arrives while a revival is in flight is kept on it. The turn
-   * that revival starts reads the whole inbox, so the wake is served by it;
+   * that revival starts, or its boundary, reads what the wake brought;
    * a revival that is refused or fails starts none, and the wake is then
    * delivered again, once however many arrived.
    *
    * A revival core cannot start (the route is gone, its continuation
    * changed, the store refused) is logged and the record stops naming the
    * deferral; the queued messages then run in process when this process has
-   * a request to run them on, and otherwise wait for the next message.
+   * a request to run them on that is not re-identified, and otherwise wait
+   * for the next message.
    *
    * A revived exchange that ends ahead of the agent step (a step hook
    * refused or parked it, a step threw) is logged and nothing runs in its
@@ -1806,13 +1819,14 @@ export class AgentSessionRuntime {
     };
     this.reviving.set(k, revival);
     const run = (async () => {
-      let options: RevivalOptions = {};
+      const woken = wokenBy === undefined ? {} : { exchangeId: wokenBy };
+      let options: RevivalOptions = woken;
       if (wake !== "message") {
         const identified = await this.reidentify(key, agent, deferral, wake);
         // Refused: the continuation stays stored for whatever wakes the
         // session next, and no turn runs in the parked identity's name.
         if (identified === undefined) return;
-        options = identified;
+        options = { ...identified, ...woken };
         // The hook can take long enough for a message to have run a turn,
         // which read the inbox and owns the continuation from there.
         const now = await this.store.load(key).catch((err: unknown) => {
@@ -1830,11 +1844,20 @@ export class AgentSessionRuntime {
         ) {
           return;
         }
-        if (wake === "mixed" && options.reidentified === undefined) {
+        if (
+          options.reidentified !== undefined &&
+          (now.inbox.some(isInterrupt) || wakeOf(now.inbox) === "message")
+        ) {
+          // A message's turn runs restored. Whoever stopped a turn is heard
+          // before the approval is acted on: that boundary asks again.
+          options = {};
+          revival.judged = new Set();
+          if (wakeOf(now.inbox) === "mixed") revival.leftBy = wokenBy;
+        } else if (options.reidentified === undefined && wake === "mixed") {
           // The message a refusal was waived for was read by that turn; what
           // is left is an outcome alone, and its own wake asks the hook again.
           if (wakeOf(now.inbox) === "settlement") return;
-          revival.judged = new Set(now.inbox.map((entry) => entry.id));
+          revival.judged = new Set(inbox.map((entry) => entry.id));
         }
       }
       // eslint-disable-next-line @routecraft/routecraft/restrict-continuation-minting -- the session runtime revives its own stored turn
@@ -1843,7 +1866,7 @@ export class AgentSessionRuntime {
       // eslint-disable-next-line @routecraft/routecraft/restrict-continuation-minting -- same act: no door stands between a session and its turn
       await this.host.continuations.resume(
         { token, input: undefined },
-        wokenBy === undefined ? options : { ...options, exchangeId: wokenBy },
+        options,
       );
       if (this.reviving.get(k) === revival) {
         this.host.logger.error(
@@ -1870,6 +1893,10 @@ export class AgentSessionRuntime {
         // would otherwise stay live in the store with nothing to revive it.
         await this.releaseDeferral(key, agent, deferral).catch(() => undefined);
         if (fallback && !this.active.has(k)) {
+          if (wake === "message" && isReidentified(fallback.req)) {
+            this.logMessageWaits(fallback.req);
+            return;
+          }
           this.followUpInProcess(fallback.k, fallback.req);
         }
       })
@@ -1925,7 +1952,8 @@ export class AgentSessionRuntime {
    * from live state instead, and the framework holds it to the SAME
    * identity, scopes included; anything else, including no hook at all,
    * refuses the revival. An exchange that parked without a principal is
-   * revived as it always was.
+   * revived as it always was. A turn that runs re-identified reads outcomes
+   * only: whoever queued a message does not get the parked person's rights.
    *
    * The hook is bounded by {@link REIDENTIFY_TIMEOUT_MS} and by the runtime
    * stopping, and is handed the signal that carries both so it can cancel
@@ -2044,6 +2072,14 @@ export class AgentSessionRuntime {
     } else if (record.inbox.length > 0 && last && !this.active.has(k)) {
       this.followUpInProcess(k, last);
     }
+  }
+
+  /** Log that a queued message waits for the next one. The caller starts no turn. */
+  private logMessageWaits<T>(req: AgentTurnRequest<T>): void {
+    this.host.logger.error(
+      { agent: req.agent, session: req.key },
+      "Agent session message waits for the next one: only a re-identified exchange is left to run it on",
+    );
   }
 
   /** The boundary turn without a continuation: started here, tracked by the route for drain. */
@@ -2454,6 +2490,31 @@ function wakeOf(inbox: readonly AgentInboxMessage[]): Wake {
   return inbox.every((entry) => entry.kind === "background")
     ? "settlement"
     : "mixed";
+}
+
+/**
+ * Whether a request runs on an exchange revived under a live principal. Read
+ * from the exchange, so a retried step and an in-process follow-up keep it.
+ */
+function isReidentified<T>(req: AgentTurnRequest<T>): boolean {
+  if (req.revived === undefined) return false;
+  const authority = authorityOf(req.exchange);
+  const principal = authority.read(req.exchange);
+  return principal !== undefined && authority.isAuthentic(principal);
+}
+
+/** Whether a request runs on an exchange revived under a principal no gate trusts. */
+function isRestored<T>(req: AgentTurnRequest<T>): boolean {
+  return (
+    req.revived !== undefined &&
+    authorityOf(req.exchange).read(req.exchange) !== undefined &&
+    !isReidentified(req)
+  );
+}
+
+/** Whether an entry is a message that stopped the turn it arrived in. */
+function isInterrupt(entry: AgentInboxMessage): boolean {
+  return entry.kind === "message" && entry.interrupt === true;
 }
 
 /** What {@link settleOrAbort} rejects with when the signal wins, so an abort is never read as a throw. */

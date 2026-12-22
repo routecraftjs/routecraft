@@ -72,6 +72,10 @@ let held: number;
 let laterSteps: Array<Gate | undefined>;
 let acted: string[];
 let refused: string[];
+/** How often the chat route's agent step is attempted. */
+let attempts: number;
+/** Whether a queued caller waits for its reply, as the ACP mount's do. */
+let holding: boolean;
 let chatSink: ReturnType<typeof spy>;
 
 const ask = (name: string) => ({
@@ -159,9 +163,11 @@ async function start(
         .id("chat")
         .input({ body: Chat })
         .from(direct())
+        .retry({ maxAttempts: attempts, backoff: 0 })
         .to(
           agent<Chat>("max", {
             session: (ex) => ex.body.session,
+            hold: holding,
             interrupt: (ex) => ex.body.message === "stop!",
           }),
         )
@@ -250,6 +256,8 @@ beforeEach(() => {
   laterSteps = [];
   acted = [];
   refused = [];
+  attempts = 1;
+  holding = false;
   chatSink = spy();
 });
 afterEach(async () => {
@@ -474,14 +482,21 @@ describe("settlement orders", () => {
 });
 
 describe("a person's message beside a settlement", () => {
+  const bob: Principal = { ...alice, subject: "bob", scopes: [] };
+  /** The text each turn's reply carried downstream, after the queued acknowledgement. */
+  const replies = (): string[] =>
+    chatSink.received
+      .map((r) => (r.body as AgentResult).text)
+      .filter((text) => text !== "");
+  /** One approval and one queued message at the first turn's boundary; every later turn tries the authorized tool. */
   async function mixed(
-    hook?: AgentPluginOptions["reidentify"],
+    hook: AgentPluginOptions["reidentify"] | undefined,
+    turns: number,
     by: Principal = alice,
   ) {
     await start(hook);
-    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" }, ACT, {
-      text: "answered",
-    });
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+    llm.script.push(ACT, { text: "1" }, ACT, { text: "2" });
     const first = send("go");
     await until(() => held === 1);
     await linked(1);
@@ -490,31 +505,316 @@ describe("a person's message beside a settlement", () => {
     await until(async () => (await inbox()).inbox.length === 2);
     holds[0]!.open();
     await first;
-    await until(() =>
-      chatSink.received.some(
-        (r) => (r.body as AgentResult).text === "answered",
-      ),
-    );
+    await until(() => replies().length === turns);
     await until(settledIdle);
     expect(turnsReading("approved-a")).toBe(1);
     expect(turnsReading("and this?")).toBe(1);
   }
+  const together = (): boolean =>
+    userTexts().some(
+      (u) => u.includes("approved-a") && u.includes("and this?"),
+    );
+
   /**
    * @case A boundary inbox holds a person's message and an approval, and the hook accepts
-   * @preconditions Both land while the first turn is running
-   * @expectedResult One turn reads both and the authorized tool works
+   * @preconditions Both land while the first turn is running; each later turn calls the authorized tool
+   * @expectedResult The approval's turn runs first with authority and does not read the message; the message's turn follows and its authorized call is refused
    */
-  test("runs re-identified when the hook accepts", async () => {
-    await mixed(live);
+  test("the approval runs re-identified and the message after it, without authority", async () => {
+    await mixed(live, 3);
+    expect(together()).toBe(false);
+    expect(acted).toHaveLength(1);
+    expect(replies()).toEqual(["0", "1", "2"]);
+    expect(userTexts()[1]).toContain("approved-a");
+    expect(userTexts()[2]).toContain("and this?");
+  });
+  /**
+   * @case The message beside the approval comes from someone else
+   * @preconditions Bob, who has no scopes, queues the message while alice's turn runs; the hook accepts alice
+   * @expectedResult Bob's message is never read by the turn that carries alice's authority
+   */
+  test("another person's message is not read with the parked person's authority", async () => {
+    await mixed(live, 3, bob);
+    expect(together()).toBe(false);
     expect(acted).toHaveLength(1);
   });
   /**
-   * @case The message beside the approval comes from someone without the scope
-   * @preconditions Bob, who has no scopes, queues the message while alice's turn runs; the hook accepts alice
-   * @expectedResult One turn reads both with alice's authority, whoever queued the message
+   * @case A caller interrupts a turn whose approval has already landed
+   * @preconditions Bob's interrupting message and the approval meet at the boundary; the hook accepts alice
+   * @expectedResult Bob's message is read first, without authority, and he gets that turn's reply; the approval's turn follows with authority
    */
-  test("runs as the parked person, whoever queued the message", async () => {
-    await mixed(live, { ...alice, subject: "bob", scopes: [] });
+  test("an interrupting caller is heard before the approval is acted on", async () => {
+    await start(live);
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD);
+    llm.script.push(ACT, { text: "answered" }, ACT, { text: "sent" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 1);
+    const second = send("stop!", bob);
+    await first;
+    holds[0]!.open();
+    expect((await second).text).toBe("answered");
+    await until(settledIdle);
+    await until(() => replies().includes("sent"));
+    expect(together()).toBe(false);
+    expect(userTexts()[1]).toContain("stop!");
+    expect(userTexts()[2]).toContain("approved-a");
+    expect(acted).toHaveLength(1);
+  });
+  /**
+   * @case A second approval lands while the hook is declining for a message beside the first
+   * @preconditions The hook is held until the second outcome is in the inbox, declines once, then accepts
+   * @expectedResult The turn without authority reads the message and the first outcome; the second is asked about again and runs with authority
+   */
+  test("a refusal does not cover an outcome that landed while the hook ran", async () => {
+    const g = gate();
+    let asks = 0;
+    await start(async (p, o) => {
+      if (++asks > 1) return live!(p, o);
+      await g.opened;
+      return undefined;
+    });
+    llm.script.push({ toolCalls: [ask("a"), ask("b")] }, HOLD, { text: "0" });
+    llm.script.push({ text: "1" }, ACT, { text: "2" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(2);
+    await send("and this?", bob);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 2);
+    holds[0]!.open();
+    await first;
+    await until(() => asks === 1);
+    await approve("b");
+    await until(async () => (await inbox()).inbox.length === 3);
+    g.open();
+    await until(() => replies().length === 3);
+    await until(settledIdle);
+    expect(userTexts()[1]).toContain("approved-a");
+    expect(userTexts()[1]).toContain("and this?");
+    expect(userTexts()[1]).not.toContain("approved-b");
+    expect(userTexts()[2]).toContain("approved-b");
+    expect(asks).toBe(2);
+    expect(acted).toHaveLength(1);
+  });
+  for (const [name, hook] of [
+    ["no hook is registered", undefined],
+    ["the hook declines", () => undefined],
+  ] as const) {
+    /**
+     * @case A caller interrupts a turn whose approval has landed, and nobody vouches for the parked person
+     * @preconditions No hook, or one that declines; the message and the approval meet at the boundary
+     * @expectedResult One turn without authority reads both and no outcome is left behind
+     */
+    test(`an interrupting caller and the approval are read together when ${name}`, async () => {
+      await start(hook);
+      llm.script.push({ toolCalls: [ask("a")] }, HOLD);
+      llm.script.push(ACT, { text: "answered" });
+      const first = send("go");
+      await until(() => held === 1);
+      await linked(1);
+      await approve("a");
+      await until(async () => (await inbox()).inbox.length === 1);
+      const second = send("stop!", bob);
+      await first;
+      holds[0]!.open();
+      expect((await second).text).toBe("answered");
+      expect(userTexts()[1]).toContain("approved-a");
+      expect(userTexts()[1]).toContain("stop!");
+      await until(settledIdle);
+      expect(acted).toHaveLength(0);
+      expect(refused).toHaveLength(0);
+    });
+  }
+
+  /** Bob's message and an approval at the first turn's boundary; every later turn tries the authorized tool. */
+  async function besideBob(...before: ScriptedTurn[]): Promise<void> {
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+    llm.script.push(...before, ACT, { text: "1" }, ACT, { text: "2" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    await send("and this?", bob);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 2);
+    holds[0]!.open();
+    await first;
+  }
+  /** Run `around` in place of core's second claim of the chat route's continuation: the message's revival. */
+  function onSecondChatClaim(around: () => Promise<void>): void {
+    const real = store.markResumed.bind(store);
+    let claims = 0;
+    store.markResumed = async (id, by) => {
+      if ((await store.get(id))?.routeId === "chat" && ++claims === 2) {
+        await around();
+      }
+      return real(id, by);
+    };
+  }
+
+  /**
+   * @case The store fails when the message's own revival is claimed
+   * @preconditions The approval's turn ran with alice's authority and its exchange is the only one left in the process
+   * @expectedResult Bob's message is not run on it; it waits and the next message's turn reads it
+   */
+  test("a message whose revival fails does not run on the approval's exchange", async () => {
+    await start(live);
+    onSecondChatClaim(() => Promise.reject(new Error("store down")));
+    await besideBob();
+    await until(() => replies().length === 2);
+    await sleep(100);
+    expect(turnsReading("and this?")).toBe(0);
+    expect(acted).toHaveLength(1);
+    expect((await inbox()).inbox).toHaveLength(1);
+    await send("news?", bob);
+    expect(turnsReading("and this?")).toBe(1);
+    expect(acted).toHaveLength(1);
+  });
+  /**
+   * @case The store refuses the continuation the message would be revived on
+   * @preconditions The approval's turn ran with alice's authority and ends with bob's message queued
+   * @expectedResult Bob's message is not run on alice's exchange; it stays in the inbox
+   */
+  test("a message left without a continuation does not run on the approval's exchange", async () => {
+    await start(live);
+    const real = store.create.bind(store);
+    let saves = 0;
+    store.create = async (record) => {
+      if (record.routeId === "chat" && ++saves === 2) {
+        throw new Error("store down");
+      }
+      return real(record);
+    };
+    await besideBob();
+    await until(() => replies().length === 2);
+    await sleep(100);
+    expect(saves).toBe(2);
+    expect(turnsReading("and this?")).toBe(0);
+    expect(acted).toHaveLength(1);
+    expect((await inbox()).inbox).toHaveLength(1);
+  });
+  /**
+   * @case The approval's turn fails, and its retry starts before the message's revival is claimed
+   * @preconditions The agent step is attempted twice; the claim is slow
+   * @expectedResult No turn that carries alice's authority reads bob's message
+   */
+  test("a retried approval turn does not read the message", async () => {
+    attempts = 2;
+    await start(live);
+    onSecondChatClaim(() => sleep(60));
+    let failures = 0;
+    t!.ctx.on("route:retry:attempt", () => {
+      failures++;
+    });
+    await besideBob({ fail: "outage" });
+    await until(() => turnsReading("and this?") === 1);
+    await until(settledIdle);
+    expect(failures).toBeGreaterThan(0);
+    expect(together()).toBe(false);
+    expect(acted).toHaveLength(0);
+  });
+  /**
+   * @case The message's turn fails and is retried while an approval waits on a slow hook
+   * @preconditions The agent step is attempted twice; the approval lands during the message's turn
+   * @expectedResult The retry leaves the approval, and a turn with authority reads it
+   */
+  test("a retried message turn leaves the approval for a turn with authority", async () => {
+    attempts = 2;
+    await start(async (p, o) => {
+      await sleep(30);
+      return live!(p, o);
+    });
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+    llm.script.push(HOLD, { fail: "outage" }, ACT, { text: "sent" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    await send("and this?", bob);
+    holds[0]!.open();
+    await first;
+    await until(() => held === 2);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 1);
+    holds[1]!.open();
+    await until(() => replies().includes("sent"));
+    expect(turnsReading("approved-a")).toBe(1);
+    expect(acted).toHaveLength(1);
+  });
+  /**
+   * @case Another caller's turn reads the approval while the hook decides, and a message queues behind it
+   * @preconditions The hook accepts after that turn ended, when only the message is left
+   * @expectedResult The message is answered without authority and no empty reply reaches the route's later steps
+   */
+  test("an accepted hook with only a message left runs no empty turn", async () => {
+    const g = gate();
+    await start(async (p, o) => {
+      await g.opened;
+      return live!(p, o);
+    });
+    await park("a", "b");
+    llm.script.push(HOLD, { text: "1" }, ACT, { text: "2" });
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 1);
+    const second = send("news?");
+    await until(() => held === 1);
+    await send("and this?", bob);
+    holds[0]!.open();
+    await second;
+    g.open();
+    await until(() => replies().includes("2"));
+    expect(replies()).toEqual(["asked", "1", "2"]);
+    // The one empty reply is the acknowledgement of bob's message.
+    expect(chatSink.received).toHaveLength(4);
+    expect(acted).toHaveLength(0);
+  });
+  /**
+   * @case The approval's turn fails while another caller holds for the reply to a queued message
+   * @preconditions Bob's message and the approval meet at the boundary; the hook accepts and the model fails once
+   * @expectedResult Bob gets the reply to his own message, not the other turn's error
+   */
+  test("a held caller does not get the approval turn's error", async () => {
+    holding = true;
+    await start(live);
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+    llm.script.push({ fail: "outage" }, { text: "for bob" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    const waiting = send("and this?", bob);
+    await until(async () => (await inbox()).inbox.length === 1);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 2);
+    holds[0]!.open();
+    await first;
+    expect((await waiting).text).toBe("for bob");
+  });
+  /**
+   * @case A second message arrives while the approval's turn is running
+   * @preconditions The approval's re-identified turn is held inside a tool call
+   * @expectedResult Both messages are read once, by one turn without authority, after the approval's turn
+   */
+  test("a message that lands during the approval's turn joins the message turn", async () => {
+    await start(live);
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+    llm.script.push(HOLD, ACT, { text: "1" }, ACT, { text: "2" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    await send("and this?", bob);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 2);
+    holds[0]!.open();
+    await first;
+    await until(() => held === 2);
+    await send("one more", bob);
+    holds[1]!.open();
+    await until(() => replies().length === 3);
+    expect(replies()).toEqual(["0", "1", "2"]);
+    expect(userTexts()[2]).toContain("and this?");
+    expect(userTexts()[2]).toContain("one more");
+    expect(turnsReading("one more")).toBe(1);
     expect(acted).toHaveLength(1);
   });
   /**
@@ -523,7 +823,8 @@ describe("a person's message beside a settlement", () => {
    * @expectedResult One turn answers the message, the authorized tool refuses it, and no refusal is announced
    */
   test("is answered without authority when no hook is registered", async () => {
-    await mixed();
+    await mixed(undefined, 2);
+    expect(together()).toBe(true);
     expect(acted).toHaveLength(0);
     expect(refused).toHaveLength(0);
   });
@@ -533,7 +834,8 @@ describe("a person's message beside a settlement", () => {
    * @expectedResult One turn answers the message, the authorized tool refuses it, and no refusal is announced
    */
   test("is answered without authority when the hook declines", async () => {
-    await mixed(() => undefined);
+    await mixed(() => undefined, 2);
+    expect(together()).toBe(true);
     expect(acted).toHaveLength(0);
     expect(refused).toHaveLength(0);
   });
@@ -1076,6 +1378,38 @@ describe("failure, boot and stop", () => {
     at: new Date().toISOString(),
     status: "completed",
     result: { verdict: "approved-a" },
+  });
+
+  /**
+   * @case An application starts on a session whose inbox holds an approval and another person's message
+   * @preconditions The stored record carries a turn marker, one completed background entry and one message from bob; the hook accepts
+   * @expectedResult The approval's turn runs with authority without the message; the message's turn follows without authority
+   */
+  test("a boot over an approval and a message runs them apart", async () => {
+    await start(live);
+    await cutShort({
+      background: [],
+      inbox: [
+        approved(),
+        {
+          kind: "message",
+          id: "m1",
+          content: "and this?",
+          by: "bob",
+          at: new Date().toISOString(),
+        },
+      ],
+    });
+    llm.script.push(ACT, { text: "1" }, ACT, { text: "2" });
+    await start(live);
+    await until(() => llm.script.length === 0);
+    await until(settledIdle);
+    const read = userTexts().slice(1);
+    expect(read).toHaveLength(2);
+    expect(read[0]).toContain("approved-a");
+    expect(read[0]).not.toContain("and this?");
+    expect(read[1]).toContain("and this?");
+    expect(acted).toHaveLength(1);
   });
 
   /**

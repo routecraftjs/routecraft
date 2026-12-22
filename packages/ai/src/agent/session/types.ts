@@ -82,8 +82,8 @@ export type AgentInboxMessage =
       /**
        * The subject of the principal that posted it, or `null` for an
        * exchange that carried none, so a subject that reads "anonymous" is
-       * still a subject. A
-       * queued message is consumed under whichever turn runs next, so the
+       * still a subject. A queued message is consumed under a later turn,
+       * never one that was revived re-identified, so the
        * attribution travels with the message and is rendered to the model
        * as data: the transcript and the model both see who said it.
        */
@@ -280,8 +280,9 @@ export function isSessionDeferralMarker(
  *   and is answered by the turn that consumes it; `text` is empty.
  * - `interrupted`: this call's turn was interrupted by a later message. The
  *   partial transcript is stored and `text` is empty.
- * - `idle`: a revived continuation found nothing to run, because another
- *   turn had consumed the inbox first; `text` is empty and no model call
+ * - `idle`: a revived continuation found nothing it may read, because
+ *   another turn had consumed the inbox first or only messages are left for
+ *   a turn of their own; `text` is empty and no model call
  *   was made. Only a revived exchange can carry it.
  */
 export interface AgentSessionOutcome {
