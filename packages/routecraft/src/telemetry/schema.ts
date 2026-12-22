@@ -7,6 +7,7 @@ import type { DeferralOutcome } from "../kernel/continuation/types.ts";
  * - events: All framework events (context, route, exchange, step, operation, plugin, error)
  * - routes: Route registration and lifecycle tracking
  * - exchanges: Exchange lifecycle tracking: caller, outcome, duration and failure
+ * - exchange_tags: the tags an exchange carried when it ended or parked
  * - exchange_snapshots: headers and body at an exchange's end, when captured
  * - logs: the application's log lines, after redaction
  * - rollups: meter measurements per series and time bucket, kept apart
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   principal_subject TEXT,
   principal_issuer TEXT,
   actor_subject TEXT,
+  client_id TEXT,
   deferral_id TEXT,
   error_code TEXT,
   error_step INTEGER,
@@ -84,9 +86,30 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_started_at ON exchanges(started_at)`;
 export const CREATE_EXCHANGES_ROUTE_STARTED_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_route_started ON exchanges(route_id, started_at)`;
 
-/** Index on exchanges.correlation_id for correlation chain lookups. */
+/**
+ * Index on exchanges by correlation id and start, for reading a journey in
+ * order. It replaces an earlier index on the id alone.
+ */
 export const CREATE_EXCHANGES_CORRELATION_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_correlation_id ON exchanges(correlation_id)`;
+CREATE INDEX IF NOT EXISTS idx_exchanges_journey ON exchanges(correlation_id, started_at);
+DROP INDEX IF EXISTS idx_exchanges_correlation_id`;
+
+/**
+ * Create the exchange_tags table, one row per tag an exchange carries,
+ * keyed by tag for the tag filter.
+ */
+export const CREATE_EXCHANGE_TAGS_TABLE = `
+CREATE TABLE IF NOT EXISTS exchange_tags (
+  tag TEXT NOT NULL,
+  exchange_id TEXT NOT NULL,
+  context_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (tag, exchange_id, context_id)
+) WITHOUT ROWID`;
+
+/** Index on an exchange's tags, for its row and for retention. */
+export const CREATE_EXCHANGE_TAGS_EXCHANGE_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_exchange_tags_exchange ON exchange_tags(exchange_id, context_id)`;
 
 /**
  * Index on an exchange's events in time order, for exchange-scoped lookups
@@ -187,6 +210,14 @@ CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp)`;
 /** Index on exchanges.principal_subject, for the principal filter. */
 export const CREATE_EXCHANGES_PRINCIPAL_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_principal ON exchanges(principal_subject, principal_issuer)`;
+
+/** Index on exchanges.actor_subject, for the actor filter. */
+export const CREATE_EXCHANGES_ACTOR_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_exchanges_actor ON exchanges(actor_subject)`;
+
+/** Index on exchanges.client_id, for the client filter. */
+export const CREATE_EXCHANGES_CLIENT_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_exchanges_client ON exchanges(client_id)`;
 
 /** Index on exchanges.error_code, for the error code filter. */
 export const CREATE_EXCHANGES_ERROR_CODE_INDEX = `
@@ -319,6 +350,17 @@ export const ADDED_COLUMNS: ReadonlyArray<{
   { table: "exchanges", column: "actor_subject", definition: "TEXT" },
   {
     table: "exchanges",
+    column: "client_id",
+    definition: "TEXT",
+    backfill: fillFrom(
+      CALLER_EVENTS,
+      "MIN",
+      { client_id: "$.principal.clientId" },
+      "json_type(details, '$.principal.clientId') = 'text'",
+    ),
+  },
+  {
+    table: "exchanges",
     column: "deferral_id",
     definition: "TEXT",
     backfill: `${fillFrom(
@@ -350,6 +392,8 @@ export const POST_MIGRATION_DDL = [
   CREATE_EVENTS_CORRELATION_ID_INDEX,
   CREATE_EXCHANGES_CAUSATION_INDEX,
   CREATE_EXCHANGES_PRINCIPAL_INDEX,
+  CREATE_EXCHANGES_ACTOR_INDEX,
+  CREATE_EXCHANGES_CLIENT_INDEX,
   CREATE_EXCHANGES_ERROR_CODE_INDEX,
   CREATE_EXCHANGES_DEFERRAL_INDEX,
   CREATE_SNAPSHOTS_CAPTURED_INDEX,
@@ -369,6 +413,8 @@ export const ALL_DDL = [
   CREATE_EXCHANGES_ROUTE_STARTED_INDEX,
   CREATE_EXCHANGES_CORRELATION_INDEX,
   CREATE_EXCHANGE_SNAPSHOTS_TABLE,
+  CREATE_EXCHANGE_TAGS_TABLE,
+  CREATE_EXCHANGE_TAGS_EXCHANGE_INDEX,
   CREATE_ROLLUPS_TABLE,
   CREATE_ROLLUPS_AGE_INDEX,
   CREATE_LOGS_TABLE,

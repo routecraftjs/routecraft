@@ -56,6 +56,8 @@ export interface ExchangeCaller {
   readonly issuer?: string;
   /** The outermost actor, stored only when it is not the subject. */
   readonly actor?: string;
+  /** The OAuth client the caller came through. */
+  readonly client?: string;
 }
 
 /** What the row records about a failure. */
@@ -78,7 +80,8 @@ export interface ExchangeFailure {
  */
 const CALLER_UPDATE = `principal_subject = COALESCE(?, principal_subject),
   principal_issuer = CASE WHEN ? IS NULL THEN principal_issuer ELSE ? END,
-  actor_subject = CASE WHEN ? IS NULL THEN actor_subject ELSE ? END`;
+  actor_subject = CASE WHEN ? IS NULL THEN actor_subject ELSE ? END,
+  client_id = CASE WHEN ? IS NULL THEN client_id ELSE ? END`;
 
 function callerParams(caller: ExchangeCaller | undefined): unknown[] {
   const subject = caller?.subject ?? null;
@@ -88,6 +91,8 @@ function callerParams(caller: ExchangeCaller | undefined): unknown[] {
     caller?.issuer ?? null,
     subject,
     caller?.actor ?? null,
+    subject,
+    caller?.client ?? null,
   ];
 }
 
@@ -128,6 +133,7 @@ export class SqliteSpanProcessor {
     run(...params: unknown[]): unknown;
   };
   private readonly settleDeferralStmt: { run(...params: unknown[]): unknown };
+  private readonly tagExchangeStmt: { run(...params: unknown[]): unknown };
 
   constructor(connection: SqliteConnection) {
     this.logger = connection.logger;
@@ -154,8 +160,8 @@ export class SqliteSpanProcessor {
 
     this.insertExchangeStmt = connection.db.prepare(
       `INSERT OR IGNORE INTO exchanges (id, route_id, context_id, correlation_id, causation_id, status, started_at,
-         principal_subject, principal_issuer, actor_subject)
-       VALUES (?, ?, ?, ?, ?, 'started', ?, ?, ?, ?)`,
+         principal_subject, principal_issuer, actor_subject, client_id)
+       VALUES (?, ?, ?, ?, ?, 'started', ?, ?, ?, ?, ?)`,
     );
 
     this.updateExchangeCorrelationStmt = connection.db.prepare(
@@ -184,6 +190,12 @@ export class SqliteSpanProcessor {
          duration_ms = CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER),
          ${CALLER_UPDATE}
        WHERE id = ? AND context_id = ?`,
+    );
+
+    // Tags only accumulate, so a resumed run adds to what it parked with.
+    this.tagExchangeStmt = connection.db.prepare(
+      `INSERT OR IGNORE INTO exchange_tags (tag, exchange_id, context_id, position)
+       SELECT value, ?, ?, key FROM json_each(?)`,
     );
 
     // By deferral id, not row key: the outcome can land in another context
@@ -237,6 +249,7 @@ export class SqliteSpanProcessor {
         caller?.subject ?? null,
         caller?.issuer ?? null,
         caller?.actor ?? null,
+        caller?.client ?? null,
       );
     } catch (err) {
       this.logger?.warn(
@@ -271,13 +284,32 @@ export class SqliteSpanProcessor {
     }
   }
 
+  /** Record the tags an exchange carried when it ended or parked. */
+  private tagExchange(
+    exchangeId: string,
+    contextId: string,
+    tags: readonly string[] | undefined,
+  ): void {
+    if (tags === undefined) return;
+    try {
+      this.tagExchangeStmt.run(exchangeId, contextId, JSON.stringify(tags));
+    } catch (err) {
+      this.logger?.warn(
+        { err, exchangeId },
+        "Failed to write telemetry exchange tags",
+      );
+    }
+  }
+
   completeExchange(
     exchangeId: string,
     contextId: string,
     completedAt: string,
     durationMs: number,
     caller?: ExchangeCaller,
+    tags?: readonly string[],
   ): void {
+    this.tagExchange(exchangeId, contextId, tags);
     try {
       this.updateExchangeCompletedStmt.run(
         completedAt,
@@ -305,7 +337,9 @@ export class SqliteSpanProcessor {
     durationMs: number,
     failure: ExchangeFailure,
     caller?: ExchangeCaller,
+    tags?: readonly string[],
   ): void {
+    this.tagExchange(exchangeId, contextId, tags);
     try {
       this.updateExchangeFailedStmt.run(
         failure.refused ? "refused" : "failed",
@@ -333,7 +367,9 @@ export class SqliteSpanProcessor {
     droppedAt: string,
     reason: string,
     caller?: ExchangeCaller,
+    tags?: readonly string[],
   ): void {
+    this.tagExchange(exchangeId, contextId, tags);
     try {
       this.updateExchangeDroppedStmt.run(
         droppedAt,
@@ -357,7 +393,9 @@ export class SqliteSpanProcessor {
     deferredAt: string,
     deferralId: string,
     caller?: ExchangeCaller,
+    tags?: readonly string[],
   ): void {
+    this.tagExchange(exchangeId, contextId, tags);
     try {
       this.updateExchangeDeferredStmt.run(
         deferralId,

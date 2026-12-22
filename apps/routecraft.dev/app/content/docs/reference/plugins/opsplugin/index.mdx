@@ -460,7 +460,7 @@ curl -H "authorization: Bearer $TOKEN" 'http://127.0.0.1:8080/ops/exchanges?stat
 ```json
 {
   "items": [
-    { "id": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4", "routeId": "payout", "contextId": "c1", "correlationId": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4", "causationId": null, "status": "failed", "startedAt": "2026-09-01T09:14:22.108Z", "completedAt": "2026-09-01T09:14:22.131Z", "durationMs": 23, "principal": { "subject": "operator", "issuer": "https://idp.example", "actor": null }, "deferralId": null, "error": "Payment provider declined", "errorCode": "RC5001", "errorStep": 2, "errorAttempt": 1 }
+    { "id": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4", "routeId": "payout", "contextId": "c1", "correlationId": "0f3a9c1e-4b2d-4a77-9c31-2b6a5e0d18f4", "causationId": null, "status": "failed", "startedAt": "2026-09-01T09:14:22.108Z", "completedAt": "2026-09-01T09:14:22.131Z", "durationMs": 23, "principal": { "subject": "operator", "issuer": "https://idp.example", "actor": null, "clientId": null }, "deferralId": null, "error": "Payment provider declined", "errorCode": "RC5001", "errorStep": 2, "errorAttempt": 1, "tags": [] }
   ],
   "nextCursor": "eyJ...",
   "total": 14

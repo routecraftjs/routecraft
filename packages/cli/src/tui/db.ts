@@ -438,6 +438,7 @@ export class TelemetryDb {
           errorCode: null,
           errorStep: null,
           errorAttempt: null,
+          tags: [],
         },
     );
   }

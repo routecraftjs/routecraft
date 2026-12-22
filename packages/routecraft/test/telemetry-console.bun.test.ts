@@ -105,6 +105,7 @@ describe("exchange row", () => {
       subject: "alice",
       issuer: "https://id.example",
       actor: null,
+      clientId: null,
     });
     expect(
       reader.exchanges({ principal: { subject: "alice" } }).items,
@@ -137,6 +138,7 @@ describe("exchange row", () => {
       subject: "alice",
       issuer: null,
       actor: "agent:zoe",
+      clientId: null,
     });
   });
 
@@ -797,7 +799,7 @@ describe("retention by age", () => {
 describe("migration of an existing store", () => {
   /**
    * @case Opening a store written before the caller, deferral and failure columns existed
-   * @preconditions An exchanges table without the new columns; events recording a principal, a deferral that later expired, a deferral denied with a reason, and a failure with an RC code
+   * @preconditions An exchanges table without the new columns; events recording a principal with its client, a deferral that later expired, a deferral denied with a reason, and a failure with an RC code
    * @expectedResult The writer adds the columns and fills principal, deferral id with its outcome, a denial's reason as the error, and error code from the events
    */
   test("adds the new columns and backfills them from events", async () => {
@@ -820,7 +822,9 @@ describe("migration of an existing store", () => {
     );
     event.run(
       "route:exchange:started",
-      JSON.stringify({ principal: { subject: "alice", issuer: "iss" } }),
+      JSON.stringify({
+        principal: { subject: "alice", issuer: "iss", clientId: "portal" },
+      }),
       "who",
     );
     event.run(
@@ -856,6 +860,7 @@ describe("migration of an existing store", () => {
       subject: "alice",
       issuer: "iss",
       actor: null,
+      clientId: "portal",
     });
     expect(reader.exchange("parked")).toMatchObject({
       status: "expired",
