@@ -608,6 +608,9 @@ describe("surface(), reaching the editor from a route", () => {
         await agent.notify("session/cancel", { sessionId: session.sessionId });
         const response = await running;
         await releaseSeen;
+        // Leaving closes the connection, and a route still settling then
+        // reports the disconnect (AI1014) instead of the cancel.
+        await until(() => failures.length === 1);
         session.dispose();
         return response.stopReason;
       },
@@ -621,7 +624,6 @@ describe("surface(), reaching the editor from a route", () => {
       "terminal/kill",
       "terminal/release",
     ]);
-    await until(() => failures.length === 1);
     expect(rcCodeOf(failures[0])).toBe("AI1016");
   });
 

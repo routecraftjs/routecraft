@@ -446,8 +446,10 @@ describe("HTTP streaming responses", () => {
     // Drained, not cancelled: `end()` latches on the first terminator, so a
     // client cancel racing the producer's throw would decide the recorded
     // outcome. Letting the producer end the stream leaves one terminator.
-    const res = await fetch(`http://127.0.0.1:${bound.port}/breaks`);
-    await res.text().catch(() => {});
+    // Bun 1.5 resets the connection, and the reset can land before the headers.
+    await fetch(`http://127.0.0.1:${bound.port}/breaks`)
+      .then((res) => res.text())
+      .catch(() => {});
 
     await waitFor(() => events.some((e) => e.path === "/breaks"));
     const completed = events.find((e) => e.path === "/breaks");

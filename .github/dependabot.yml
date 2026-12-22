@@ -46,19 +46,6 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      # Held with the bun runtime: react-dom 19.3's server build fails to load
-      # on bun 1.3.11, so every prerendered page 500s, and no later bun passes
-      # the suite yet. The site's `~19.2` ranges and the root `overrides.react`
-      # hold it for every workspace install and keep one React in the tree;
-      # lift them with the `packageManager` bump.
-      - dependency-name: "react"
-        versions: [">=19.3.0"]
-      - dependency-name: "react-dom"
-        versions: [">=19.3.0"]
-      - dependency-name: "@types/react"
-        versions: [">=19.3.0"]
-      - dependency-name: "@types/react-dom"
-        versions: [">=19.3.0"]
       # @opentelemetry/sdk-trace-base 2.x declares peer api <1.10.0; api 1.10
       # installs a second copy and tracing silently becomes a no-op. Lift this
       # when sdk-trace-base widens its peer range.
