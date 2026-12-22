@@ -159,7 +159,12 @@ async function start(
         .id("chat")
         .input({ body: Chat })
         .from(direct())
-        .to(agent<Chat>("max", { session: (ex) => ex.body.session }))
+        .to(
+          agent<Chat>("max", {
+            session: (ex) => ex.body.session,
+            interrupt: (ex) => ex.body.message === "stop!",
+          }),
+        )
         .to(chatSink)
         .process(async (ex) => {
           await laterSteps.shift()?.opened;
@@ -672,7 +677,8 @@ describe("a revival that ends ahead of the agent step", () => {
             id: "gate",
             when: "before",
             phase: "validate",
-            mayDefer: true,
+            // A hook that may park turns every direct tool into a background call.
+            mayDefer: how === "park",
             runs: ["resume"],
             run: (ex, info) => {
               if (
@@ -721,6 +727,73 @@ describe("a revival that ends ahead of the agent step", () => {
       );
     });
   }
+
+  /**
+   * @case A caller that interrupted a turn waits on a boundary revival the step hook refuses
+   * @preconditions The interrupted turn has an approval outstanding, so its boundary revives it; the caller's own agent step passed the hook
+   * @expectedResult The caller is answered on its own exchange at once, not after the 30 second bound
+   */
+  test("a caller waiting on it is answered on its own exchange", async () => {
+    await start(live, [stopper("refuse", 1)]);
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "answered" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    let interrupted = false;
+    t!.ctx.on("route:agent:session:interrupted", () => {
+      interrupted = true;
+    });
+    const second = send("stop!");
+    await until(() => interrupted);
+    holds[0]!.open();
+    await first;
+    expect((await second).text).toBe("answered");
+    expect(llm.calls).toHaveLength(2);
+  });
+});
+
+describe("failures around a revival", () => {
+  /**
+   * @case The session store fails right after the hook declined for a message beside an approval
+   * @preconditions Both wait at a turn's boundary; the read that follows the hook throws once
+   * @expectedResult No turn runs on the last caller's live authority; the next message reads both
+   */
+  test("a failed read after the hook leaves the inbox waiting", async () => {
+    const load = AgentSessionStore.prototype.load;
+    const spied = spyOn(AgentSessionStore.prototype, "load");
+    let failing = false;
+    spied.mockImplementation(async function (this: AgentSessionStore, key) {
+      if (failing) {
+        failing = false;
+        throw new Error("store down");
+      }
+      return load.call(this, key);
+    });
+    try {
+      await start(() => {
+        failing = true;
+        return undefined;
+      });
+      llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+      const first = send("go");
+      await until(() => held === 1);
+      await linked(1);
+      await send("and this?");
+      await approve("a");
+      await until(async () => (await inbox()).inbox.length === 2);
+      holds[0]!.open();
+      await first;
+      await sleep(100);
+      expect(failing).toBe(false);
+      expect(llm.calls).toHaveLength(1);
+      expect((await inbox()).inbox).toHaveLength(2);
+      llm.script.push({ text: "m" });
+      expect((await send("news?")).text).toBe("m");
+      expect(turnsReading("approved-a")).toBe(1);
+    } finally {
+      spied.mockRestore();
+    }
+  });
 });
 
 describe("an outcome alone is never read without the hook's consent", () => {

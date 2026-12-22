@@ -613,12 +613,12 @@ export class AgentSessionRuntime {
 
   /**
    * The turn that will consume a queued message when none is running:
-   * the revival of the session's stored continuation when the boundary
-   * left one and is reviving it, else one started here. Waiting on the
-   * revival is what keeps the boundary turn on the route's own pipeline;
-   * a revival that never reaches this runtime (a step ahead of the agent
-   * failed) is given up on after a bound and the turn started in process,
-   * so a waiting caller is never stranded on it. Nothing once shutdown
+   * the revival of the session's stored continuation while the boundary is
+   * reviving it, else one started here. Waiting on the revival is what keeps
+   * the boundary turn on the route's own pipeline; one that ends ahead of
+   * the agent step, or takes longer than a bound, is given up on and the
+   * turn started on the caller's own exchange, so a waiting caller is never
+   * stranded on it. Nothing once shutdown
    * began while this waited: the caller answers `queued` then.
    */
   private async nextTurn<T>(
@@ -637,8 +637,8 @@ export class AgentSessionRuntime {
       return already;
     }
     const pending =
-      record?.deferral !== undefined &&
-      record.inbox.some((entry) => entry.id === messageId);
+      this.reviving.has(k) &&
+      record?.inbox.some((entry) => entry.id === messageId) === true;
     if (pending) {
       const started = await wait.started;
       if (started) return started;
@@ -1815,7 +1815,13 @@ export class AgentSessionRuntime {
         options = identified;
         // The hook can take long enough for a message to have run a turn,
         // which read the inbox and owns the continuation from there.
-        const now = await this.store.load(key);
+        const now = await this.store.load(key).catch((err: unknown) => {
+          this.host.logger.error(
+            { err, agent, session: key },
+            "Agent session inbox could not be read before a revival; it waits for the next wake",
+          );
+          return undefined;
+        });
         if (
           now?.deferral?.deferralId !== deferral.deferralId ||
           now.inbox.length === 0 ||
@@ -1901,6 +1907,11 @@ export class AgentSessionRuntime {
     this.reviving.delete(k);
     if (record !== undefined && record.inbox.length > 0) {
       this.deliverIdle(k, record, wokenBy);
+    }
+    // A caller waiting on this revival runs its own turn: its exchange is
+    // already at the agent step, past the hooks ahead of it.
+    if (!this.reviving.has(k)) {
+      for (const notify of [...(this.starters.get(k) ?? [])]) notify();
     }
   }
 
