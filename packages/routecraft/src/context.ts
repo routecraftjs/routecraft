@@ -24,8 +24,10 @@ import {
   defaultLogger,
   childBindings,
   flushLogger,
+  redactPathsOf,
   type Logger,
 } from "./logger.ts";
+import { bringsLogSink, LOG_SINK, tapLogger, type LogTap } from "./log-tap.ts";
 import { type AdapterOverride, RC_ADAPTER_OVERRIDES } from "./testing-hooks.ts";
 import { configuredPlugins, getConfigAppliers } from "./config-applier.ts";
 import { DIRECT } from "./kernel/direct.ts";
@@ -470,6 +472,9 @@ export class CraftContext {
   /** The logger `logger` is a child of, kept to flush it when the context stops. */
   private readonly rootLogger: Logger;
 
+  /** Copies this context's lines to the plugin that provides {@link LOG_SINK}, when one is installed. */
+  private readonly logTap: LogTap | undefined;
+
   /** Event bus backing on/once/emit (see event-bus.ts) */
   private readonly events: EventBus;
 
@@ -538,7 +543,15 @@ export class CraftContext {
     this.shutdownTimeoutMs = resolveShutdownTimeout(config?.shutdown?.timeout);
     this.hooksConfig = config?.hooks ?? {};
     this.rootLogger = config?.logger ?? defaultLogger();
-    this.logger = this.rootLogger.child(childBindings(this));
+    if (config !== undefined) {
+      this.pluginList.push(...configuredPlugins(config));
+    }
+    if (bringsLogSink(this.pluginList)) {
+      this.logTap = tapLogger(this.rootLogger);
+    }
+    this.logger = (this.logTap?.logger ?? this.rootLogger).child(
+      childBindings(this),
+    );
     this.events = new EventBus(this.contextId, this.logger);
     warnAboutKernelCopies(this.logger);
     if (config) {
@@ -564,7 +577,6 @@ export class CraftContext {
       // the context knows no adapter or plugin by name.
       const configRecord = config as unknown as Record<string, unknown>;
       const applierKeys = new Set(getConfigAppliers().keys());
-      this.pluginList.push(...configuredPlugins(config));
 
       // A set config key that is neither a base key nor a registered applier
       // is a typo, or an applier whose registering module never loaded. A
@@ -632,6 +644,11 @@ export class CraftContext {
           // what it never finished acquiring.
           entry.bound = true;
           host.assertProvided(entry);
+          if (host.providerOf(LOG_SINK) === pluginId) {
+            this.logTap?.attach(
+              host.lookup(LOG_SINK)?.open(redactPathsOf(this.rootLogger)),
+            );
+          }
           this.emit("plugin:bound", { pluginId, pluginIndex });
         });
       } catch (err) {

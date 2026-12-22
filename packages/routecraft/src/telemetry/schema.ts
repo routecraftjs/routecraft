@@ -8,6 +8,7 @@ import type { DeferralOutcome } from "../kernel/continuation/types.ts";
  * - routes: Route registration and lifecycle tracking
  * - exchanges: Exchange lifecycle tracking: caller, outcome, duration and failure
  * - exchange_snapshots: headers and body at an exchange's end, when captured
+ * - logs: the application's log lines, after redaction
  * - rollups: meter measurements per series and time bucket, kept apart
  *   from the raw rows so a total survives their retention
  */
@@ -111,6 +112,39 @@ CREATE TABLE IF NOT EXISTS exchange_snapshots (
   captured_at TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (exchange_id, context_id)
 )`;
+
+/**
+ * Create the logs table: one row per log line, in the shape of an
+ * OpenTelemetry log record. `attributes` is the line's bindings as JSON;
+ * the ids are copied out of it so a read can filter on them by index.
+ */
+export const CREATE_LOGS_TABLE = `
+CREATE TABLE IF NOT EXISTS logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp TEXT NOT NULL,
+  severity_number INTEGER NOT NULL,
+  severity_text TEXT NOT NULL,
+  body TEXT NOT NULL,
+  attributes TEXT NOT NULL,
+  context_id TEXT,
+  route_id TEXT,
+  exchange_id TEXT,
+  correlation_id TEXT,
+  trace_id TEXT,
+  span_id TEXT
+)`;
+
+/** Index on logs.timestamp, for time-range reads and age retention. */
+export const CREATE_LOGS_TIMESTAMP_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs(timestamp)`;
+
+/** Index on logs.exchange_id, for the lines of one exchange. */
+export const CREATE_LOGS_EXCHANGE_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_logs_exchange_id ON logs(exchange_id) WHERE exchange_id IS NOT NULL`;
+
+/** Index on logs.correlation_id, for the lines of one journey. */
+export const CREATE_LOGS_CORRELATION_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_logs_correlation_id ON logs(correlation_id) WHERE correlation_id IS NOT NULL`;
 
 /**
  * Create the rollups table: one row per instrument, label set, resolution
@@ -333,4 +367,8 @@ export const ALL_DDL = [
   CREATE_EXCHANGE_SNAPSHOTS_TABLE,
   CREATE_ROLLUPS_TABLE,
   CREATE_ROLLUPS_AGE_INDEX,
+  CREATE_LOGS_TABLE,
+  CREATE_LOGS_TIMESTAMP_INDEX,
+  CREATE_LOGS_EXCHANGE_INDEX,
+  CREATE_LOGS_CORRELATION_INDEX,
 ] as const;

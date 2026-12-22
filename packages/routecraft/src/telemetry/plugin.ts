@@ -25,8 +25,22 @@ import type {
   TelemetryExclude,
   TelemetryOptions,
   TelemetryEvent,
+  TelemetryLogOptions,
   TelemetryRetention,
 } from "./types.ts";
+import { LOG_SINK } from "../log-tap.ts";
+import {
+  isThreshold,
+  THRESHOLDS,
+  type Logger,
+  type LogThreshold,
+} from "../logger.ts";
+import {
+  LogStoreSink,
+  lineSerializer,
+  TELEMETRY_PLUGIN_ID,
+} from "./log-sink.ts";
+import { SqliteLogWriter } from "./sqlite-log-writer.ts";
 import { rcError } from "../error.ts";
 import {
   openTelemetryReader,
@@ -73,6 +87,7 @@ const DEFAULT_RETENTION = {
   events: "30d",
   snapshots: "7d",
   rollups: "400d",
+  logs: "14d",
 } as const satisfies Required<TelemetryRetention>;
 
 /**
@@ -87,6 +102,11 @@ interface TelemetrySettings {
   readonly captureSnapshots: boolean;
   readonly maxSnapshotBytes: number;
   readonly retention: RetentionMs;
+  readonly logs: {
+    readonly level: LogThreshold;
+    /** Undefined when the option is absent: no paths were considered. */
+    readonly redact: readonly string[] | undefined;
+  };
 }
 
 /**
@@ -129,7 +149,30 @@ function resolveSettings(options: TelemetryOptions): TelemetrySettings {
       sqlite.maxSnapshotBytes ?? DEFAULT_MAX_SNAPSHOT_BYTES,
     ),
     retention: resolveRetention(sqlite.retention),
+    logs: resolveLogs(sqlite.logs),
   };
+}
+
+/** @throws RC5003 on a level that is none, or a redaction path pino refuses */
+function resolveLogs(
+  options: TelemetryLogOptions = {},
+): TelemetrySettings["logs"] {
+  const { level = "info", redact } = options;
+  if (!isThreshold(level)) {
+    throw rcError("RC5003", undefined, {
+      message: `telemetry.sqlite.logs.level must be one of ${THRESHOLDS.join(", ")}; got ${JSON.stringify(level)}.`,
+    });
+  }
+  if (redact !== undefined) {
+    try {
+      lineSerializer("info", redact);
+    } catch (error: unknown) {
+      throw rcError("RC5003", error, {
+        message: `telemetry.sqlite.logs.redact holds a path that is not valid: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+  return { level, redact };
 }
 
 /**
@@ -161,6 +204,7 @@ function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
     events: within("events"),
     snapshots: within("snapshots"),
     rollups: age("rollups"),
+    logs: age("logs"),
   };
 }
 
@@ -181,11 +225,13 @@ class TelemetryRun {
   private readonly captureSnapshots: boolean;
   private readonly maxSnapshotBytes: number;
   private readonly retention: RetentionMs;
+  private readonly logs: TelemetrySettings["logs"];
   private readonly exclude: TelemetryExclude | undefined;
 
   private connection: SqliteConnection | undefined;
   private spanProcessor: SqliteSpanProcessor | undefined;
   private eventWriter: SqliteEventWriter | undefined;
+  private logWriter: SqliteLogWriter | undefined;
   private rollupWriter: SqliteRollupWriter | undefined;
   private meter: MeterRecorder | undefined;
   /** The exchange instruments, while the store is open. */
@@ -226,6 +272,7 @@ class TelemetryRun {
     this.captureSnapshots = settings.captureSnapshots;
     this.maxSnapshotBytes = settings.maxSnapshotBytes;
     this.retention = settings.retention;
+    this.logs = settings.logs;
     this.exclude = withOpsDefault(options.sqlite?.exclude);
   }
 
@@ -296,6 +343,10 @@ class TelemetryRun {
       spanOf: (exchangeId) => this.liveSpans.get(exchangeId)?.spanContext(),
     });
 
+    ctx.provide(LOG_SINK, {
+      open: (redact) => this.openLogSink(ctx, redact),
+    });
+
     // -- Subscribe to events --
     this.subscribeAll(ctx);
     this.subscribeRouteLifecycle(ctx);
@@ -327,6 +378,9 @@ class TelemetryRun {
       this.eventWriter.close();
       this.eventWriter = undefined;
     }
+    // Before the rollups, which hold the count of lines this last write drops.
+    this.logWriter?.close();
+    this.logWriter = undefined;
     this.rollupWriter?.close();
     this.rollupWriter = undefined;
     this.exchangeMeter = undefined;
@@ -388,7 +442,9 @@ class TelemetryRun {
     let excluded = this.excludedRoutes.get(routeId);
     if (excluded === undefined) {
       const definition = this.routes?.get(routeId)?.definition;
-      excluded = definition !== undefined && excludes(this.exclude, definition);
+      // Not remembered: a line can name a route that is registered later.
+      if (definition === undefined) return false;
+      excluded = excludes(this.exclude, definition);
       this.excludedRoutes.set(routeId, excluded);
     }
     return excluded;
@@ -413,6 +469,43 @@ class TelemetryRun {
       if (oldest !== undefined) this.excludedExchanges.delete(oldest);
     }
     return true;
+  }
+
+  // -- Log lines (logs table) --
+
+  /** The logger that stores the context's lines, or undefined when none are. */
+  private openLogSink(
+    ctx: PluginContext,
+    loggerRedact: readonly string[] | undefined,
+  ): Logger | undefined {
+    const { level, redact } = this.logs;
+    const { connection, meter } = this;
+    if (level === "silent" || !connection || !meter) return undefined;
+    if (loggerRedact === undefined && redact === undefined) {
+      ctx.logger.warn(
+        {},
+        "Log lines are stored with only the default redaction: the paths your own logger redacts cannot be read. " +
+          "Repeat them in telemetry.sqlite.logs.redact, or set it to [] when there are none.",
+      );
+    }
+    const dropped = meter.counter("routecraft.logs.dropped");
+    const writer = new SqliteLogWriter(
+      connection,
+      dropped,
+      this.batchSize,
+      this.flushIntervalMs,
+    );
+    this.logWriter = writer;
+    return new LogStoreSink(
+      {
+        writer,
+        dropped,
+        isRouteExcluded: (routeId) => this.isExcluded(routeId),
+        isExchangeExcluded: (id) => this.excludedExchanges.has(id),
+        spanOf: (id) => this.liveSpans.get(id)?.spanContext(),
+      },
+      lineSerializer(level, [...(loggerRedact ?? []), ...(redact ?? [])]),
+    );
   }
 
   // -- Raw event log (events table) --
@@ -1031,8 +1124,8 @@ export function telemetryPlugin(options: TelemetryOptions = {}): Plugin {
   const settings = resolveSettings(options);
   const runs = new WeakMap<ApplicationKey, TelemetryRun>();
   return definePlugin({
-    id: "routecraft.telemetry",
-    provides: [TRACE_SPANS, TELEMETRY, METER],
+    id: TELEMETRY_PLUGIN_ID,
+    provides: [TRACE_SPANS, TELEMETRY, METER, LOG_SINK],
     optional: [OPS],
     async bind(c) {
       const run = new TelemetryRun(options, settings);

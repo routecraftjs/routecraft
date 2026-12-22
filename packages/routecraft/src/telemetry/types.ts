@@ -1,10 +1,11 @@
 import type { Duration } from "../shared/duration.ts";
 import type { TracerProvider } from "@opentelemetry/api";
+import type { LogThreshold } from "../logger.ts";
 import type { RouteVisibility, Tag } from "../route.ts";
 
 /**
  * Routes whose exchanges the SQLite sink leaves out: no exchange row, no
- * event carrying the exchange, no snapshot. A route is left out when any one
+ * event carrying the exchange, no snapshot, no log line. A route is left out when any one
  * listed fact holds for it. The route itself is still recorded, and traces
  * exported through a `tracerProvider` are not affected.
  */
@@ -44,6 +45,28 @@ export interface TelemetryRetention {
    * rollups for 35, each never longer than this. Defaults to `"400d"`.
    */
   readonly rollups?: Duration | false;
+  /**
+   * Log lines, by their timestamp, whether or not their exchange is still
+   * stored. Defaults to `"14d"`.
+   */
+  readonly logs?: Duration | false;
+}
+
+/** Which log lines the SQLite store keeps, and what it hides in them. */
+export interface TelemetryLogOptions {
+  /**
+   * The lowest level stored, whatever level the application's own logger
+   * prints. `"silent"` stores no lines. Defaults to `"info"`.
+   */
+  readonly level?: LogThreshold;
+  /**
+   * Paths whose values are replaced before a line is stored, in pino's
+   * redaction syntax. Added to `DEFAULT_REDACT` and to the paths of a logger
+   * Routecraft built (`createLogger`, or the default one). The paths an
+   * application's own logger redacts cannot be read, so repeat them here:
+   * without this option telemetry warns about it at start.
+   */
+  readonly redact?: readonly string[];
 }
 
 /**
@@ -77,9 +100,21 @@ export interface TelemetrySqliteOptions {
    * `snapshots` may be longer than `exchanges`. `false` keeps that kind
    * for good.
    *
-   * Defaults to 30 days of exchanges and events and 7 days of snapshots.
+   * Defaults to 30 days of exchanges and events, 14 days of log lines and
+   * 7 days of snapshots.
    */
   retention?: TelemetryRetention;
+
+  /**
+   * The application's log lines, stored beside its events and read back with
+   * `reader.records()`. On by default at `info`; `{ level: "silent" }` turns
+   * it off.
+   *
+   * Lines logged before the plugin starts or after it stops, through
+   * `defaultLogger()` directly, by telemetry itself, or for a route
+   * `exclude` leaves out, are not stored.
+   */
+  logs?: TelemetryLogOptions;
 
   /**
    * Capture exchange headers and body at terminal lifecycle events
@@ -103,9 +138,9 @@ export interface TelemetrySqliteOptions {
   maxSnapshotBytes?: number;
 
   /**
-   * Routes whose exchanges are not recorded, such as the routes an
-   * operations dashboard polls. Routes tagged `"ops"` or `"site"` are left
-   * out unless `tags` is set: the ops routes that read this store would
+   * Routes whose exchanges and log lines are not recorded, such as the
+   * routes an operations dashboard polls. Routes tagged `"ops"` or `"site"`
+   * are left out unless `tags` is set: the ops routes that read this store would
    * otherwise fill it with their own polling, and a `site()` route records
    * one exchange per page and asset. A `tags` list replaces that default, so
    * include `"ops"` and `"site"` in it to keep them out; `tags: []` records

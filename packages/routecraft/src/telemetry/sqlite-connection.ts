@@ -43,6 +43,7 @@ export interface RetentionMs {
   readonly snapshots?: number;
   /** Day rollups; minute and hour rollups are kept shorter still (see {@link ROLLUP_RESOLUTIONS}). */
   readonly rollups?: number;
+  readonly logs?: number;
 }
 
 /**
@@ -244,6 +245,7 @@ export class SqliteConnection {
     const exchanges = cutoff(retention.exchanges);
     const events = cutoff(retention.events);
     const snapshots = cutoff(retention.snapshots);
+    const logs = cutoff(retention.logs);
     try {
       for (const resolution of Object.keys(
         ROLLUP_RESOLUTIONS,
@@ -261,6 +263,13 @@ export class SqliteConnection {
              SELECT rowid FROM rollups WHERE resolution = ? AND bucket_start < ?
              LIMIT ${PRUNE_BATCH})`,
           [resolution, Math.floor((nowMs - ms) / 1000)],
+        );
+      }
+      if (logs !== undefined) {
+        this.pruneBatches(
+          `DELETE FROM logs WHERE id IN (
+             SELECT id FROM logs WHERE timestamp < ? LIMIT ${PRUNE_BATCH})`,
+          [logs],
         );
       }
       if (exchanges !== undefined) this.pruneExchanges(exchanges);

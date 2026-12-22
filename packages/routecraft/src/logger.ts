@@ -31,9 +31,11 @@ const require = createRequire(import.meta.url);
 /** @internal */
 export const STEP_LOG_LEVELS = ["trace", "debug", "info", "warn"] as const;
 
-const LOG_LEVELS = [...STEP_LOG_LEVELS, "error", "fatal"] as const;
+/** @internal */
+export const LOG_LEVELS = [...STEP_LOG_LEVELS, "error", "fatal"] as const;
 
-const THRESHOLDS = [...LOG_LEVELS, "silent"] as const;
+/** @internal */
+export const THRESHOLDS = [...LOG_LEVELS, "silent"] as const;
 
 /**
  * The levels a `.log()` step may write at. A failure is logged once, at the
@@ -179,7 +181,8 @@ export function serializeError(error: unknown): unknown {
   return serialized;
 }
 
-function isThreshold(value: unknown): value is LogThreshold {
+/** @internal */
+export function isThreshold(value: unknown): value is LogThreshold {
   return (THRESHOLDS as readonly unknown[]).includes(value);
 }
 
@@ -319,6 +322,19 @@ function prettyDestination(fd: 1 | 2, required: boolean): unknown {
   }
 }
 
+/** The redaction paths of every logger built here, for {@link redactPathsOf}. */
+const REDACT_PATHS = new WeakMap<Logger, readonly string[]>();
+
+/**
+ * The paths a logger Routecraft built redacts, defaults included; undefined
+ * for any other logger, whose redaction cannot be read.
+ *
+ * @internal
+ */
+export function redactPathsOf(logger: Logger): readonly string[] | undefined {
+  return REDACT_PATHS.get(logger);
+}
+
 /**
  * A file that cannot be opened is said on the logger that was diverted, so
  * the line lands wherever the logs now go, and is handed to `diverted`.
@@ -342,7 +358,9 @@ function build(
   if (options.pretty === true && options.file === undefined) {
     const pretty = prettyDestination(fd, prettyRequired);
     if (pretty !== undefined) {
-      return pino(settings, pretty as Destination);
+      const logger = pino(settings, pretty as Destination);
+      REDACT_PATHS.set(logger, settings.redact);
+      return logger;
     }
   }
   let reason: string | undefined;
@@ -350,6 +368,7 @@ function build(
     settings,
     openDestination(options.file, fd, (why) => (reason = why)),
   );
+  REDACT_PATHS.set(logger, settings.redact);
   if (reason !== undefined) {
     logger.warn(
       { file: options.file, reason },
