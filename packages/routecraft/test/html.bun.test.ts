@@ -435,6 +435,34 @@ describe("HTML Adapter", () => {
     });
   });
 
+  describe("malformed Unicode", () => {
+    /**
+     * @case HTML from outside holds surrogates that form no valid pair
+     * @preconditions Two low surrogates in a row in text and in an attribute, and a valid pair beside them
+     * @expectedResult The exchange completes, each stray surrogate reads as U+FFFD and the valid pair is kept
+     */
+    test("reads unpaired surrogates as replacement characters", async () => {
+      const s = spy();
+      const htmlString = '<p title="\udfff\udfff">a\udc00\udc00b \u{1f600}</p>';
+
+      t = await testContext()
+        .routes(
+          craft()
+            .id("html-unpaired-surrogates")
+            .from(simple(htmlString))
+            .transform(html({ selector: "p", extract: "text" }))
+            .to(s),
+        )
+        .build();
+
+      await t.test();
+
+      expect(t.errors).toHaveLength(0);
+      expect(s.received).toHaveLength(1);
+      expect(s.received[0].body).toBe("a\ufffd\ufffdb \u{1f600}");
+    });
+  });
+
   describe("default and from option", () => {
     /**
      * @case By default uses body.body when body is object (e.g. after http())

@@ -26,7 +26,7 @@
     "@types/dockerode": "^4.0.2",
     "dockerode": "^5.0.1",
     "execa": "^10.2.1",
-    "shescape": "^3.0.2",
+    "shescape": "^3.0.3",
     "vitest": "^4.1.12"
   },
   "peerDependencies": {

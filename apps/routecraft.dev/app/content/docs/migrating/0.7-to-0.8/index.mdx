@@ -246,13 +246,13 @@ The `RUNNER_ARGV` store key is removed. No adapter read it; a runner of your own
 
 Each range dropped majors whose releases carry a high-severity advisory in a pinned dependency, so the vulnerable versions no longer satisfy the peer:
 
-- `mailauth`, used by the mail adapter's `verify: 'strict'`, is `^8.0.6`. Run `bun add mailauth@^8.0.6`.
+- `mailauth`, used by the mail adapter's `verify: 'strict'`, is `^8.2.1`. Run `bun add mailauth@^8.2.1`.
 - `@ai-sdk/openai-compatible`, used by LM Studio and other OpenAI-compatible providers, is `^2.0.0`, the line that matches `ai` 6. Run `bun add @ai-sdk/openai-compatible@^2`.
 - `@huggingface/transformers`, used by Hugging Face embeddings, is `^4.3.1`. Run `bun add @huggingface/transformers@^4.3.1`, then check that `sharp` resolves to 0.35.5 or later (`bun update sharp` if the lockfile holds 0.35.4).
 
 None changes how the adapter or the provider behaves.
 
-Four peers keep their major and need a newer release of it: `@modelcontextprotocol/client` and `@modelcontextprotocol/server` are `^2.3.0`, `@modelcontextprotocol/node` is `^2.1.1`, `@agentclientprotocol/sdk` is `^1.7.0` and `imapflow` is `^1.0.77`. Three take a new major beside the old one, so nothing changes for a project that stays: `croner` 10 or 11, `imapflow` 1 or 2, and `execa` 9 or 10.
+Five peers keep their major and need a newer release of it: `fast-xml-parser` is `^5.12.1`, `@modelcontextprotocol/client` and `@modelcontextprotocol/server` are `^2.3.0`, `@modelcontextprotocol/node` is `^2.1.1`, `@agentclientprotocol/sdk` is `^1.7.0` and `imapflow` is `^1.0.77`. Three take a new major beside the old one, so nothing changes for a project that stays: `croner` 10 or 11, `imapflow` 1 or 2, and `execa` 9 or 10.
 
 ## 14. An MCP tool call's arguments ride in `_snapshot` \{#14-mcp-tool-called-args}
 
