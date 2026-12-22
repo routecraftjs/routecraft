@@ -11,6 +11,7 @@ import {
   AGENT_TOKEN_INSTRUMENTS,
 } from "./agent-usage.ts";
 import { DAY_MS, ROLLUP_RESOLUTIONS } from "./meter.ts";
+import { parseWithoutSnapshots } from "./query-values.ts";
 import {
   TELEMETRY_EXCHANGE_STATUSES,
   type TelemetryEventRecord,
@@ -433,15 +434,10 @@ function eventHistory(
   };
 }
 
-/**
- * Stored event details without their `_snapshot` payloads, at every level.
- * A payload is what a caller sent, which only `ops:snapshots:read` opens.
- */
+/** Event details as a caller may read them; text that is not JSON as it is. */
 function withoutSnapshots(text: string): unknown {
   try {
-    return JSON.parse(text, (key, value: unknown) =>
-      key === "_snapshot" ? undefined : value,
-    ) as unknown;
+    return parseWithoutSnapshots(text);
   } catch {
     return text;
   }

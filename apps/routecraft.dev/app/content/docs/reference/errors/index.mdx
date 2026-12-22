@@ -948,10 +948,12 @@ A paging argument on a management collection (`GET /ops/routes`) was refused rat
 
 The same code refuses a telemetry [rollup read](/docs/introduction/monitoring#meter) it cannot answer whole: a `from` or `to` that is not an ISO 8601 time with a zone, a window that starts at or after its end, an unknown `resolution`, a window wider than that resolution is kept, a `where` label that is not a lowercase word, or a read of more than 100,000 points.
 
+It also refuses a [record search](/docs/introduction/monitoring#reading-the-store) it cannot read: more than 1,000 characters or 20 terms, or a comparison with something that is not a number.
+
 Both are refusals rather than best-effort readings. A `limit` silently clamped to the maximum leaves a caller unable to tell a truncated page from a complete answer, and it will read page one forever believing it has everything. A cursor honoured under a changed filter would hand back a page of a different result set with nothing on the wire to signal it.
 
 **Suggestion**  
-Send a `limit` that is a positive integer within the documented maximum. Pass `nextCursor` back unchanged, and keep the filter parameters identical across a paged listing: changing a filter starts a new listing rather than resuming an old one under new terms. For a rollup read, send zoned times, narrow the window or widen the resolution, or filter with `where`.
+Send a `limit` that is a positive integer within the documented maximum. Pass `nextCursor` back unchanged, and keep the filter parameters identical across a paged listing: changing a filter starts a new listing rather than resuming an old one under new terms. For a rollup read, send zoned times, narrow the window or widen the resolution, or filter with `where`. For a record search, shorten it or compare with a number.
 
 ## RC5060
 Route is not dispatchable

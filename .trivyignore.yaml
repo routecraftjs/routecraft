@@ -12,3 +12,10 @@ vulnerabilities:
     statement: libc6 fix is only in Debian trixie-security; no oven/bun distroless base image ships it yet
     purls: ["pkg:deb/debian/libc6"]
     expired_at: 2027-01-09
+  # parse5 surrogate handling: fixed only in 8.1.1. It reaches us through
+  # cheerio, the html adapter's optional peer, whose latest release (1.2.0)
+  # still asks for parse5 ^7.3.0.
+  - id: CVE-2026-133245
+    statement: cheerio 1.2.0, the latest release, pins parse5 to ^7.3.0 and the fix is only in 8.1.1
+    purls: ["pkg:npm/parse5"]
+    expired_at: 2027-01-20

@@ -48,7 +48,7 @@ export default [
   makeNodeEsmConfig(
     "@routecraft/routecraft",
     "packages/routecraft/dist/index.js",
-    "200 kb",
+    "210 kb",
     "packages/routecraft/package.json",
   ),
   // A second bundle of the modules it reaches, mostly the error table and

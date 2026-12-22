@@ -36,10 +36,12 @@ export {
   type TelemetryRollupSeries,
   type TelemetryRollups,
 } from "./reader.ts";
+export type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 export type {
   TelemetryExclude,
   TelemetryOptions,
   TelemetrySqliteOptions,
+  TelemetryLogOptions,
   TelemetryRetention,
   TelemetryEvent,
 } from "./types.ts";

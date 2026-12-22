@@ -154,6 +154,9 @@ The ops plugin's dispatch route is the other: it reaches the http door
 through an internal source (`dispatchingHttpSource`) that lets the door answer
 the dispatched route's caller refusals as its own. No public option sets it,
 because naming which route's refusals a door answers is a trust decision.
+The third is `LOG_SINK`, the internal port through which the context hands
+every log line to telemetry: a plugin that replaces telemetry gets the lines
+only from the `logger` the application passes.
 
 **`@routecraft/routecraft/internal` is not part of equal reach.** It holds
 what sibling `@routecraft/*` packages share (the adapter-override hooks
@@ -479,7 +482,7 @@ a step of yours, is seen the same way.
 | `routecraft.auth`                                                        | `ENFORCEMENT`                                                        | steps `authenticate`, `delegate`; facet `ex.auth` |
 | `routecraft.credentials`                                                 | `CREDENTIALS` (upstream credentials by owner, compare-and-swap)      |                                                   |
 | `routecraft.deferral`                                                    | `CONTINUATIONS` (store, signer, default deadline)                    | steps `defer`, `resume`; facet `ex.deferral`      |
-| `routecraft.telemetry`                                                   | `TRACE_SPANS` (live exchange span for an outbound `traceparent`), `TELEMETRY` (store reader), `METER` (counters and histograms kept as rollups) | observes                                          |
+| `routecraft.telemetry`                                                   | `TRACE_SPANS` (live exchange span for an outbound `traceparent`), `TELEMETRY` (store reader), `METER` (counters and histograms kept as rollups), `LOG_SINK` (internal: the context copies its log lines to it) | observes                                          |
 | `routecraft.servers`                                                     | `WEB_INGRESS`                                                        |                                                   |
 | `routecraft.http`                                                        | `HTTP`                                                               |                                                   |
 | `routecraft.ops`                                                         | `OPS` (health, the ops mount and its scopes, indicators)              |                                                   |

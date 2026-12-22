@@ -10,6 +10,9 @@ import type {
   SqliteDatabase,
   SqliteStatement,
 } from "../shared/sqlite/types.ts";
+import { isoTime, pageLimit, positiveInt, zonedMs } from "./query-values.ts";
+import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
+import { readRecords } from "./records.ts";
 import { DEFAULT_TELEMETRY_DB_PATH } from "./sqlite-connection.ts";
 import {
   mergeInto,
@@ -345,6 +348,29 @@ export interface TelemetryReader {
   steps(exchangeId: string, contextId?: string): TelemetryStep[];
   /** Events, by id. */
   events(query?: TelemetryEventQuery): TelemetryPage<TelemetryEventRecord>;
+  /**
+   * Log lines and events in one list, newest first.
+   *
+   * The search runs in slices with other work in between, and answers after
+   * about a second with what it has. A page can therefore hold fewer rows
+   * than asked for, even none, while `next` says there is more to search.
+   * Nothing in it comes from a `_snapshot` payload, and none is searched.
+   *
+   * @throws RC5059 when the search or the cursor is not valid
+   * @throws RC5003 when a time or the level is not valid
+   *
+   * @example
+   * ```typescript
+   * const page = await reader.records({
+   *   search: "data.status:>=500 timeout*",
+   *   routeId: "import-orders",
+   *   level: "warn",
+   * });
+   * ```
+   */
+  records(
+    query?: TelemetryRecordQuery,
+  ): Promise<TelemetryPage<TelemetryRecord>>;
   /** The highest event id stored, 0 when there are none. */
   lastEventId(): number;
   /** The stored snapshot of an exchange, or null when none was captured. Without `contextId`, the latest when several contexts captured one. */
@@ -394,6 +420,7 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
     exchange: (id, contextId) => reader.exchange(id, contextId),
     steps: (exchangeId, contextId) => reader.steps(exchangeId, contextId),
     events: (query) => reader.events(query),
+    records: (query) => reader.records(query),
     lastEventId: () => reader.lastEventId(),
     snapshot: (exchangeId, contextId) => reader.snapshot(exchangeId, contextId),
     metrics: (windowSeconds) => reader.metrics(windowSeconds),
@@ -415,8 +442,6 @@ export interface TelemetryReaderOptions {
 
 /** The recent window averages and percentiles cover when the caller names none. */
 const RECENT_WINDOW_SECONDS = 300;
-const DEFAULT_LIMIT = 100;
-const MAX_LIMIT = 1000;
 const DETAIL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
@@ -452,6 +477,7 @@ export async function openTelemetryReader(
 export class SqliteTelemetryReader implements TelemetryReader {
   private readonly statements = new Map<string, SqliteStatement>();
   private readonly shape: StoreShape;
+  private closed = false;
 
   constructor(private readonly db: SqliteDatabase) {
     this.shape = readShape(db);
@@ -643,6 +669,23 @@ export class SqliteTelemetryReader implements TelemetryReader {
        ORDER BY id ASC`,
     ).all(exchangeId, run.contextId) as StepEventRow[];
     return traceSteps(rows, Date.parse(run.startedAt));
+  }
+
+  records(
+    query: TelemetryRecordQuery = {},
+  ): Promise<TelemetryPage<TelemetryRecord>> {
+    return readRecords(
+      {
+        db: this.db,
+        kinds: [
+          ...(this.shape.logs ? (["log"] as const) : []),
+          ...(this.shape.events ? (["event"] as const) : []),
+        ],
+        eventIdColumn: (kind) => this.idColumn(kind),
+        closed: () => this.closed,
+      },
+      query,
+    );
   }
 
   events(query: TelemetryEventQuery = {}): TelemetryPage<TelemetryEventRecord> {
@@ -977,6 +1020,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
   }
 
   close(): void {
+    this.closed = true;
     this.statements.clear();
     this.db.close();
   }
@@ -1035,6 +1079,7 @@ interface StoreShape {
   /** The caller, deferral and failure columns. */
   readonly exchangeCaller: boolean;
   readonly rollups: boolean;
+  readonly logs: boolean;
 }
 
 const CALLER_COLUMNS = [
@@ -1077,22 +1122,13 @@ function readShape(db: SqliteDatabase): StoreShape {
     exchangeCausation: exchangeColumns.has("causation_id"),
     exchangeCaller: CALLER_COLUMNS.every((c) => exchangeColumns.has(c)),
     rollups: tables.has("rollups"),
+    logs: tables.has("logs"),
   };
-}
-
-function pageLimit(limit: number | undefined): number {
-  return Math.min(positiveInt(limit, DEFAULT_LIMIT), MAX_LIMIT);
 }
 
 /** Upper bounds that keep a traffic window allocatable and inside the dates `toISOString` accepts. */
 const MAX_TRAFFIC_BUCKETS = 10_000;
 const MAX_TRAFFIC_BUCKET_SECONDS = 31 * 24 * 60 * 60;
-
-function positiveInt(value: number | undefined, fallback: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  const n = Math.trunc(value);
-  return n > 0 ? n : fallback;
-}
 
 /** `started_at` is ISO 8601 with a Z, so text comparison orders it correctly. */
 function isoSecondsAgo(seconds: number): string {
@@ -1206,35 +1242,6 @@ function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
             actor: actorSubject,
           },
   };
-}
-
-/** An ISO 8601 date-time that names its zone: `Z` or an offset. */
-const ZONED_TIME = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
-
-/** Milliseconds of an ISO 8601 time that names its zone, else `NaN`. */
-function zonedMs(value: string): number {
-  return ZONED_TIME.test(value) ? Date.parse(value) : Number.NaN;
-}
-
-/**
- * A time filter as the stored form: ISO 8601 in UTC, which orders as text.
- * A time without a zone is refused, since it would be read in the host's
- * zone and shift the window by hours.
- *
- * @throws RC5003 when the value is not a time with a zone
- */
-function isoTime(value: string, field: string): string {
-  const ms = zonedMs(value);
-  if (Number.isNaN(ms)) {
-    throw rcError("RC5003", undefined, {
-      message: `Telemetry filter "${field}": "${value}" is not an ISO 8601 time with a zone (Z or an offset).`,
-    });
-  }
-  // The store keeps milliseconds and Date.parse truncates below them, so a
-  // finer bound rounds up: `>= from` and `< to` then hold for stored rows.
-  const fraction = /\.(\d+)/.exec(value)?.[1] ?? "";
-  const finer = /[1-9]/.test(fraction.slice(3)) ? 1 : 0;
-  return new Date(ms + finer).toISOString();
 }
 
 /** The events a step trace is read from. */

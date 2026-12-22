@@ -43,7 +43,7 @@ When logging a failure, put the error in bindings (e.g., `{ err, operation, adap
 
 ## 7. Redaction
 
-The default logger redacts the credential headers on every line (`DEFAULT_REDACT` in `logger.ts`), and `redact` in `craft.log.js` or `createLogger({ redact })` adds paths to that list, never replaces it. An application that brings its own `Logger` owns its own redaction. Do not log a whole `headers` object from framework code on the strength of the default list: name the fields.
+The default logger redacts the credential headers on every line (`DEFAULT_REDACT` in `logger.ts`), and `redact` in `craft.log.js` or `createLogger({ redact })` adds paths to that list, never replaces it. An application that brings its own `Logger` owns its own redaction. The telemetry store takes a copy of every line and redacts it separately, with the default list, the paths of a logger `createLogger` built (`redactPathsOf`) and `telemetry.sqlite.logs.redact`; it warns when the logger's own paths cannot be read. A line reaches the store from `info` up even when the logger prints less, so what framework code logs at `info` is kept. Do not log a whole `headers` object from framework code on the strength of the default list: name the fields.
 
 ## 8. A log line never costs the exchange
 

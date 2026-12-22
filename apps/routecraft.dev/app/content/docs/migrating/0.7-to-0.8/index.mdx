@@ -705,6 +705,8 @@ Removing an exchange removes its events and snapshot with it, so an `events` or 
 
 The store's exchange row gains the caller (`principal`), the deferral a parked run waits on, and a failure's `RC` code, step and attempt, with its message kept apart in `error`; `status` gains `refused`, `deferred`, `resumed`, `expired` and `denied`, and a refusal at the route's own `authorize()` gate is `refused` where it was `failed`. Code that counted refusals among failures reads `status: 'refused'` too. A store written by 0.7 gains the columns on first open, filled from its stored events where they hold the answer; the refusals it recorded stay `failed`. Through the reader, the first `exchanges()` page carries `total`, a time filter needs a zone, and the `TELEMETRY` port is `routecraft.telemetry@2`. See [reading the store](/docs/introduction/monitoring#reading-the-store).
 
+The store also keeps the application's log lines from `info` up, for 14 days, whatever level the logger prints. An application with a logger of its own repeats the paths that logger redacts in `telemetry.sqlite.logs.redact`, since they cannot be read; `logs: { level: 'silent' }` stores no lines. While lines are stored, `isLevelEnabled('info')` answers `true` on a logger that prints `warn`. See [log lines](/docs/introduction/monitoring#log-lines).
+
 ## 30. HTTP routes match by specificity \{#30-http-specificity}
 
 An `http()` request that several routes on one mount match, with the same method, goes to the most specific pattern: a literal segment beats a `:param`, which beats a `*rest` segment. 0.7 sent it to the route registered first, so `/orders/:id` registered before `/orders/new` took `GET /orders/new`; 0.8 sends it to `/orders/new`. A project whose routes never overlap is unaffected.
