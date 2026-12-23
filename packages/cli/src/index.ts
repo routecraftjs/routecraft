@@ -200,14 +200,16 @@ function withLogOptions(command: CommanderCommand): CommanderCommand {
     .option("--log-file <path>", "Write logs to a file instead of stdout");
 }
 
+type ProjectRoot = (
+  args: readonly string[],
+  options: Readonly<Record<string, unknown>>,
+) => string | Promise<string>;
+
 /**
  * The commands that load a project's environment, each with how it finds
  * the project root from its own arguments.
  */
-const projectRoots = new WeakMap<
-  CommanderCommand,
-  (args: readonly string[]) => string
->();
+const projectRoots = new WeakMap<CommanderCommand, ProjectRoot>();
 
 /**
  * `--project`, shared by every command that reads the settings file to reach
@@ -215,6 +217,8 @@ const projectRoots = new WeakMap<
  * which an editor running `craft acp` chooses, not the person.
  */
 const PROJECT_FLAG = "--project <dir>";
+const TIMEOUT_HELP =
+  'How long to wait for the answer, in milliseconds or as "10m" (default: 30s)';
 const PROJECT_HELP =
   "Project whose .routecraft/settings.yaml is read (default: the working directory)";
 
@@ -227,7 +231,7 @@ const PROJECT_HELP =
  */
 function withEnvironment(
   command: CommanderCommand,
-  projectRoot: (args: readonly string[]) => string,
+  projectRoot: ProjectRoot,
 ): CommanderCommand {
   projectRoots.set(command, projectRoot);
   return command
@@ -254,7 +258,10 @@ function withEnvironment(
 async function selectEnvironment(
   command: CommanderCommand,
 ): Promise<EnvironmentNote[]> {
-  const projectRoot = projectRoots.get(command)?.(command.args);
+  const projectRoot = await projectRoots.get(command)?.(
+    command.args,
+    command.opts(),
+  );
   if (projectRoot === undefined) return [];
   const options = command.opts() as { env?: string; profile?: string };
   const { EnvFileError, loadEnvironment } = await import("./util.js");
@@ -340,6 +347,29 @@ withLogOptions(
   );
 
 /**
+ * What `--once` was given. Its value is optional, so commander reads the
+ * directory in `craft start --once ./apps/acme` as the route id; a value
+ * that is itself a project is the directory it always was. Inside a project
+ * only a path is: a bare word there names a route, also when a folder beside
+ * the project's own has that name.
+ */
+async function startTarget(
+  dir: string | undefined,
+  once: boolean | string | undefined,
+): Promise<{ dir: string | undefined; once: boolean | string }> {
+  if (typeof once !== "string" || dir !== undefined) {
+    return { dir, once: once ?? false };
+  }
+  const { findConfigFile } = await import("./project.js");
+  const isPath = once === "." || once === ".." || /[\\/]/.test(once);
+  const inProject = findConfigFile(process.cwd()) !== undefined;
+  return (inProject && !isPath) ||
+    findConfigFile(resolve(process.cwd(), once)) === undefined
+    ? { dir, once }
+    : { dir: once, once: true };
+}
+
+/**
  * The 'start' command boots a whole project from the folder convention.
  *
  * Example:
@@ -356,11 +386,17 @@ withLogOptions(
       .argument("[dir]", "Project root (default: current directory)"),
     // The conventional files belong to the project being started, not to
     // whatever directory the shell happens to sit in.
-    (args) => resolve(process.cwd(), args[0] ?? "."),
+    async (args, options) => {
+      const target = await startTarget(
+        args[0],
+        options["once"] as boolean | string | undefined,
+      );
+      return resolve(process.cwd(), target.dir ?? ".");
+    },
   )
     .option(
-      "--once",
-      "Shut down after the first exchange reaches a terminal outcome",
+      "--once [routeId]",
+      "Shut down after the first exchange reaches a terminal outcome, on any route or on the one named",
     )
     .option(
       "--timeout <duration>",
@@ -370,22 +406,20 @@ withLogOptions(
   async (
     dir: string | undefined,
     options: {
-      once?: boolean;
+      once?: boolean | string;
       timeout?: string;
     },
   ) => {
     const { startCommand } = await import("./start.js");
+    const target = await startTarget(dir, options.once);
     // A bare number stays milliseconds, so every existing invocation keeps
     // working; anything else goes through the framework's duration grammar
     // so `--timeout 30s` means what it reads as.
     let timeoutMs: number | undefined;
     if (options.timeout !== undefined) {
-      const { parseDuration } = await import("@routecraft/routecraft");
-      const raw = /^\d+(\.\d+)?$/.test(options.timeout.trim())
-        ? Number(options.timeout)
-        : (options.timeout as `${number}s`);
+      const { parseTimeout } = await import("./ops-client.js");
       try {
-        timeoutMs = parseDuration(raw, "--timeout");
+        timeoutMs = parseTimeout(options.timeout, "--timeout");
       } catch {
         settle({
           code: 1,
@@ -394,15 +428,15 @@ withLogOptions(
         return;
       }
     }
-    if (timeoutMs !== undefined && options.once !== true) {
+    if (timeoutMs !== undefined && target.once === false) {
       settle({
         code: 1,
         error: `--timeout bounds the wait for the first exchange, which only --once waits for. Add --once, or drop --timeout.`,
       });
       return;
     }
-    const result = await startCommand(dir, {
-      once: options.once === true,
+    const result = await startCommand(target.dir, {
+      once: target.once,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
     if (!result.success) {
@@ -415,6 +449,26 @@ withLogOptions(
     // Don't call process.exit(); let the event loop drain naturally.
   },
 );
+
+/**
+ * The 'info' command prints what 'start' would load, and starts nothing.
+ *
+ * Example:
+ * craft info
+ * craft info ./apps/acme
+ */
+withEnvironment(
+  program
+    .command("info")
+    .description(
+      "Show what start would load from a project: folders, plugins, agents, capabilities",
+    )
+    .argument("[dir]", "Project root (default: current directory)"),
+  (args) => resolve(process.cwd(), args[0] ?? "."),
+).action(async (dir: string | undefined) => {
+  const { infoCommand } = await import("./info.js");
+  settle(await infoCommand(dir));
+});
 
 /**
  * Print a command's result and exit with its code.
@@ -481,6 +535,7 @@ program
   .option(PROJECT_FLAG, PROJECT_HELP)
   .option("--url <url>", "Ops server base URL of the target instance")
   .option("--token <token>", "Bearer credential for the management door")
+  .option("--timeout <duration>", TIMEOUT_HELP)
   .option("--format <format>", "pretty (default), json, or raw")
   .passThroughOptions()
   .allowUnknownOption()
@@ -493,6 +548,7 @@ program
         project?: string;
         url?: string;
         token?: string;
+        timeout?: string;
         format?: string;
       },
     ) => {
@@ -682,7 +738,7 @@ program
 const ops = program
   .command("ops")
   .description(
-    "Inspect a running instance: health, readiness, routes, deferrals, indicators",
+    "Inspect a running instance: health, readiness, routes, exchanges, deferrals, indicators",
   );
 
 function opsOption<T extends import("commander").Command>(command: T): T {
@@ -691,6 +747,7 @@ function opsOption<T extends import("commander").Command>(command: T): T {
     .option(PROJECT_FLAG, PROJECT_HELP)
     .option("--url <url>", "Ops server base URL of the target instance")
     .option("--token <token>", "Bearer credential for the management door")
+    .option("--timeout <duration>", TIMEOUT_HELP)
     .option("--format <format>", "pretty (default), json, or raw") as T;
 }
 
@@ -739,6 +796,34 @@ opsOption(
       id === undefined
         ? await routesCommand(options)
         : await routeCommand(id, options),
+    );
+  },
+);
+
+opsOption(
+  ops
+    .command("exchanges")
+    .description("List what ran, newest first, or describe one exchange")
+    .argument("[id]", "Exchange id; omit to list")
+    .option("--route <id>", "Only exchanges of this route")
+    .option("--status <status>", "Only exchanges in this state, such as failed")
+    .option("--limit <n>", "Rows in one page")
+    .option("--after <cursor>", "Continue from a previous page's cursor"),
+).action(
+  async (
+    id: string | undefined,
+    options: SettingsOverrides & {
+      route?: string;
+      status?: string;
+      limit?: string;
+      after?: string;
+    },
+  ) => {
+    const { exchangesCommand, exchangeCommand } = await import("./ops.js");
+    settle(
+      id === undefined
+        ? await exchangesCommand(options)
+        : await exchangeCommand(id, options),
     );
   },
 );

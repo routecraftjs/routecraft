@@ -172,7 +172,7 @@ instead of a hand-written barrel file. Where `run` executes one entry file, `sta
 plugins, agents, and skills.
 
 ```bash
-craft start [dir] [--env <.env path>] [--profile <name>] [--once] [--timeout <duration>]
+craft start [dir] [--env <.env path>] [--profile <name>] [--once [routeId]] [--timeout <duration>]
 ```
 
 With no argument it starts the project in the current directory. Both the root-level and the
@@ -185,7 +185,7 @@ Options:
 | `[dir]` | Project root. Defaults to the current directory |
 | `--env <path>` | Load environment variables from a .env file |
 | `--profile <name>` | [Settings profile](#profiles) to select, and with it [the environment](#the-environment-a-profile-selects) |
-| `--once` | Shut down cleanly after the first exchange reaches a terminal outcome on any route |
+| `--once [routeId]` | Shut down cleanly after the first exchange reaches a terminal outcome: on any route, or on the one named |
 | `--timeout <duration>` | Give up and exit non-zero after this long. Takes milliseconds or a duration string such as `"30s"`. Requires `--once`, and must be at least 1ms |
 
 What it loads, and in what order:
@@ -216,16 +216,39 @@ Pair it with `--timeout <duration>` in CI. Without one, a project whose sources 
 exchange waits indefinitely, which reports as a killed job rather than as a diagnosis; with
 one, the command exits non-zero saying nothing reached a terminal outcome in time.
 
-Two limits worth knowing. `--once` settles on the first terminal exchange on **any** route, so
-on a project with a heartbeat timer beside the route you meant to exercise, the timer can win
-the race. Scoping the wait to a single route is tracked in
-[#584](https://github.com/routecraftjs/routecraft/issues/584). And a project with a
-server ingress (`http`, `direct`, `mcp`) never finishes starting by design, which is why
-`--once` races the first exchange against startup rather than waiting for startup to complete.
+Name a route to wait for that one: on a project with a heartbeat timer beside the route you meant
+to exercise, a bare `--once` settles on whichever fires first. An id the project does not have is
+refused before anything starts, with the ids it does have, and a route its `.enabled()` keeps off
+fails the command with the reason. The other routes still run while the command waits. A value that is
+itself a project directory is read as `[dir]`, so `craft start --once ./apps/eywa` starts that project;
+inside a project, write such a directory as a path (`./eywa`), because a bare word there is a route id.
+
+A project with a server ingress (`http`, `direct`, `mcp`) never finishes starting by design, which
+is why `--once` races the first exchange against startup rather than waiting for startup to
+complete.
 
 ```bash
 craft start ./apps/eywa --once
+craft start ./apps/eywa --once nightly-digest --timeout 2m
 ```
+
+### info
+
+Show what [`start`](#start) would load from a project, without starting it.
+
+```bash
+craft info [dir] [--env <.env path>] [--profile <name>]
+```
+
+It prints the config file and the content root it picked, each convention folder and whether it was
+found, the plugins `craft.config.ts` and `plugins/` install (the framework's own defaults included), what `skills/` and `agents/` contribute,
+and every route id with the file it came from. Use it when a capability or an agent is not picked up:
+a file `start` does not see is missing from the list.
+
+It imports the project's modules, as `start` does, so code at the top level of a module runs. No
+plugin is bound and no route is started. When something fails to load, it prints what it found up to
+there with the error `start` would give, and exits `1`. A fault that shows only when a plugin is bound
+or a route starts, such as a port in use, is not found here.
 
 ### exec
 
@@ -246,6 +269,7 @@ Options:
 | `--project <dir>` | Project whose `.routecraft/settings.yaml` is read. Defaults to the working directory |
 | `--url <url>` | Ops server base URL. Defaults to the [settings file](#settings-file), else `http://127.0.0.1:8080` |
 | `--token <token>` | Bearer credential presented at the management door |
+| `--timeout <duration>` | How long to wait for the answer, in milliseconds or as a duration such as `"10m"`. Default: 30 seconds |
 | `--format <format>` | `pretty` (default), `json`, or `raw` |
 
 Route input is passed as `--field=value` pairs, or as JSON on stdin for anything richer. The two are mutually exclusive: passing both is refused rather than silently resolved.
@@ -263,6 +287,8 @@ Flags become a flat body: a value may be joined with `=` or follow as its own ar
 **Only some routes are dispatchable.** A `direct()` ingress makes a route id into a door; a route sourced from `cron()`, `mail()` or `http()` runs from its own trigger and has none. `craft exec` with no route named lists exactly the routes that will accept a dispatch.
 
 **A deferred exchange is a success.** A route that reaches a durable `.defer()` replies with the standard [`Deferred`](/docs/advanced/durable-agents) acknowledgment instead of its output, and `craft exec` renders it as an outcome at exit `0`, with the [message and link](/docs/reference/operations/defer#what-the-caller-reads) the route gave, the deferral id, the resume token and the expiry. It is not an error, and the operator at the terminal is often exactly who the deferral is waiting for.
+
+**A route that takes longer than the timeout keeps running.** The command stops waiting after 30 seconds unless `--timeout`, `CRAFT_TIMEOUT` or the [settings file](#settings-file) says otherwise, and exits `1` saying so. Giving up here cancels nothing on the instance, so raise the limit for long work rather than running the command again.
 
 Exit codes, which are the API for anything scripting this:
 
@@ -376,17 +402,18 @@ The file is `mcp.lock` in the directory the command runs in, or the path [`lockf
 
 ### ops
 
-Inspect a running instance: health, readiness, routes, indicators.
+Inspect a running instance: health, readiness, routes, what ran, what waits, indicators.
 
 ```bash
 craft ops health [--routes]
 craft ops ready
 craft ops routes [id] [--dispatchable] [--source <kind>]
+craft ops exchanges [id] [--route <id>] [--status <status>] [--limit <n>] [--after <cursor>]
 craft ops deferrals [id] [--state <state>] [--route <id>] [--limit <n>] [--after <cursor>]
 craft ops indicators [name]
 ```
 
-Every subcommand takes the same `--profile`, `--project`, `--url`, `--token` and `--format` options as `exec`, resolved the same way.
+Every subcommand takes the same `--profile`, `--project`, `--url`, `--token`, `--timeout` and `--format` options as `exec`, resolved the same way.
 
 | Command | What it answers |
 | --- | --- |
@@ -395,6 +422,8 @@ Every subcommand takes the same `--profile`, `--project`, `--url`, `--token` and
 | `craft ops ready` | Readiness: whether this replica should receive traffic. A different question, for a different consumer |
 | `craft ops routes` | The route inventory, following the cursor across every page |
 | `craft ops routes <id>` | One route: its definition and its health component, together |
+| `craft ops exchanges` | One page of what the instance ran, newest first, with how each run ended. `--status failed` for the failures, `--route <id>` for one route. Needs the [telemetry plugin](/docs/introduction/monitoring#telemetry) and the introspection tier |
+| `craft ops exchanges <id>` | One run: its timing, caller and error, and the steps it took |
 | `craft ops deferrals` | One page of what the instance is waiting on, oldest first. Waiting by default; `--state settled` or `--state all` for the rest. A page rather than the whole collection, so the rendering names the cursor for the next |
 | `craft ops deferrals <id>` | One deferral: what it waits for, since when, and how it settled |
 | `craft ops indicators` | The indicator map from the health report |
@@ -438,10 +467,10 @@ craft <namespace> <command> [args]
 
 | Verb | Owner | A plugin's commands |
 | --- | --- | --- |
-| `run`, `start`, `exec`, `connect`, `disconnect`, `tui`, `help` | `craft` | None. A plugin with one of these namespaces that declares commands is refused with `RC1117` |
+| `run`, `start`, `info`, `exec`, `connect`, `disconnect`, `tui`, `help` | `craft` | None. A plugin with one of these namespaces that declares commands is refused with `RC1117` |
 | `mcp` | the MCP plugin | Every command is the plugin's (`pin`) |
 | `acp` | `craft` and the ACP plugin | `craft acp` itself is the bridge; a plugin command is `craft acp <command>` |
-| `ops` | `craft` and the ops plugin | `health`, `ready`, `routes`, `deferrals` and `indicators` are shipped; a plugin command with one of those names is refused with `RC1117` |
+| `ops` | `craft` and the ops plugin | `health`, `ready`, `routes`, `exchanges`, `deferrals` and `indicators` are shipped; a plugin command with one of those names is refused with `RC1117` |
 | any other word | the plugin with that namespace | All of them |
 
 A namespace has one owner in an application (`RC1102`), so a third-party plugin cannot add commands under `ops` beside the ops plugin. A command is handed the project root, the project's logger, and the credential store narrowed to the owners its own plugin's logins declare (`RC5072` for any other). `craft` adding a verb of its own is a breaking change for a plugin already using that namespace, and ships as one.
@@ -467,6 +496,7 @@ Every option it accepts:
 | `url` | string | Base URL of the instance's ops server. Defaults to `http://127.0.0.1:8080` |
 | `token` | string | Bearer credential presented at the management door, and to health |
 | `format` | `pretty` \| `json` \| `raw` | Default output format. Defaults to `pretty` |
+| `timeout` | number \| string | How long `craft exec` and `craft ops` wait for an answer, in milliseconds or as a duration such as `10m`. Defaults to 30 seconds |
 | `agent` | string | Agent [`craft acp`](#acp) talks to. The instance's default otherwise |
 | `env` | string \| map | Environment for this selection: a path to an env file, or values inline |
 | `profile` | string | Which profile to select |
@@ -479,7 +509,7 @@ token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 format: pretty
 ```
 
-Precedence, highest first: a **flag**, then an **environment variable** (`CRAFT_URL`, `CRAFT_TOKEN`, `CRAFT_FORMAT`, `CRAFT_AGENT` and `CRAFT_PROFILE`), then the **project-local file**, then the **global file**, then the built-in default. When a connection fails, the error names both the address it used and which of those supplied it, so a wrong pinned address is diagnosable from the message alone.
+Precedence, highest first: a **flag**, then an **environment variable** (`CRAFT_URL`, `CRAFT_TOKEN`, `CRAFT_FORMAT`, `CRAFT_TIMEOUT`, `CRAFT_AGENT` and `CRAFT_PROFILE`), then the **project-local file**, then the **global file**, then the built-in default. When a connection fails, the error names both the address it used and which of those supplied it, so a wrong pinned address is diagnosable from the message alone.
 
 ### Profiles
 
