@@ -5,11 +5,9 @@ import type { Adapter, Step, StepOutcome } from "../types.ts";
 import {
   type Exchange,
   OperationType,
-  HeadersKeys,
-  getExchangeContext,
-  getExchangeRoute,
   emitExchangeDropped,
 } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 import { rcError } from "../error.ts";
 import { RouteScopedController } from "./route-scoped-controller.ts";
 
@@ -165,14 +163,8 @@ export class SampleStep implements Step<SampleAdapter> {
   }
 
   async execute(exchange: Exchange): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { route, context, routeId, correlationId } =
+      operationEventScope(exchange);
     const stepLabel = this.label ?? this.operation;
     const stepStart = Date.now();
     const { mode } = this.#options;

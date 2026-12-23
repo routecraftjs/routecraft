@@ -880,6 +880,7 @@ export class CraftContext {
           options?: { readonly route?: string },
         ) => this.trackTask(task, options),
         capabilities: () => this.capabilities(),
+        capability: (endpoint: string) => this.capability(endpoint),
         whenStarted: () =>
           this.lifecycleHooksRunning === 0
             ? this.whenStarted()
@@ -1608,6 +1609,18 @@ export class CraftContext {
     return [...registry.capabilities()]
       .filter((capability) => this.enablement.isEnabled(capability.endpoint))
       .map(snapshotCapability);
+  }
+
+  /**
+   * The capability on one endpoint, without copying the others.
+   *
+   * @param endpoint The raw id as passed to `.id(...)`
+   * @returns A snapshot, or `undefined` when no enabled route advertises the
+   *   endpoint, by the same rule {@link CraftContext.capabilities} filters by
+   */
+  capability(endpoint: string): Capability | undefined {
+    if (!this.enablement.isEnabled(endpoint)) return undefined;
+    return this.lookup(DIRECT)?.capability(endpoint);
   }
 
   /**

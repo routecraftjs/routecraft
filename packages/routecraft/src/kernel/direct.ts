@@ -23,6 +23,12 @@ export interface DirectChannel<T = unknown> {
     endpoint: string,
     handler: (message: T) => Promise<T>,
   ): Promise<void>;
+  /**
+   * Remove the endpoint's handler. Called when the route stops, which can be
+   * while `subscribe` is still pending: a channel waiting for a connection
+   * gives up on it here. When that `subscribe` settles anyway it is called
+   * once more, so it must be safe to call twice.
+   */
   unsubscribe(context: CraftContext, endpoint: string): Promise<void>;
 }
 

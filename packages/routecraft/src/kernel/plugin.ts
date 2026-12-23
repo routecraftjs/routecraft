@@ -125,6 +125,12 @@ export interface Execution {
   /** Discoverable capabilities of the enabled routes. */
   capabilities(): Capability[];
   /**
+   * The capability on one endpoint, or `undefined` when no enabled route
+   * advertises it. Prefer it over searching {@link Execution.capabilities},
+   * which copies every entry.
+   */
+  capability(endpoint: string): Capability | undefined;
+  /**
    * Resolves once every route signalled readiness and every start returned.
    * Never awaited from `bind` or `start`: the application is started only
    * once every hook returned, so the wait would never end (`RC1118`).

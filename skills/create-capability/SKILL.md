@@ -204,7 +204,7 @@ capabilities/
   <domain>/
     <id>/
       route.ts        # public surface AND the readable main flow (default export + input/output types)
-      route.test.ts   # colocated test (see Step 4)
+      route.bun.test.ts # colocated test (see Step 4)
       README.md       # short description; mermaid + integrations table for complex ones
       <internal>.ts   # mappers, transforms, helpers; never imported from outside this folder
 ```
@@ -220,10 +220,10 @@ Rules:
 
 ## Step 4: write tests
 
-In a project that follows the folder-per-capability layout, colocate the test as `route.test.ts` next to `route.ts`. When contributing inside this monorepo's packages, tests instead live in the package's `test/` directory (`packages/<pkg>/test/<name>.test.ts`). Every test must have JSDoc with `@case`, `@preconditions`, `@expectedResult`. Use `@routecraft/testing` and follow the canonical lifecycle:
+In a project that follows the folder-per-capability layout, colocate the test as `route.bun.test.ts` next to `route.ts`. When contributing inside this monorepo's packages, tests instead live in the package's `test/` directory (`packages/<pkg>/test/<name>.bun.test.ts`). Every test must have JSDoc with `@case`, `@preconditions`, `@expectedResult`. Use `@routecraft/testing` and follow the canonical lifecycle:
 
 ```ts
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach } from "bun:test";
 import { testContext, type TestContext } from "@routecraft/testing";
 import myCapability from "../src/my-capability";
 
