@@ -304,6 +304,22 @@ describe("exchange filters and counts", () => {
   });
 
   /**
+   * @case Equal counts, one of them for a missing subject and one for a subject named "null"
+   * @preconditions One exchange each for "ana", "null" and nobody
+   * @expectedResult The missing subject comes first and the others follow in text order
+   */
+  test("orders equal counts with the missing value first", async () => {
+    await store([
+      { id: "a", start: 1, subject: "null" },
+      { id: "b", start: 2 },
+      { id: "c", start: 3, subject: "ana" },
+    ]);
+    expect(
+      (await reader!.exchangeCounts({}, "principal")).map((row) => row.value),
+    ).toEqual([null, "ana", "null"]);
+  });
+
+  /**
    * @case A count over more rows than one slice, with many starting at the same instant
    * @preconditions 25,000 exchanges, 5 to each instant, and one from two days ago
    * @expectedResult The count is exact, leaves the old one out by default and finds it when `from` reaches it
