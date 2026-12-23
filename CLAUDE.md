@@ -33,6 +33,8 @@ Detailed coding standards for contributors live in `.standards/`:
 
 - [Positioning](.standards/positioning.md) -- what Routecraft is for and what it is not: the platform enables a capability and never owns it; protocols and cross-cutting operations earn platform time, products and vendors get connected; the three questions before any addition, the four homes a capability lands in, a named consumer as the demand test, and the check as a challenge a consumer may overrule with a recorded reason, never a veto
 - [Adapter Architecture](.standards/adapter-architecture.md) -- patterns, file structure, facade, authoring guide
+- [Runner Contract](.standards/runner-contract.md) -- the seam between a runner (`craft run`) and the `argv()` source: who owns what, `RUNNER_INVOCATION`, every outcome and its exit code, what a second runner must do
+- [Agent Tools](.standards/agent-tools.md) -- authoring something an agent can call: route or fn, the `FnOptions` contract, naming, tags, guard composition, testing
 - [Exchange State Model](.standards/exchange-state-model.md) -- where state lives on an exchange (`body`/`headers` vs derivations), halt/continue contract
 - [Naming Policy](.standards/naming-policy.md) -- Source/Destination vs Server/Client conventions
 - [Error and Logging Policy](.standards/error-and-logging-policy.md) -- throw/boundary rules, log levels, error codes and the `RC` code ledger, what crosses the wire at every door (code not message, caller faults mapped by origin)

@@ -11,7 +11,8 @@ Routecraft has completed its migration from vitest to `bun:test`. New tests must
 ### 1.1. File placement and naming
 
 - Unit tests: `packages/<name>/test/<feature>.bun.test.ts` (bun:test). The `<feature>.vitest.test.ts` (vitest) form exists only for the deliberate exceptions above.
-- Integration tests (real network, real subprocesses, slow setup): `packages/<name>/test/<feature>.integration.test.ts`, run via `bun run test:integration`. The default `bun run test` excludes them.
+- Integration tests (real network, real subprocesses, slow setup): `packages/<name>/test/integration.test.ts`, run via `bun run test:integration`. The default `bun run test` excludes them.
+- Kernel guarantee tests: `packages/<name>/test/<feature>.integration.test.ts` (bun:test), run via `bun run test:isolation` in their own CI job. The default `bun run test` excludes them too. See § 16.
 - **One feature per file.** Group tests around the unit they exercise, not by category. A test file maps to a code file (or a closely related cluster), not to "all the validation tests in the package".
 
 The filename suffix selects the runner, and lint refuses a `*.test.ts` that carries none of them (`.bun`, `.vitest`, `.cross`, `.integration`), because no runner would pick it up. `bun run test` runs both:
@@ -74,7 +75,7 @@ The `test(...)` string itself is the searchable label. Keep it short and declara
 | `spy()` | Spy destination that records every received exchange. Use as the terminal `.to()` when you want to assert on what reached it. |
 | `pseudo()` | Configurable adapter that you fully control (source, destination, both). Use when no real adapter fits the test scenario. |
 | `mockAdapter()` + `testContext().override()` | Replace a real adapter with a mock for one test run. Use when you need to assert on adapter-level interactions without standing up the real implementation. |
-| `testFn(spec, input)` | Exercise a fn-shaped spec (`{ schema, handler }`) directly. Validates input, builds a synthetic `FnHandlerContext`, and calls the handler. Use for unit-testing fns registered via `agentPlugin({ functions: { ... } })` without touching the agent loop. |
+| `testFn(spec, input)` | Exercise a fn-shaped spec (`{ input, handler }`) directly. Validates input, builds a synthetic `FnHandlerContext`, and calls the handler. Use for unit-testing fns registered via `agentPlugin({ functions: { ... } })` without touching the agent loop. |
 | `thenableSchema(outcome)` | Standard Schema fixture whose `validate()` returns a non-`Promise` thenable, in an accepting (`{ value }`) or rejecting (`{ issues }`) flavour. Use to hold a validation boundary to the thenable contract rather than the `Promise` class. |
 | `fixture(path)` | Load a JSON fixture file. `fixtureEach(path, test, run)` runs one test per array entry, using `entry.name` as the test name; pass your runner's `test` function as the second argument (e.g. `test` from `bun:test`). |
 | `createSpyLogger(fn?)` / `createNoopSpyLogger(fn?)` | Capture or silence log output. `testContext()` builds the spy logger and hands it to the context as `CraftConfig.logger`, so two contexts in one process never share a spy; assert via `t.logger.warn.mock.calls`, or pass your runner's mock factory (`testContext({ fn: mock })` for bun:test, `{ fn: vi.fn }` for Vitest) for native matcher support. |
@@ -265,6 +266,9 @@ The `:node` script resolves to `node node_modules/vitest/vitest.mjs run --passWi
 - `embedding-smoke` runs `node .github/scripts/smoke-test-embedding.mjs` to verify the Node embedding path, including a negative arm asserting `RC5017` fires when `cron()` is used without `croner` installed.
 - `adapter-cross-runtime (bun)` and `adapter-cross-runtime (node)` run the cross-runtime suite under each runtime; both arms must pass for a PR to be mergeable.
 - `outsider-tarballs` runs the outsider suites (section 14) against the packed tarballs.
+- `isolation-smoke` runs the kernel guarantee tests (section 16) with `bun run test:isolation`, on a runner it first proves can create namespaces and reach a Docker daemon.
+- `docs-release-shape` runs the release's docs freeze, build and link check on a pull request, so a link that only breaks in the released docs fails before the merge.
+- `docs-site` typechecks, lints and builds the docs site, compiles every documentation example (`check:examples`), checks the links and runs the Playwright acceptance suite.
 - See [CI/CD](./ci-cd.md) for the full job graph.
 
 ## 14. Outsider suites
@@ -283,6 +287,23 @@ The `:node` script resolves to `node node_modules/vitest/vitest.mjs run --passWi
 - **Compare, never assert.** Two separate runs differ by 10% or more on a shared machine. `bun run bench --base <path to another checkout's packages/routecraft/dist/index.js>` loads both builds into one process, alternates between them round by round and judges the median of the per-round ratios; two builds of the same commit then agree within about 2%.
 - **Each scenario carries a budget**, the largest slowdown against the base before the run exits 1: 3% on the hot path, 5% with a listener, 100% on build.
 - **Nothing runs it for you.** It is no CI job: a shared runner is too noisy for a 3% budget to mean anything. A PR that touches the pipeline executor, the event emitter or route compilation runs it against `main` and reports the table in its description, and it is run against the last stable tag before a Version Packages PR merges ([CI/CD § 9](./ci-cd.md#9-release-flow-changesets)).
+
+## 16. Kernel guarantee tests
+
+Some promises are kept by the operating system rather than by our code: `shell()`'s isolation tiers promise no egress, no visible host processes and no host privileges. A mock can prove that we asked for them, never that we got them. A kernel guarantee test runs the real thing on a real kernel and asserts the promise itself.
+
+**Layout.** `packages/<pkg>/test/<feature>.integration.test.ts`, written with `bun:test`, selected by that suffix in the root `test:isolation` script and run by the `isolation-smoke` job. The unit tests that mock the engine stay beside it as `<feature>.bun.test.ts`.
+
+**Rules.**
+
+- **Fail, never skip.** A host that cannot provide the capability fails the suite in `beforeAll`, with a message that says which guarantee was not proven and what to grant. A skipped test reports success for something nobody checked, and this suite is the only place it is checked.
+- **Assert both sides.** First prove that the thing is reachable without the tier, then that the tier withholds it. A one-sided test passes on a runner with no network to deny.
+- **Refuse a host that makes the proof hollow.** Running as root is the known case: the identity assertions would pass while proving less than they say.
+- **Prepare the runner in the job, not in the test.** The job grants the privilege and pulls the image; the suite only checks.
+
+**When to add one.** When the documentation promises something only the kernel, a container engine or a hypervisor can enforce. Ordinary subprocess behaviour (exit codes, output, timeouts) is a unit test.
+
+**Reference.** `packages/os/test/shell-isolation.integration.test.ts` (the `unshare` tier) and `packages/os/test/shell-docker.integration.test.ts` (the `docker` tier).
 
 ---
 

@@ -54,7 +54,8 @@ export interface ArgvRouteHelp {
  * - `dropped`: the route dropped the exchange; there is no result.
  * - `usage`: the command line itself was wrong; nothing ran.
  * - `refused`: the route's `.input()`, a validate hook, or its `.validate()`
- *   step refused what the caller sent or who the caller is. The door admits
+ *   step refused what the caller sent or who the caller is, or its
+ *   `.throttle()` refused another call for now. The door admits
  *   no principal, so an `.authorize()` refusal is `failed`, even of a
  *   plugin-supplied one.
  * - `failed`: the route ran and failed.
