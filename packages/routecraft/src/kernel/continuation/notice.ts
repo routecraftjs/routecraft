@@ -5,8 +5,8 @@ import { rcError } from "../../error.ts";
  * acknowledgment. Both are optional and are the application's own words:
  * the framework checks their form and never reads them.
  *
- * They are for the caller only. They are not on the deferral record, in the
- * park's events or in the logs.
+ * They are for the caller only: the run that parks writes them to no record,
+ * event or log.
  */
 export interface DeferNotice {
   /**
@@ -19,8 +19,8 @@ export interface DeferNotice {
    */
   readonly message?: string;
   /**
-   * Where a person can follow it up: an absolute `http` or `https` link of
-   * at most 2,048 characters. Never put a resume token in it: a model may
+   * Where a person can follow it up: an absolute `http` or `https` link
+   * without a user name or password, at most 2,048 characters. Never put a resume token in it: a model may
    * read it.
    */
   readonly url?: string;

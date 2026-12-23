@@ -99,9 +99,9 @@ Without words of your own, the caller of a parked run sees a status and a token.
 
 `ctx.defer()`, `recovery.defer()`, `info.defer()` and an agent tool's `ctx.defer()` take the same two options at runtime, so there the text and the link can name the request.
 
-- **They go to whoever made the call.** They leave the application on the acknowledgment, and an agent that made the call keeps them in its thread. Say only what that caller may see.
+- **They go to whoever made the call.** They leave the application on the acknowledgment, and an agent that made the call keeps them in its thread and its tool result. An agent whose tool runs in the [background](/docs/reference/plugins/agentplugin#background-tools) does not get them: its handle stays open until the park settles. Say only what that caller may see.
 - **Never put a resume token in `url`.** A model may read it, and whoever holds the token can resume the run. Link to a page that signs the person in.
-- **They are nowhere else.** The deferral record, the events and the logs do not carry them. What an operator needs belongs in `meta`.
+- **The parked run writes them nowhere else.** Its deferral record, events and logs do not carry them. What an operator needs belongs in `meta`.
 
 A value that breaks a rule in the table is refused with [`RC5003`](/docs/reference/errors#rc-5003) before anything is stored: at build for `.defer()`, at the call for the others.
 

@@ -88,7 +88,6 @@ export const DEFERRED_JSON_SCHEMA = {
     },
     url: {
       type: "string",
-      format: "uri",
       description: "Where a person can follow it up.",
     },
     deferralId: { type: "string" },

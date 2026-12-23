@@ -187,6 +187,17 @@ describe("agent durable deferral (ctx.defer)", () => {
   });
 
   /**
+   * @case A DeferError that reaches a log keeps its notice out of it
+   * @preconditions A DeferError with a message and a url, listed the way a log serialiser copies an error
+   * @expectedResult Neither value is among its enumerable fields
+   */
+  test("DeferError does not enumerate its notice", () => {
+    expect(JSON.stringify({ ...new DeferError(NOTICE) })).not.toContain(
+      NOTICE.url,
+    );
+  });
+
+  /**
    * @case A notice that is not usable is refused in the tool's own call
    * @preconditions A fn that calls ctx.defer() with a relative url and keeps what it threw
    * @expectedResult RC5003 naming the tool, and nothing parks

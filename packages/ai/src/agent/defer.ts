@@ -1,7 +1,8 @@
-import type { DeferNotice, Duration } from "@routecraft/routecraft";
+import type { Duration } from "@routecraft/routecraft";
 import {
   RENAMED_TO_INPUT,
   checkedNotice,
+  type DeferNotice,
   rejectStaleOptions,
 } from "@routecraft/routecraft/internal";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -139,8 +140,14 @@ export class DeferError extends Error {
   readonly ttl?: Duration;
   /** Policy inputs the defer site attached. See {@link AgentDeferOptions.meta}. */
   readonly meta?: unknown;
-  /** The `message` and `url` given, for the caller; `message` on the error itself is the error's. */
-  readonly notice: DeferNotice;
+  /**
+   * The `message` and `url` given, for the caller; `message` on the error
+   * itself is the error's. Not enumerable, so logging the error leaves them
+   * out.
+   *
+   * @internal
+   */
+  declare readonly notice: DeferNotice;
 
   constructor(opts?: AgentDeferOptions) {
     super("Agent deferred pending external resumption.");
@@ -148,7 +155,9 @@ export class DeferError extends Error {
     if (opts?.input !== undefined) this.input = opts.input;
     if (opts?.ttl !== undefined) this.ttl = opts.ttl;
     if (opts?.meta !== undefined) this.meta = opts.meta;
-    this.notice = checkedNotice(opts ?? {}, "new DeferError()");
+    Object.defineProperty(this, "notice", {
+      value: checkedNotice(opts ?? {}, "new DeferError()"),
+    });
   }
 }
 

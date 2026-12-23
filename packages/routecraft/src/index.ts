@@ -1034,7 +1034,6 @@ export type {
   ExpiredScanCursor,
   NewDeferral,
   DeferRequest,
-  DeferNotice,
   DeferAsideRequest,
   DeferRevival,
   DeferHandle,

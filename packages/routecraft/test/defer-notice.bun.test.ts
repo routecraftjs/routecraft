@@ -9,10 +9,9 @@ import {
   recovery,
   rcCodeOf,
   type AnyRouteBuilder,
-  type DeferNotice,
   type Plugin,
 } from "../src/index.ts";
-import { readableNotice } from "../src/internal.ts";
+import { readableNotice, type DeferNotice } from "../src/internal.ts";
 import { asDeferred } from "./helpers/deferral.ts";
 
 const NOTICE = {

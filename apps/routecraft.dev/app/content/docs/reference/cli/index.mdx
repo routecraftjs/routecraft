@@ -262,7 +262,7 @@ Flags become a flat body: a value may be joined with `=` or follow as its own ar
 
 **Only some routes are dispatchable.** A `direct()` ingress makes a route id into a door; a route sourced from `cron()`, `mail()` or `http()` runs from its own trigger and has none. `craft exec` with no route named lists exactly the routes that will accept a dispatch.
 
-**A deferred exchange is a success.** A route that reaches a durable `.defer()` replies with the standard [`Deferred`](/docs/advanced/durable-agents) acknowledgment instead of its output, and `craft exec` renders it as an outcome at exit `0`, with the deferral id, the resume token and the expiry. It is not an error, and the operator at the terminal is often exactly who the deferral is waiting for.
+**A deferred exchange is a success.** A route that reaches a durable `.defer()` replies with the standard [`Deferred`](/docs/advanced/durable-agents) acknowledgment instead of its output, and `craft exec` renders it as an outcome at exit `0`, with the [message and link](/docs/reference/operations/defer#what-the-caller-reads) the route gave, the deferral id, the resume token and the expiry. It is not an error, and the operator at the terminal is often exactly who the deferral is waiting for.
 
 Exit codes, which are the API for anything scripting this:
 

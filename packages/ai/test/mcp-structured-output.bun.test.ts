@@ -200,16 +200,16 @@ describe("MCP structured output (#574)", () => {
   });
 
   /**
-   * @case A tool parks with a sentence and a link, and its own output schema also accepts the acknowledgment
-   * @preconditions Two mcp()-fronted routes whose .defer() gives a message and a url, one with .output({ status, message }) and one without; the real SDK client on the 2025 revision and on the current one
-   * @expectedResult Neither call is refused by the client; both text blocks carry the message and the url, and so does the structured result of the tool that declares an output
+   * @case A tool parks with a sentence and a link, whatever its own output schema accepts
+   * @preconditions mcp()-fronted routes whose .defer() gives a message and a url that is not strict RFC 3986: one whose .output() also accepts the acknowledgment, one whose .output() refuses it, one without .output(); the real SDK client on the 2025 revision and on the current one
+   * @expectedResult No call is refused by the client; both text blocks carry the message and the url, and so does the structured result of the tools that declare an output
    */
   test.each(["legacy", "auto"] as const)(
     "a parked call carries its message and url (%s)",
     async (mode) => {
       const notice = {
         message: "This waits for a person's approval.",
-        url: "https://harness.example/policy/approvals/42",
+        url: "https://harness.example/café?ids[]=1|2",
       };
       const connected = await connect(
         [
@@ -226,6 +226,13 @@ describe("MCP structured output (#574)", () => {
               message: "Done",
             })) as AnyRouteBuilder,
           craft()
+            .id("closed-output")
+            .description("Declares an output the acknowledgment does not fit")
+            .output({ body: z.strictObject({ paid: z.boolean() }) })
+            .from<{ amount: number }>(mcp())
+            .defer(notice)
+            .transform(() => ({ paid: true })) as AnyRouteBuilder,
+          craft()
             .id("without-output")
             .description("Declares no output")
             .from<{ amount: number }>(mcp())
@@ -237,7 +244,7 @@ describe("MCP structured output (#574)", () => {
       );
       await connected.listTools();
 
-      for (const name of ["with-output", "without-output"]) {
+      for (const name of ["with-output", "closed-output", "without-output"]) {
         const result = await connected.callTool({
           name,
           arguments: { amount: 1 },

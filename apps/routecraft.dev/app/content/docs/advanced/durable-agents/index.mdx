@@ -48,6 +48,7 @@ The runtime awaits the batch's in-flight sibling tool calls (their real results 
 | `input` | No | What a valid resume payload looks like. Rendered onto the acknowledgment for the caller; see the trust note below for what it does not do. |
 | `ttl` | No | How long the deferral stays resumable. Defaults to the context's [`defaultTtl`](/docs/reference/configuration#deferral); expiry re-enters the route's error channel with [`RC5047`](/docs/reference/errors#rc-5047). |
 | `meta` | No | Anything the resuming route needs to decide [who may resume](/docs/reference/operations/resume#securing-resume), persisted verbatim on the record and never surfaced on the acknowledgment. |
+| `message`, `url` | No | One sentence and one link for [whoever made the call](/docs/reference/operations/defer#what-the-caller-reads). A tool that builds them from the model's input lets the model word what the caller reads. |
 
 There is no agent-shaped variant of any of this. `ctx.defer()` takes exactly what `.defer()` takes, defers the same record, and is resumed through the same `.resume({ authorize })` hook: an agent-raised deferral and a route-raised one are one mechanism, so there is nothing extra to learn and nothing that only half works on one surface.
 
