@@ -341,7 +341,7 @@ describe("exchange filters and counts", () => {
     conn = undefined;
     const db = new Database(dbPath);
     db.exec(
-      "DROP TABLE exchange_tags; DROP INDEX idx_exchanges_client; ALTER TABLE exchanges DROP COLUMN client_id",
+      "DROP TABLE exchange_tags; DROP INDEX idx_exchanges_client_started; ALTER TABLE exchanges DROP COLUMN client_id",
     );
     db.close();
     reader = await openTelemetryReader({ dbPath });

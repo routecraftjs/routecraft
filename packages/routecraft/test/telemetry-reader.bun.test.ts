@@ -14,6 +14,7 @@ import {
   simple,
   TELEMETRY,
   telemetryPlugin,
+  type TelemetryExchangeFilter,
   type TelemetryReader,
   type TelemetrySqliteOptions,
   type TelemetryStore,
@@ -579,18 +580,24 @@ describe("TELEMETRY port", () => {
 });
 
 /**
- * The plan SQLite picks for the first query a read makes on a table, from the
- * reader's own SQL. `args` are what the reader binds: the plan depends on them.
+ * The plan SQLite picks for the first query a read runs that holds `part`,
+ * from the reader's own SQL and the values it binds: the plan depends on both.
  */
 function plans(db: SqliteConnection["db"]) {
-  let sql: string[] = [];
+  let ran: Array<{ text: string; args: unknown[] }> = [];
   const reads = new SqliteTelemetryReader(
     new Proxy(db, {
       get(target, key) {
         if (key === "prepare") {
           return (text: string) => {
-            sql.push(text);
-            return target.prepare(text);
+            const statement = target.prepare(text);
+            const recorded =
+              (run: "all" | "get") =>
+              (...args: unknown[]) => {
+                ran.push({ text, args });
+                return statement[run](...args);
+              };
+            return { all: recorded("all"), get: recorded("get") };
           };
         }
         const value = Reflect.get(target, key) as unknown;
@@ -598,17 +605,45 @@ function plans(db: SqliteConnection["db"]) {
       },
     }),
   );
-  return (
+  return async (
     read: (reads: SqliteTelemetryReader) => unknown,
-    table: string,
-    ...args: Array<string | number>
-  ): string => {
-    sql = [];
-    read(reads);
-    const text = sql.find((q) => q.includes(`FROM ${table}`))!;
+    part: string,
+  ): Promise<string> => {
+    ran = [];
+    await read(reads);
+    const { text, args } = ran.find((query) => query.text.includes(part))!;
     const rows = db.prepare(`EXPLAIN QUERY PLAN ${text}`).all(...args);
     return (rows as Array<{ detail: string }>).map((r) => r.detail).join("\n");
   };
+}
+
+/** The names of the indexes on exchanges. */
+function exchangeIndexes(db: SqliteConnection["db"]): string[] {
+  return (
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'exchanges' AND sql IS NOT NULL ORDER BY name",
+      )
+      .all() as Array<{ name: string }>
+  ).map(({ name }) => name);
+}
+
+/** Puts back the indexes an older version made in place of the ones that replaced them. */
+function useOlderIndexes(db: SqliteConnection["db"]): void {
+  for (const name of exchangeIndexes(db)) {
+    if (/_started(_status)?$/.test(name)) db.exec(`DROP INDEX ${name}`);
+  }
+  for (const [name, columns] of Object.entries({
+    status: "status",
+    route_id: "route_id",
+    route_started: "route_id, started_at",
+    principal: "principal_subject, principal_issuer",
+    actor: "actor_subject",
+    client: "client_id",
+    error_code: "error_code",
+  })) {
+    db.exec(`CREATE INDEX idx_exchanges_${name} ON exchanges(${columns})`);
+  }
 }
 
 describe("telemetry reads on a large store", () => {
@@ -678,6 +713,12 @@ describe("telemetry reads on a large store", () => {
         clean: [4, 4, 0, 0, 10],
         idle: [0, 0, 0, 0, null],
       });
+      expect(new SqliteTelemetryReader(conn.db).metrics()).toMatchObject({
+        totalExchanges: 15,
+        completedExchanges: 9,
+        failedExchanges: 3,
+        droppedExchanges: 2,
+      });
     } finally {
       conn.close();
     }
@@ -698,30 +739,123 @@ describe("telemetry reads on a large store", () => {
         if (analyzed) conn.db.exec("ANALYZE");
         const planOf = plans(conn.db);
         const names = ["route:step:started"];
-        expect(planOf((r) => r.steps("ex-1"), "events", "ex-1", "c")).toContain(
+        expect(await planOf((r) => r.steps("ex-1"), "FROM events")).toContain(
           "idx_events_trace",
         );
         expect(
-          planOf(
+          await planOf(
             (r) => r.events({ exchangeId: "ex-1", names }),
-            "events",
-            '["ex-1"]',
-            JSON.stringify(names),
-            51,
+            "FROM events",
           ),
         ).toContain("idx_events_trace");
-        const page = planOf((r) => r.exchanges(), "exchanges", 51);
+        const page = await planOf((r) => r.exchanges(), "FROM exchanges");
         expect(page).toContain("idx_exchanges_started_at");
         expect(page).not.toMatch(/SCAN exchanges(?! USING)/);
-        const routes = planOf(
-          (r) => r.routes(),
-          "exchanges",
-          new Date().toISOString(),
-        );
+        const routes = await planOf((r) => r.routes(), "FROM exchanges");
         expect(routes).toContain("COVERING INDEX idx_exchanges_route");
-        expect(routes).toContain("idx_exchanges_status (status<?)");
-        expect(routes).toContain("idx_exchanges_status (status>?)");
+        expect(routes).toContain("idx_exchanges_status_started (status<?)");
+        expect(routes).toContain("idx_exchanges_status_started (status>?)");
         expect(routes).not.toMatch(/SCAN exchanges(?! USING COVERING)/);
+        const metrics = await planOf((r) => r.metrics(), "completedExchanges");
+        expect(metrics).toContain("idx_exchanges_status_started (status<?)");
+        expect(metrics).toContain("idx_exchanges_status_started (status>?)");
+      } finally {
+        conn.close();
+      }
+    });
+  }
+
+  for (const analyzed of [false, true]) {
+    /**
+     * @case Which index each filter of the run list reads through, alone and beside another
+     * @preconditions 1,000 exchanges with callers and error codes, with and without statistics; the plans are of the reader's own SQL
+     * @expectedResult A filter alone walks its index newest first without sorting the matches; of two filters the leading one's index is read; two statuses walk the index once each
+     */
+    test(`filters through one index ${analyzed ? "with" : "without"} statistics`, async () => {
+      const conn = await seed({
+        a: { completed: 600, failed: 40 },
+        b: { completed: 340, dropped: 20 },
+      });
+      try {
+        conn.db.exec(
+          `UPDATE exchanges SET principal_subject = 'p', actor_subject = 'a', client_id = 'k',
+             error_code = CASE status WHEN 'failed' THEN 'RC5001' END`,
+        );
+        if (analyzed) conn.db.exec("ANALYZE");
+        const planOf = plans(conn.db);
+        const from = "2026-01-01T00:00:00.000Z";
+        const page = (filter: TelemetryExchangeFilter): Promise<string> =>
+          planOf((r) => r.exchanges({ ...filter, from }), "FROM exchanges");
+        const principal = { subject: "p" };
+        for (const [filter, index] of [
+          [{ status: "failed" }, "status_started"],
+          [{ routeId: "a" }, "route_started_status"],
+          [{ errorCode: "RC5001" }, "error_code_started"],
+          [{ principal }, "principal_started"],
+          [{ actor: "a" }, "actor_started"],
+          [{ clientId: "k" }, "client_started"],
+        ] as const) {
+          const plan = await page(filter);
+          expect(plan).toContain(`INDEX idx_exchanges_${index} (`);
+          expect(plan).toContain("LAST 2 TERMS OF ORDER BY");
+        }
+        for (const [filter, index] of [
+          [{ routeId: "a", status: "failed" }, "route_started_status"],
+          [{ correlationId: "ex-1", status: "completed" }, "journey"],
+          [{ routeId: "a", errorCode: "RC5001" }, "error_code_started"],
+          [{ errorCode: "RC5001", principal }, "error_code_started"],
+          [{ principal, clientId: "k" }, "principal_started"],
+          [{ principal, tag: "t" }, "principal_started"],
+        ] as const) {
+          expect(await page(filter)).toContain(
+            `INDEX idx_exchanges_${index} (`,
+          );
+        }
+        expect(await page({ status: "completed", tag: "t" })).not.toContain(
+          "idx_exchanges_status_started",
+        );
+        const two = await page({ status: ["failed", "dropped", "failed"] });
+        expect(
+          two.match(
+            /idx_exchanges_status_started \(status=\? AND started_at>\?\)/g,
+          ),
+        ).toHaveLength(2);
+      } finally {
+        conn.close();
+      }
+    });
+
+    /**
+     * @case A count over a range on a store with the older indexes, where only the route's index holds the time
+     * @preconditions 1,000 exchanges on three routes, with and without statistics; one slice's own SQL
+     * @expectedResult Each slice is searched by its time bounds, within the route when the filter names one, never by the filter alone
+     */
+    test(`counts a slice by time ${analyzed ? "with" : "without"} statistics`, async () => {
+      const conn = await seed({
+        a: { completed: 500, failed: 20 },
+        b: { completed: 300, failed: 20 },
+        c: { completed: 160 },
+      });
+      try {
+        useOlderIndexes(conn.db);
+        if (analyzed) conn.db.exec("ANALYZE");
+        const planOf = plans(conn.db);
+        const slice = (filter: TelemetryExchangeFilter): Promise<string> =>
+          planOf((r) => r.exchangeCounts(filter, "route"), "COUNT(*)");
+        for (const filter of [
+          { status: "failed" },
+          { errorCode: "RC5001" },
+          { principal: { subject: "p" } },
+          { actor: "a" },
+          { clientId: "k" },
+        ] as const) {
+          expect(await slice(filter)).toContain(
+            "started_at>? AND started_at<?",
+          );
+        }
+        expect(await slice({ routeId: "b", status: "failed" })).toContain(
+          "(route_id=? AND started_at>? AND started_at<?)",
+        );
       } finally {
         conn.close();
       }
@@ -729,23 +863,51 @@ describe("telemetry reads on a large store", () => {
   }
 
   /**
+   * @case A store with the indexes of an older version
+   * @preconditions Every replaced index in place of the new ones; read once before a writer opens it and once after
+   * @expectedResult The pages and counts are the same, and the writer leaves only the new indexes
+   */
+  test("replaces the indexes of an older store", async () => {
+    const conn = await seed({
+      a: { completed: 30, failed: 4 },
+      b: { completed: 20, dropped: 2 },
+    });
+    const read = async (db: SqliteConnection["db"]) => {
+      const reader = new SqliteTelemetryReader(db);
+      return [
+        reader.exchanges({ status: ["failed", "dropped"], limit: 3 }),
+        reader.exchanges({ routeId: "a", status: "completed" }),
+        await reader.exchangeCounts({ status: "failed" }, "route"),
+      ];
+    };
+    const current = exchangeIndexes(conn.db);
+    useOlderIndexes(conn.db);
+    const before = await read(conn.db);
+    conn.close();
+    const upgraded = (await SqliteConnection.open({ dbPath }))!;
+    try {
+      expect(exchangeIndexes(upgraded.db)).toEqual(current);
+      expect(await read(upgraded.db)).toEqual(before);
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  /**
    * @case An exchange's events by name in a store from before events carried their exchange's id
    * @preconditions An events table with the name index and no exchange_id column
    * @expectedResult The name index is used, since there is no exchange index to prefer
    */
-  test("uses the name index on a store without exchange ids", () => {
+  test("uses the name index on a store without exchange ids", async () => {
     const db = new Database(dbPath);
     try {
       db.exec(`CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
         context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL);
         CREATE INDEX idx_events_event_name ON events(event_name)`);
       const names = ["route:step:started"];
-      const plan = plans(db as unknown as SqliteConnection["db"])(
+      const plan = await plans(db as unknown as SqliteConnection["db"])(
         (r) => r.events({ exchangeId: "ex-1", names }),
-        "events",
-        '["ex-1"]',
-        JSON.stringify(names),
-        51,
+        "FROM events",
       );
       expect(plan).toContain("idx_events_event_name");
     } finally {

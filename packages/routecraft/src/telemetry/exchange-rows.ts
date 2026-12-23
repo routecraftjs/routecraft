@@ -83,8 +83,41 @@ export function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
   };
 }
 
+/**
+ * The filters an index serves, usually the fewest matches first. The first
+ * one a read has leads: it alone may pick the index, and every other column
+ * is kept off its own with a unary `+`. Without statistics SQLite cannot tell
+ * two such indexes apart, and can walk every completed run to find one journey.
+ * A tag comes late because its index holds no time: all its runs are read.
+ */
+const LEADS = [
+  "ids",
+  "correlationId",
+  "errorCode",
+  "routeId",
+  "principal",
+  "actor",
+  "clientId",
+  "tag",
+  "status",
+] as const satisfies ReadonlyArray<keyof TelemetryExchangeFilter>;
+
+type ExchangeLead = (typeof LEADS)[number];
+
+/**
+ * The leads of a count: ids and a correlation id are read without slices, and
+ * the route's index holds the time. With any other filter the time range leads.
+ */
+const SLICE_LEADS: ReadonlySet<ExchangeLead> = new Set<ExchangeLead>([
+  "ids",
+  "correlationId",
+  "routeId",
+]);
+
 /** Conditions joined with AND, and the values they bind. */
 export interface ExchangeWhere {
+  /** The filter whose index the read uses; undefined when the time range leads. */
+  readonly lead: ExchangeLead | undefined;
   readonly where: readonly string[];
   readonly params: readonly unknown[];
 }
@@ -94,16 +127,21 @@ export interface ExchangeWhere {
  * list of ids or states is empty or the store predates the column.
  *
  * A `tag` is looked up as the set of exchanges that carry it, which suits one
- * statement over the whole table. With `perRow` it is looked up for each row,
- * for a statement that is already bound to a slice.
+ * statement over the whole table. With `sliced` it is looked up for each row,
+ * for a statement that is already bound to a slice of time.
  *
  * @throws RC5003 when a state or a time is not valid
  */
 export function exchangeWhere(
   filter: TelemetryExchangeFilter,
   shape: ExchangeShape,
-  perRow = false,
+  sliced = false,
 ): ExchangeWhere | undefined {
+  const lead = LEADS.find(
+    (key) => filter[key] !== undefined && (!sliced || SLICE_LEADS.has(key)),
+  );
+  const column = (key: ExchangeLead, name: string): string =>
+    key === lead ? name : `+${name}`;
   const where: string[] = [];
   const params: unknown[] = [];
   let possible = true;
@@ -115,7 +153,9 @@ export function exchangeWhere(
     if (stored) add(sql, value);
     else possible = false;
   };
-  if (filter.routeId !== undefined) add("route_id = ?", filter.routeId);
+  if (filter.routeId !== undefined) {
+    add(`${column("routeId", "route_id")} = ?`, filter.routeId);
+  }
   if (filter.status !== undefined) {
     const statuses = oneOf(
       "status",
@@ -123,37 +163,59 @@ export function exchangeWhere(
       TELEMETRY_EXCHANGE_STATUSES,
     );
     if (statuses.length === 0) possible = false;
-    add(`status IN (${statuses.map(() => "?").join(", ")})`, ...statuses);
+    add(
+      `${column("status", "status")} IN (${statuses.map(() => "?").join(", ")})`,
+      ...statuses,
+    );
   }
   if (filter.from !== undefined) {
     add("started_at >= ?", isoTime(filter.from, "from"));
   }
   if (filter.to !== undefined) add("started_at < ?", isoTime(filter.to, "to"));
   if (filter.correlationId !== undefined) {
-    add("correlation_id = ?", filter.correlationId);
+    add(
+      `${column("correlationId", "correlation_id")} = ?`,
+      filter.correlationId,
+    );
   }
   if (filter.errorCode !== undefined) {
-    addIf(shape.exchangeCaller, "error_code = ?", filter.errorCode);
+    addIf(
+      shape.exchangeCaller,
+      `${column("errorCode", "error_code")} = ?`,
+      filter.errorCode,
+    );
   }
   if (filter.principal !== undefined) {
     const { subject, issuer } = filter.principal;
-    addIf(shape.exchangeCaller, "principal_subject = ?", subject);
+    addIf(
+      shape.exchangeCaller,
+      `${column("principal", "principal_subject")} = ?`,
+      subject,
+    );
     if (issuer !== undefined) {
       addIf(shape.exchangeCaller, "principal_issuer = ?", issuer);
     }
   }
   if (filter.actor !== undefined) {
-    addIf(shape.exchangeCaller, "actor_subject = ?", filter.actor);
+    addIf(
+      shape.exchangeCaller,
+      `${column("actor", "actor_subject")} = ?`,
+      filter.actor,
+    );
   }
   if (filter.clientId !== undefined) {
-    addIf(shape.exchangeClient, "client_id = ?", filter.clientId);
+    addIf(
+      shape.exchangeClient,
+      `${column("clientId", "client_id")} = ?`,
+      filter.clientId,
+    );
   }
   if (filter.tag !== undefined) {
     addIf(
       shape.exchangeTags,
-      perRow
+      sliced
         ? "EXISTS (SELECT 1 FROM exchange_tags WHERE tag = ? AND exchange_id = exchanges.id AND context_id = exchanges.context_id)"
-        : "(id, context_id) IN (SELECT exchange_id, context_id FROM exchange_tags WHERE tag = ?)",
+        : `(${column("tag", "id")}, context_id) IN (SELECT exchange_id, context_id FROM exchange_tags WHERE tag = ?)`,
       filter.tag,
     );
   }
@@ -163,7 +225,7 @@ export function exchangeWhere(
     // SQLite's limit on host parameters.
     add("id IN (SELECT value FROM json_each(?))", JSON.stringify(filter.ids));
   }
-  return possible ? { where, params } : undefined;
+  return possible ? { lead, where, params } : undefined;
 }
 
 /**
@@ -214,6 +276,11 @@ function groupColumns(
         message: `Telemetry exchanges cannot be counted by "${String(by)}".`,
       });
   }
+}
+
+function byText(a: string | null, b: string | null): number {
+  if (String(a) === String(b)) return 0;
+  return String(a) < String(b) ? -1 : 1;
 }
 
 /**
@@ -292,7 +359,10 @@ export async function countExchanges(
     }
   }
   return [...totals.values()]
-    .sort((a, b) => b.n - a.n || (String(a.value) < String(b.value) ? -1 : 1))
+    .sort(
+      (a, b) =>
+        b.n - a.n || byText(a.value, b.value) || byText(a.issuer, b.issuer),
+    )
     .map((group) => ({
       value: group.value,
       ...(issuer !== undefined ? { issuer: group.issuer } : {}),
