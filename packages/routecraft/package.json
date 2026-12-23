@@ -36,12 +36,10 @@
   "devDependencies": {
     "@opentelemetry/sdk-trace-base": "^2.12.1",
     "@routecraft/testing": "workspace:*",
-    "@sinonjs/fake-timers": "^11.3.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/mailparser": "^3.9.0",
     "@types/papaparse": "^5.5.3",
     "@types/semver": "^7.8.0",
-    "@types/sinonjs__fake-timers": "^15.0.1",
     "arktype": "^2.2.10",
     "better-sqlite3": "^13.2.0",
     "cheerio": "^1.2.0",

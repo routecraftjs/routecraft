@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, spy, type TestContext } from "@routecraft/testing";
+import { extractHtml } from "../src/adapters/html/shared.ts";
 import {
   craft,
   simple,
@@ -1134,6 +1135,33 @@ describe("HTML Adapter", () => {
 
       await expect(fs.access(testFile)).rejects.toThrow();
       expect(s.received).toHaveLength(1);
+    });
+  });
+
+  describe("text extraction", () => {
+    /**
+     * @case Text leaves out nested styles and scripts, but not a style that was itself selected
+     * @preconditions A div holding a style and, deeper, a script
+     * @expectedResult The div's text has neither; selecting the style returns its rules
+     */
+    test("removes styles and scripts inside the element only", async () => {
+      const page =
+        "<div>a<style>x</style><p>b<script>c</script></p></div><p>d</p>";
+      expect(await extractHtml(page, { selector: "div" })).toBe("ab");
+      expect(await extractHtml(page, { selector: "style" })).toBe("x");
+    });
+
+    /**
+     * @case An element with very many children is read in linear time
+     * @preconditions A body with 150,000 child elements, about 1 MB; searching it directly took about 7 seconds, because domutils before 4.1.0 is quadratic in the length of the child list (CVE-2026-145165)
+     * @expectedResult All text is returned well inside the bound
+     */
+    test("reads an element with very many children quickly", async () => {
+      const page = `<body>${"<b>a</b>".repeat(150_000)}</body>`;
+      const started = performance.now();
+      const text = await extractHtml(page, { selector: "body" });
+      expect((text as string).length).toBe(150_000);
+      expect(performance.now() - started).toBeLessThan(4_000);
     });
   });
 

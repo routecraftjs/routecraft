@@ -11,13 +11,12 @@ import {
   HeadersKeys,
   exchangeTagsOf,
   mergeTags,
-  getExchangeContext,
-  getExchangeRoute,
   getStartedAt,
   splitGroupOf,
   DefaultExchange,
   emitExchangeCompleted,
 } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 import { rcError, type RoutecraftError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
 import { SPLIT_PARENT_STORE } from "./split.ts";
@@ -212,14 +211,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
   }
 
   async execute(exchange: Exchange<T>, ctx: StepContext): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { context, routeId, correlationId } = operationEventScope(exchange);
     const stepStartTime = Date.now();
 
     const splitHierarchy = exchange.headers[

@@ -9,18 +9,13 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  jest,
 } from "bun:test";
-import FakeTimers from "@sinonjs/fake-timers";
 import { Cron } from "croner";
 import { cron } from "../src/index.ts";
 import { CronSourceAdapter, CronHeaders } from "../src/adapters/cron/index.ts";
-import { type Exchange, type ExchangeHeaders } from "../src/exchange.ts";
+import type { Exchange, ExchangeHeaders } from "../src/exchange.ts";
 import { CraftContext } from "../src/context.ts";
-
-// Bun:test 1.3.11 does not implement `node:test`'s `mock.timers` (the
-// docs page exists but the API is missing). Use `@sinonjs/fake-timers`
-// directly -- the same library Vitest wraps for `vi.useFakeTimers`.
-let clock: ReturnType<typeof FakeTimers.install> | undefined;
 
 // Substitute the lazy croner loader with a sync resolver so the dynamic
 // import doesn't lean on the now-mocked timers.
@@ -54,25 +49,19 @@ function mockContext(): CraftContext {
  * croner's setTimeout callbacks and async handlers run between steps.
  */
 async function advanceTime(ms: number, step = 1000) {
-  if (!clock) throw new Error("clock not installed");
   const steps = Math.ceil(ms / step);
   for (let i = 0; i < steps; i++) {
-    await clock.tickAsync(step);
+    await jest.advanceTimersByTimeAsync(step);
   }
 }
 
 describe("CronSourceAdapter", () => {
   beforeEach(() => {
-    clock = FakeTimers.install({
-      now: new Date("2026-01-01T00:00:00.000Z"),
-      shouldAdvanceTime: false,
-      toFake: ["setTimeout", "setInterval", "Date", "setImmediate"],
-    });
+    jest.useFakeTimers({ now: new Date("2026-01-01T00:00:00.000Z") });
   });
 
   afterEach(() => {
-    clock?.uninstall();
-    clock = undefined;
+    jest.useRealTimers();
     mock.restore();
   });
 

@@ -15,7 +15,7 @@ import {
   type ExchangeHeaders,
   type Subscription,
 } from "@routecraft/routecraft";
-import { type AdapterOverride } from "@routecraft/routecraft/internal";
+import type { AdapterOverride } from "@routecraft/routecraft/internal";
 import {
   mockAdapter,
   sourceMessage,

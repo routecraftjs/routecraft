@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   createOpsHttpClient,
   OpsClientError,
@@ -154,4 +154,49 @@ describe("dispatch over a dropped connection", () => {
       }
     },
   );
+
+  /**
+   * @case Only a request that must not be sent twice leaves the connection pool
+   * @preconditions The global fetch replaced by a recorder; one client on a runtime that replays dropped requests and one on a runtime that does not, each listing routes (GET) and dispatching (POST)
+   * @expectedResult The POST of the first client passes keepalive: false; its GET and both requests of the second client pass no keepalive
+   */
+  test("a dispatch opts out of keep-alive only where the runtime replays", async () => {
+    const sent: { method: string; keepalive: unknown }[] = [];
+    const recorder = spyOn(globalThis, "fetch").mockImplementation((async (
+      _url: unknown,
+      init?: RequestInit,
+    ) => {
+      sent.push({ method: init!.method!, keepalive: init!.keepalive });
+      return Response.json({
+        items: [
+          {
+            id: "hello",
+            sources: ["direct"],
+            dispatchable: true,
+            enabled: true,
+            requiresPrincipal: false,
+          },
+        ],
+      });
+    }) as unknown as typeof fetch);
+    const requestsOf = async (replaysDroppedRequests: boolean) => {
+      sent.length = 0;
+      const client = createOpsHttpClient({
+        url: "http://127.0.0.1:1",
+        replaysDroppedRequests,
+      });
+      await client.listRoutes();
+      await client.dispatch("hello", {}).catch(() => undefined);
+      return Object.fromEntries(sent.map((r) => [r.method, r.keepalive]));
+    };
+    try {
+      expect(await requestsOf(true)).toEqual({ GET: undefined, POST: false });
+      expect(await requestsOf(false)).toEqual({
+        GET: undefined,
+        POST: undefined,
+      });
+    } finally {
+      recorder.mockRestore();
+    }
+  });
 });

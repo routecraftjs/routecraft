@@ -29,14 +29,14 @@ import {
   shippedCatalogue,
   type ShippedPlugins,
 } from "./kernel/steps.ts";
-import {
-  type RouteDefinition,
-  type ErrorHandler,
-  type RouteErrorOptions,
-  type RouteDiscovery,
-  type RouteVisibility,
-  type RouteSchemas,
-  type Tag,
+import type {
+  RouteDefinition,
+  ErrorHandler,
+  RouteErrorOptions,
+  RouteDiscovery,
+  RouteVisibility,
+  RouteSchemas,
+  Tag,
 } from "./route.ts";
 import {
   CraftContext,

@@ -1,5 +1,4 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import FakeTimers from "@sinonjs/fake-timers";
+import { afterAll, afterEach, describe, expect, test, jest } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -899,18 +898,16 @@ describe("connect(): per-caller credentials", () => {
       service,
       person("agent-1", "agent-1@agents.acme.test"),
     );
-    const clock = FakeTimers.install({
-      toFake: ["setTimeout", "clearTimeout"],
-    });
+    jest.useFakeTimers();
     try {
       const answer = source().describe(
         { issuer: IDP, subject: "carol" },
         ticketOf(link),
       );
-      await clock.tickAsync(15_000);
+      await jest.advanceTimersByTimeAsync(15_000);
       expect(await answer).toEqual({ status: "not-you" });
     } finally {
-      clock.uninstall();
+      jest.useRealTimers();
     }
   });
 
@@ -928,15 +925,13 @@ describe("connect(): per-caller credentials", () => {
     const link = await signInLink(service, person("alice", "alice@acme.test"));
     browser = ALICE;
     const started = await begin(link, ALICE);
-    const clock = FakeTimers.install({
-      toFake: ["setTimeout", "clearTimeout"],
-    });
+    jest.useFakeTimers();
     try {
       const status = comeBack(service, started, { email: "alice@acme.test" });
-      await clock.tickAsync(15_000);
+      await jest.advanceTimersByTimeAsync(15_000);
       expect(await status).toBe("wrong-account");
     } finally {
-      clock.uninstall();
+      jest.useRealTimers();
     }
     expect(await store.list()).toEqual([]);
   });

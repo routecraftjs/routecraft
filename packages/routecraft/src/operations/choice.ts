@@ -3,11 +3,9 @@ import type { Adapter, Step, StepOutcome } from "../types.ts";
 import {
   type Exchange,
   OperationType,
-  HeadersKeys,
-  getExchangeContext,
-  getExchangeRoute,
   emitExchangeDropped,
 } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 import { rcError } from "../error.ts";
 import { BUILDER_KIND, COLLECT_STEPS, NESTED_STEPS } from "../dsl-symbol.ts";
 import type { NestedSteps } from "../kernel/continuation/sites.ts";
@@ -290,14 +288,7 @@ export class HaltStep implements Step<HaltAdapter> {
   }
 
   async execute(exchange: Exchange): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { context, routeId, correlationId } = operationEventScope(exchange);
 
     emitExchangeDropped(context, {
       routeId,
@@ -417,14 +408,7 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
   }
 
   async execute(exchange: Exchange<In>): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { context, routeId, correlationId } = operationEventScope(exchange);
     const stepStart = Date.now();
 
     if (context) {
