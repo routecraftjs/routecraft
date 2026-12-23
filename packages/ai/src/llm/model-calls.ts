@@ -38,7 +38,19 @@ export interface ModelCall {
   readonly cost?: ModelCallCost;
 }
 
-export type ModelCallListener = (call: ModelCall) => void;
+/** What a model wrote in one request, as far as it came. */
+export interface ModelText {
+  readonly text?: string;
+  readonly reasoning?: string;
+  /** Set by a store that cut the text or the reasoning at its limit. */
+  readonly truncated?: true;
+}
+
+/**
+ * Called once per request. The text is an argument of its own because the
+ * call's fields go into plain event details, which logs and tails show.
+ */
+export type ModelCallListener = (call: ModelCall, said?: ModelText) => void;
 
 interface EventSink {
   emit<K extends EventName>(event: K, details: EventDetailsMap[K]): void;
@@ -68,12 +80,13 @@ export function modelCallEmitter(
   turnsBefore = 0,
 ): ModelCallListener {
   const principal = principalOf(exchange);
-  return (call) => {
+  return (call, said) => {
     sink.emit("route:model:called", {
       ...identity,
       ...call,
       turn: turnsBefore + call.turn,
       ...(principal !== undefined && { principal: principalRef(principal) }),
+      ...(said !== undefined && { _snapshot: { modelText: said } }),
     });
   };
 }
@@ -89,6 +102,50 @@ interface Ending {
   readonly usage?: unknown;
   readonly finishReason?: unknown;
   readonly providerMetadata?: unknown;
+}
+
+/** Collects what a model writes in one request, whole or in pieces. */
+class Heard {
+  /** Blocks by kind and id: two may be open at once in a stream. */
+  private readonly text = new Map<string, string[]>();
+  private readonly reasoning = new Map<string, string[]>();
+
+  /** A content part of a whole answer, or a part of a stream. */
+  add(part: unknown, block?: string): void {
+    const { type, id, text, delta } = recordOf(part);
+    const blocks =
+      type === "text" || type === "text-delta"
+        ? this.text
+        : type === "reasoning" || type === "reasoning-delta"
+          ? this.reasoning
+          : undefined;
+    const piece = typeof delta === "string" ? delta : text;
+    if (blocks === undefined || typeof piece !== "string") return;
+    const key = block ?? String(id);
+    const pieces = blocks.get(key);
+    if (pieces === undefined) blocks.set(key, [piece]);
+    else pieces.push(piece);
+  }
+
+  /** Undefined when nothing was written. */
+  said(): ModelText | undefined {
+    // A provider splits one sentence over several text blocks to cite it,
+    // while each reasoning block is a thought of its own.
+    const text = joined(this.text, "");
+    const reasoning = joined(this.reasoning, "\n\n");
+    if (text === "" && reasoning === "") return undefined;
+    return {
+      ...(text !== "" && { text }),
+      ...(reasoning !== "" && { reasoning }),
+    };
+  }
+}
+
+function joined(blocks: Map<string, string[]>, between: string): string {
+  return [...blocks.values()]
+    .map((pieces) => pieces.join(""))
+    .filter((block) => block !== "")
+    .join(between);
 }
 
 /**
@@ -116,7 +173,7 @@ export function reportModelCalls(
   let completed = 0;
 
   /** Starts one request; the first `settle` reports it and the rest do nothing. */
-  const begin = (signal: AbortSignal | undefined) => {
+  const begin = (signal: AbortSignal | undefined, heard: Heard) => {
     const turn = completed + 1;
     const startedAt = performance.now();
     let open = true;
@@ -126,7 +183,7 @@ export function reportModelCalls(
       if (outcome === "completed") completed += 1;
       const finishReason = finishReasonOf(ending.finishReason);
       const cost = costOf(ending.providerMetadata);
-      onCall({
+      const call: ModelCall = {
         turn,
         usage: usageOf(ending.usage),
         duration: Math.round(performance.now() - startedAt),
@@ -136,16 +193,22 @@ export function reportModelCalls(
             : outcome,
         ...(finishReason !== undefined && { finishReason }),
         ...(cost !== undefined && { cost }),
-      });
+      };
+      onCall(call, heard.said());
     };
     return settle;
   };
 
   const wrapped: Record<string, ModelMethod> = {
     doGenerate: async (options) => {
-      const settle = begin(options.abortSignal);
+      const heard = new Heard();
+      const settle = begin(options.abortSignal, heard);
       try {
         const result = await doGenerate.call(model, options);
+        const { content } = recordOf(result);
+        if (Array.isArray(content)) {
+          content.forEach((part, index) => heard.add(part, String(index)));
+        }
         settle("completed", result as Ending);
         return result;
       } catch (err) {
@@ -155,7 +218,8 @@ export function reportModelCalls(
     },
     doStream: async (options) => {
       const signal = options.abortSignal;
-      const report = begin(signal);
+      const heard = new Heard();
+      const report = begin(signal, heard);
       // The SDK may stop reading a stream on abort without cancelling it.
       const cancelled = (): void => settle("cancelled");
       const settle: Settle = (outcome, ending) => {
@@ -167,7 +231,7 @@ export function reportModelCalls(
         const result = (await doStream.call(model, options)) as {
           readonly stream: ReadableStream<unknown>;
         };
-        return { ...result, stream: watched(result.stream, settle) };
+        return { ...result, stream: watched(result.stream, settle, heard) };
       } catch (err) {
         settle("failed");
         throw err;
@@ -192,6 +256,7 @@ export function reportModelCalls(
 function watched(
   stream: ReadableStream<unknown>,
   settle: Settle,
+  heard: Heard,
 ): ReadableStream<unknown> {
   const reader = stream.getReader();
   let failed = false;
@@ -204,6 +269,7 @@ function watched(
           controller.close();
           return;
         }
+        heard.add(value);
         const type = (value as { type?: unknown } | null)?.type;
         // A provider reports a refusal as a part and still sends `finish`.
         if (type === "error") failed = true;

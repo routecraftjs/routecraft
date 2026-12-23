@@ -27,6 +27,8 @@ import type {
   TelemetryEvent,
   TelemetryLogOptions,
   TelemetryRetention,
+  TelemetrySnapshotOptions,
+  TelemetrySqliteOptions,
 } from "./types.ts";
 import { LOG_SINK } from "../log-tap.ts";
 import {
@@ -88,7 +90,7 @@ const DEFAULT_RETENTION = {
   snapshots: "7d",
   rollups: "400d",
   logs: "14d",
-} as const satisfies Required<TelemetryRetention>;
+} as const satisfies Required<Omit<TelemetryRetention, "eventSnapshots">>;
 
 /**
  * Default maximum snapshot body size in bytes.
@@ -100,6 +102,9 @@ interface TelemetrySettings {
   readonly batchSize: number;
   readonly flushIntervalMs: number;
   readonly captureSnapshots: boolean;
+  /** Set by the object form alone: whose payloads are left out. */
+  readonly snapshotExclude: TelemetryExclude | undefined;
+  readonly modelText: boolean;
   readonly maxSnapshotBytes: number;
   readonly retention: RetentionMs;
   readonly logs: {
@@ -144,12 +149,51 @@ function resolveSettings(options: TelemetryOptions): TelemetrySettings {
     batchSize: batchSize > 0 ? batchSize : DEFAULT_BATCH_SIZE,
     flushIntervalMs:
       flushIntervalMs > 0 ? flushIntervalMs : DEFAULT_FLUSH_INTERVAL_MS,
-    captureSnapshots: sqlite.captureSnapshots === true,
+    ...resolveCapture(sqlite.captureSnapshots),
     maxSnapshotBytes: Math.trunc(
       sqlite.maxSnapshotBytes ?? DEFAULT_MAX_SNAPSHOT_BYTES,
     ),
-    retention: resolveRetention(sqlite.retention),
+    retention: resolveRetention(
+      sqlite.retention,
+      isCaptureObject(sqlite.captureSnapshots),
+    ),
     logs: resolveLogs(sqlite.logs),
+  };
+}
+
+type CaptureOption = TelemetrySqliteOptions["captureSnapshots"];
+
+function isCaptureObject(
+  option: CaptureOption,
+): option is TelemetrySnapshotOptions {
+  return typeof option === "object" && option !== null;
+}
+
+/** @throws RC5003 on an option the object form does not have, which would otherwise store more than was asked for */
+function resolveCapture(
+  option: CaptureOption,
+): Pick<
+  TelemetrySettings,
+  "captureSnapshots" | "snapshotExclude" | "modelText"
+> {
+  if (!isCaptureObject(option)) {
+    return {
+      captureSnapshots: option === true,
+      snapshotExclude: undefined,
+      modelText: false,
+    };
+  }
+  const { exclude, modelText, ...unknown } = option;
+  const [stray] = Object.keys(unknown);
+  if (stray !== undefined) {
+    throw rcError("RC5003", undefined, {
+      message: `telemetry.sqlite.captureSnapshots has no option "${stray}"; it takes "exclude" and "modelText".`,
+    });
+  }
+  return {
+    captureSnapshots: true,
+    snapshotExclude: withOpsDefault(exclude),
+    modelText: modelText === true,
   };
 }
 
@@ -182,14 +226,19 @@ function resolveLogs(
 
 /**
  * Ages in milliseconds, `0` for a kind kept for good. An unset events or
- * snapshots age never outlives the exchanges age: it shrinks to match.
+ * snapshots age never outlives the exchanges age: it shrinks to match. Event
+ * payloads relate to `events` the same way.
  *
- * @throws RC5003 when an age does not parse, or an explicit events or
- *   snapshots age outlives the exchanges age: removing an exchange removes
- *   its events and snapshot with it, so a longer age could never hold
+ * @param agedPayloads - Whether an unset `eventSnapshots` still has an age
+ * @throws RC5003 when an age does not parse, or an explicit age outlives the
+ *   rows it hangs on: removing an exchange removes its events and snapshot
+ *   with it, so a longer age could never hold
  */
-function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
-  const age = (kind: keyof TelemetryRetention): number => {
+function resolveRetention(
+  retention: TelemetryRetention = {},
+  agedPayloads = false,
+): RetentionMs {
+  const age = (kind: keyof typeof DEFAULT_RETENTION): number => {
     const value = retention[kind] ?? DEFAULT_RETENTION[kind];
     return value === false
       ? 0
@@ -204,10 +253,28 @@ function resolveRetention(retention: TelemetryRetention = {}): RetentionMs {
       message: `telemetry.sqlite.retention.${kind} (${String(retention[kind])}) outlives retention.exchanges. Removing an exchange removes its ${kind} with it, so they cannot be kept longer; shorten ${kind} or lengthen exchanges.`,
     });
   };
+  const events = within("events");
+  const snapshots = within("snapshots");
+  const payloads = (): number => {
+    const value = retention.eventSnapshots;
+    if (value === undefined) {
+      const ages = agedPayloads ? [snapshots, events].filter(Boolean) : [];
+      return ages.length > 0 ? Math.min(...ages) : 0;
+    }
+    const ms =
+      value === false
+        ? 0
+        : parseDuration(value, "telemetry.sqlite.retention.eventSnapshots");
+    if (events === 0 || (ms !== 0 && ms <= events)) return ms;
+    throw rcError("RC5003", undefined, {
+      message: `telemetry.sqlite.retention.eventSnapshots (${String(value)}) outlives retention.events. Removing an event removes what it carried, so that cannot be kept longer; shorten eventSnapshots or lengthen events.`,
+    });
+  };
   return {
     exchanges,
-    events: within("events"),
-    snapshots: within("snapshots"),
+    events,
+    snapshots,
+    eventSnapshots: payloads(),
     rollups: age("rollups"),
     logs: age("logs"),
   };
@@ -228,6 +295,8 @@ class TelemetryRun {
   private readonly batchSize: number;
   private readonly flushIntervalMs: number;
   private readonly captureSnapshots: boolean;
+  private readonly snapshotExclude: TelemetryExclude | undefined;
+  private readonly modelText: boolean;
   private readonly maxSnapshotBytes: number;
   private readonly retention: RetentionMs;
   private readonly logs: TelemetrySettings["logs"];
@@ -248,6 +317,8 @@ class TelemetryRun {
   private routes: PluginContext["routes"] | undefined;
   // Whether the SQLite sink leaves a route's exchanges out, by route id
   private excludedRoutes = new Map<string, boolean>();
+  // The same for a route's payloads
+  private excludedPayloads = new Map<string, boolean>();
   // Recent exchanges of excluded routes, for events that carry only the
   // exchange id (context:error)
   private excludedExchanges = new Set<string>();
@@ -282,6 +353,8 @@ class TelemetryRun {
     this.batchSize = settings.batchSize;
     this.flushIntervalMs = settings.flushIntervalMs;
     this.captureSnapshots = settings.captureSnapshots;
+    this.snapshotExclude = settings.snapshotExclude;
+    this.modelText = settings.modelText;
     this.maxSnapshotBytes = settings.maxSnapshotBytes;
     this.retention = settings.retention;
     this.logs = settings.logs;
@@ -451,16 +524,52 @@ class TelemetryRun {
    * one bound is judged the same as any other.
    */
   private isExcluded(routeId: unknown): boolean {
-    if (!this.exclude || typeof routeId !== "string") return false;
-    let excluded = this.excludedRoutes.get(routeId);
+    if (!this.exclude) return false;
+    return this.judge(this.exclude, this.excludedRoutes, routeId) === true;
+  }
+
+  /**
+   * Whether an event's payload may be stored. Under the object form of
+   * `captureSnapshots` an event that names no route, or one that is not
+   * registered, keeps none: nothing says its payload is allowed.
+   */
+  private storesPayload(details: unknown): boolean {
+    if (!this.captureSnapshots) return false;
+    if (!this.snapshotExclude) return true;
+    const routeId = (details as { routeId?: unknown } | null)?.routeId;
+    return (
+      this.judge(this.snapshotExclude, this.excludedPayloads, routeId) === false
+    );
+  }
+
+  /** Whether `exclude` matches a route, remembered in `known`; undefined for a route nobody registered. */
+  private judge(
+    exclude: TelemetryExclude,
+    known: Map<string, boolean>,
+    routeId: unknown,
+  ): boolean | undefined {
+    if (typeof routeId !== "string") return undefined;
+    let excluded = known.get(routeId);
     if (excluded === undefined) {
       const definition = this.routes?.get(routeId)?.definition;
       // Not remembered: a line can name a route that is registered later.
-      if (definition === undefined) return false;
-      excluded = excludes(this.exclude, definition);
-      this.excludedRoutes.set(routeId, excluded);
+      if (definition === undefined) return undefined;
+      excluded = excludes(exclude, definition);
+      known.set(routeId, excluded);
     }
     return excluded;
+  }
+
+  /**
+   * The exchange copy to store, or undefined when its route's payloads are
+   * left out. Reading the copy is what makes it, so the route comes first.
+   */
+  private exchangeCopy(details: {
+    readonly _snapshot?: { readonly exchange: ExchangeSnapshot };
+  }): ExchangeSnapshot | undefined {
+    return this.storesPayload(details)
+      ? details._snapshot?.exchange
+      : undefined;
   }
 
   /**
@@ -554,9 +663,13 @@ class TelemetryRun {
             eventName: payload._event ?? extractEventName(payload),
             // The subscription is made without snapshots when capture is off;
             // this is the second layer.
-            details: safeStringify(withoutExchangeCopy(payload.details), {
-              dropSnapshot: !this.captureSnapshots,
-            }),
+            details: safeStringify(
+              withModelText(
+                withoutExchangeCopy(payload.details),
+                this.modelText ? this.maxSnapshotBytes : undefined,
+              ),
+              { dropSnapshot: !this.storesPayload(payload.details) },
+            ),
           };
           if (exchangeId) event.exchangeId = exchangeId;
           if (corrId) event.correlationId = corrId;
@@ -1013,7 +1126,7 @@ class TelemetryRun {
           };
         }) => {
           const { exchangeId, duration, principal, tags } = payload.details;
-          const exchange = payload.details._snapshot?.exchange;
+          const exchange = this.exchangeCopy(payload.details);
           const key = `${exchangeId}:${payload.contextId}`;
           this.progress.delete(key);
           this.measureEnd(payload, "completed", duration);
@@ -1069,7 +1182,7 @@ class TelemetryRun {
         }) => {
           const { exchangeId, duration, error, principal, tags } =
             payload.details;
-          const exchange = payload.details._snapshot?.exchange;
+          const exchange = this.exchangeCopy(payload.details);
           const key = `${exchangeId}:${payload.contextId}`;
           const errorStr =
             error instanceof Error ? error.message : String(error);
@@ -1146,7 +1259,7 @@ class TelemetryRun {
           };
         }) => {
           const { exchangeId, reason, principal, tags } = payload.details;
-          const exchange = payload.details._snapshot?.exchange;
+          const exchange = this.exchangeCopy(payload.details);
           const key = `${exchangeId}:${payload.contextId}`;
           this.progress.delete(key);
           const dropReason = reason ?? "dropped";
@@ -1303,6 +1416,41 @@ function withoutExchangeCopy(details: unknown): unknown {
     }
   }
   return { ...details, _snapshot: kept };
+}
+
+/**
+ * An event's details with the model's text cut at `limit`, or without it when
+ * there is no limit because nobody asked to store it.
+ */
+function withModelText(details: unknown, limit: number | undefined): unknown {
+  if (details === null || typeof details !== "object") return details;
+  const snapshot = (details as { _snapshot?: unknown })._snapshot;
+  if (snapshot === null || typeof snapshot !== "object") return details;
+  if (!("modelText" in snapshot)) return details;
+  const { modelText, ...others } = snapshot;
+  if (limit !== undefined) {
+    return {
+      ...details,
+      _snapshot: { ...others, modelText: cutTexts(modelText, limit) },
+    };
+  }
+  // JSON leaves an undefined field out.
+  return {
+    ...details,
+    _snapshot: Object.keys(others).length > 0 ? others : undefined,
+  };
+}
+
+function cutTexts(texts: unknown, limit: number): unknown {
+  if (texts === null || typeof texts !== "object") return texts;
+  const cut = Object.entries(texts).map(([field, text]) => [
+    field,
+    typeof text === "string" ? text.slice(0, limit) : text,
+  ]);
+  const long = Object.values(texts).some(
+    (text) => typeof text === "string" && text.length > limit,
+  );
+  return { ...Object.fromEntries(cut), ...(long && { truncated: true }) };
 }
 
 /**

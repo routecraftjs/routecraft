@@ -291,6 +291,43 @@ describe("the telemetry ops reads", () => {
   });
 
   /**
+   * @case What an exchange's events carried opens only to the snapshot scope
+   * @preconditions A tool result with a payload on a recorded exchange, and one with none; callers with the tier scope, the snapshots scope and none
+   * @expectedResult 403 for the tier, 401 without a credential; the snapshots scope reads the payload parsed, under the event id the history answers, whose own details leave it out; the exchange with none answers an empty page
+   */
+  test("opens event payloads only to ops:snapshots:read", async () => {
+    await start();
+    t!.ctx.emit(
+      "route:agent:tool:result" as never,
+      {
+        routeId: "greet",
+        exchangeId: "x1",
+        _snapshot: { output: "42" },
+      } as never,
+    );
+    await record();
+    const path = "/ops/exchanges/x1/snapshot/events";
+    expect((await call(path, "reader")).status).toBe(403);
+    expect((await call(path)).status).toBe(401);
+
+    type Item = { id: number; snapshot: unknown; details: unknown };
+    const page = await call<{ items: Item[] }>(path, "snapshots");
+    const history = await call<{ items: Item[] }>(
+      "/ops/events/history?exchangeId=x1",
+      "reader",
+    );
+    expect(page.status).toBe(200);
+    expect(page.body.items).toMatchObject([
+      { eventName: "route:agent:tool:result", snapshot: { output: "42" } },
+    ]);
+    expect(page.body.items[0]!.id).toBe(history.body.items[0]!.id);
+    expect(JSON.stringify(history.body)).not.toContain("_snapshot");
+    expect(
+      (await call("/ops/exchanges/none/snapshot/events", "snapshots")).body,
+    ).toEqual({ items: [] });
+  });
+
+  /**
    * @case An open tier still keeps the snapshot behind its scope
    * @preconditions tiers.introspection true (anonymous), a validator on the mount
    * @expectedResult The exchange list answers an anonymous caller; the snapshot refuses it with 401 and admits ops:snapshots:read

@@ -40,6 +40,16 @@ export interface TelemetryRetention {
   /** Exchange snapshots, by when they were captured. Defaults to `"7d"`. */
   readonly snapshots?: Duration | false;
   /**
+   * What the events carried: tool input and output, and the model's text, by
+   * the event's timestamp, parked and running exchanges included. The event
+   * itself stays for its own age, so this may not be longer than `events`.
+   *
+   * Unset with `captureSnapshots: true`, it is kept as long as its event.
+   * Unset with the object form, it goes at the shorter of the `snapshots`
+   * and `events` ages.
+   */
+  readonly eventSnapshots?: Duration | false;
+  /**
    * Day rollups of the meter's measurements, kept apart from the raw rows
    * so a total outlives them. Minute rollups are kept for 2 days and hour
    * rollups for 35, each never longer than this. Defaults to `"400d"`.
@@ -50,6 +60,24 @@ export interface TelemetryRetention {
    * stored. Defaults to `"14d"`.
    */
   readonly logs?: Duration | false;
+}
+
+/** Which payloads the SQLite store keeps, for `captureSnapshots`. */
+export interface TelemetrySnapshotOptions {
+  /**
+   * Routes whose payloads are never stored; their exchanges, events and log
+   * lines are. Routes tagged `"ops"` or `"site"` are left out unless `tags`
+   * is set.
+   *
+   * It covers payloads only: an error message or a log line that quotes one
+   * is still stored.
+   */
+  readonly exclude?: TelemetryExclude;
+  /**
+   * Also store the text and reasoning a model wrote in each request, for
+   * `agent()` and `llm()`. Defaults to `false`.
+   */
+  readonly modelText?: boolean;
 }
 
 /** Which log lines the SQLite store keeps, and what it hides in them. */
@@ -100,6 +128,9 @@ export interface TelemetrySqliteOptions {
    * `snapshots` may be longer than `exchanges`. `false` keeps that kind
    * for good.
    *
+   * Removed text is no longer readable through Routecraft, but SQLite
+   * overwrites the space it held only when it needs it.
+   *
    * Defaults to 30 days of exchanges and events, 14 days of log lines and
    * 7 days of snapshots.
    */
@@ -117,21 +148,29 @@ export interface TelemetrySqliteOptions {
   logs?: TelemetryLogOptions;
 
   /**
-   * Capture exchange headers and body at terminal lifecycle events
-   * (completed, failed, dropped). Stored in a separate
-   * `exchange_snapshots` table for on-demand inspection in the TUI.
+   * Store payloads: an exchange's headers and body when it ends (completed,
+   * failed, dropped), and what its events carried, such as an agent tool's
+   * input and output.
    *
-   * Disabled by default because bodies may contain sensitive data
-   * and serialization adds overhead per exchange.
+   * `true` stores them for every route. An object stores a payload only for
+   * an event that names a registered route `exclude` leaves in, and can add
+   * the model's own text.
    *
-   * Defaults to `false`.
+   * Off by default because payloads may contain sensitive data and
+   * serialization adds overhead per exchange.
+   *
+   * @example
+   * ```typescript
+   * captureSnapshots: { modelText: true, exclude: { plugins: true } },
+   * retention: { snapshots: "3d", eventSnapshots: "3d" },
+   * ```
    */
-  captureSnapshots?: boolean;
+  captureSnapshots?: boolean | TelemetrySnapshotOptions;
 
   /**
-   * Maximum serialized snapshot size in bytes. Bodies exceeding this
-   * limit are truncated and flagged. Only applies when
-   * `captureSnapshots` is `true`.
+   * Maximum serialized size of an exchange body, and of a model's text and
+   * reasoning each. What exceeds it is cut and flagged. Only applies when
+   * `captureSnapshots` is on.
    *
    * Defaults to `65536` (64 KB).
    */

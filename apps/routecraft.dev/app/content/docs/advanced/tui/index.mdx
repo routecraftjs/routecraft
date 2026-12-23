@@ -65,7 +65,7 @@ Press `Enter` to drill into a route's exchange list in the center panel. Press `
 
 The left panel lists agents seen in the database: agents registered via `agentPlugin` (shown even before they run) and inline agents discovered when they dispatch (keyed by their route). The status dot is red on errors, green once the agent has run, and yellow for registered-but-not-yet-run.
 
-Press `Enter` to browse the agent's runs. Every run is one exchange (one dispatch = one execution = one exchange), listed by its exchange id with per-run status, resolved model, total token usage, duration and start time. Press `Enter` on a run to open its detail: the model, input/output token usage, finish reason, and the ordered tool-call timeline. Press `Enter` on a tool call to inspect its input and output (captured only when `captureSnapshots` is enabled), or press `x` anywhere in the run flow to jump to the underlying exchange itself: its related events, and via `e` the snapshot of its headers and body (the run's output).
+Press `Enter` to browse the agent's runs. Every run is one exchange (one dispatch = one execution = one exchange), listed by its exchange id with per-run status, resolved model, total token usage, duration and start time. Press `Enter` on a run to open its detail: the model, input/output token usage, finish reason, and the ordered tool-call timeline. Press `Enter` on a tool call to inspect its input and output (stored only when [`captureSnapshots`](/docs/introduction/monitoring#payloads) is on, and until their age), or press `x` anywhere in the run flow to jump to the underlying exchange itself: its related events, and via `e` the snapshot of its headers and body (the run's output).
 
 ### Tools (3)
 

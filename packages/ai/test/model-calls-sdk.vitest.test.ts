@@ -24,7 +24,11 @@ import {
   llmPlugin,
   tools,
 } from "../src/index.ts";
-import { reportModelCalls, type ModelCall } from "../src/llm/model-calls.ts";
+import {
+  reportModelCalls,
+  type ModelCall,
+  type ModelText,
+} from "../src/llm/model-calls.ts";
 import { callLlm } from "../src/llm/providers/index.ts";
 import type { CallLlmParams } from "../src/llm/providers/llm-utils.ts";
 import { streamLlm } from "../src/llm/providers/stream-llm.ts";
@@ -268,6 +272,78 @@ describe("reporting model requests", () => {
   });
 
   /**
+   * @case The model's text and reasoning come beside the report
+   * @preconditions An answer of two reasoning blocks and a text split over two blocks; generated, and streamed in pieces with the blocks interleaved; a stream cancelled half way; a turn of tool calls only
+   * @expectedResult Text joined as written and reasoning blocks apart; the half that arrived for the cancelled one; nothing for the tool turn; and no text on the report itself
+   */
+  test("hands over what the model wrote", async () => {
+    const heard: unknown[] = [];
+    const listen = (call: ModelCall, said?: ModelText): void => {
+      expect(JSON.stringify(call)).not.toContain("think");
+      heard.push([call.outcome, said]);
+    };
+    const stream = (parts: object[], end: boolean) =>
+      new ReadableStream({
+        start(controller) {
+          for (const part of parts) controller.enqueue(part);
+          if (end) controller.enqueue({ type: "finish", usage: usage(1) });
+          if (end) controller.close();
+        },
+      });
+    const answers = [
+      [{ type: "tool-call", toolCallId: "1", toolName: "slow", input: "{}" }],
+      [
+        { type: "reasoning", text: "think one" },
+        { type: "reasoning", text: "" },
+        { type: "reasoning", text: "think two" },
+        { type: "text", text: "Hel" },
+        { type: "text", text: "lo" },
+      ],
+    ];
+    const streams = [
+      stream(
+        [
+          { type: "reasoning-delta", id: "r1", delta: "think " },
+          { type: "reasoning-delta", id: "r2", delta: "think two" },
+          { type: "reasoning-delta", id: "r1", delta: "one" },
+          { type: "text-delta", id: "t", delta: "Hel" },
+          { type: "text-delta", id: "t", delta: "lo" },
+        ],
+        true,
+      ),
+      stream([{ type: "text-delta", id: "t", delta: "Hel" }], false),
+    ];
+    const model = reportModelCalls(
+      {
+        doGenerate: async () => ({ content: answers.shift() }),
+        doStream: async () => ({ stream: streams.shift() }),
+      },
+      listen,
+    ) as {
+      doGenerate(o: object): Promise<unknown>;
+      doStream(o: object): Promise<{ stream: ReadableStream<unknown> }>;
+    };
+    await model.doGenerate({});
+    await model.doGenerate({});
+    const whole = (await model.doStream({})).stream.getReader();
+    while (!(await whole.read()).done);
+    const abort = new AbortController();
+    const cut = (
+      await model.doStream({ abortSignal: abort.signal })
+    ).stream.getReader();
+    await cut.read();
+    abort.abort();
+
+    const said = { text: "Hello", reasoning: "think one\n\nthink two" };
+    expect(heard).toEqual([
+      ["completed", undefined],
+      ["completed", said],
+      ["completed", said],
+      ["cancelled", { text: "Hel" }],
+    ]);
+  });
+
+  /**
    * @case A stream ends badly
    * @preconditions A stream with an error part before its finish, one that breaks, and one that ends without a finish
    * @expectedResult Each reports once as failed, the first with the tokens its finish names
@@ -461,17 +537,25 @@ describe("route:model:called", () => {
     t.ctx.on("route:model:called", ({ details }) => {
       events.push(details as Called);
     });
+    const texts: unknown[] = [];
+    t.ctx.on(
+      "route:model:called",
+      ({ details }) => {
+        texts.push(details._snapshot);
+      },
+      { snapshots: true },
+    );
     await t.test();
-    return { events, sums, received: downstream.received };
+    return { events, texts, sums, received: downstream.received };
   }
 
   /**
    * @case An \`llm()\` step calls a model
    * @preconditions A model that is refused once and then answers with a cost, in an application with the agent plugin too
-   * @expectedResult Two events naming the route, exchange, provider and model; the counters equal their sum, with each call counted once and no agent run
+   * @expectedResult Two events naming the route, exchange, provider and model; the counters equal their sum, with each call counted once and no agent run; the answer's text reaches only the subscription that asked for snapshots
    */
   test("covers llm()", async () => {
-    const { events, sums, received } = await run(
+    const { events, texts, sums, received } = await run(
       scripted("refuse", "text"),
       llm("custom:mock"),
     );
@@ -490,6 +574,8 @@ describe("route:model:called", () => {
       },
     ]);
     expect(events[1]).not.toHaveProperty("agentName");
+    expect(events[1]).not.toHaveProperty("_snapshot");
+    expect(texts).toEqual([undefined, { modelText: { text: "done" } }]);
     expect(sums.get("routecraft.model.calls")).toBe(2);
     expect(sums.get("routecraft.model.tokens.input")).toBe(20);
     expect(sums.get("routecraft.model.cost")).toBe(0.002);

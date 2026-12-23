@@ -186,6 +186,7 @@ Five resources on the same mount (and the [listings](#deferrals-and-agent-sessio
 | `GET /ops/agent-sessions` and `GET /ops/agent-sessions/{session}` | `introspection` or `ops:agent-sessions:read` | [Every agent session](#deferrals-and-agent-sessions) |
 | `GET /ops/exchanges` and `GET /ops/exchanges/{id}` | `introspection` or `ops:exchanges:read` | [Recorded exchanges, one with its steps](#reading-the-telemetry-store) |
 | `GET /ops/exchanges/{id}/snapshot` | `ops:snapshots:read` only | [The headers and body stored for an exchange](#reading-the-telemetry-store) |
+| `GET /ops/exchanges/{id}/snapshot/events` | `ops:snapshots:read` only | [What an exchange's events carried](#reading-the-telemetry-store) |
 | `GET /ops/events/history` | `events` or `ops:events:read` | [Stored events, paged and polled](#reading-the-telemetry-store) |
 | `GET /ops/metrics`, `GET /ops/metrics/routes` and `GET /ops/metrics/traffic` | `introspection` or `ops:metrics:read` | [Store metrics, per-route stats and traffic](#reading-the-telemetry-store) |
 | `GET /ops/usage` | `introspection` or `ops:usage:read` | [Agent runs, model calls, tokens and cost per bucket](#reading-the-telemetry-store) |
@@ -440,6 +441,7 @@ The [telemetry plugin](/docs/introduction/monitoring) serves its store's reads a
 | `GET /ops/exchanges` | `route`, `status`, `from`, `to`, `correlationId`, `errorCode`, `subject` (with `issuer`), `id` (repeatable, at most 100), `limit`, `after` |
 | `GET /ops/exchanges/{id}` | `contextId`, to pick one run when several contexts recorded the same id; the latest otherwise |
 | `GET /ops/exchanges/{id}/snapshot` | `contextId`, as on the exchange |
+| `GET /ops/exchanges/{id}/snapshot/events` | `contextId`, to read one run; every run of the id otherwise. `limit` (20), `after` |
 | `GET /ops/events/history` | `afterId`, `from`, `to`, `order` (`desc` by default), `exchangeId` (repeatable), `correlationId`, `name` (repeatable), `namePrefix`, `nameContains`, `limit`, `after` |
 | `GET /ops/metrics` and `GET /ops/metrics/routes` | `windowSeconds`, the recent window averages and percentiles cover (300 by default) |
 | `GET /ops/metrics/traffic` | `buckets` (60), `bucketSeconds` (5), `route` |
@@ -447,7 +449,7 @@ The [telemetry plugin](/docs/introduction/monitoring) serves its store's reads a
 
 The exchange list is newest first and pages like every collection (`{ items, nextCursor? }`, the cursor bound to the filters), and its first page also carries `total`, the rows the whole filter matches. Each row carries the failure's `error` text beside its `errorCode`: the store chose to keep the message, and the scope is the gate. `from` and `to` take an ISO 8601 date and time with a zone, and anything else is a 400. `GET /ops/exchanges/{id}` adds the run's `steps` in the order they started and `hasSnapshot` for that run, and an id the store never saw answers 404. The introspection tier therefore reads who ran what (`principal`) and why it failed: give a dashboard the capability scopes it needs rather than the tier when that matters.
 
-**The snapshot read opens only to `ops:snapshots:read`**, never to the tier's scope, also on an open tier, where it then refuses every caller without that scope. A snapshot is the headers and body an exchange carried, which is the caller's data, and the tier is for reading what the instance did. It answers `{ headers, body, truncated }`, `body` parsed as JSON when the stored text parses and `null` when the snapshot kept headers but no body; an exchange with no stored snapshot (`captureSnapshots` off, or an id the store never saw) answers 404. The route needs that scope on an open tier too, so an instance with this tier and no validator in scope (`ops.auth`, or the server's `auth`) refuses to start.
+**The snapshot reads open only to `ops:snapshots:read`**, never to the tier's scope, also on an open tier, where it then refuses every caller without that scope. A snapshot is the headers and body an exchange carried, which is the caller's data, and the tier is for reading what the instance did. It answers `{ headers, body, truncated }`, `body` parsed as JSON when the stored text parses and `null` when the snapshot kept headers but no body; an exchange with no stored snapshot (`captureSnapshots` off, or an id the store never saw) answers 404. `GET /ops/exchanges/{id}/snapshot/events` answers what the run's events carried, oldest first: tool inputs and outputs, and [the model's text](/docs/introduction/monitoring#payloads) when it is stored. Each item is `{ id, eventName, timestamp, contextId, snapshot }`, where `id` is the event's id in the history, so a screen shows the run from the history and adds the text where there is some. An empty page means none is stored: not captured, left out for that route, or past its age. The routes need that scope on an open tier too, so an instance with this tier and no validator in scope (`ops.auth`, or the server's `auth`) refuses to start.
 
 The event history answers stored events with their `details` parsed and their `_snapshot` payloads left out, newest first, and `pollAfterId`: pass it back as `afterId` (with `order=asc`) to poll for what came after. When more pages follow, an `asc` page's `pollAfterId` is its last event's id and a `desc` page carries none, so a poller never skips the rest of a burst. The live stream is [`GET /ops/events`](#tailing-events); the history is what the store kept of it, and a history id is a store row id, not a tail's `Last-Event-ID`. `GET /ops/metrics` counts over the whole store, `GET /ops/metrics/routes` answers `{ items }` with each route's counts by outcome, over the whole store too (at 500,000 exchanges about 50 ms when most completed and up to 250 ms when most were dropped or failed, on the application's own thread, so read it on demand rather than on a timer), and `GET /ops/metrics/traffic` answers `{ counts, failed }`, the exchanges per bucket ending now, oldest first.
 
@@ -491,6 +493,7 @@ export default defineProject({
 | `ops-exchanges-list` | `GET /ops/exchanges` | `ops:exchanges:read` |
 | `ops-exchanges-get` | `GET /ops/exchanges/{id}` | `ops:exchanges:read` |
 | `ops-exchanges-snapshot` | `GET /ops/exchanges/{id}/snapshot` | `ops:snapshots:read` only |
+| `ops-exchanges-snapshot-events` | `GET /ops/exchanges/{id}/snapshot/events` | `ops:snapshots:read` only |
 | `ops-events-history` | `GET /ops/events/history` | `ops:events:read` |
 | `ops-metrics` | `GET /ops/metrics` | `ops:metrics:read` |
 | `ops-metrics-routes` | `GET /ops/metrics/routes` | `ops:metrics:read` |

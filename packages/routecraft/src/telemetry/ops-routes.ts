@@ -126,6 +126,20 @@ const EXCHANGE_GET_INPUT = opsInput(
 
 const SNAPSHOT_INPUT = EXCHANGE_GET_INPUT;
 
+const EVENT_SNAPSHOTS_INPUT = opsInput(
+  {
+    id: EXCHANGE_ID_FIELD,
+    contextId: {
+      type: "string",
+      maxLength: 256,
+      description:
+        "Only the run in this context; every run of the exchange id when left out.",
+    },
+    ...PAGE_FIELDS,
+  },
+  ["id"],
+);
+
 const EVENT_HISTORY_INPUT = opsInput({
   afterId: {
     type: "integer",
@@ -379,6 +393,22 @@ export interface OpsExchangeSnapshot {
   truncated: boolean;
 }
 
+/** What one stored event carried. */
+export interface OpsEventSnapshot {
+  /** The event's id in `GET /ops/events/history`. */
+  id: number;
+  eventName: string;
+  timestamp: string;
+  contextId: string;
+  snapshot: unknown;
+}
+
+/** A page of event payloads, as `GET /ops/exchanges/{id}/snapshot/events` answers it. */
+export interface OpsEventSnapshotPage {
+  items: OpsEventSnapshot[];
+  nextCursor?: string;
+}
+
 /** One stored event, its details parsed from the JSON text the sink stored, without `_snapshot` payloads. */
 export type OpsEvent = Omit<TelemetryEventRecord, "details"> & {
   details: unknown;
@@ -528,9 +558,9 @@ const NO_EXCHANGE = "No exchange with that id is recorded.";
  * the introspection tier.
  *
  * Called from the telemetry plugin's `bind`; registers nothing without an
- * ops plugin or with the introspection tier off. The snapshot read holds
- * what an exchange carried, so only its own `ops:snapshots:read` admits,
- * never the tier's scope.
+ * ops plugin or with the introspection tier off. The two snapshot reads hold
+ * what an exchange and its events carried, so only their own
+ * `ops:snapshots:read` admits, never the tier's scope.
  *
  * @param c - The telemetry plugin's context, which declares `optional: [OPS]`
  * @param reader - The plugin's reader, read per request
@@ -611,6 +641,40 @@ export function registerTelemetryRoutes(
           headers: parsed(snapshot.headers),
           body: snapshot.body === null ? null : parsed(snapshot.body),
           truncated: snapshot.truncated,
+        };
+      },
+    ),
+  );
+  opsRoute(
+    c,
+    {
+      id: "routecraft.ops.exchanges.snapshot.events",
+      tier: "introspection",
+      scope: "ops:snapshots:read",
+      tierGrants: false,
+      path: "/exchanges/:id/snapshot/events",
+      input: EVENT_SNAPSHOTS_INPUT,
+      tool: {
+        name: "ops-exchanges-snapshot-events",
+        description:
+          "What the events of one exchange carried, oldest first: tool inputs and outputs, and the model's text. Empty when none is stored.",
+      },
+    },
+    readStore(
+      reader,
+      (store, { id, contextId, limit, after }): OpsEventSnapshotPage => {
+        const page = store.eventSnapshots({
+          exchangeId: id,
+          ...(contextId !== undefined ? { contextId } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(after !== undefined ? { cursor: after } : {}),
+        });
+        return {
+          items: page.items.map((item) => ({
+            ...item,
+            snapshot: parsed(item.snapshot),
+          })),
+          ...(page.next !== undefined ? { nextCursor: page.next } : {}),
         };
       },
     ),

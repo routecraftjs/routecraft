@@ -99,6 +99,27 @@ export interface TelemetrySnapshotRecord {
   readonly truncated: boolean;
 }
 
+/** What one stored event carried. */
+export interface TelemetryEventSnapshot {
+  /** The event's id, as {@link TelemetryReader.events} gives it. */
+  readonly id: number;
+  readonly eventName: string;
+  readonly timestamp: string;
+  readonly contextId: string;
+  /** The `_snapshot` payload as JSON text. */
+  readonly snapshot: string;
+}
+
+/** Which payloads {@link TelemetryReader.eventSnapshots} reads. */
+export interface TelemetryEventSnapshotQuery {
+  readonly exchangeId: string;
+  /** Only this context's; every context that recorded the id when left out. */
+  readonly contextId?: string;
+  /** Rows per page; defaults to 20, at most 100. */
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
 /** Store-wide counts plus duration percentiles over the recent window. */
 export interface TelemetryMetrics {
   readonly totalRoutes: number;
@@ -140,7 +161,11 @@ export interface TelemetryEventQuery {
   readonly namePrefix?: string;
   /** Only events whose name contains this text. */
   readonly nameContains?: string;
-  /** Only events whose name or stored details contain this text. */
+  /**
+   * Only events whose name or stored details contain this text. It matches
+   * inside stored payloads too, so never fill it from someone who may not
+   * read those.
+   */
   readonly text?: string;
   /**
    * Only events whose details carry these top-level fields with these
@@ -341,6 +366,16 @@ export interface TelemetryReader {
     exchangeId: string,
     contextId?: string,
   ): TelemetrySnapshotRecord | null;
+  /**
+   * What an exchange's events carried, oldest first: tool input and output,
+   * and the model's text. An empty page means nothing is stored, because it
+   * was not captured or is past its age.
+   *
+   * @throws RC5059 when the cursor is not valid
+   */
+  eventSnapshots(
+    query: TelemetryEventSnapshotQuery,
+  ): TelemetryPage<TelemetryEventSnapshot>;
   /** Counts over the whole store; averages and percentiles over the last `windowSeconds` (default 300). */
   metrics(windowSeconds?: number): TelemetryMetrics;
   /** Exchange counts in fixed buckets ending now. */
@@ -389,6 +424,7 @@ export function queriesOf(reader: TelemetryReader): TelemetryQueries {
     records: (query) => reader.records(query),
     lastEventId: () => reader.lastEventId(),
     snapshot: (exchangeId, contextId) => reader.snapshot(exchangeId, contextId),
+    eventSnapshots: (query) => reader.eventSnapshots(query),
     metrics: (windowSeconds) => reader.metrics(windowSeconds),
     traffic: (query) => reader.traffic(query),
     rollups: (query) => reader.rollups(query),
@@ -890,6 +926,42 @@ export class SqliteTelemetryReader implements TelemetryReader {
       body: row.body,
       truncated: row.truncated !== 0,
     };
+  }
+
+  eventSnapshots(
+    query: TelemetryEventSnapshotQuery,
+  ): TelemetryPage<TelemetryEventSnapshot> {
+    if (!this.shape.events) return { items: [] };
+    const { exchangeId, contextId, cursor } = query;
+    const limit = Math.min(pageLimit(query.limit ?? 20), 100);
+    const scope = cursorScope(
+      "telemetry.eventSnapshots",
+      exchangeId,
+      contextId,
+    );
+    const after = cursor === undefined ? 0 : decodeEventCursor(cursor, scope);
+    const rows = this.statement(
+      "eventSnapshots",
+      `SELECT id, event_name AS eventName, timestamp, context_id AS contextId,
+         json_extract(details, '$._snapshot') AS snapshot
+       FROM events
+       WHERE exchange_id = ? AND id > ? AND (? IS NULL OR context_id = ?)
+         AND CASE WHEN json_valid(details)
+           THEN COALESCE(json_extract(details, '$._snapshot'), '{}') <> '{}'
+           ELSE 0 END
+       ORDER BY id LIMIT ?`,
+    ).all(
+      exchangeId,
+      after,
+      contextId ?? null,
+      contextId ?? null,
+      limit + 1,
+    ) as TelemetryEventSnapshot[];
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return rows.length > limit && last
+      ? { items, next: encodeCursor(String(last.id), scope) }
+      : { items };
   }
 
   /** Completed exchanges are counted as the total less the rest, as in {@link routes}. */

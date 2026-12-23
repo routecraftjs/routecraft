@@ -105,6 +105,7 @@ export type {
   LlmUsage,
   LlmUserPromptSource,
   ModelCall,
+  ModelText,
   ModelCallCost,
 } from "./llm/index.ts";
 
