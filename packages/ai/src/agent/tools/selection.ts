@@ -435,7 +435,10 @@ function mcpClientsNamed(
 function selection(arg: ToolsItem<string>[] | ToolsBuilder): ToolSelection {
   return {
     [TOOL_SELECTION_BRAND]: true,
-    mcpClients: typeof arg === "function" ? undefined : mcpClientsNamed(arg),
+    // Read when asked, as `resolve` reads the array: a caller may still add to it.
+    get mcpClients() {
+      return typeof arg === "function" ? undefined : mcpClientsNamed(arg);
+    },
     resolve(ctx) {
       const items =
         typeof arg === "function" ? runBuilder(arg, buildCatalog(ctx)) : arg;

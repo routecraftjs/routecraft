@@ -2012,11 +2012,18 @@ export class AgentSessionRuntime {
     k: string,
     revival: Revival,
     work: () => Promise<void>,
-    failed: (err: unknown) => void | Promise<void>,
+    failed?: (err: unknown) => Promise<void>,
   ): void {
     this.reviving.set(k, revival);
     const run: Promise<void> = work()
       .catch(failed)
+      .catch((err: unknown) => {
+        // Let go of all the same: a hold left behind folds every later wake.
+        this.host.logger.error(
+          { err, session: k },
+          "Agent session follow-up turn could not be started; its inbox waits for the next wake",
+        );
+      })
       .then(() => this.endRevival(k, revival))
       .finally(() => this.revivals.delete(run));
     this.revivals.add(run);
@@ -2254,17 +2261,7 @@ export class AgentSessionRuntime {
     }
     if (this.stopping || this.foldWake(k, wokenBy)) return;
     const revival: Revival = { resuming: false };
-    this.hold(
-      k,
-      revival,
-      () => this.startInProcess(k, req, revival),
-      (err) => {
-        this.host.logger.error(
-          { err, agent: req.agent, session: req.key },
-          "Agent session follow-up turn could not be started; its inbox waits for the next wake",
-        );
-      },
-    );
+    this.hold(k, revival, () => this.startInProcess(k, req, revival));
   }
 
   /**
@@ -2295,7 +2292,10 @@ export class AgentSessionRuntime {
             key: req.key,
             agent: req.agent,
             parked,
-            runs: wakeOf(before) === "mixed" && !this.stopping,
+            runs:
+              wakeOf(before) === "mixed" &&
+              !isReidentified(req) &&
+              !this.stopping,
           },
           identityOf(req.exchange),
         );
@@ -2329,6 +2329,12 @@ export class AgentSessionRuntime {
       );
     }
     if (wakeOf(now.inbox) === "settlement") return;
+    if (isReidentified(req)) {
+      // It reads no message and may read no outcome: a turn would end as it
+      // began, and its boundary would come straight back here.
+      this.logMessageWaits(req);
+      return;
+    }
     this.runInProcess(
       k,
       req,

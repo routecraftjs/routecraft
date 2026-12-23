@@ -1368,6 +1368,37 @@ describe("failure, boot and stop", () => {
     expect(llm.calls).toHaveLength(2);
   });
 
+  /**
+   * @case A revival fails, and so does the store read of the in-process turn meant to replace it
+   * @preconditions The first claim throws and the session store cannot be read until the fallback has tried
+   * @expectedResult The session is let go: the next approval wakes it and both outcomes are read
+   */
+  test("a fallback that cannot read the store does not hold the session", async () => {
+    await start(live);
+    await park("a", "b");
+    const load = AgentSessionStore.prototype.load;
+    let reads = 0;
+    const down = spyOn(AgentSessionStore.prototype, "load");
+    onFirstChatClaim(async () => {
+      down.mockImplementation(async () => {
+        reads++;
+        throw new Error("store down");
+      });
+      throw new Error("store down");
+    });
+    llm.script.push(ACT, { text: "1" });
+    await approve("a");
+    await until(() => reads > 0);
+    await sleep(20);
+    down.mockImplementation(load);
+    await approve("b");
+    await until(() => acted.length === 1);
+    await until(settledIdle);
+    down.mockRestore();
+    expect(turnsReading("approved-a")).toBe(1);
+    expect(turnsReading("approved-b")).toBe(1);
+  });
+
   /** Stop on one parked call, and leave the record as a crash mid-turn would. */
   async function cutShort(
     left: Pick<AgentSessionRecord, "background" | "inbox">,
@@ -1973,5 +2004,42 @@ describe("an in-process turn and authority it must not spend", () => {
     await send("any news?");
     expect(turnsReading("approved-a")).toBeGreaterThan(0);
     expect(acted).toHaveLength(1);
+  });
+
+  /**
+   * @case An approval's turn ends with another approval and a message waiting, and the hook now declines
+   * @preconditions The turn runs re-identified, and no continuation can be stored after it
+   * @expectedResult The hook is asked once more, no turn starts, and both entries wait
+   */
+  test("a refused outcome beside a message comes to rest", async () => {
+    let asks = 0;
+    let down = false;
+    const create = store.create.bind(store);
+    store.create = async (record) => {
+      if (down && record.routeId === "chat") throw new Error("store down");
+      return create(record);
+    };
+    await start(async (parked, options) => {
+      asks++;
+      // Yields, so a loop fails the assertion instead of hanging the run.
+      await sleep(1);
+      return down ? undefined : live!(parked, options);
+    });
+    await park("a", "b");
+    llm.script.push(HOLD, { text: "1" });
+    await approve("a");
+    await until(() => held === 1);
+    down = true;
+    await approve("b");
+    await send("hello there");
+    await until(async () => (await inbox()).inbox.length === 2);
+    const calls = llm.calls.length;
+    holds[0]!.open();
+    await until(() => refused.length > 0);
+    await sleep(100);
+    expect(asks).toBe(2);
+    expect(refused).toHaveLength(1);
+    expect(llm.calls).toHaveLength(calls);
+    expect((await inbox()).inbox).toHaveLength(2);
   });
 });
