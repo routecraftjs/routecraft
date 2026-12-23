@@ -20,5 +20,6 @@ export type {
   SurfaceRequest,
   SurfaceRequestParams,
   SurfaceRequestResponses,
+  SurfaceSession,
   SurfaceUpdate,
 } from "./types.ts";

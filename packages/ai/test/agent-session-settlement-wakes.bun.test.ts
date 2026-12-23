@@ -74,6 +74,12 @@ let acted: string[];
 let refused: string[];
 /** How often the chat route's agent step is attempted. */
 let attempts: number;
+/** The wait before each retry of it. */
+let backoff: number;
+/** How long one attempt at it may take. */
+let stepTimeout: number;
+/** The agent's own check of its reply. */
+let validate: (() => void) | undefined;
 /** Whether a queued caller waits for its reply, as the ACP mount's do. */
 let holding: boolean;
 let chatSink: ReturnType<typeof spy>;
@@ -109,6 +115,7 @@ async function start(
               model: MODEL,
               system: "be useful",
               user: (ex) => (ex.body as Chat).message,
+              ...(validate ? { validate } : {}),
               tools: tools(["Direct(park)", "Direct(act)", "Direct(hold)"]),
             },
           },
@@ -163,7 +170,8 @@ async function start(
         .id("chat")
         .input({ body: Chat })
         .from(direct())
-        .retry({ maxAttempts: attempts, backoff: 0 })
+        .retry({ maxAttempts: attempts, backoff })
+        .timeout(stepTimeout)
         .to(
           agent<Chat>("max", {
             session: (ex) => ex.body.session,
@@ -257,6 +265,9 @@ beforeEach(() => {
   acted = [];
   refused = [];
   attempts = 1;
+  backoff = 0;
+  stepTimeout = 60_000;
+  validate = undefined;
   holding = false;
   chatSink = spy();
 });
@@ -346,7 +357,9 @@ describe("settlement orders", () => {
     laterSteps = [g];
     llm.script.push({ text: "1" }, ACT, { text: "2" });
     await approve("a");
-    await until(() => chatSink.received.length === 2);
+    await until(() =>
+      chatSink.received.some((r) => (r.body as AgentResult).text === "asked"),
+    );
     await approve("b");
     await until(() => acted.length === 1);
     await until(() => chatSink.received.length === 3);
@@ -698,7 +711,7 @@ describe("a person's message beside a settlement", () => {
   /**
    * @case The approval's turn fails, and its retry starts before the message's revival is claimed
    * @preconditions The agent step is attempted twice; the claim is slow
-   * @expectedResult No turn that carries alice's authority reads bob's message
+   * @expectedResult The retry answers the approval with alice's authority, and no turn that carries it reads bob's message
    */
   test("a retried approval turn does not read the message", async () => {
     attempts = 2;
@@ -713,12 +726,13 @@ describe("a person's message beside a settlement", () => {
     await until(settledIdle);
     expect(failures).toBeGreaterThan(0);
     expect(together()).toBe(false);
-    expect(acted).toHaveLength(0);
+    expect(acted).toHaveLength(1);
+    expect(replies()).toEqual(["0", "1", "2"]);
   });
   /**
    * @case The message's turn fails and is retried while an approval waits on a slow hook
    * @preconditions The agent step is attempted twice; the approval lands during the message's turn
-   * @expectedResult The retry leaves the approval, and a turn with authority reads it
+   * @expectedResult The retry answers the message and leaves the approval, and a turn with authority reads it
    */
   test("a retried message turn leaves the approval for a turn with authority", async () => {
     attempts = 2;
@@ -727,7 +741,8 @@ describe("a person's message beside a settlement", () => {
       return live!(p, o);
     });
     llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
-    llm.script.push(HOLD, { fail: "outage" }, ACT, { text: "sent" });
+    llm.script.push(HOLD, { fail: "outage" }, { text: "answered" });
+    llm.script.push(ACT, { text: "sent" });
     const first = send("go");
     await until(() => held === 1);
     await linked(1);
@@ -739,6 +754,7 @@ describe("a person's message beside a settlement", () => {
     await until(async () => (await inbox()).inbox.length === 1);
     holds[1]!.open();
     await until(() => replies().includes("sent"));
+    expect(replies()).toEqual(["0", "answered", "sent"]);
     expect(turnsReading("approved-a")).toBe(1);
     expect(acted).toHaveLength(1);
   });
@@ -1352,6 +1368,37 @@ describe("failure, boot and stop", () => {
     expect(llm.calls).toHaveLength(2);
   });
 
+  /**
+   * @case A revival fails, and so does the store read of the in-process turn meant to replace it
+   * @preconditions The first claim throws and the session store cannot be read until the fallback has tried
+   * @expectedResult The session is let go: the next approval wakes it and both outcomes are read
+   */
+  test("a fallback that cannot read the store does not hold the session", async () => {
+    await start(live);
+    await park("a", "b");
+    const load = AgentSessionStore.prototype.load;
+    let reads = 0;
+    const down = spyOn(AgentSessionStore.prototype, "load");
+    onFirstChatClaim(async () => {
+      down.mockImplementation(async () => {
+        reads++;
+        throw new Error("store down");
+      });
+      throw new Error("store down");
+    });
+    llm.script.push(ACT, { text: "1" });
+    await approve("a");
+    await until(() => reads > 0);
+    await sleep(20);
+    down.mockImplementation(load);
+    await approve("b");
+    await until(() => acted.length === 1);
+    await until(settledIdle);
+    down.mockRestore();
+    expect(turnsReading("approved-a")).toBe(1);
+    expect(turnsReading("approved-b")).toBe(1);
+  });
+
   /** Stop on one parked call, and leave the record as a crash mid-turn would. */
   async function cutShort(
     left: Pick<AgentSessionRecord, "background" | "inbox">,
@@ -1486,6 +1533,513 @@ describe("failure, boot and stop", () => {
     t = undefined;
     expect(Date.now() - began).toBeLessThan(2_000);
     expect(asks).toBe(1);
+    expect((await inbox()).inbox).toHaveLength(2);
+  });
+});
+
+describe("a revived turn that fails under .retry()", () => {
+  const replies = (): string[] =>
+    chatSink.received.map((r) => (r.body as AgentResult).text);
+  /** Per model call, the roles and texts of the whole transcript. */
+  const transcripts = (): string[] =>
+    llm.calls.map((c) => JSON.stringify(c.user));
+
+  /**
+   * @case The model fails on the first call of a revived turn
+   * @preconditions The agent step is attempted twice; the hook accepts
+   * @expectedResult The second attempt reads the approval, once in its transcript, and its reply reaches the route
+   */
+  test("the retry reads the outcome again", async () => {
+    attempts = 2;
+    await start(live);
+    await park("a");
+    llm.script.push({ fail: "outage" }, ACT, { text: "sent" });
+    await approve("a");
+    await until(() => replies().length === 2);
+    expect(replies()).toEqual(["asked", "sent"]);
+    expect(acted).toHaveLength(1);
+    expect(transcripts()[2]!.split("approved-a")).toHaveLength(2);
+    expect(await settledIdle()).toBe(true);
+  });
+
+  /**
+   * @case The model fails after a tool of the revived turn already ran
+   * @preconditions The agent step is attempted twice; the first attempt sends before the outage
+   * @expectedResult The second attempt continues behind the tool's result, so nothing is sent twice
+   */
+  test("the retry continues behind a tool that ran", async () => {
+    attempts = 2;
+    await start(live);
+    await park("a");
+    llm.script.push(ACT, { fail: "outage" }, { text: "sent" });
+    await approve("a");
+    await until(() => replies().length === 2);
+    expect(replies()).toEqual(["asked", "sent"]);
+    expect(acted).toHaveLength(1);
+    const last = llm.calls[2]!.user as unknown as Array<{ role: string }>;
+    expect(last.at(-1)!.role).toBe("tool");
+  });
+
+  /**
+   * @case Every attempt of a revived turn fails
+   * @preconditions The agent step is attempted twice and the model fails twice
+   * @expectedResult The failure reaches the route, no reply reaches its later steps, and the next message still sees the approval in the transcript
+   */
+  test("the failure reaches the route when every attempt fails", async () => {
+    attempts = 2;
+    await start(live);
+    const failures: unknown[] = [];
+    t!.ctx.on("route:exchange:failed", ({ details }) => {
+      if (details.routeId === "chat") failures.push(details.error);
+    });
+    await park("a");
+    llm.script.push({ fail: "outage" }, { fail: "still out" });
+    await approve("a");
+    await until(() => failures.length === 1);
+    expect(replies()).toEqual(["asked"]);
+    llm.script.push({ text: "m" });
+    await send("news?");
+    expect(transcripts().at(-1)).toContain("approved-a");
+  });
+
+  /**
+   * @case Another caller's turn runs between the failed attempt and its retry
+   * @preconditions The retry waits 80 ms; a message is held in a tool call when it starts
+   * @expectedResult The retry waits for that turn instead of answering empty
+   */
+  test("the retry waits out a turn that started in between", async () => {
+    attempts = 2;
+    backoff = 80;
+    await start(live);
+    await park("a");
+    llm.script.push({ fail: "outage" }, HOLD, { text: "m" }, { text: "r" });
+    await approve("a");
+    await until(() => llm.calls.length === 2);
+    const second = send("news?");
+    await until(() => held === 1);
+    await sleep(120);
+    expect(replies()).toEqual(["asked"]);
+    holds[0]!.open();
+    expect((await second).text).toBe("m");
+    await until(() => replies().includes("r"));
+    expect(replies()).not.toContain("");
+  });
+});
+
+describe("a retry that finds the attempt before it further on", () => {
+  /** The whole transcript the last model call was given. */
+  const lastThread = (): string => JSON.stringify(llm.calls.at(-1)!.user);
+  const mentions = (text: string): number =>
+    lastThread().split(text).length - 1;
+  const replies = (): string[] =>
+    chatSink.received.map((r) => (r.body as AgentResult).text);
+
+  /**
+   * @case Another outcome's turn reads and answers the transcript during the backoff
+   * @preconditions Approval a's turn acts, then fails; approval b landed meanwhile and its turn runs first
+   * @expectedResult The retry's transcript holds approval a once
+   */
+  test("does not repeat an outcome another turn answered", async () => {
+    attempts = 2;
+    backoff = 80;
+    await start(live);
+    await park("a", "b");
+    llm.script.push(
+      ACT,
+      HOLD,
+      { fail: "outage" },
+      { text: "did b" },
+      { text: "did a" },
+    );
+    await approve("a");
+    await until(() => held === 1);
+    await approve("b");
+    await until(async () => (await inbox()).inbox.length === 1);
+    holds[0]!.open();
+    await until(() => replies().length === 3);
+    expect(replies()).toContain("did a");
+    expect(mentions("approved-a")).toBe(1);
+  });
+
+  /**
+   * @case The attempt fails on its finished reply
+   * @preconditions The tool ran, the model replied, and `validate` threw once
+   * @expectedResult The retry's transcript holds the approval once
+   */
+  test("does not repeat an outcome after a rejected reply", async () => {
+    attempts = 2;
+    let checks = 0;
+    validate = () => {
+      checks++;
+      if (checks === 2) throw new Error("validator down");
+    };
+    await start(live);
+    await park("a");
+    llm.script.push(ACT, { text: "sent" }, { text: "again" });
+    await approve("a");
+    await until(() => replies().length === 2);
+    expect(replies()).toEqual(["asked", "again"]);
+    expect(mentions("approved-a")).toBe(1);
+    expect(acted).toHaveLength(1);
+  });
+
+  for (const [name, script, open, reply] of [
+    ["still unwinding", [HOLD, { text: "late" }], false, "late"],
+    ["finished late", [HOLD, { text: "late" }], true, "late"],
+  ] as const) {
+    /**
+     * @case A step timeout gives up on an attempt that is still unwinding, or finishes late
+     * @preconditions A store that takes 20 ms per session write, and an attempt held past its deadline
+     * @expectedResult The route never receives an empty reply
+     */
+    test(`answers when the attempt a timeout abandoned is ${name}`, async () => {
+      attempts = 3;
+      stepTimeout = 150;
+      backoff = open ? 60 : 0;
+      await start(live);
+      await park("a");
+      llm.script.push(...script);
+      const update = AgentSessionStore.prototype.update;
+      const slow = spyOn(
+        AgentSessionStore.prototype,
+        "update",
+      ).mockImplementation(async function (
+        this: AgentSessionStore,
+        ...args: Parameters<typeof update>
+      ) {
+        const written = await update.apply(this, args);
+        await sleep(20);
+        return written;
+      } as typeof update);
+      try {
+        await approve("a");
+        await until(() => held === 1);
+        if (open) {
+          await sleep(170);
+          holds[0]!.open();
+        }
+        await until(() => replies().length === 2);
+      } finally {
+        slow.mockRestore();
+      }
+      expect(replies()).toEqual(["asked", reply]);
+    });
+  }
+});
+
+describe("a turn that starts in process", () => {
+  const bob: Principal = { ...alice, subject: "bob", scopes: [] };
+  /** Refuse every continuation of the chat route, so its session has none. */
+  function noContinuation(): void {
+    const real = store.create.bind(store);
+    store.create = async (record) => {
+      if (record.routeId === "chat") throw new Error("store down");
+      return real(record);
+    };
+  }
+
+  /**
+   * @case An approval lands on a session whose continuation could not be stored, and the hook accepts
+   * @preconditions The deferral store refuses the chat route's continuations
+   * @expectedResult The hook is asked about alice, restored, before the turn, which then acts with her authority
+   */
+  test("asks the hook and runs when it accepts", async () => {
+    const asked: Array<{ subject: string; trusted: boolean }> = [];
+    await start((p, o) => {
+      asked.push({
+        subject: p.subject,
+        trusted: authorityOf(t!.ctx).isAuthentic(p),
+      });
+      return live!(p, o);
+    });
+    noContinuation();
+    await park("a");
+    llm.script.push(ACT, { text: "1" });
+    await approve("a");
+    await until(() => acted.length === 1);
+    await until(settledIdle);
+    expect(asked).toEqual([{ subject: "alice", trusted: false }]);
+    expect(refused).toHaveLength(0);
+  });
+
+  for (const [name, hook, reason] of [
+    ["no hook is registered", undefined, "no reidentify hook"],
+    ["the hook declines", () => undefined, "declined"],
+  ] as const) {
+    /**
+     * @case An approval lands on a session with no continuation, and nobody vouches for the caller
+     * @preconditions No hook, or one that declines; the model failed after the park
+     * @expectedResult No turn runs, the refusal is announced without a deferral id, and the next message reads the outcome
+     */
+    test(`leaves the outcome in the inbox when ${name}`, async () => {
+      await start(hook);
+      noContinuation();
+      const ids: unknown[] = [];
+      t!.ctx.on("route:agent:session:revival:refused", ({ details }) => {
+        ids.push(details.deferralId);
+      });
+      llm.script.push({ toolCalls: [ask("a")] }, HOLD, { fail: "outage" });
+      const first = send("go").catch((err: unknown) => err);
+      await until(() => held === 1);
+      await linked(1);
+      holds[0]!.open();
+      expect(await first).toBeInstanceOf(Error);
+      await approve("a");
+      await until(() => refused.length === 1);
+      await sleep(50);
+      expect(refused[0]).toContain(reason);
+      expect(ids).toEqual([undefined]);
+      expect(llm.calls).toHaveLength(1);
+      expect(acted).toHaveLength(0);
+      expect((await inbox()).inbox).toHaveLength(1);
+      llm.script.push({ text: "m" });
+      await send("news?");
+      expect(turnsReading("approved-a")).toBe(1);
+    });
+  }
+
+  /**
+   * @case A message and an approval meet at a boundary with no continuation, and the hook declines
+   * @preconditions The last request's exchange carries alice's live authority
+   * @expectedResult The message is answered without the outcome, which waits in the inbox
+   */
+  test("answers a message without the outcome beside it when refused", async () => {
+    await start(() => undefined);
+    noContinuation();
+    llm.script.push({ toolCalls: [ask("a")] }, HOLD, { text: "0" });
+    llm.script.push({ text: "answered" });
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    await send("and this?", bob);
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 2);
+    holds[0]!.open();
+    await first;
+    await until(() => refused.length === 1);
+    await sleep(50);
+    expect(turnsReading("and this?")).toBe(1);
+    expect(turnsReading("approved-a")).toBe(0);
+    expect((await inbox()).inbox).toHaveLength(1);
+  });
+
+  /**
+   * @case A second approval lands while the hook decides about the first
+   * @preconditions No continuation; the hook is held open
+   * @expectedResult The hook is asked once and one turn reads both
+   */
+  test("holds the session while the hook runs", async () => {
+    const g = gate();
+    let asks = 0;
+    await start(async (p, o) => {
+      asks++;
+      await g.opened;
+      return live!(p, o);
+    });
+    noContinuation();
+    await park("a", "b");
+    llm.script.push(ACT, { text: "1" });
+    await approve("a");
+    await until(() => asks === 1);
+    await approve("b");
+    await until(async () => (await inbox()).inbox.length === 2);
+    g.open();
+    await until(settledIdle);
+    expect(asks).toBe(1);
+    expect(llm.calls).toHaveLength(2);
+    expect(acted).toHaveLength(1);
+  });
+
+  /**
+   * @case A caller's message runs a turn while the hook decides about an in-process one
+   * @preconditions No continuation; the hook accepts after that turn read the inbox
+   * @expectedResult No second, empty turn starts
+   */
+  test("starts nothing when another turn read the inbox meanwhile", async () => {
+    const g = gate();
+    let asks = 0;
+    await start(async (p, o) => {
+      asks++;
+      await g.opened;
+      return live!(p, o);
+    });
+    noContinuation();
+    await park("a");
+    await approve("a");
+    await until(() => asks === 1);
+    llm.script.push({ text: "m" });
+    await send("news?");
+    g.open();
+    await sleep(50);
+    expect(llm.calls).toHaveLength(2);
+    expect(turnsReading("approved-a")).toBe(1);
+  });
+
+  /**
+   * @case The application stops while the hook decides about an in-process turn
+   * @preconditions No continuation; the hook never settles
+   * @expectedResult stop() returns well before the hook's 30 second bound and the outcome stays in the inbox
+   */
+  test("stop() does not wait for a hung hook", async () => {
+    let asks = 0;
+    await start(() => {
+      asks++;
+      return new Promise(() => undefined);
+    });
+    noContinuation();
+    await park("a");
+    await approve("a");
+    await until(() => asks === 1);
+    const began = Date.now();
+    await t!.stop();
+    expect(Date.now() - began).toBeLessThan(5000);
+    expect((await inbox()).inbox).toHaveLength(1);
+  });
+});
+
+describe("an in-process turn and authority it must not spend", () => {
+  /**
+   * @case An outcome lands between a message boundary's read and the message turn's first write
+   * @preconditions No continuation can be stored; the hook declines
+   * @expectedResult The message's turn does not read the outcome, and the hook is asked for it
+   */
+  test("a message turn leaves an outcome that lands as it starts", async () => {
+    let asks = 0;
+    await start(() => {
+      asks++;
+      return undefined;
+    });
+    const create = store.create.bind(store);
+    store.create = async (record) => {
+      if (record.routeId === "chat") throw new Error("store down");
+      return create(record);
+    };
+    llm.script.push(
+      { toolCalls: [ask("a")] },
+      HOLD,
+      { text: "0" },
+      { text: "answered" },
+    );
+    const first = send("go");
+    await until(() => held === 1);
+    await linked(1);
+    await send("and this?");
+    const update = AgentSessionStore.prototype.update;
+    let landed = false;
+    const racing = spyOn(
+      AgentSessionStore.prototype,
+      "update",
+    ).mockImplementation(async function (
+      this: AgentSessionStore,
+      key: string,
+      mutate: Parameters<typeof update>[1],
+    ) {
+      return update.call(this, key, (r) => {
+        const next = mutate(r) as AgentSessionRecord;
+        const starts = r?.turns === 1 && !r.turn && next.turn !== undefined;
+        if (landed || !starts) return next;
+        landed = true;
+        const outcome: AgentInboxMessage = {
+          kind: "background",
+          id: "late",
+          at: new Date().toISOString(),
+          handle: "h",
+          tool: "park",
+          by: "alice",
+          status: "completed",
+          result: "approved-a",
+        } as AgentInboxMessage;
+        return mutate({ ...r, inbox: [...r.inbox, outcome] });
+      });
+    } as typeof update);
+    try {
+      holds[0]!.open();
+      await first;
+      await until(() => asks === 1);
+    } finally {
+      racing.mockRestore();
+    }
+    expect(landed).toBe(true);
+    expect(turnsReading("and this?")).toBe(1);
+    expect(turnsReading("approved-a")).toBe(0);
+    expect((await inbox()).inbox).toHaveLength(1);
+  });
+
+  /**
+   * @case An accepted outcome is left with a restored exchange to run on
+   * @preconditions A queued message's revived turn parked a call and could not store its continuation
+   * @expectedResult The outcome waits, and the next live message reads it with authority
+   */
+  test("an accepted outcome waits for an exchange that can use it", async () => {
+    await start(live);
+    llm.script.push(
+      HOLD,
+      { text: "0" },
+      { toolCalls: [ask("a")] },
+      { text: "asked" },
+    );
+    const first = send("go");
+    await until(() => held === 1);
+    await send("ask it");
+    const create = store.create.bind(store);
+    let stored = 0;
+    store.create = async (record) => {
+      if (record.routeId === "chat" && ++stored > 1) {
+        throw new Error("store down");
+      }
+      return create(record);
+    };
+    holds[0]!.open();
+    await first;
+    await linked(1);
+    await until(() =>
+      chatSink.received.some((r) => (r.body as AgentResult).text === "asked"),
+    );
+    await approve("a");
+    await until(async () => (await inbox()).inbox.length === 1);
+    await sleep(50);
+    expect(turnsReading("approved-a")).toBe(0);
+
+    llm.script.push(ACT, { text: "sent" });
+    await send("any news?");
+    expect(turnsReading("approved-a")).toBeGreaterThan(0);
+    expect(acted).toHaveLength(1);
+  });
+
+  /**
+   * @case An approval's turn ends with another approval and a message waiting, and the hook now declines
+   * @preconditions The turn runs re-identified, and no continuation can be stored after it
+   * @expectedResult The hook is asked once more, no turn starts, and both entries wait
+   */
+  test("a refused outcome beside a message comes to rest", async () => {
+    let asks = 0;
+    let down = false;
+    const create = store.create.bind(store);
+    store.create = async (record) => {
+      if (down && record.routeId === "chat") throw new Error("store down");
+      return create(record);
+    };
+    await start(async (parked, options) => {
+      asks++;
+      // Yields, so a loop fails the assertion instead of hanging the run.
+      await sleep(1);
+      return down ? undefined : live!(parked, options);
+    });
+    await park("a", "b");
+    llm.script.push(HOLD, { text: "1" });
+    await approve("a");
+    await until(() => held === 1);
+    down = true;
+    await approve("b");
+    await send("hello there");
+    await until(async () => (await inbox()).inbox.length === 2);
+    const calls = llm.calls.length;
+    holds[0]!.open();
+    await until(() => refused.length > 0);
+    await sleep(100);
+    expect(asks).toBe(2);
+    expect(refused).toHaveLength(1);
+    expect(llm.calls).toHaveLength(calls);
     expect((await inbox()).inbox).toHaveLength(2);
   });
 });

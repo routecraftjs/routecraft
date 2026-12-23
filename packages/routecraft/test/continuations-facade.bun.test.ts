@@ -122,6 +122,43 @@ describe("continuations: the read view and the acts", () => {
   });
 
   /**
+   * @case Both acts on a parked exchange are announced for an audit trail
+   * @preconditions A parked exchange; one plain and one call-bound mint, a rewrite that wins, and one after the exchange was resumed
+   * @expectedResult One event per mint with the deferral id and the binding, one for the rewrite that won with the parked exchange's ids, none for the one that lost, and never a token
+   */
+  test("mintToken() and rewriteStepState() announce themselves", async () => {
+    const { store, park } = await build();
+    const events: Array<[string, unknown]> = [];
+    for (const name of [
+      "continuation:token:minted",
+      "continuation:state:rewritten",
+    ] as const) {
+      t!.ctx.on(name, ({ details }) => {
+        events.push([name, details]);
+      });
+    }
+    const { deferralId } = await park();
+    const parked = (await store.get(deferralId))!;
+    const { continuations } = t!.ctx;
+
+    const token = continuations.mintToken(deferralId);
+    continuations.mintToken(deferralId, { callBinding: "call-1" });
+    await continuations.rewriteStepState(deferralId, () => ({ n: 2 }));
+    await t!.client.sendDirect("answers", { token, input: { approved: true } });
+    await continuations.rewriteStepState(deferralId, () => ({ n: 3 }));
+
+    expect(events).toEqual([
+      ["continuation:token:minted", { deferralId }],
+      ["continuation:token:minted", { deferralId }],
+      [
+        "continuation:state:rewritten",
+        { ...continuations.eventScope(parked), deferralId },
+      ],
+    ]);
+    expect(JSON.stringify(events)).not.toContain(token);
+  });
+
+  /**
    * @case A token minted through the facade resumes the record
    * @preconditions A parked exchange; a second token minted with context.continuations.mintToken(id)
    * @expectedResult Presenting the minted token at the resume door runs the continuation once

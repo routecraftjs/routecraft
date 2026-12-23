@@ -222,6 +222,97 @@ describe("surface(), reaching the editor from a route", () => {
   });
 
   /**
+   * @case A route reads the directory the editor asking has open, through each way an editor takes hold of a conversation
+   * @preconditions A route the agent calls as a tool, returning surface.session(); one conversation opened from /work, loaded from /elsewhere and resumed from /third on new connections, then prompted on a connection that never attached it
+   * @expectedResult Each turn reads its own editor's directory, and the connection that named none reads the one the conversation was opened with
+   */
+  test("surface.session() answers the editor's own directory", async () => {
+    const read: unknown[] = [];
+    h = await acpHarness({
+      agents: { max: { ...AGENT.max, tools: tools(["Direct(where)"]) } },
+      plugins: [agentPlugin({ functions: {} })],
+      routes: [
+        craft()
+          .id("where")
+          .description("The project the person has open")
+          .input({ body: z.object({}) })
+          .from(direct())
+          .enrich(async (exchange) => {
+            const session = await surface.session(exchange);
+            read.push(session);
+            return session;
+          })
+          .to(noop()),
+      ],
+    });
+    const turn = () =>
+      llm.script.push(
+        { toolCalls: [{ toolName: "direct__where", input: {} }] },
+        { text: "there" },
+      );
+    const prompt = (sessionId: string) => ({
+      sessionId,
+      prompt: [{ type: "text" as const, text: "where am I" }],
+    });
+
+    turn();
+    const sessionId = await h.connect((agent) =>
+      agent.buildSession("/work").withSession(async (session) => {
+        await session.prompt("where am I");
+        return session.sessionId;
+      }),
+    );
+    for (const [method, cwd] of [
+      ["session/load", "/elsewhere"],
+      ["session/resume", "/third"],
+    ] as const) {
+      turn();
+      await h.connect(async (agent) => {
+        await agent.request(method, { sessionId, cwd, mcpServers: [] });
+        await agent.request("session/prompt", prompt(sessionId));
+      });
+    }
+    turn();
+    await h.connect((agent) =>
+      agent.request("session/prompt", prompt(sessionId)),
+    );
+
+    expect(read).toEqual([
+      { cwd: "/work" },
+      { cwd: "/elsewhere" },
+      { cwd: "/third" },
+      { cwd: "/work" },
+    ]);
+  });
+
+  /**
+   * @case Reading the session outside a surfaced turn is the coded refusal, and a surface with nothing to say answers empty
+   * @preconditions An exchange with no surface; then one pointed at a registered surface that implements no describe()
+   * @expectedResult AI1013 for the first, an empty object for the second
+   */
+  test("surface.session() with no surface and with a silent one", async () => {
+    const t = await testContext().with(surfacing()).routes([keepAlive]).build();
+    await t.startAndWaitReady();
+    try {
+      await expect(
+        surface.session(new DefaultExchange(t.ctx, { body: null })),
+      ).rejects.toMatchObject({ rc: "AI1013" });
+      registerSurface(
+        surfacesOf(t),
+        SURFACE_CONNECTION,
+        scriptedSurface({ request: async () => ({}) }),
+      );
+      await expect(
+        surface.session(
+          new DefaultExchange(t.ctx, { body: null, headers: SURFACED }),
+        ),
+      ).resolves.toEqual({});
+    } finally {
+      await t.stop();
+    }
+  });
+
+  /**
    * @case A callback cannot name the session the call goes to
    * @preconditions A params callback returning the protocol's sessionId beside the path
    * @expectedResult It does not compile: the session is the running turn's, and a route that could name another would address another person's editor. The runtime call still fills the turn's session in, which the round-trip case above asserts on

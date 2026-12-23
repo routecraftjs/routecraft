@@ -7,19 +7,24 @@ import {
   delegate,
   craft,
   direct,
+  HeadersKeys,
   noop,
   rcError,
   type Principal,
 } from "@routecraft/routecraft";
 import { testContext, type TestContext } from "@routecraft/testing";
 import {
+  agent,
+  agentPlugin,
   callerToken,
   consentUrlOf,
   fixedBrowserIdentity,
+  llmPlugin,
   mcp,
   mcpPlugin,
   type McpCallerTokenSource,
   type McpConnectionSource,
+  tools,
 } from "../src/index.ts";
 import { MCP, type McpService } from "../src/mcp/port.ts";
 import { dispatchMcpCallRaw } from "../src/mcp/dispatch.ts";
@@ -225,13 +230,13 @@ describe("callerToken(): per-caller tokens", () => {
     tokens.set("alice", "alice-token");
     const service = await start();
     const authority = authorityOf(t!.ctx);
-    const agent = delegate(
+    const acting = delegate(
       person("alice"),
       { scheme: "test", subject: "agent-7", issuer: IDP },
       {},
       authority,
     );
-    const error = await failure(call(service, agent));
+    const error = await failure(call(service, acting));
     expect(error).toMatchObject({ rc: "AI2005" });
     expect(consentUrlOf(error)).toBeUndefined();
     expect(seen).toEqual([]);
@@ -432,6 +437,61 @@ describe("callerToken(): per-caller tokens", () => {
     expect(names(bob)).toEqual([]);
     expect(service.tools.getTools()).toEqual([]);
     expect(server.used.at(-1)).toBe("alice-token");
+  });
+
+  /**
+   * @case An agent lists only the per-caller clients its tools name
+   * @preconditions Two callerToken clients without pins, vendor and other; agents naming one vendor tool, no MCP tool, and a builder over the catalog
+   * @expectedResult The first asks the vendor's source alone, the second asks neither, and the builder, whose names only the catalog can tell, asks both
+   */
+  test("an agent's dispatch lists the clients its tools name", async () => {
+    server = keyRemote(URL_);
+    server.issue("alice-token", "alice");
+    const asked: string[] = [];
+    const asking = (client: string) => ({
+      url: URL_,
+      auth: callerToken(() => {
+        asked.push(client);
+        return "alice-token";
+      }),
+    });
+    const max = { description: "Max", system: "x", model: "custom:m" as const };
+    t = await testContext()
+      .with({
+        plugins: [
+          mcpPlugin({
+            clients: { vendor: asking("vendor"), other: asking("other") },
+          }),
+          // The turn itself fails: only what happens before it is read here.
+          llmPlugin({ providers: { custom: { model: () => ({}) } } }),
+          agentPlugin({
+            agents: {
+              named: { ...max, tools: tools(["MCP(vendor:echo)"]) },
+              none: { ...max, tools: tools([]) },
+              built: { ...max, tools: tools(() => []) },
+            },
+          }),
+        ],
+      })
+      .routes(
+        ["named", "none", "built"].map((name) =>
+          craft().id(name).from(direct()).to(agent(name)),
+        ),
+      )
+      .build();
+    await t.startAndWaitReady();
+    const askedBy = async (route: string) => {
+      asked.length = 0;
+      await t!.client
+        .sendDirect(route, "hi", {
+          [HeadersKeys.AUTH_PRINCIPAL]: person("alice"),
+        })
+        .catch(() => undefined);
+      return [...new Set(asked)].sort();
+    };
+    expect(await askedBy("named")).toEqual(["vendor"]);
+    expect(await askedBy("none")).toEqual([]);
+    expect(await askedBy("built")).toEqual(["other", "vendor"]);
   });
 
   /**

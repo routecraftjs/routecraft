@@ -190,10 +190,12 @@ export function continuationsFacade(
       reviveDeferral(context, request, options),
     sweep,
     mintToken(id: string, options?: { readonly callBinding?: string }) {
-      return requireContinuations(
+      const token = requireContinuations(
         context,
         "Minting a resume token",
       ).signer.mint(id, new Date(), options?.callBinding);
+      context.emit("continuation:token:minted", { deferralId: id });
+      return token;
     },
     async rewriteStepState(
       id: string,
@@ -218,6 +220,12 @@ export function continuationsFacade(
         expected,
         encodePersistable(next, "stepState"),
       );
+      if (cas.won) {
+        context.emit("continuation:state:rewritten", {
+          ...deferralScope(record),
+          deferralId: id,
+        });
+      }
       return cas.deferral ? { ...cas, deferral: live(cas.deferral) } : cas;
     },
   });

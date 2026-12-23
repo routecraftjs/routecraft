@@ -1274,6 +1274,16 @@ export interface EventDetailsMap {
     reason: "quiet" | "maxWait" | "flush";
   };
 
+  // -- Acts on parked exchanges --
+  /**
+   * `continuations.mintToken()` handed out a resume token for a parked
+   * exchange. Never carries the token. Minting reads no record, so the
+   * deferral id is all the event can name the exchange by.
+   */
+  "continuation:token:minted": { deferralId: string };
+  /** `continuations.rewriteStepState()` replaced what a parked step is revived with. Not emitted when the swap was lost. */
+  "continuation:state:rewritten": ExchangeScoped & { deferralId: string };
+
   // -- Named servers (shared web ingress) --
   "server:listening": { server: string; port: number; host: string };
   "server:failed": { server: string; error: unknown };

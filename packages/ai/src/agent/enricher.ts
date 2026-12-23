@@ -271,7 +271,9 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
         ? rehydrateSession(resumeRaw, agentIdentity, deferralOf(exchange).input)
         : undefined;
 
-    // A per-caller MCP client's tools are this caller's own listing.
+    // A per-caller MCP client's tools are this caller's own listing, read
+    // only for the clients the agent names: each listing is a vendor call on
+    // the caller's credential.
     const mcp = context.lookup(MCP);
     const authority = authorityOf(exchange);
     const admitted = authority.read(exchange);
@@ -279,7 +281,10 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
       admitted !== undefined &&
       mcp?.discover !== undefined &&
       merged.tools !== undefined
-        ? await mcp.discover({ principal: admitted, authority })
+        ? await mcp.discover(
+            { principal: admitted, authority },
+            merged.tools.mcpClients,
+          )
         : new Map<string, string>();
     const resolveTools = (): ResolvedTool[] =>
       resolveAgentTools(merged, context, agentName, dispatchIdentity);
@@ -431,9 +436,8 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
         by: caller?.subject ?? null,
         ...(revivedDeferral === undefined ? { message: user } : {}),
         ...(defer !== undefined ? { defer } : {}),
-        ...(revivedDeferral !== undefined
-          ? { revived: revivedDeferral.deferralId }
-          : {}),
+        ...(revivedDeferral !== undefined ? { revived: revivedDeferral } : {}),
+        signal: abortSignal,
         ...(perCall?.hold === true ? { hold: true } : {}),
         interrupt:
           revivedDeferral === undefined &&

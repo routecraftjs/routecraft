@@ -12,6 +12,7 @@ import {
   isDeferred,
   noop,
   otherwise,
+  refuse,
   type ResumeAcknowledgment,
   simple,
   when,
@@ -327,6 +328,87 @@ describe("defer and resume", () => {
     for (const ack of [first, second]) {
       expect(ack.continuation.status).toBe("failed");
       expect(ack.continuation.error?.message ?? "").not.toBe("");
+    }
+  });
+
+  /**
+   * @case A continuation's own .validate() step refuses the resumed exchange
+   * @preconditions A deferred payout refused with a kind and a reason longer than the record keeps
+   * @expectedResult Both acknowledgments and the stored record carry the kind and the reason as fields, the reason cut to the bound
+   */
+  test("a refused continuation records the refusal's reason and kind", async () => {
+    const reason = `The budget is closed. ${"x".repeat(2000)}`;
+    t = await testContext()
+      .with(deferring())
+      .routes([
+        craft()
+          .id("payout")
+          .from(direct())
+          .defer({ input: Approval })
+          .validate(() => refuse(reason, { kind: "unavailable" }))
+          .to(noop()),
+        craft().id("answers").from(direct()).resume(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const deferred = asDeferred(await t.client.sendDirect("payout", PAYOUT));
+    const acks = await resumeTwice(t.client, deferred.token);
+    const stored = await t.ctx
+      .lookup(CONTINUATIONS)
+      ?.store.get(deferred.deferralId);
+
+    for (const outcome of [
+      ...acks.map((ack) => ack.continuation),
+      stored!.continuation!,
+    ]) {
+      expect(outcome.status).toBe("failed");
+      expect(outcome.error?.rc).toBe("RC5068");
+      expect(outcome.error?.refusal?.kind).toBe("unavailable");
+      expect(outcome.error?.refusal?.reason).toHaveLength(MAX_STORED_MESSAGE);
+      expect(outcome.error?.refusal?.reason).toStartWith(
+        "The budget is closed.",
+      );
+    }
+  });
+
+  /**
+   * @case A continuation fails for a reason nobody wrote for the refused party
+   * @preconditions One payout whose continuation throws, one whose continuation calls a direct() route that refuses
+   * @expectedResult Neither record carries a refusal
+   */
+  test("a failure that is not the route's own refusal records none", async () => {
+    t = await testContext()
+      .with(deferring())
+      .routes([
+        craft()
+          .id("throws")
+          .from(direct())
+          .defer({ input: Approval })
+          .transform(() => {
+            throw new Error("db-7.internal: connection refused");
+          })
+          .to(noop()),
+        craft()
+          .id("nested")
+          .from(direct())
+          .defer({ input: Approval })
+          .to(direct("inner")),
+        craft()
+          .id("inner")
+          .from(direct())
+          .validate(() => refuse("not for you"))
+          .to(noop()),
+        craft().id("answers").from(direct()).resume(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    for (const route of ["throws", "nested"]) {
+      const deferred = asDeferred(await t.client.sendDirect(route, PAYOUT));
+      const [ack] = await resumeTwice(t.client, deferred.token);
+      expect(ack.continuation.status).toBe("failed");
+      expect(ack.continuation.error).not.toHaveProperty("refusal");
     }
   });
 

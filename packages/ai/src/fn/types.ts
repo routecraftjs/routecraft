@@ -252,8 +252,10 @@ export interface FnDefinition<
  * Registry for configured fns.
  *
  * Keys are fn ids (matching the record keys in `agentPlugin({ functions })`).
- * Populate via declaration merging to narrow `agent({ tools: [...] })`
- * entries to the set of registered fn ids in follow-up stories.
+ * Populate via declaration merging to narrow the names `tools([...])`
+ * accepts: a registered fn id, or a `Direct(...)`, `MCP(...)` or
+ * `mcp__...` reference. Declare every fn the project registers, because one
+ * left out no longer compiles in a list.
  *
  * @example
  * ```typescript

@@ -496,6 +496,28 @@ Do it.
   });
 
   /**
+   * @case Every sampling key a file may declare can be overridden per agent
+   * @preconditions A file declaring reasoning, temperature and maxTokens; an override for every other sampling key
+   * @expectedResult Each given key replaces the file's value, and the one not given keeps it
+   */
+  test("applies per-agent sampling overrides", async () => {
+    const dir = makeDir({
+      "x.md":
+        "---\nname: x\ndescription: from-md\nreasoning: low\ntemperature: 0.2\nmaxTokens: 100\n---\nsystem",
+    });
+    const sampling = {
+      reasoning: "high",
+      maxTokens: 9000,
+      topP: 0.5,
+      frequencyPenalty: 0.1,
+      presencePenalty: 0.3,
+      providerOptions: { anthropic: { sendReasoning: true } },
+    } as const;
+    const result = await agents(dir, { x: sampling });
+    expect(result["x"]).toMatchObject({ ...sampling, temperature: 0.2 });
+  });
+
+  /**
    * @case Override referencing an unknown agent name fails loudly
    * @preconditions Override key for an agent that wasn't loaded
    * @expectedResult Throws RC5003 with the offending key
@@ -845,6 +867,20 @@ Do it.
     await expect(resolveToolNames(result["x"])).rejects.toThrow(
       /unknown tool "notAThing"/,
     );
+  });
+
+  /**
+   * @case A denied MCP reference no longer names its client
+   * @preconditions tools grants a tool of github and one of jira; disallowedTools denies the jira one
+   * @expectedResult The selection names github alone, so a dispatch does not ask jira for a listing
+   */
+  test("disallowedTools drops the client of a denied MCP tool", async () => {
+    const dir = makeDir({
+      "x.md":
+        "---\nname: x\ndescription: d\ntools:\n  - MCP(github:a)\n  - MCP(jira:b)\ndisallowedTools:\n  - MCP(jira:b)\n---\nsystem",
+    });
+    const loaded = await agents(dir);
+    expect([...loaded["x"]!.tools!.mcpClients!]).toEqual(["github"]);
   });
 
   /**

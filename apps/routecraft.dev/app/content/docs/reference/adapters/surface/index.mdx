@@ -55,6 +55,25 @@ craft()
 
 `hasSurface(exchange)` is the guard a route branches on so the same route works from an editor and from a schedule. Asking without it is not a silent no-op: it throws.
 
+## Which directory the editor has open
+
+```ts
+import { craft, direct } from '@routecraft/routecraft'
+import { surface } from '@routecraft/ai'
+
+craft()
+  .id('project-directory')
+  .from(direct())
+  .enrich(async (ex) => {
+    const { cwd } = await surface.session(ex)
+    return { cwd }
+  })
+```
+
+`surface.session(exchange)` answers what the editor said about the conversation when it opened it: today `cwd`, the directory the person has open, as a path on their machine. It is what a capability needs to keep a file path inside the project without starting a terminal to ask. `cwd` is absent when the editor named no directory, so decide what the capability does then rather than reading it as "anywhere". It is the editor's claim about another machine: use it to scope what you ask that editor to do, never as a path on this instance's own disk and never as proof of who is asking.
+
+The answer comes from the live connection of the running turn. It is not a header, so a route cannot set it and cannot ask about another conversation. Two editors on one conversation each get their own directory. Outside a surfaced turn it throws `AI1013`, and after a disconnect `AI1014`.
+
 ## What the editor answers is checked
 
 The editor is outside the trust boundary: a separate process on the person's machine, any program claiming to be one, at whatever version of the protocol it implements. Every other external input to a route is parsed before use, and what an editor answers is no exception. `surface()` checks every answer against the protocol's own schema for the method, the generated JSON Schema the SDK ships, before the route sees it. Nothing malformed reaches route code as if it were valid, and there is no option to turn the check off.

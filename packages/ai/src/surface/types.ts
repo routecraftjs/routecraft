@@ -83,6 +83,16 @@ export function withSession(params: unknown, ref: AgentSurfaceRef): object {
   return { ...(params as object), sessionId: ref.session };
 }
 
+/** What a surface knows about the conversation a turn belongs to. */
+export interface SurfaceSession {
+  /**
+   * The directory the client has open for this conversation, as the client
+   * wrote it. It is a path on the client's machine. Absent when the client
+   * named none.
+   */
+  readonly cwd?: string;
+}
+
 /**
  * A live connection to one person's surface, registered by the backend
  * that holds it open for as long as it is connected.
@@ -112,4 +122,9 @@ export interface AgentSurfaceConnection {
   ): Promise<unknown>;
   /** Tell the surface something. No answer, and no waiting. */
   notify(session: string, update: unknown): Promise<void>;
+  /**
+   * What the client said about the conversation when it opened it. A
+   * backend with nothing to say leaves this out.
+   */
+  describe?(session: string): Promise<SurfaceSession>;
 }

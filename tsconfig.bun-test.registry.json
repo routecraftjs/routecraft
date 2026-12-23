@@ -1,14 +1,12 @@
 {
-  // Isolated program for the registry declaration-merging test. Its global
+  // Isolated program for the registry declaration-merging tests. Their global
   // `declare module` augmentations must not leak into the main bun-test
-  // program (see tsconfig.bun-test.json), but the file itself still gets
+  // program (see tsconfig.bun-test.json), but the files themselves still get
   // type-checked here.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "types": ["node", "bun-types"]
   },
-  "include": [
-    "packages/routecraft/test/registry-declaration-merging.bun.test.ts"
-  ],
+  "include": ["packages/*/test/registry-declaration-merging.bun.test.ts"],
   "exclude": []
 }
