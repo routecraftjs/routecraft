@@ -6,8 +6,8 @@ import {
   beforeEach,
   afterEach,
   afterAll,
+  jest,
 } from "bun:test";
-import FakeTimers from "@sinonjs/fake-timers";
 import { StdioClientManager } from "../src/mcp/stdio-client-manager.ts";
 
 // Mock MCP SDK dynamic imports before any import that triggers them.
@@ -140,21 +140,9 @@ function createManager(
   return { manager, logger, onEvent, onToolsUpdated };
 }
 
-let clock: ReturnType<typeof FakeTimers.install> | undefined;
-
 describe("StdioClientManager", () => {
   beforeEach(() => {
-    clock = FakeTimers.install({
-      shouldAdvanceTime: false,
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-        "Date",
-        "setImmediate",
-      ],
-    });
+    jest.useFakeTimers();
     mock.clearAllMocks();
     mockConnect.mockResolvedValue(undefined);
     mockClose.mockResolvedValue(undefined);
@@ -179,8 +167,7 @@ describe("StdioClientManager", () => {
   });
 
   afterEach(() => {
-    clock?.uninstall();
-    clock = undefined;
+    jest.useRealTimers();
   });
 
   /**
@@ -262,7 +249,7 @@ describe("StdioClientManager", () => {
       expect.objectContaining({ reason: "unexpected" }),
     );
 
-    await clock!.tickAsync(100);
+    await jest.advanceTimersByTimeAsync(100);
 
     expect(mockConnect).toHaveBeenCalledTimes(2);
     expect(manager.isRunning()).toBe(true);
@@ -294,17 +281,17 @@ describe("StdioClientManager", () => {
 
     capturedOnclose?.();
 
-    await clock!.tickAsync(100);
+    await jest.advanceTimersByTimeAsync(100);
     expect(onEvent).toHaveBeenCalledWith(
       "plugin:mcp:client:test-server:error",
       expect.objectContaining({ serverId: "test-server" }),
     );
 
-    await clock!.tickAsync(200);
+    await jest.advanceTimersByTimeAsync(200);
     expect(mockConnect).toHaveBeenCalledTimes(3);
 
     mockConnect.mockResolvedValue(undefined);
-    await clock!.tickAsync(400);
+    await jest.advanceTimersByTimeAsync(400);
     expect(mockConnect).toHaveBeenCalledTimes(4);
 
     await manager.stop();
@@ -327,7 +314,7 @@ describe("StdioClientManager", () => {
     await manager.start();
 
     capturedOnclose?.();
-    await clock!.tickAsync(100);
+    await jest.advanceTimersByTimeAsync(100);
 
     expect(onEvent).toHaveBeenCalledWith(
       "plugin:mcp:client:test-server:error",
@@ -387,7 +374,7 @@ describe("StdioClientManager", () => {
     capturedOnclose?.();
     await manager.stop();
 
-    await clock!.tickAsync(200);
+    await jest.advanceTimersByTimeAsync(200);
 
     expect(mockConnect.mock.calls.length).toBe(connectCallsBefore);
   });

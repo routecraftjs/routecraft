@@ -28,7 +28,6 @@ Default to `bun:test`. Three unit tests use vitest, for the last row of the tabl
 
 | Reason | Workaround / Status |
 |---|---|
-| Fake timers (`vi.useFakeTimers`, `advanceTimersByTime`) | Use `@sinonjs/fake-timers` directly -- the same library vitest wraps. Install as a devDependency and call `FakeTimers.install(...)` in `beforeEach`. The pinned Bun 1.5 has native fake timers (`vi.useFakeTimers()` from `bun:test`); a new test may use those. |
 | `vi.hoisted` / `vi.importActual` complex module mocks | Different hoisting semantics; per-file workaround needed. |
 | `toMatchObject` followed by access to matched fields | Bun:test mutates the actual object, replacing matched fields with matcher refs. Use a shallow-copy match or restructure the test. |
 | `jose` remote JWKS over real HTTP | `fetchImpl` resolves differently under Bun. Investigate later. |
