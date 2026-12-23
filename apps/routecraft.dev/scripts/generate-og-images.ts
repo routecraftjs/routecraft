@@ -5,6 +5,7 @@
  * the page heads read.
  *
  *   public/og/index.png            the site card (home, docs, cheat sheet, blog index)
+ *   public/og/convoy.png           the Convoy page
  *   public/og/blog/<slug>.png      one per blog post
  *   app/lib/generated/og-images.ts the URLs, with a content hash for cache busting
  *
@@ -32,7 +33,7 @@ import {
   COVER_HEIGHT,
   COVER_WIDTH,
 } from '../app/components/BlogCover'
-import { SiteCover } from '../app/components/SiteCover'
+import { ConvoyCover, SiteCover } from '../app/components/SiteCover'
 import { type BlogPostMeta, getAllPosts, getPublishedPosts } from './blog-posts'
 import { GENERATED_DIR, PUBLIC_DIR, ROOT } from './paths'
 
@@ -198,6 +199,10 @@ function write(relativePath: string, png: Buffer): string {
 fs.rmSync(OUT_DIR, { recursive: true, force: true })
 
 const rootUrl = write('index.png', await renderPng(createElement(SiteCover)))
+const convoyUrl = write(
+  'convoy.png',
+  await renderPng(createElement(ConvoyCover)),
+)
 
 const posts = getAllPosts()
 const byPost: Array<[string, string]> = []
@@ -222,6 +227,9 @@ const manifest =
     '/** The site card, used by every page that has no card of its own. */',
     `export const rootOgImage = ${JSON.stringify(rootUrl)}`,
     '',
+    '/** The card of the Convoy page. */',
+    `export const convoyOgImage = ${JSON.stringify(convoyUrl)}`,
+    '',
     '/** Per-post cards, keyed by slug. */',
     'export const blogOgImages: Record<string, string> = {',
     ...byPost.map(
@@ -239,5 +247,5 @@ fs.mkdirSync(GENERATED_DIR, { recursive: true })
 fs.writeFileSync(path.join(GENERATED_DIR, 'og-images.ts'), manifest, 'utf8')
 
 console.log(
-  `Generated ${byPost.length + 1} OG image(s) in public/og/ and app/lib/generated/og-images.ts`,
+  `Generated ${byPost.length + 2} OG image(s) in public/og/ and app/lib/generated/og-images.ts`,
 )

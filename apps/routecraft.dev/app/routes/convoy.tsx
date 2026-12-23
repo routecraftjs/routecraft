@@ -14,9 +14,11 @@ import {
 } from '@/components/SectionHeading'
 import { SectionRule } from '@/components/SectionLabel'
 import { devoptixHref } from '@/lib/devoptix'
+import { convoyOgImage } from '@/lib/generated/og-images'
 import { absoluteUrl, canonicalPath } from '@/lib/site'
 
-const title = 'Routecraft Convoy'
+const title = 'Routecraft Convoy: AI agents, managed for you'
+const socialImage = absoluteUrl(convoyOgImage)
 const description =
   'Routecraft Convoy is managed Routecraft with the groundwork done: sign-in, memory, approvals and a work system. DevOptix builds and runs your agents.'
 
@@ -293,8 +295,8 @@ function Tools() {
         Software vendors now publish their own MCP servers, and the public
         registry lists thousands. Most of the tools your agents need already
         exist, so nobody has to build them. The Routecraft MCP gateway puts them
-        behind your sign-in and your policies, and logs who used what, so you
-        have an audit trail. In Convoy, we connect the ones you need.
+        behind your sign-in and your policies, and records who used what in the
+        audit trail. In Convoy, we connect the ones you need.
       </SectionHeading>
 
       <dl className="mt-12 border-b border-ink/15">
@@ -489,6 +491,10 @@ export const Route = createFileRoute('/convoy')({
       { property: 'og:url', content: absoluteUrl(canonicalPath('/convoy')) },
       { name: 'twitter:title', content: title },
       { name: 'twitter:description', content: description },
+      { property: 'og:image', content: socialImage },
+      { property: 'og:image:alt', content: title },
+      { name: 'twitter:image', content: socialImage },
+      { name: 'twitter:image:alt', content: title },
     ],
     links: [{ rel: 'canonical', href: absoluteUrl(canonicalPath('/convoy')) }],
   }),
