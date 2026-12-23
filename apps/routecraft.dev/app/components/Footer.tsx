@@ -46,6 +46,16 @@ const communityLinks: FooterLink[] = [
   { title: 'FAQ', href: '/docs/community/faq' },
 ]
 
+const PLATFORM_TAGLINE = {
+  lead: 'Give your agent hands.',
+  body: 'The open source AI automation platform where your teams build together and share what works.',
+}
+
+const CONVOY_TAGLINE = {
+  lead: 'Agents that know your company.',
+  body: 'Routecraft Convoy is Routecraft with the groundwork done. DevOptix trains your agents and keeps them running.',
+}
+
 function FooterLinkItem({ link }: { link: FooterLink }) {
   const className =
     'group inline-flex items-center gap-1.5 font-editorial text-[1.02rem] text-ink/70 transition hover:text-cobalt-500'
@@ -95,8 +105,9 @@ function FooterColumn({
   )
 }
 
-export function Footer() {
+export function Footer({ convoy = false }: { convoy?: boolean }) {
   const year = new Date().getFullYear()
+  const tagline = convoy ? CONVOY_TAGLINE : PLATFORM_TAGLINE
   return (
     <footer className="relative border-t border-ink/15 bg-paper-deep/50">
       <div className="container-page py-20">
@@ -112,11 +123,8 @@ export function Footer() {
               </span>
             </div>
             <p className="max-w-xs font-editorial text-[1.05rem] leading-[1.65] text-ink/70">
-              <span className="text-cobalt-500 italic">
-                Give your agent hands.
-              </span>{' '}
-              The open source AI automation platform where your teams build
-              together and share what works.
+              <span className="text-cobalt-500 italic">{tagline.lead}</span>{' '}
+              {tagline.body}
             </p>
           </div>
           <FooterColumn heading="Product" links={productLinks} />

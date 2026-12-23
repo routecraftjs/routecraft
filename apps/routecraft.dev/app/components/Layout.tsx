@@ -132,7 +132,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         {children}
       </div>
 
-      {showFooter && <Footer />}
+      {showFooter && <Footer convoy={isConvoy} />}
     </div>
   )
 }
