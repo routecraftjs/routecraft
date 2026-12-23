@@ -162,6 +162,30 @@ describe("telemetry reader over a store the sink wrote", () => {
   });
 
   /**
+   * @case A malformed event read is refused when its time window holds no event too
+   * @preconditions A store with events, read from a time after the last of them
+   * @expectedResult RC5059 for a foreign cursor and RC5003 for a detail key that is no plain name; a well formed read answers an empty page
+   */
+  test("checks the cursor and detail keys of a read over an empty window", async () => {
+    await record(
+      {},
+      craft()
+        .id("one")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    const from = "2999-01-01T00:00:00.000Z";
+    expect(reader!.events({ from }).items).toEqual([]);
+    expect(() => reader!.events({ from, cursor: "junk" })).toThrow(
+      expect.objectContaining({ rc: "RC5059" }),
+    );
+    expect(() => reader!.events({ from, details: { "a b": "x" } })).toThrow(
+      expect.objectContaining({ rc: "RC5003" }),
+    );
+  });
+
+  /**
    * @case Event filters by name and by a detail field
    * @preconditions Two routes recorded
    * @expectedResult names, namePrefix and details narrow the events to the matching rows only; an unsafe detail key, a garbled cursor and a cursor replayed under another filter are refused

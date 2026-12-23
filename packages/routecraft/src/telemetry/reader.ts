@@ -695,7 +695,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
       narrowed || (from === undefined && to === undefined)
         ? undefined
         : this.eventWindow(from, to);
-    if (window === null) return { items: [] };
     // Any other read walks the events by id, within one name when names are
     // asked. Not into a large window that starts away from the end the walk
     // starts at: getting there may cross most of the log.
@@ -776,7 +775,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
         params.push(value);
       }
     }
-    if (names?.length === 0) return { items: [] };
+    if (names?.length === 0 || window === null) return { items: [] };
     if (window !== undefined) {
       where.push("id BETWEEN ? AND ?");
       params.push(window.first, window.last);
