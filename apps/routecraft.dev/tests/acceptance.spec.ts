@@ -227,7 +227,9 @@ test.describe('site shell', () => {
       'Records',
     ]) {
       await expect(
-        page.getByRole('article').filter({ hasText: name }).first(),
+        page
+          .getByRole('article')
+          .filter({ has: page.getByText(name, { exact: true }) }),
       ).toBeVisible()
     }
     await expect(
