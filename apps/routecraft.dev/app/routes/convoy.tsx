@@ -131,7 +131,7 @@ const COMPARISON = [
   {
     topic: 'Cost',
     self: 'Free, plus the time of your engineers',
-    convoy: 'A fixed price for the agreed scope, then one monthly fee',
+    convoy: 'A fixed price for the agreed scope, then a monthly fee',
   },
   {
     topic: 'Fits when',
