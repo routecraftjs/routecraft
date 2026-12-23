@@ -622,11 +622,13 @@ export class AgentRun<T = unknown> {
       turnsUsed,
       ...(usage !== undefined ? { usage } : {}),
     };
-    const { input, ttl, meta } = winner.request;
+    const { input, ttl, meta, message, url } = winner.request;
     const request: DeferRequest = {
       ...(input !== undefined ? { input } : {}),
       ...(ttl !== undefined ? { ttl } : {}),
       ...(meta !== undefined ? { meta } : {}),
+      ...(message !== undefined ? { message } : {}),
+      ...(url !== undefined ? { url } : {}),
       // The winner's call is what the record binds to, so exactly the
       // credential the winning handler handed its approver is the one that
       // answers. Losing siblings' credentials name their own calls.

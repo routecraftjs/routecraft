@@ -36,6 +36,11 @@ mock.module("../src/llm/providers/index.ts", () => ({
   streamLlm: llm.streamLlm,
 }));
 
+const NOTICE = {
+  message: "This waits for a person's approval.",
+  url: "https://harness.example/policy/approvals/42",
+};
+
 /** Plugins every deferring agent context needs: a provider and the fns. */
 type PluginFns = NonNullable<
   NonNullable<Parameters<typeof agentPlugin>[0]>["functions"]
@@ -135,6 +140,108 @@ describe("agent durable deferral (ctx.defer)", () => {
     expect(sink.received).toHaveLength(0);
     // The loop stopped at the deferral: no further scripted turns were consumed.
     expect(llm.script).toHaveLength(0);
+  });
+
+  /**
+   * @case A tool gives the sentence and the link its caller sees
+   * @preconditions One fn that calls ctx.defer({ message, url }) and one that throws a DeferError with the same; each called by the model
+   * @expectedResult Execution one answers with both on the acknowledgment, and the parked thread holds neither
+   */
+  test.each([
+    ["ctx.defer()", (ctx: FnHandlerContext) => ctx.defer(NOTICE)],
+    [
+      "DeferError",
+      () => {
+        throw new DeferError(NOTICE);
+      },
+    ],
+  ])("%s carries a message and a url to the caller", async (_name, park) => {
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: plugins({
+          ask: {
+            description: "Ask a human",
+            input: z.object({}),
+            handler: async (_input, ctx) => park(ctx),
+          },
+        }),
+      })
+      .routes([
+        craft()
+          .id("assistant")
+          .from(direct())
+          .to(agent({ model: MODEL, system: "s", tools: tools(["ask"]) })),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    llm.script.push({ toolCalls: [{ toolName: "ask", input: {} }] });
+
+    const ack = asDeferred(await t.client.sendDirect("assistant", "go"));
+
+    expect(ack).toMatchObject(NOTICE);
+    const record = await t.ctx
+      .require(CONTINUATIONS)!
+      .store.get(ack.deferralId);
+    expect(JSON.stringify(record)).not.toContain(NOTICE.url);
+  });
+
+  /**
+   * @case A DeferError that reaches a log keeps its notice out of it
+   * @preconditions A DeferError with a message and a url, listed the way a log serialiser copies an error
+   * @expectedResult Neither value is among its enumerable fields
+   */
+  test("DeferError does not enumerate its notice", () => {
+    expect(JSON.stringify({ ...new DeferError(NOTICE) })).not.toContain(
+      NOTICE.url,
+    );
+  });
+
+  /**
+   * @case A notice that is not usable is refused in the tool's own call
+   * @preconditions A fn that calls ctx.defer() with a relative url and keeps what it threw
+   * @expectedResult RC5003 naming the tool, and nothing parks
+   */
+  test("ctx.defer refuses a bad url where the tool calls it", async () => {
+    let thrown: unknown;
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: plugins({
+          ask: {
+            description: "Ask a human",
+            input: z.object({}),
+            handler: async (_input, ctx) => {
+              try {
+                return ctx.defer({ url: "/approvals/42" });
+              } catch (error) {
+                thrown = error;
+                return "refused";
+              }
+            },
+          },
+        }),
+      })
+      .routes([
+        craft()
+          .id("assistant")
+          .from(direct())
+          .to(agent({ model: MODEL, system: "s", tools: tools(["ask"]) })),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    llm.script.push(
+      { toolCalls: [{ toolName: "ask", input: {} }] },
+      { text: "done" },
+    );
+
+    await t.client.sendDirect("assistant", "go");
+
+    expect(thrown).toMatchObject({ rc: "RC5003" });
+    expect(String((thrown as Error).message)).toContain('tool "ask"');
+    expect(
+      await t.ctx.require(CONTINUATIONS)!.store.list({ limit: 10 }),
+    ).toHaveLength(0);
   });
 
   /**

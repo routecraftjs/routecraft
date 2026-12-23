@@ -10,6 +10,7 @@ import {
   tools,
 } from "../src/index.ts";
 import { DEFERRED_TOOL_PLACEHOLDER } from "../src/agent/deferral-state.ts";
+import { downstreamDeferred } from "../src/agent/downstream-deferred.ts";
 import { recordsFor } from "./helpers/session-stores.ts";
 import { scriptedLlm } from "./helpers/scripted-llm.ts";
 import { MODEL } from "./helpers/defer-fixtures.ts";
@@ -46,6 +47,23 @@ async function waitForCalls(count: number): Promise<void> {
   expect(llm.calls).toHaveLength(count);
 }
 
+const NOTICE = {
+  message: "This waits for a person's approval.",
+  url: "https://harness.example/policy/approvals/42",
+};
+
+/** The forms in which a tool result carries a route's acknowledgment. */
+const FORMS: Record<string, (receipt: unknown) => unknown> = {
+  "as received": (receipt) => receipt,
+  "JSON round trip": (receipt) => JSON.parse(JSON.stringify(receipt)),
+  "unknown key": (receipt) => ({ ...(receipt as object), later: true }),
+  "2025 envelope": (receipt) => ({
+    result: JSON.parse(JSON.stringify(receipt)),
+  }),
+  "JSON text": (receipt) => JSON.stringify(receipt),
+  "JSON text of the envelope": (receipt) => JSON.stringify({ result: receipt }),
+};
+
 describe("downstream deferral token boundary", () => {
   let t: TestContext | undefined;
   beforeEach(() => llm.reset());
@@ -56,12 +74,12 @@ describe("downstream deferral token boundary", () => {
 
   /**
    * @case A downstream receipt is replaced before model results and snapshots are recorded
-   * @preconditions A session tool's own handler calls a static defer route and returns the acknowledgment, as received or after a JSON round trip
-   * @expectedResult The model receives only a pending marker; no prompt, session write, or tool snapshot contains the real token, and the action stays waiting
+   * @preconditions A session tool's own handler calls a static defer route that gives a message and a url, and returns the acknowledgment in each form a tool result carries one: as received, after a JSON round trip, with a key this release does not know, in the 2025 MCP result envelope, and as JSON text
+   * @expectedResult The model receives only a pending marker with the message and the url; no prompt, session write, or tool snapshot contains the real token, and the action stays waiting
    */
-  test.each([false, true])(
-    "ordinary result hides the token (serialized: %s)",
-    async (serialized) => {
+  test.each(Object.keys(FORMS))(
+    "ordinary result hides the token (%s)",
+    async (form) => {
       const store = new MemoryDeferralStore();
       const writes: string[] = [];
       const snapshots: unknown[] = [];
@@ -80,9 +98,7 @@ describe("downstream deferral token boundary", () => {
                   input: z.object({}),
                   handler: async () => {
                     const receipt = await t!.client.sendDirect("park", {});
-                    return serialized
-                      ? JSON.parse(JSON.stringify(receipt))
-                      : receipt;
+                    return FORMS[form]!(receipt);
                   },
                 },
               },
@@ -107,7 +123,7 @@ describe("downstream deferral token boundary", () => {
               token = ex.deferral.token;
               return ex;
             })
-            .defer({ ttl: "1h" })
+            .defer({ ttl: "1h", ...NOTICE })
             .process((ex) => {
               actionRuns++;
               return ex;
@@ -132,7 +148,9 @@ describe("downstream deferral token boundary", () => {
       );
       const reply = await t.client.sendDirect("chat", "ask");
       expect(token.length).toBeGreaterThan(0);
-      expect(snapshots).toEqual([{ output: DEFERRED_TOOL_PLACEHOLDER }]);
+      expect(snapshots).toEqual([
+        { output: { ...DEFERRED_TOOL_PLACEHOLDER, ...NOTICE } },
+      ]);
       for (const captured of [
         JSON.stringify(llm.calls),
         JSON.stringify(reply),
@@ -147,6 +165,21 @@ describe("downstream deferral token boundary", () => {
       ).toHaveLength(1);
     },
   );
+
+  /**
+   * @case A result that is no acknowledgment is left alone
+   * @preconditions Values that share a part of its shape: no token, another status, an envelope with a second key, text that mentions the key but is not JSON, and null
+   * @expectedResult None is read as a downstream park
+   */
+  test.each([
+    { status: "deferred", deferralId: "d-1" },
+    { status: "paid", deferralId: "d-1", token: "t-1" },
+    { result: { status: "deferred", deferralId: "d", token: "t" }, more: 1 },
+    'The field "deferralId" names the deferral.',
+    null,
+  ])("%j is not an acknowledgment", (value) => {
+    expect(downstreamDeferred(value)).toBeUndefined();
+  });
 
   /**
    * @case A background route that completes with another route's park acknowledgment cannot hand its token to the session

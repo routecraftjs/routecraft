@@ -63,6 +63,10 @@ export function renderDispatch(
   const { deferral } = outcome;
   const lines = [
     "Deferred: the route deferred this exchange and will finish it when it is resumed.",
+    ...(deferral.message !== undefined
+      ? [`  message     ${deferral.message}`]
+      : []),
+    ...(deferral.url !== undefined ? [`  url         ${deferral.url}`] : []),
     `  deferral    ${deferral.deferralId}`,
     `  token       ${deferral.token}`,
   ];

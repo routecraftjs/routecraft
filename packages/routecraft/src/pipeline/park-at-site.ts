@@ -2,6 +2,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Exchange } from "../exchange.ts";
 import { rcError } from "../error.ts";
 import { deferExchange } from "../kernel/continuation/park.ts";
+import { checkedNotice } from "../kernel/continuation/notice.ts";
 import {
   mintDeferTicket,
   type DeferTicket,
@@ -31,7 +32,7 @@ export async function parkAtSite(
     readonly request: ErrorPathDeferRequest;
     readonly errorPath: NonNullable<DeferTicket["errorPath"]>;
     readonly schema?: StandardSchemaV1;
-    /** Names the call in a bad `ttl` and in the cancellation refusal. */
+    /** Names the call in a refused option and in the cancellation refusal. */
     readonly caller: string;
   },
 ): Promise<Exchange> {
@@ -50,6 +51,7 @@ export async function parkAtSite(
     mintDeferTicket(
       {
         site: args.site,
+        notice: checkedNotice(args.request, `${args.caller}()`),
         ...(notifySignal ? { notifySignal } : {}),
         ...(schema !== undefined ? { schema } : {}),
         ...(meta !== undefined ? { meta } : {}),

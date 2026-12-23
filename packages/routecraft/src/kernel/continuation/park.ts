@@ -116,6 +116,7 @@ export async function deferExchange(
   }
 
   const ack: Deferred = createDeferred({
+    ...request.notice,
     deferralId: id,
     token: runtime.signer.mint(id, new Date(), request.callBinding),
     ...(schema.jsonSchema !== undefined ? { input: schema.jsonSchema } : {}),

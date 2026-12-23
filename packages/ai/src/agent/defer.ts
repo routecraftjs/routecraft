@@ -1,6 +1,8 @@
 import type { Duration } from "@routecraft/routecraft";
 import {
   RENAMED_TO_INPUT,
+  checkedNotice,
+  type DeferNotice,
   rejectStaleOptions,
 } from "@routecraft/routecraft/internal";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -15,11 +17,11 @@ const DEFER_SENTINEL_BRAND = Symbol.for("routecraft.ai.agentDeferSentinel");
 
 /**
  * What a fn handler passes to `ctx.defer()`: the same pieces the core
- * `.defer({ input: schema, ttl, meta })` operation declares, so an agent-raised
+ * `.defer({ input: schema, ttl, meta, message, url })` operation declares, so an agent-raised
  * deferral and a route-raised one are the same record with the same
  * options.
  */
-export interface AgentDeferOptions {
+export interface AgentDeferOptions extends DeferNotice {
   /**
    * What a valid resume payload looks like. Rendered onto the `Deferred`
    * acknowledgment (so the caller can see the shape) and folded into the
@@ -138,6 +140,14 @@ export class DeferError extends Error {
   readonly ttl?: Duration;
   /** Policy inputs the defer site attached. See {@link AgentDeferOptions.meta}. */
   readonly meta?: unknown;
+  /**
+   * The `message` and `url` given, for the caller; `message` on the error
+   * itself is the error's. Not enumerable, so logging the error leaves them
+   * out.
+   *
+   * @internal
+   */
+  declare readonly notice: DeferNotice;
 
   constructor(opts?: AgentDeferOptions) {
     super("Agent deferred pending external resumption.");
@@ -145,6 +155,9 @@ export class DeferError extends Error {
     if (opts?.input !== undefined) this.input = opts.input;
     if (opts?.ttl !== undefined) this.ttl = opts.ttl;
     if (opts?.meta !== undefined) this.meta = opts.meta;
+    Object.defineProperty(this, "notice", {
+      value: checkedNotice(opts ?? {}, "new DeferError()"),
+    });
   }
 }
 
