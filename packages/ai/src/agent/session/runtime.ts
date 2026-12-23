@@ -27,7 +27,7 @@ import {
 import type { LlmPromptPart } from "../../llm/types.ts";
 import { dispatchIdentityFrom } from "../run.ts";
 import { assertOverridesAdvertised } from "../advertised.ts";
-import { isDownstreamDeferred } from "../downstream-deferred.ts";
+import { downstreamDeferred } from "../downstream-deferred.ts";
 import { errorMessage, errorName } from "../error-text.ts";
 import type { ThreadMessage } from "../deferral-state.ts";
 import { AgentHeadersKeys } from "../tools/headers.ts";
@@ -2169,7 +2169,7 @@ export type BackgroundRunOutcome =
 export function outcomeOfResult(body: unknown): BackgroundRunOutcome {
   let deferred: boolean;
   try {
-    deferred = isDownstreamDeferred(body);
+    deferred = downstreamDeferred(body) !== undefined;
   } catch {
     return {
       status: "failed",

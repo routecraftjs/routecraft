@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { OpsDeferralSummary, OpsPage } from "@routecraft/routecraft";
-import { renderDeferral, renderDeferrals } from "../src/format";
+import { renderDeferral, renderDeferrals, renderDispatch } from "../src/format";
 
 /**
  * How `craft ops deferrals` reads at a terminal.
@@ -26,6 +26,39 @@ function waiting(
     ...overrides,
   };
 }
+
+describe("renderDispatch of a parked run", () => {
+  const deferral = {
+    status: "deferred",
+    deferralId: "ex-1#0",
+    token: "t-1",
+  } as const;
+
+  /**
+   * @case A route that parked says what it waits for and where to follow it up
+   * @preconditions One acknowledgment with a message and a url, one without
+   * @expectedResult Both are printed when given, and no empty line stands in for them when not
+   */
+  test("prints the message and the url when given", () => {
+    const told = renderDispatch(
+      {
+        outcome: "deferred",
+        deferral: {
+          ...deferral,
+          message: "Waits for a yes.",
+          url: "https://harness.example/a/1",
+        },
+      },
+      "pretty",
+    );
+    expect(told).toContain("message     Waits for a yes.");
+    expect(told).toContain("url         https://harness.example/a/1");
+
+    const bare = renderDispatch({ outcome: "deferred", deferral }, "pretty");
+    expect(bare).not.toContain("message");
+    expect(bare).not.toContain("url");
+  });
+});
 
 describe("renderDeferrals", () => {
   /**

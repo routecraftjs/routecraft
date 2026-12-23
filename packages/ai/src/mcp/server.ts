@@ -2104,9 +2104,10 @@ export class McpServer {
    * A deferrable tool answers a deferred run with the `Deferred`
    * acknowledgment instead of its declared output, so its contract is the
    * union of both arms and advertising only the first would publish a schema
-   * this server violates on every deferral. The arms are disjoint by construction
-   * (`status: "deferred"` is const in the acknowledgment arm and reserved in
-   * no user schema the framework mints), so `oneOf` is exact.
+   * this server violates on every deferral. The union is `anyOf`: a declared
+   * output such as `{ status, message }` also accepts the acknowledgment, and
+   * a client holding `oneOf` to exactly one arm would refuse a call that
+   * did park.
    */
   private advertisedOutputSchema(
     entry: McpLocalToolEntry,
@@ -2120,7 +2121,7 @@ export class McpServer {
         ? undefined
         : arms.length === 1
           ? this.schemaToJsonSchema(arms[0])
-          : { oneOf: arms.map((arm) => this.schemaToJsonSchema(arm)) };
+          : { anyOf: arms.map((arm) => this.schemaToJsonSchema(arm)) };
     this.outputSchemaJson.set(entry, schema);
     return schema;
   }

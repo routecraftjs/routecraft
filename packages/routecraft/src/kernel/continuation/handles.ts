@@ -19,6 +19,7 @@ import {
   type ResumeRequest,
   reviveDeferral,
 } from "./resume.ts";
+import { type DeferNotice, checkedNotice } from "./notice.ts";
 import { DeferSignal } from "./signal.ts";
 import {
   type DeclaredDeferSite,
@@ -27,7 +28,7 @@ import {
 } from "./sites.ts";
 
 /** What a step hands `ctx.defer()` when it defers the exchange. */
-export interface DeferRequest {
+export interface DeferRequest extends DeferNotice {
   /** How long the deferral stays resumable. Absent means the application's default. */
   readonly ttl?: Duration;
   /**
@@ -210,10 +211,12 @@ export function deferHandleFor(
       });
     }
     const schema = resolved.input ?? input;
+    const notice = checkedNotice(request, "ctx.defer()");
     throw new DeferSignal(
       mintDeferTicket(
         {
           site: resolved.site,
+          notice,
           ...(schema !== undefined ? { schema } : {}),
           ...(ttl !== undefined
             ? { expiresInMs: parseDuration(ttl, "defer({ ttl })") }

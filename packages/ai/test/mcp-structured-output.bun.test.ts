@@ -50,12 +50,13 @@ describe("MCP structured output (#574)", () => {
 
   /**
    * Boot an HTTP MCP server on an ephemeral port and connect the SDK client
-   * to it. The client negotiates the 2025 era by default, which is the era
+   * to it. The client speaks the 2025 era by default, which is the era
    * whose wire shape requires the SEP-2106 `{ result: ... }` envelope.
    */
   async function connect(
     routes: AnyRouteBuilder[],
     config: CraftConfig = {},
+    mode: "legacy" | "auto" = "legacy",
   ): Promise<Client> {
     t = await testContext()
       .with({ plugins: [mcpPort()] })
@@ -67,10 +68,10 @@ describe("MCP structured output (#574)", () => {
     await t.startAndWaitReady();
     await server.start();
 
-    const connected = new Client({
-      name: "structured-output-test",
-      version: "1.0.0",
-    });
+    const connected = new Client(
+      { name: "structured-output-test", version: "1.0.0" },
+      { versionNegotiation: { mode } },
+    );
     await connected.connect(
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${server.getHttpPort()}/mcp`),
@@ -160,8 +161,8 @@ describe("MCP structured output (#574)", () => {
 
   /**
    * @case A deferrable tool's acknowledgment reaches the client in the shape its own advertisement promises
-   * @preconditions mcp()-fronted route with .output() and a reachable .defer(), so tools/list advertises a oneOf root; the real SDK client
-   * @expectedResult The deferral answers rather than failing the call, and the acknowledgment arrives inside the result envelope, matching the wrap the same era applies to the oneOf-rooted advertisement
+   * @preconditions mcp()-fronted route with .output() and a reachable .defer(), so tools/list advertises a anyOf root; the real SDK client
+   * @expectedResult The deferral answers rather than failing the call, and the acknowledgment arrives inside the result envelope, matching the wrap the same era applies to the anyOf-rooted advertisement
    */
   test("a deferral acknowledgment matches the advertised union", async () => {
     const connected = await connect(
@@ -178,7 +179,7 @@ describe("MCP structured output (#574)", () => {
     );
 
     const { tools } = await connected.listTools();
-    // The era wraps a oneOf root on the advertisement side too; pin both so a
+    // The era wraps a anyOf root on the advertisement side too; pin both so a
     // drift between them cannot pass.
     expect(tools[0]!.outputSchema).toMatchObject({
       type: "object",
@@ -197,6 +198,73 @@ describe("MCP structured output (#574)", () => {
     expect(envelope.result).toMatchObject({ status: "deferred" });
     expect(typeof envelope.result["token"]).toBe("string");
   });
+
+  /**
+   * @case A tool parks with a sentence and a link, whatever its own output schema accepts
+   * @preconditions mcp()-fronted routes whose .defer() gives a message and a url that is not strict RFC 3986: one whose .output() also accepts the acknowledgment, one whose .output() refuses it, one without .output(); the real SDK client on the 2025 revision and on the current one
+   * @expectedResult No call is refused by the client; both text blocks carry the message and the url, and so does the structured result of the tools that declare an output
+   */
+  test.each(["legacy", "auto"] as const)(
+    "a parked call carries its message and url (%s)",
+    async (mode) => {
+      const notice = {
+        message: "This waits for a person's approval.",
+        url: "https://harness.example/café?ids[]=1|2",
+      };
+      const connected = await connect(
+        [
+          craft()
+            .id("with-output")
+            .description("Declares an output the acknowledgment also fits")
+            .output({
+              body: z.looseObject({ status: z.string(), message: z.string() }),
+            })
+            .from<{ amount: number }>(mcp())
+            .defer(notice)
+            .transform(() => ({
+              status: "paid",
+              message: "Done",
+            })) as AnyRouteBuilder,
+          craft()
+            .id("closed-output")
+            .description("Declares an output the acknowledgment does not fit")
+            .output({ body: z.strictObject({ paid: z.boolean() }) })
+            .from<{ amount: number }>(mcp())
+            .defer(notice)
+            .transform(() => ({ paid: true })) as AnyRouteBuilder,
+          craft()
+            .id("without-output")
+            .description("Declares no output")
+            .from<{ amount: number }>(mcp())
+            .defer(notice)
+            .to(noop()) as AnyRouteBuilder,
+        ],
+        deferring(),
+        mode,
+      );
+      await connected.listTools();
+
+      for (const name of ["with-output", "closed-output", "without-output"]) {
+        const result = await connected.callTool({
+          name,
+          arguments: { amount: 1 },
+        });
+        expect(result.isError).toBeFalsy();
+        const [block] = result.content as Array<{ text: string }>;
+        expect(JSON.parse(block!.text)).toMatchObject({
+          status: "deferred",
+          ...notice,
+        });
+        if (name === "without-output") {
+          expect(result.structuredContent).toBeUndefined();
+        } else {
+          expect(JSON.stringify(result.structuredContent)).toContain(
+            notice.url,
+          );
+        }
+      }
+    },
+  );
 
   /**
    * @case A route that declares no output publishes no structured result
@@ -225,7 +293,7 @@ describe("MCP structured output (#574)", () => {
 
   /**
    * @case The advertisement travels with the value instead of being looked up again
-   * @preconditions mcp()-fronted deferrable route (oneOf root, so the wrap depends entirely on the schema); handleToolCall driven directly, then the route's entry deleted from the live registry as an unsubscribe would
+   * @preconditions mcp()-fronted deferrable route (anyOf root, so the wrap depends entirely on the schema); handleToolCall driven directly, then the route's entry deleted from the live registry as an unsubscribe would
    * @expectedResult The result carries the advertised schema it was produced under, and still carries it after the entry is gone, so a route that unsubscribes while deferred cannot have its acknowledgment published against a schema the server can no longer find
    */
   test("the result carries the schema it was produced under", async () => {
@@ -261,12 +329,12 @@ describe("MCP structured output (#574)", () => {
     // Plain reads rather than toMatchObject: bun:test rewrites matched fields
     // on the actual object, which would make the second assertion vacuous.
     const carried = result.advertisedOutputSchema;
-    expect(Array.isArray(carried?.["oneOf"])).toBe(true);
+    expect(Array.isArray(carried?.["anyOf"])).toBe(true);
 
     (mcpService(t.ctx).local as Map<string, unknown>).delete("approve-payout");
 
     expect(result.advertisedOutputSchema).toBe(carried);
-    expect(Array.isArray(result.advertisedOutputSchema?.["oneOf"])).toBe(true);
+    expect(Array.isArray(result.advertisedOutputSchema?.["anyOf"])).toBe(true);
   });
 
   /**

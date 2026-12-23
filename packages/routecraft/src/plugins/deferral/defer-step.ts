@@ -2,6 +2,10 @@ import { IDENTITY, type Identity } from "../../kernel/continuation/identity.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { rcError } from "../../error.ts";
 import { DEFERS } from "../../dsl-symbol.ts";
+import {
+  type DeferNotice,
+  checkedNotice,
+} from "../../kernel/continuation/notice.ts";
 import { unbuiltRefusal } from "../../kernel/continuation/handles.ts";
 import { type Exchange, OperationType } from "../../exchange.ts";
 import type { Adapter, StepContext, StepOutcome } from "../../types.ts";
@@ -33,7 +37,7 @@ import type {
  */
 export interface DeferOptions<
   Schema extends StandardSchemaV1 = StandardSchemaV1,
-> {
+> extends DeferNotice {
   /**
    * The declared shape of the resume payload. Optional.
    *
@@ -94,11 +98,14 @@ export class DeferStep implements DeferringStep {
   readonly #input?: StandardSchemaV1;
   readonly #meta?: unknown;
   readonly #ttl?: Duration;
+  /** Not part of the step's identity: rewording it must not refuse what is parked. */
+  readonly #notice: DeferNotice;
 
   constructor(options: DeferOptions = {}) {
     rejectStaleOptions(options, "defer", RENAMED_TO_INPUT);
     if (options.input !== undefined) this.#input = options.input;
     if (options.meta !== undefined) this.#meta = options.meta;
+    this.#notice = checkedNotice(options, ".defer()");
     if (options.ttl !== undefined) {
       // Parsed here so a bad duration fails the build, not the first exchange.
       parseDuration(options.ttl, ".defer({ ttl })");
@@ -135,6 +142,7 @@ export class DeferStep implements DeferringStep {
       });
     }
     return ctx.defer({
+      ...this.#notice,
       ...(this.#ttl !== undefined ? { ttl: this.#ttl } : {}),
       ...(this.#meta !== undefined ? { meta: this.#meta } : {}),
     });

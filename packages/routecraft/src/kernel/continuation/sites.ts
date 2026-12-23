@@ -6,6 +6,7 @@ import { NESTED_STEPS, DEFERS, RESUMES } from "../../dsl-symbol.ts";
 import type { Adapter, Step } from "../../types.ts";
 import type { CraftContext } from "../../context.ts";
 import type { RouteDefinition } from "../../route.ts";
+import type { DeferNotice } from "./notice.ts";
 import type { Deferred } from "./deferred.ts";
 import type { ErrorPathRecord } from "./types.ts";
 
@@ -169,6 +170,8 @@ export interface DeferTicket {
    * handed to the resume route's `authorize` hook; never interpreted here.
    */
   readonly meta?: unknown;
+  /** What the acknowledgment tells the caller. Checked, and never persisted. */
+  readonly notice?: DeferNotice;
   /**
    * Identity of the call this deferral belongs to, when the deferring step
    * mints one credential per call. Persisted as the record's `callBinding`

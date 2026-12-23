@@ -24,7 +24,7 @@ import "../errors.ts";
  * A route that can defer (a static `.defer()` site, or a defer-capable
  * agent step) answers execution one with the framework's `Deferred`
  * acknowledgment rather than its declared output, so its contract is the
- * union: `tools/list` publishes `oneOf: [Output, Deferred]` and the
+ * union: `tools/list` publishes `anyOf: [Output, Deferred]` and the
  * enforcement accepts either arm. The author still declares only
  * `.output(Output)`; the second arm is derived.
  *

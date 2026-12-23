@@ -11,7 +11,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { FnHandlerContext, ReadonlyPrincipal } from "../../fn/types.ts";
 import { authorityOfHandler } from "../../fn/handler-context.ts";
 import { errorOf, outcomeOfResult } from "../session/runtime.ts";
-import { isDownstreamDeferred } from "../downstream-deferred.ts";
+import { downstreamDeferred } from "../downstream-deferred.ts";
 import { AgentHeadersKeys } from "./headers.ts";
 import { carryAdmission } from "@routecraft/routecraft/internal";
 import {
@@ -379,9 +379,7 @@ export async function dispatchBackground<TIn>(
  */
 function parkedOn(result: unknown): string | undefined {
   try {
-    return isDownstreamDeferred(result)
-      ? (result as { deferralId: string }).deferralId
-      : undefined;
+    return downstreamDeferred(result)?.deferralId;
   } catch {
     return undefined;
   }
