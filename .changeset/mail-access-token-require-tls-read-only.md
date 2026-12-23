@@ -1,5 +1,5 @@
 ---
-"@routecraft/routecraft": patch
+"@routecraft/routecraft": minor
 ---
 
 Three additions to the mail adapter, for named accounts and inline options alike:
