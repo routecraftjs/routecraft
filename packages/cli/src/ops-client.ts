@@ -81,7 +81,7 @@ export function createOpsClient(settings: ResolvedSettings): OpsHttpClient {
         "Put a token in .routecraft/settings.yaml, set CRAFT_TOKEN, or pass --token.",
       unreachable:
         "Start one with 'craft start', or point at another instance with --url.",
-      timeout: `That limit is from the ${describeSource(settings.timeout)}. Work that needs longer: --timeout 10m before the route or command name, CRAFT_TIMEOUT, or timeout in .routecraft/settings.yaml.`,
+      timeout: `That limit is from the ${describeSource(settings.timeout)}. Work that needs longer: --timeout 10m (before the route name for craft exec, after the command for craft ops), CRAFT_TIMEOUT, or timeout in .routecraft/settings.yaml.`,
     },
   });
 }
