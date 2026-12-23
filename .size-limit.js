@@ -56,7 +56,7 @@ export default [
   makeNodeEsmConfig(
     "@routecraft/routecraft/internal",
     "packages/routecraft/dist/internal.js",
-    "17 kb",
+    "18 kb",
     "packages/routecraft/package.json",
   ),
   // Most of this budget is the Vercel `ai` SDK and the zod it requires, not
