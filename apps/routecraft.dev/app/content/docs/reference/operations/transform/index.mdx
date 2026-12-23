@@ -14,11 +14,13 @@ Transform the exchange body using a function. The function receives the body and
 
 ```ts skip="fragment: a chain shown without its route"
 .transform((body: string) => body.toUpperCase())
-.transform(async (user) => await enrichUserData(user))
+.transform((user) => ({ ...user, name: `${user.first} ${user.last}` }))
 
 // Derive the body from the caller via the second argument
 .transform((order, ex) => ({ ...order, requestedBy: ex.auth.principal?.subject }))
 ```
+
+Keep a transform pure: body in, body out. A step that reads or writes something outside the exchange (an API, a database, a file) belongs in [`.enrich()`](/docs/reference/operations/enrich) or [`.to()`](/docs/reference/operations/to), which name the step as a call in events and telemetry, can be mocked in a test, and are where a [resilience wrapper](/docs/introduction/operations) has something to protect.
 
 #### Field helpers: `keep` and `mask`
 

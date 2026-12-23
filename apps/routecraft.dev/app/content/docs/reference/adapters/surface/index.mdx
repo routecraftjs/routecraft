@@ -107,9 +107,9 @@ import { surface } from '@routecraft/ai'
 craft()
   .id('run-command')
   .from<{ command: string }>(direct())
-  .transform(async (body, ex) => {
+  .enrich(async (ex) => {
     const created = await surface('terminal/create', {
-      command: body.command,
+      command: ex.body.command,
     }).fetch(ex)
     const terminalId = created.terminalId
     const release = surface.onCancel(ex, [

@@ -326,7 +326,7 @@ Wrap an entry in `fn()` whenever its handler reads the input: the record holds f
 |--------|------|----------|-------------|
 | `description` | `string` | Yes | Human-readable description. Used in observability and as the tool description when exposed to an agent |
 | `input` | `StandardSchemaV1` | Yes | Standard Schema for the input (Zod, Valibot, ArkType, etc.). Validated at invocation time |
-| `handler` | `(input, ctx) => Promise<TOut> \| TOut` | Yes | Called with validated input and a `FnHandlerContext` (`{ logger, abortSignal, context }`) |
+| `handler` | `(input, ctx) => Promise<TOut> \| TOut` | Yes | Called with validated input and a `FnHandlerContext`: `logger`, `abortSignal` and `defer`, and when the dispatch has them `principal`, `session`, `correlationId`, `exchangeId`, `deferralId` and `deferral`. It carries no application context, so a tool that needs one is a [route](#builders) |
 
 **Errors at context init (`RC5003`):** missing description, `input` is not a Standard Schema, `input`'s `validate` is not a function, missing handler, empty id key, duplicate id across installs.
 
@@ -491,7 +491,7 @@ The builder runs once per agent dispatch (same lifecycle as the array resolver).
 
 Resolution rules:
 
-- Final list deduplicated by tool name (later refs win).
+- Final list deduplicated by tool name: the first ref keeps its handler and description, and the guards of every ref to it all run.
 - A `directTool(routeId)` fn-registry wrapper and the underlying direct route share the same surface; reference via the fn id you registered.
 - `description` is the only override permitted at the use site, and only on the explicit `{ name }` form for fn-style names. Input schema, tags, and any other registration-time fields are not overridable here. Register a separate fn with `directTool(routeId, { description, input })` if you need a fundamentally different view. MCP refs reject `description` outright.
 - The agent does NOT forward `FnHandlerContext.principal` to the MCP server. Principal authenticates the caller into Routecraft; MCP `auth` (configured on the client) authenticates the Routecraft → MCP hop. To thread user-specific data into an MCP call, put it in the tool's input as a regular argument and let the MCP server enforce its own policy. See `.standards/security.md` §11.
@@ -589,7 +589,7 @@ Apply with `.tag(value | values[])` on routes and `tags?: Tag[]` on `FnOptions`.
 `KnownTag` (a literal-suggested type) covers the framework's well-known tags:
 
 ```ts
-type KnownTag = 'read-only' | 'destructive' | 'idempotent';
+type KnownTag = 'read-only' | 'destructive' | 'idempotent' | 'open-world';
 ```
 
 Any user string is also accepted; the `KnownTag` literals just power autocomplete.

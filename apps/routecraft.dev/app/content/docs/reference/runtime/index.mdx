@@ -43,6 +43,38 @@ The features that keep state in SQLite behave differently on Node. The telemetry
 | Embedded inside an existing Node application | Node 22.12+ | Import `@routecraft/routecraft`; do not invoke the CLI |
 | Embedded inside a Bun application | Bun | Import `@routecraft/routecraft`; do not invoke the CLI |
 
+## Route signals \{#route-signals}
+
+Code that holds a `Route`, such as a plugin reading `context.getRoutes()`, can observe two different moments of a shutdown:
+
+| Member | Meaning |
+| --- | --- |
+| `route.intakeSignal` | Aborts when the route stops accepting new work, which is the moment a graceful shutdown begins. Work in flight keeps running. Anything that is only waiting (a delay, a backoff, a poll) listens to this one, so it does not sit out its timer against the shutdown deadline |
+| `route.signal` | Aborts when in-flight work is abandoned: the forced stage of a shutdown, an explicit `stop()`, or a route that failed to start. Pass it to the call a step has outstanding. It does not fire when a graceful shutdown begins |
+
+A source's own `sub.signal` follows intake. `abortExecution()` and `inFlightCount` are on the interface too, for the context's shutdown and its report of what it abandoned; they are internal, and only an implementation of `Route` outside this repository needs to provide them.
+
+## Validation helpers \{#validation-helpers}
+
+These exports let a custom adapter or plugin enforce a [Standard Schema](https://standardschema.dev) at its own boundary, the way the framework does at `.input()` and `.output()`:
+
+```ts
+import { isStandardSchema, validateAgainst } from '@routecraft/routecraft'
+
+export async function parsePayload(schema: unknown, payload: unknown) {
+  if (!isStandardSchema(schema)) {
+    throw new Error('options.schema must be a Standard Schema')
+  }
+  const result = await validateAgainst(schema, payload)
+  if (!result.ok) throw new Error(result.message)
+  return result.value
+}
+```
+
+- **`isStandardSchema(value)`** is `true` when `value['~standard'].validate` is callable. That is all it proves: `version` and `vendor` are not checked. Call it first on any schema that arrives from configuration, because `validateAgainst` assumes the validator is there.
+- **`validateAgainst(schema, value)`** resolves to `{ ok: true, value }` with the validated value, coercions and transforms applied, or to `{ ok: false, message, issues }` with the failure formatted and raw. A failed validation does not throw, so the caller picks the error; an exception thrown by the schema itself does propagate. Nothing bounds how long an async schema may take.
+- **`wasOutputValidated(exchange, schema)`** is `true` when the route's own `.output()` already validated the exchange's current body against that schema, so an adapter that promises the schema can skip a second pass.
+
 ---
 
 ## Related

@@ -14,7 +14,7 @@ Each capability normally lives in its own folder under `capabilities/`, in a fil
 capabilities
 └── invoice-status
     ├── route.ts            # the capability, and the only file other code imports
-    └── route.test.ts
+    └── route.bun.test.ts
 ```
 
 `craft start` discovers every `route.ts` under `capabilities/`, so nothing registers a capability by hand. Name the folder after the capability's id; the id set in `.id()` is what identifies it at runtime, not the path. [Project structure](/docs/introduction/project-structure) has the whole layout, including tests, helpers and domain folders.

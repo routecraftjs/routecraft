@@ -18,6 +18,7 @@ The tool name is the route id; the tool's title, description, and schemas live o
 
 ```ts
 import { mcp } from '@routecraft/ai'
+import { http } from '@routecraft/routecraft'
 import { z } from 'zod'
 
 craft()
@@ -27,10 +28,11 @@ craft()
   .input({ body: z.object({ url: z.string().url() }) })
   .output({ body: z.object({ content: z.string() }) })
   .from(mcp({ annotations: { readOnlyHint: true, openWorldHint: true } }))
-  .transform(async ({ url }) => {
-    const res = await fetch(url)
-    return { content: await res.text() }
-  })
+  .enrich(http({ url: (ex) => ex.body.url }))
+  // http() parses a JSON response, and leaves any other as text.
+  .transform(({ body }) => ({
+    content: typeof body === 'string' ? body : JSON.stringify(body),
+  }))
 ```
 
 A non-empty `.description()` is required for every MCP source route (surfaced as the tool description in `tools/list`); the route fails to subscribe otherwise. The tool name (route id) is validated against the MCP interop regex `^[A-Za-z0-9_-]{1,64}$`.
