@@ -685,20 +685,31 @@ export class SqliteTelemetryReader implements TelemetryReader {
     if (!this.shape.events) return { items: [] };
     const limit = pageLimit(query.limit);
     const order = query.order ?? "desc";
-    // An exchange or a journey has few events and its own index leads; any
-    // other read walks the events by id, within one name when names are asked.
+    const from =
+      query.from === undefined ? undefined : isoTime(query.from, "from");
+    const to = query.to === undefined ? undefined : isoTime(query.to, "to");
+    // An exchange or a journey has few events and its own index leads.
     const narrowed =
       query.exchangeId !== undefined || query.correlationId !== undefined;
+    const window =
+      narrowed || (from === undefined && to === undefined)
+        ? undefined
+        : this.eventWindow(from, to);
+    if (window === null) return { items: [] };
+    // Any other read walks the events by id, within one name when names are
+    // asked. Not into a large window that starts away from the end the walk
+    // starts at: getting there may cross most of the log.
+    const walked =
+      !narrowed &&
+      (window !== undefined ||
+        (order === "desc" ? to === undefined : from === undefined));
     const where: string[] = [];
     const params: unknown[] = [];
     if (query.after !== undefined) {
       where.push("id > ?");
       params.push(query.after);
     }
-    const from =
-      query.from === undefined ? undefined : isoTime(query.from, "from");
-    const to = query.to === undefined ? undefined : isoTime(query.to, "to");
-    const timestamp = narrowed ? "timestamp" : "+timestamp";
+    const timestamp = walked ? "+timestamp" : "timestamp";
     if (from !== undefined) {
       where.push(`${timestamp} >= ?`);
       params.push(from);
@@ -730,10 +741,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
       params.push(query.correlationId, query.correlationId);
     }
     if (query.names?.length === 0) return { items: [] };
-    const names = narrowed ? undefined : this.eventNames(query);
+    const names = walked ? this.eventNames(query) : undefined;
     if (names === undefined && query.names !== undefined) {
       where.push(
-        `${this.besideExchange("event_name")} IN (SELECT value FROM json_each(?))`,
+        `${narrowed ? this.besideExchange("event_name") : "event_name"} IN (SELECT value FROM json_each(?))`,
       );
       params.push(JSON.stringify(query.names));
     }
@@ -766,13 +777,9 @@ export class SqliteTelemetryReader implements TelemetryReader {
       }
     }
     if (names?.length === 0) return { items: [] };
-    if (!narrowed && (from !== undefined || to !== undefined)) {
-      const ids = this.eventWindow(from, to);
-      if (ids === null) return { items: [] };
-      if (ids !== undefined) {
-        where.push("id BETWEEN ? AND ?");
-        params.push(ids.first, ids.last);
-      }
+    if (window !== undefined) {
+      where.push("id BETWEEN ? AND ?");
+      params.push(window.first, window.last);
     }
     const byId = `ORDER BY id ${order === "desc" ? "DESC" : "ASC"} LIMIT ?`;
     // The page is picked name by name: over several names at once the name
@@ -833,9 +840,8 @@ export class SqliteTelemetryReader implements TelemetryReader {
 
   /**
    * The first and last id of the events in a time window; null when it holds
-   * none, undefined when it holds more than {@link WINDOW_PROBE}. Such a
-   * window fills a page soon after the walk enters it, and finding its bounds
-   * would read all of it.
+   * none, undefined when it holds more than {@link WINDOW_PROBE}, because
+   * finding its bounds reads all of it.
    */
   private eventWindow(
     from: string | undefined,
@@ -1201,7 +1207,7 @@ function readShape(db: SqliteDatabase): StoreShape {
 const MAX_NAME_BRANCHES = 100;
 
 /** Events counted to find the ids a time window spans. */
-const WINDOW_PROBE = 10_000;
+const WINDOW_PROBE = 100_000;
 
 /** Upper bounds that keep a traffic window allocatable and inside the dates `toISOString` accepts. */
 const MAX_TRAFFIC_BUCKETS = 10_000;

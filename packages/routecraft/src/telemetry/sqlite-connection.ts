@@ -64,6 +64,12 @@ const PRUNE_BATCH = 200;
 /** How long a prune holds the thread before it pauses, give or take one batch. */
 const PRUNE_SLICE_MS = 20;
 
+/** How many rows a batch picked, and the latest time it reached. */
+interface PickedBatch {
+  readonly n: number;
+  readonly reached: string | null;
+}
+
 /**
  * Default prune interval in milliseconds (60 seconds).
  */
@@ -253,7 +259,8 @@ export class SqliteConnection {
   }
 
   /**
-   * Run a whole retention pass at once, however long it takes.
+   * Run a whole retention pass at once, however long it takes. For tests:
+   * the application prunes in slices, see {@link pruneFor}.
    *
    * @param retention - Ages in milliseconds; absent or `0` keeps that kind
    * @param nowMs - The moment ages are measured from
@@ -268,7 +275,9 @@ export class SqliteConnection {
   /**
    * Delete rows older than their kind's age, in batches of
    * {@link PRUNE_BATCH} so the writer never waits on one long transaction.
-   * Yields after each batch, with no transaction open.
+   * Yields after each batch, with no transaction open. Each batch starts at
+   * the time the last one reached, so rows the pass must keep (parked runs,
+   * runs still going) are stepped over once and not once per batch.
    *
    * An exchange's age runs from when it ended, so a long run is not dropped
    * while it still writes, and a parked (`deferred`) exchange stays until it
@@ -324,16 +333,8 @@ export class SqliteConnection {
       }
       if (exchanges !== undefined) yield* this.pruneExchanges(exchanges);
       if (events !== undefined) {
-        // After the traces, so few events past the age are left to look
-        // through. The unary + keeps the read on the time index: the trace
-        // index would walk every event without an exchange.
         yield* this.pruneTraces(events);
-        yield* this.deleteBatches(
-          `DELETE FROM events WHERE id IN (
-             SELECT id FROM events WHERE +exchange_id IS NULL AND timestamp < ?
-             LIMIT ${PRUNE_BATCH})`,
-          [events],
-        );
+        yield* this.pruneLooseEvents(events);
       }
       if (snapshots !== undefined) {
         yield* this.deleteBatches(
@@ -355,23 +356,26 @@ export class SqliteConnection {
 
   private *pruneExchanges(cutoff: string): Generator<void, void> {
     this.db.exec(
-      "CREATE TEMP TABLE IF NOT EXISTS prune_exchanges (id TEXT NOT NULL, context_id TEXT NOT NULL)",
+      "CREATE TEMP TABLE IF NOT EXISTS prune_exchanges (id TEXT NOT NULL, context_id TEXT NOT NULL, started_at TEXT NOT NULL)",
     );
     const pick = this.db.prepare(
-      `INSERT INTO prune_exchanges (id, context_id)
-       SELECT id, context_id FROM exchanges
-       WHERE started_at < ? AND status != 'deferred'
+      `INSERT INTO prune_exchanges (id, context_id, started_at)
+       SELECT id, context_id, started_at FROM exchanges
+       WHERE started_at >= ? AND started_at < ? AND status != 'deferred'
          AND (completed_at < ? OR (completed_at IS NULL
            AND context_id NOT IN (SELECT value FROM json_each(?))))
-       LIMIT ${PRUNE_BATCH}`,
+       ORDER BY started_at LIMIT ${PRUNE_BATCH}`,
     );
-    const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_exchanges");
+    const picked = this.db.prepare(
+      "SELECT COUNT(*) AS n, MAX(started_at) AS reached FROM prune_exchanges",
+    );
     const batch = "SELECT id, context_id FROM prune_exchanges";
+    let start = "";
     for (;;) {
       this.db.exec("BEGIN IMMEDIATE");
       this.db.exec("DELETE FROM prune_exchanges");
-      pick.run(cutoff, cutoff, JSON.stringify([...this.live]));
-      const { n } = picked.get() as { n: number };
+      pick.run(start, cutoff, cutoff, JSON.stringify([...this.live]));
+      const { n, reached } = picked.get() as PickedBatch;
       this.db.exec(
         `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
          DELETE FROM exchange_snapshots WHERE (exchange_id, context_id) IN (${batch});
@@ -379,7 +383,8 @@ export class SqliteConnection {
          DELETE FROM exchanges WHERE (id, context_id) IN (${batch});`,
       );
       this.db.exec("COMMIT");
-      if (n < PRUNE_BATCH) return;
+      if (n < PRUNE_BATCH || reached === null) return;
+      start = reached;
       yield;
     }
   }
@@ -391,7 +396,8 @@ export class SqliteConnection {
    *
    * The unary `+` keeps `DISTINCT` off the trace index: SQLite would read
    * all of it to get the pairs in order, instead of the few events past the
-   * cutoff.
+   * cutoff. So the pick reads events in time order and stops at the first
+   * event of its last trace, which is where the next batch starts.
    */
   private *pruneTraces(cutoff: string): Generator<void, void> {
     this.db.exec(
@@ -400,7 +406,7 @@ export class SqliteConnection {
     const pick = this.db.prepare(
       `INSERT INTO prune_traces (exchange_id, context_id)
        SELECT DISTINCT +e.exchange_id, +e.context_id FROM events e
-       WHERE +e.exchange_id IS NOT NULL AND e.timestamp < ?
+       WHERE +e.exchange_id IS NOT NULL AND e.timestamp >= ? AND e.timestamp < ?
          AND NOT EXISTS (SELECT 1 FROM events n
            WHERE n.exchange_id = e.exchange_id
              AND n.context_id = e.context_id AND n.timestamp >= ?)
@@ -410,18 +416,54 @@ export class SqliteConnection {
                AND x.context_id IN (SELECT value FROM json_each(?)))))
        LIMIT ${PRUNE_BATCH}`,
     );
-    const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_traces");
+    const picked = this.db.prepare(
+      `SELECT COUNT(*) AS n, MAX(first) AS reached FROM (
+         SELECT (SELECT MIN(e.timestamp) FROM events e
+           WHERE e.exchange_id = p.exchange_id
+             AND e.context_id = p.context_id) AS first
+         FROM prune_traces p)`,
+    );
+    let start = "";
     for (;;) {
       this.db.exec("BEGIN IMMEDIATE");
       this.db.exec("DELETE FROM prune_traces");
-      pick.run(cutoff, cutoff, JSON.stringify([...this.live]));
-      const { n } = picked.get() as { n: number };
+      pick.run(start, cutoff, cutoff, JSON.stringify([...this.live]));
+      const { n, reached } = picked.get() as PickedBatch;
       this.db.exec(
         `DELETE FROM events WHERE (exchange_id, context_id) IN (
            SELECT exchange_id, context_id FROM prune_traces)`,
       );
       this.db.exec("COMMIT");
-      if (n < PRUNE_BATCH) return;
+      if (n < PRUNE_BATCH || reached === null) return;
+      start = reached;
+      yield;
+    }
+  }
+
+  /**
+   * Remove the events that belong to no exchange. The unary `+` keeps the
+   * read on the time index: the trace index would walk every such event.
+   */
+  private *pruneLooseEvents(cutoff: string): Generator<void, void> {
+    const pick = this.db.prepare(
+      `SELECT id, timestamp FROM events
+       WHERE +exchange_id IS NULL AND timestamp >= ? AND timestamp < ?
+       ORDER BY timestamp LIMIT ${PRUNE_BATCH}`,
+    );
+    const remove = this.db.prepare(
+      "DELETE FROM events WHERE id IN (SELECT value FROM json_each(?))",
+    );
+    let start = "";
+    for (;;) {
+      const rows = pick.all(start, cutoff) as Array<{
+        id: number;
+        timestamp: string;
+      }>;
+      const last = rows.at(-1);
+      if (last === undefined) return;
+      remove.run(JSON.stringify(rows.map(({ id }) => id)));
+      if (rows.length < PRUNE_BATCH) return;
+      start = last.timestamp;
       yield;
     }
   }
