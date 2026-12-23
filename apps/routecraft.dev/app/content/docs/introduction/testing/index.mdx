@@ -131,7 +131,7 @@ export default defineConfig({
 });
 ```
 
-Some examples below import from `vitest`. Under `bun test`, import the same names from `bun:test`.
+The examples on this page import from `bun:test`; under Vitest, import the same names from `vitest`.
 
 ## Route lifecycle in tests
 
@@ -150,7 +150,7 @@ Checklist:
 
 - Prefer `await t.test()` for full lifecycle; assert after it returns.
 - Use `t.ctx` when you need the raw context (e.g. `t.ctx.start()`, `t.ctx.getStore()`).
-- Use `t.logger` to assert on log calls (e.g. `t.logger.info.mock.calls`, or `expect(t.logger.info).toHaveBeenCalled()` when built with `{ fn: vi.fn }`).
+- Use `t.logger` to assert on log calls (e.g. `t.logger.info.mock.calls`, or `expect(t.logger.info).toHaveBeenCalled()` when built with `{ fn: mock }`).
 - For custom timing (e.g. timer routes), use `t.ctx.start()` and `t.ctx.stop()` manually.
 - Restore mocks in `beforeEach/afterEach`.
 
@@ -267,11 +267,15 @@ const httpMock = mockAdapter(http, {
 
 ### Same factory used multiple times
 
-One mock covers every call site of the factory. Discriminate inside `send` using `args`, or chain a runner mock for ordered responses (`vi.fn()` here; `mock()` from `bun:test` has the same methods):
+One mock covers every call site of the factory. Discriminate inside `send` using `args`, or chain a runner mock for ordered responses (`mock()` from `bun:test` here; Vitest's `vi.fn()` has the same methods):
 
-```ts skip="fragment: vi is illustrative"
+```ts
+import { mock } from "bun:test";
+import { http } from "@routecraft/routecraft";
+import { mockAdapter } from "@routecraft/testing";
+
 const httpMock = mockAdapter(http, {
-  send: vi.fn()
+  send: mock()
     .mockResolvedValueOnce({ status: 200, body: { ok: true } })
     .mockRejectedValueOnce(new Error("429 Too Many Requests"))
     .mockResolvedValue({ status: 200, body: { ok: true } }),
@@ -317,7 +321,7 @@ spyAdapter.receivedBodies() // Get array of just the body values
 ```ts
 import { testContext, spy } from "@routecraft/testing";
 import { craft, simple } from "@routecraft/routecraft";
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 const spyAdapter = spy();
 
@@ -337,7 +341,7 @@ expect(spyAdapter.calls.send).toBe(1);
 ```ts
 import { testContext } from "@routecraft/testing";
 import { craft, simple } from "@routecraft/routecraft";
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 
 test('logs messages correctly', async () => {
   const route = craft()

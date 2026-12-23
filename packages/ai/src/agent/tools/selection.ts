@@ -329,9 +329,9 @@ export function isToolSelection(value: unknown): value is ToolSelection {
  * are the wire names the model sees, because tool names carry neither
  * parentheses nor colons. Normalisation happens at resolution; nothing
  * outside this module should construct a wire name by hand.
- * - Final list is deduplicated by tool name; later refs to the same
- *   name win (so a user's builder can override a tag-derived entry
- *   simply by listing it explicitly).
+ * - Final list is deduplicated by tool name; the first ref to a name
+ *   keeps its handler and description, and the guards of every ref to it
+ *   compose, so a repeated ref can narrow a grant but never widen it.
  *
  * @example Array form
  * ```ts

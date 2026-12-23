@@ -425,6 +425,8 @@ Before submitting a new or modified adapter:
 
 ## References
 
+- [Runner Contract](./runner-contract.md): the seam between the `argv()` source and whatever runs it
+- [Agent Tools](./agent-tools.md): authoring a tool for an agent, which is not an adapter
 - Adapter source: `packages/routecraft/src/adapters/`
 - AI adapter source: `packages/ai/src/`
 - Testing adapters: `packages/testing/src/adapters/`

@@ -18,26 +18,28 @@ Only `subject` is required; `kind` defaults to `"custom"` and `scheme` to `"cust
 
 `.authenticate()` establishes **identification**: who the caller is. It answers nothing about delegation. When an agent should act on the authenticated caller's behalf, follow it with [`.delegate()`](/docs/reference/operations/delegate), which marks the actor and narrows scopes under a consent record; minting a principal from a channel identifier alone and handing it to an agent gives the agent the caller's full authority with no consent trail.
 
-```ts skip="fragment: verifiedSenders, dest are illustrative"
-// Mint identity from a verified inbound email, then authorize it
+A channel identifier is a lookup key, not an identity. An e-mail address can be reassigned, one person can have several, and its domain says who hosts the mailbox rather than what its owner may do. So resolve the verified sender against a directory first, and take both `subject` and `roles` from the record that comes back:
+
+```ts skip="fragment: verifiedSenders, resolveDirectoryPrincipal, dest are illustrative"
+type DirectoryUser = { id: string; groups: string[] }
+
 craft()
   .from(mail('INBOX'))
   .filter(verifiedSenders)
+  // Look the verified sender up in your directory (Entra ID, Google Workspace, your own table).
+  .enrich(resolveDirectoryPrincipal, only((user: DirectoryUser | undefined) => user, 'user'))
   .authenticate((ex) => {
-    // The mail source attaches the computed sender to a header.
-    const sender = ex.headers['routecraft.mail.sender']
+    const { user } = ex.body
+    // Unknown to the directory: stay anonymous, and the check below refuses.
+    if (!user) return undefined
     return {
       scheme: 'email',
-      subject: sender.address,
-      roles: sender.address.endsWith('@acme.com') ? ['internal'] : [],
+      subject: user.id, // the stable directory id, never the address
+      roles: user.groups, // what the directory grants, never the domain
+      claims: { channel: 'email' },
     }
   })
-  .authorize({ roles: ['internal'] })
+  // Mid-route, after the principal exists: .authorize() belongs before .from().
+  .validate(authorize({ roles: ['internal'] }))
   .to(dest)
-
-// Return undefined to stay anonymous
-.authenticate((ex) => {
-  const sender = ex.headers['routecraft.mail.sender']
-  return sender ? { subject: sender.address } : undefined
-})
 ```

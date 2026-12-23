@@ -550,7 +550,7 @@ Note that `mayAct` *is* accepted at mint. It describes the subject (who may act 
 Both are distinct from `RC5023`, which fires later at `authorize()` when a principal reached the check without being established by a trusted origin.
 
 **Suggestion**  
-- Pass a non-empty `subject`: `authenticate({ subject: sender.address, roles: [...] })`.
+- Pass a non-empty `subject`: `authenticate({ subject: user.id, roles: user.groups })`, from the directory record rather than the address a message came from.
 - To delegate, mint first and then delegate: `delegate(authenticate(claims), actorClaims, { scopes, grantId }, authorityOf(exchange))`.
 - If the source cannot identify the caller, return `undefined` from the `.authenticate()` resolver to leave the exchange anonymous instead of minting an empty identity.
 
