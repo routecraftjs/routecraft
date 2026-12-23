@@ -6,39 +6,38 @@ Authoritative rules and conventions for tests in Routecraft.
 
 ## 1. Runners and layout
 
-Routecraft has completed its migration from vitest to `bun:test`. New tests must use `bun:test`. Three vitest surfaces remain, all deliberate: the scaffolder integration test (`packages/create-routecraft/test/integration.test.ts`), the cross-runtime suites (`packages/*/test/cross-runtime/*.cross.test.ts`, which must run under Node and therefore cannot use `bun:test`; see § 12), and `packages/ai/test/llm-prompt-parts-sdk.test.ts`, which needs the real `ai` module that a sibling bun:test file stubs process-wide. Any new vitest file beyond those requires a justification from the known-gaps table in § 1.2.
+Routecraft has completed its migration from vitest to `bun:test`. New tests must use `bun:test`. Three vitest surfaces remain, all deliberate: the scaffolder integration test (`packages/create-routecraft/test/integration.test.ts`), the cross-runtime suites (`packages/*/test/cross-runtime/*.cross.test.ts`, which must run under Node and therefore cannot use `bun:test`; see § 12), and the `packages/ai/test/*-sdk.vitest.test.ts` files, which need the real `ai` module that a sibling bun:test file stubs process-wide. Any new vitest file beyond those requires a justification from the known-gaps table in § 1.2.
 
 ### 1.1. File placement and naming
 
-- Unit tests: `packages/<name>/test/<feature>.bun.test.ts` (bun:test). The `<feature>.test.ts` (vitest) form exists only for the deliberate exceptions above.
+- Unit tests: `packages/<name>/test/<feature>.bun.test.ts` (bun:test). The `<feature>.vitest.test.ts` (vitest) form exists only for the deliberate exceptions above.
 - Integration tests (real network, real subprocesses, slow setup): `packages/<name>/test/<feature>.integration.test.ts`, run via `bun run test:integration`. The default `bun run test` excludes them.
 - **One feature per file.** Group tests around the unit they exercise, not by category. A test file maps to a code file (or a closely related cluster), not to "all the validation tests in the package".
 
-The filename suffix selects the runner. `bun run test` runs both:
+The filename suffix selects the runner, and lint refuses a `*.test.ts` that carries none of them (`.bun`, `.vitest`, `.cross`, `.integration`), because no runner would pick it up. `bun run test` runs both:
 
 ```sh
 bun run test           # both runners (test:bun + test:vitest)
 bun run test:bun       # bun:test files only (`*.bun.test.{ts,tsx}`)
-bun run test:vitest    # vitest files only (`*.test.{ts,tsx}` excluding `*.bun.test.*`)
+bun run test:vitest    # vitest files only (`*.vitest.test.{ts,tsx}`)
 ```
 
 ### 1.2. Choosing a runner
 
-Default to `bun:test`. One unit test uses vitest, for the last row of the table below; a new vitest file is justified only when the test hits a known bun:test gap:
+Default to `bun:test`. Three unit tests use vitest, for the last row of the table below; a new vitest file is justified only when the test hits a known bun:test gap:
 
 | Reason | Workaround / Status |
 |---|---|
-| Fake timers (`vi.useFakeTimers`, `advanceTimersByTime`) | Use `@sinonjs/fake-timers` directly -- the same library vitest wraps. Install as a devDependency and call `FakeTimers.install(...)` in `beforeEach`. The pinned Bun 1.5 has native fake timers (`vi.useFakeTimers()` from `bun:test`); a new test may use those. |
 | `vi.hoisted` / `vi.importActual` complex module mocks | Different hoisting semantics; per-file workaround needed. |
 | `toMatchObject` followed by access to matched fields | Bun:test mutates the actual object, replacing matched fields with matcher refs. Use a shallow-copy match or restructure the test. |
 | `jose` remote JWKS over real HTTP | `fetchImpl` resolves differently under Bun. Investigate later. |
-| A test needing the REAL module that a sibling file replaces with `mock.module` | Needed for the runs on Bun before 1.5, where `bun test` shares one module registry across the run, so whichever file loads first wins and the loser gets the other's stub. A file that must exercise the genuine module cannot be protected against it: `packages/ai/test/llm-prompt-parts-sdk.test.ts` drives the real `generateText`, which `stream-llm.bun.test.ts` stubs, and under bun:test it fails with `Export named 'generateText' not found` whenever the stubbing file sorts first. It passes only by filename luck, which is worse than failing. Vitest isolates the registry per file, and so does the pinned Bun 1.5, so a new test does not need vitest for this. |
+| A test needing the REAL module that a sibling file replaces with `mock.module` | Needed for the runs on Bun before 1.5, where `bun test` shares one module registry across the run, so whichever file loads first wins and the loser gets the other's stub. A file that must exercise the genuine module cannot be protected against it: `packages/ai/test/llm-prompt-parts-sdk.vitest.test.ts` drives the real `generateText`, which `stream-llm.bun.test.ts` stubs, and under bun:test it fails with `Export named 'generateText' not found` whenever the stubbing file sorts first. It passes only by filename luck, which is worse than failing. Vitest isolates the registry per file, and so does the pinned Bun 1.5, so a new test does not need vitest for this. |
 
 Ink-testing-library renderers and ESLint `RuleTester` both work under bun:test with the binding pattern shown in `packages/eslint-plugin-routecraft/test/*.bun.test.ts`. They are no longer blockers.
 
-When migrating a vitest file: rename `.test.ts` → `.bun.test.ts`, swap `from "vitest"` → `from "bun:test"`, replace `vi.fn` → `mock`, `vi.spyOn` → `spyOn`, `vi.mock` → `mock.module`, `vi.restoreAllMocks` → `mock.restore`, `vi.clearAllMocks` → `mock.clearAllMocks`. Run `bun run test:bun` to verify.
+When migrating a vitest file: rename `.vitest.test.ts` → `.bun.test.ts`, swap `from "vitest"` → `from "bun:test"`, replace `vi.fn` → `mock`, `vi.spyOn` → `spyOn`, `vi.mock` → `mock.module`, `vi.restoreAllMocks` → `mock.restore`, `vi.clearAllMocks` → `mock.clearAllMocks`. Run `bun run test:bun` to verify.
 
-When a migrated file hits a gap, revert it (`mv foo.bun.test.ts foo.test.ts` and restore the vitest imports). Add a row to the table above so the next contributor knows why.
+When a migrated file hits a gap, revert it (`mv foo.bun.test.ts foo.vitest.test.ts` and restore the vitest imports). Add a row to the table above so the next contributor knows why.
 
 ## 2. Every test gets a JSDoc header
 
@@ -239,7 +238,7 @@ If you reach for a snapshot, prefer inline (`toMatchInlineSnapshot()`) over a se
 
 Some adapters have runtime-specific code paths -- for example, a Postgres source might use `Bun.sql` under Bun and the `pg` driver under Node, or an S3 destination might use `Bun.s3` under Bun and `@aws-sdk/client-s3` under Node. The cross-runtime test suite verifies that the observable behaviour is identical on both runtimes.
 
-**Layout.** Place these tests at `packages/<pkg>/test/cross-runtime/<name>.cross.test.ts` (the vitest glob matches any `*.test.ts` in the directory, but the `.cross.test.ts` suffix is the convention and what DEFINITION_OF_DONE prescribes). The default `bun run test` and `bun run test:coverage` scripts exclude this directory; only the dedicated `adapter-cross-runtime` CI job picks them up.
+**Layout.** Place these tests at `packages/<pkg>/test/cross-runtime/<name>.cross.test.ts` (lint refuses a file there without the `.cross.test.ts` suffix, and the suffix anywhere else). The default `bun run test` and `bun run test:coverage` scripts exclude this directory; only the dedicated `adapter-cross-runtime` CI job picks them up.
 
 **Local execution.** From the repo root:
 
@@ -261,7 +260,7 @@ The `:node` script resolves to `node node_modules/vitest/vitest.mjs run --passWi
 
 ## 13. What runs in CI
 
-- The main `test` job runs `bun run test:coverage` (which excludes `**/integration.test.ts` and `**/test/cross-runtime/**`, and uploads a `coverage-report` artifact). Locally, `bun run test` runs the same exclusions without the coverage instrumentation.
+- The main `test` job runs `bun run test:coverage` (which selects files by suffix, so the integration and cross-runtime suites are not in it, and uploads a `coverage-report` artifact). Locally, `bun run test` runs the same files without the coverage instrumentation.
 - `scaffolder-smoke` first runs `packages/cli/test/log-flags.bun.test.ts` and `packages/cli/test/relaunch.bun.test.ts` against the built CLI (`CRAFT_CLI_ENTRY=packages/cli/dist/index.js`), then runs `bun run test:integration` twice -- once with `TEST_PACKAGE_MANAGER=bun` (full scaffold + `craft run` dispatch) and once with `TEST_PACKAGE_MANAGER=npm` (install + typecheck only; the dispatch test skips because the CLI is Bun-only).
 - `embedding-smoke` runs `node .github/scripts/smoke-test-embedding.mjs` to verify the Node embedding path, including a negative arm asserting `RC5017` fires when `cron()` is used without `croner` installed.
 - `adapter-cross-runtime (bun)` and `adapter-cross-runtime (node)` run the cross-runtime suite under each runtime; both arms must pass for a PR to be mergeable.

@@ -6,8 +6,8 @@ import {
   mock,
   spyOn,
   test,
+  jest,
 } from "bun:test";
-import FakeTimers from "@sinonjs/fake-timers";
 import { z } from "zod";
 import {
   HeadersKeys,
@@ -1522,15 +1522,14 @@ describe("a reidentify hook is bounded", () => {
    */
   test("a hung hook is refused at the bound", async () => {
     const hook = await hungHook();
-    const clock = FakeTimers.install({
-      toFake: ["setTimeout", "clearTimeout"],
-      shouldAdvanceTime: true,
-    });
+    // `until` polls on a timer, so the fake clock has to keep moving.
+    jest.useFakeTimers();
+    jest.setTimerTickMode({ mode: "interval" });
     try {
       const refused = await settle(t!);
       await until(() => hook.signal() !== undefined);
       expect(refused).toHaveLength(0);
-      clock.tick(REIDENTIFY_TIMEOUT_MS);
+      jest.advanceTimersByTime(REIDENTIFY_TIMEOUT_MS);
       await until(() => refused.length === 1);
       expect(hook.signal()!.aborted).toBe(true);
       expect(refused[0]).toMatchObject({
@@ -1540,7 +1539,7 @@ describe("a reidentify hook is bounded", () => {
         ),
       });
     } finally {
-      clock.uninstall();
+      jest.useRealTimers();
     }
     const runtime = sessionsOf(t!.ctx) as unknown as {
       reviving: Set<string>;

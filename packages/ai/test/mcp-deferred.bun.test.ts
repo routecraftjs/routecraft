@@ -10,7 +10,7 @@ import {
 import { deferring, testContext, type TestContext } from "@routecraft/testing";
 import type { McpServer } from "../src/mcp/server.ts";
 import { mcpPort, mcpServerFor, mcpService } from "./helpers/mcp-port.ts";
-import { type McpLocalToolEntry } from "../src/mcp/types.ts";
+import type { McpLocalToolEntry } from "../src/mcp/types.ts";
 import { agent, llmPlugin, mcp } from "../src/index.ts";
 import { scriptedLlm } from "./helpers/scripted-llm.ts";
 import { callTool } from "./helpers/mcp-tool-call.ts";

@@ -59,8 +59,14 @@ export async function extractHtml<T, R>(
   const $el = $(selector);
   const length = $el.length;
 
-  const textFrom = ($node: ReturnType<typeof $>) =>
-    $node.clone().find("style, script").remove().end().text().trim();
+  // Searching inside an element hands domutils its whole child list, and that
+  // takes quadratic time before 4.1.0 (CVE-2026-145165). A wrapper with one
+  // child keeps the list short; `not` spares a selected style or script itself.
+  const textFrom = ($node: ReturnType<typeof $>) => {
+    const $copy = $node.clone();
+    $("<div>").append($copy).find("style, script").not($copy).remove();
+    return $copy.text().trim();
+  };
 
   const getOne = (): string => {
     if (

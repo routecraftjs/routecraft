@@ -14,6 +14,8 @@
     "pattern": "route:*",
     "events": [
       "registered",
+      "enablement:changed",
+      "standby:changed",
       "starting",
       "started",
       "stopping",
@@ -35,6 +37,7 @@
       "deferred",
       "resumed",
       "expired",
+      "denied",
       "correlated"
     ],
     "anchor": "exchange-events"
@@ -62,7 +65,8 @@
       "operation",
       "error-handler",
       "cache",
-      "agent"
+      "agent",
+      "model"
     ],
     "anchor": "operation-events",
     "note": "Each operation has its own prefix and events, such as route:retry:attempt or route:operation:choice:matched."
@@ -93,7 +97,8 @@
     "events": [
       "listening",
       "failed",
-      "closed"
+      "closed",
+      "request:rejected"
     ],
     "anchor": "server-events",
     "note": "Emitted by the named-servers listener. Every mount on a shared socket (http, mcp, ops) reports its listener lifecycle here rather than on its own plugin."
@@ -114,6 +119,13 @@
     "anchor": "http-plugin-events"
   },
   {
+    "pattern": "plugin:credentials:*",
+    "events": [
+      "seed:imported"
+    ],
+    "anchor": "credentials-plugin-events"
+  },
+  {
     "pattern": "plugin:ops:*",
     "events": [
       "health:changed"
@@ -128,7 +140,26 @@
       "tool:completed",
       "tool:deferred",
       "tool:failed",
-      "tool:declined"
+      "tool:declined",
+      "client:<id>:registered",
+      "client:<id>:disabled",
+      "client:<id>:started",
+      "client:<id>:stopped",
+      "client:<id>:restarted",
+      "client:<id>:error",
+      "client:<id>:tools:listed",
+      "grant:required",
+      "grant:stored",
+      "grant:refused",
+      "grant:lost",
+      "grant:unrevoked",
+      "pin:held",
+      "pin:changed",
+      "pin:removed",
+      "remote:requested",
+      "remote:settled",
+      "ui:served",
+      "ui:failed"
     ],
     "anchor": "mcp-plugin-events"
   },

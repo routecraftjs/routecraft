@@ -111,6 +111,8 @@ export interface LazyFn {
 export interface ToolHost {
   /** Discoverable capabilities of the enabled routes. */
   capabilities(): Capability[];
+  /** The capability on one endpoint, without copying the others. */
+  capability(endpoint: string): Capability | undefined;
   /** Whether a route with this id is registered at all. */
   hasRoute(routeId: string): boolean;
   /**

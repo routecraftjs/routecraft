@@ -117,9 +117,8 @@ export function givenOptions(options: unknown): unknown {
  * subclass's `runInner`, and passing the inner's outcome through to the
  * executor, which owns all scheduling.
  *
- * The `WrapperStep` class is exposed for forward-compat as wrapper
- * authors land additional operations (retry, cache, timeout, circuit
- * breaker, etc.).
+ * Every step-scope wrapper (retry, cache, timeout, circuit breaker and the
+ * rest) extends it.
  */
 export abstract class WrapperStep<
   T extends Adapter = Adapter,

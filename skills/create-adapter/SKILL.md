@@ -58,7 +58,7 @@ The remaining authoring rules to keep in mind while writing:
 
 ## Step 4: write tests
 
-Tests live in the package's `test/` directory: `packages/<pkg>/test/<name>.test.ts`. Do not colocate tests next to source. Every test must have a JSDoc with `@case`, `@preconditions`, `@expectedResult`. Prefer the helpers from `@routecraft/testing`:
+Tests live in the package's `test/` directory: `packages/<pkg>/test/<name>.bun.test.ts`. Do not colocate tests next to source. Every test must have a JSDoc with `@case`, `@preconditions`, `@expectedResult`. Prefer the helpers from `@routecraft/testing`:
 
 - `testContext()` to build an isolated context
 - `spy()` for destinations whose payload you want to assert on
