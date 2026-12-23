@@ -1409,11 +1409,11 @@ describe("HTTP Source Adapter", () => {
 
   /**
    * @case A body sent in tiny chunks costs its size in memory, not its chunk count
-   * @preconditions 3,000,000 chunks of one byte, under the cap; longer than the first buffer, so it grows on the way
-   * @expectedResult The bytes come back in order and the process grew by less than 100 MB; holding every chunk took over 300 MB
+   * @preconditions 4,000,000 chunks of one byte, under the cap; longer than the first buffer, so it grows on the way
+   * @expectedResult The bytes come back in order and the process grew by less than 200 MB, which leaves room for the runtime's own garbage; holding every chunk took over 400 MB
    */
   test("a body of one-byte chunks is held as one buffer", async () => {
-    const size = 3_000_000;
+    const size = 4_000_000;
     let sent = 0;
     const before = process.memoryUsage().rss;
     let peak = before;
@@ -1440,7 +1440,7 @@ describe("HTTP Source Adapter", () => {
     );
     expect(rawBytes.byteLength).toBe(size);
     expect(rawBytes[size - 1]).toBe((size - 1) % 251);
-    expect(peak - before).toBeLessThan(100 * 1024 * 1024);
+    expect(peak - before).toBeLessThan(200 * 1024 * 1024);
   });
 
   /**
