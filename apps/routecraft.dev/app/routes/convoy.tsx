@@ -451,8 +451,8 @@ function Closing() {
         <div>
           <p className="max-w-xl text-[1.1rem] leading-[1.75] text-paper/80">
             DevOptix sets Convoy up, trains your agents and manages all of it
-            for you. It starts with a 30-minute call about the first job you
-            want an agent to learn.
+            for you. It starts with a 30-minute call about your first
+            automation.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-x-8 gap-y-4">
             <ActionLink
