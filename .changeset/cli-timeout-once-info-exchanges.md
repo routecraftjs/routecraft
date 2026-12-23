@@ -10,4 +10,8 @@ Four additions to `craft`:
 - `craft info [dir]` shows what `craft start` would load from a project, and starts nothing.
 - `craft ops exchanges [id]` lists what an instance ran, or shows one run with its steps. `OpsHttpClient` in `@routecraft/routecraft` gains `listExchanges()` and `describeExchange()` for the same reads.
 
+Inside a project, `craft start --once <word>` now reads the word as a route id; write a nested project directory as a path (`./word`), or before the flag.
+
+`OpsHttpClient.listRoutes()` stops with an error when an instance repeats a page cursor, where it used to loop for ever.
+
 Breaking for a plugin that adds its own commands under the namespace `info`, or a command named `exchanges` under `ops`: `craft` now owns both words and refuses the plugin with `RC1117`.

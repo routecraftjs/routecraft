@@ -349,7 +349,9 @@ withLogOptions(
 /**
  * What `--once` was given. Its value is optional, so commander reads the
  * directory in `craft start --once ./apps/acme` as the route id; a value
- * that is itself a project is the directory it always was.
+ * that is itself a project is the directory it always was. Inside a project
+ * only a path is: a bare word there names a route, also when a folder beside
+ * the project's own has that name.
  */
 async function startTarget(
   dir: string | undefined,
@@ -359,7 +361,10 @@ async function startTarget(
     return { dir, once: once ?? false };
   }
   const { findConfigFile } = await import("./project.js");
-  return findConfigFile(resolve(process.cwd(), once)) === undefined
+  const isPath = once === "." || once === ".." || /[\\/]/.test(once);
+  const inProject = findConfigFile(process.cwd()) !== undefined;
+  return (inProject && !isPath) ||
+    findConfigFile(resolve(process.cwd(), once)) === undefined
     ? { dir, once }
     : { dir: once, once: true };
 }

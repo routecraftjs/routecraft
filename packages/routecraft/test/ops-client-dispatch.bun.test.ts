@@ -155,3 +155,33 @@ describe("dispatch over a dropped connection", () => {
     },
   );
 });
+
+describe("listRoutes", () => {
+  /**
+   * @case An instance that hands out the same cursor again does not hang the listing
+   * @preconditions A stand-in whose every page carries the cursor "again"
+   * @expectedResult The walk stops with an error naming the repeated cursor after the second page
+   */
+  test("refuses a repeated cursor", async () => {
+    let pages = 0;
+    const fake = createServer((_req, res) => {
+      pages += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ items: [], nextCursor: "again" }));
+    });
+    await new Promise<void>((done) => fake.listen(0, "127.0.0.1", done));
+    const { port } = fake.address() as AddressInfo;
+    try {
+      const walk = createOpsHttpClient({
+        url: `http://127.0.0.1:${String(port)}`,
+      }).listRoutes();
+      expect(
+        await walk.catch((error: unknown) => (error as Error).message),
+      ).toMatch(/repeated a pagination cursor/);
+      expect(pages).toBe(2);
+    } finally {
+      fake.closeAllConnections();
+      fake.close();
+    }
+  });
+});

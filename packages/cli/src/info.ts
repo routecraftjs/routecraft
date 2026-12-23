@@ -5,13 +5,16 @@
  * Answers "why isn't my capability loading" from the same steps `start`
  * takes, up to the point where a context would be built: no plugin binds, no
  * port opens and no source runs. The modules themselves are imported, so
- * what they do at import time still happens.
+ * what they do at import time still happens. A fault that only binding a
+ * plugin or starting a route shows is `start`'s alone to report.
  */
 
 import { join, resolve } from "node:path";
 import {
   getProjectDiscoverers,
+  installedPluginIds,
   isRouteBuilder,
+  rcError,
   type CraftConfig,
   type Logger,
 } from "@routecraft/routecraft";
@@ -36,7 +39,7 @@ import {
  *
  * @param dir - Project root, defaulting to the current directory
  * @returns Exit 0 with the description, or 1 when `craft start` could not
- *   load the project either: what was found up to there, and why it stopped
+ *   load the project either: what was found, and why it stopped
  */
 export async function infoCommand(
   dir: string | undefined,
@@ -73,7 +76,7 @@ export async function infoCommand(
     config = await withFolderPlugins(root, contentRoot, config);
     found.push(
       "Plugins",
-      ...plugins(config),
+      ...installedPluginIds(config).map(indent),
       ...notes.splice(0).map(indent),
       "",
     );
@@ -82,15 +85,25 @@ export async function infoCommand(
     if (notes.length > 0) {
       found.push("Skills and agents", ...notes.splice(0).map(indent), "");
     }
+    await toolingOf(config);
 
     const capabilities = await loadCapabilities(
       root,
       contentRoot,
       config.logger!,
     );
-    found.push("Capabilities", ...routes(capabilities));
+    const rows = routes(capabilities);
+    found.push("Capabilities", ...table(rows));
     notes.length = 0;
-    await toolingOf(config);
+    const twice = rows.find(({ id }, at) =>
+      rows.some((other, index) => index < at && other.id === id),
+    );
+    if (twice !== undefined) {
+      const files = rows.filter(({ id }) => id === twice.id);
+      throw rcError("RC1002", undefined, {
+        message: `Duplicate route id: ${twice.id} (${files.map(({ where }) => where).join(", ")})`,
+      });
+    }
     return { code: 0, output: found.join("\n") };
   } catch (error: unknown) {
     // What the discoverers said before one of them failed.
@@ -135,17 +148,20 @@ function folders(contentRoot: string): string[] {
   );
 }
 
-function plugins(config: CraftConfig): string[] {
-  const ids = (config.plugins ?? []).map(({ id }) => id);
-  return ids.length === 0 ? [indent("none")] : ids.map(indent);
+interface RouteRow {
+  readonly id: string;
+  readonly where: string;
 }
 
-function routes(capabilities: readonly LoadedCapability[]): string[] {
-  const rows = capabilities.flatMap(({ where, routes }) =>
+function routes(capabilities: readonly LoadedCapability[]): RouteRow[] {
+  return capabilities.flatMap(({ where, routes }) =>
     routes
       .flatMap((route) => (isRouteBuilder(route) ? route.build() : [route]))
       .map(({ id }) => ({ id, where })),
   );
+}
+
+function table(rows: readonly RouteRow[]): string[] {
   if (rows.length === 0) return [indent("none")];
   const width = Math.max(...rows.map(({ id }) => id.length));
   return rows.map(({ id, where }) => indent(`${id.padEnd(width)}  ${where}`));

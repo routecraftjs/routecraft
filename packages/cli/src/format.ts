@@ -8,6 +8,7 @@
  * without the caller unwrapping anything first.
  */
 
+import { formatDuration } from "./tui/utils.js";
 import type {
   ArgvRouteHelp,
   CallerRefusal,
@@ -390,7 +391,7 @@ export function renderExchanges(
       exchange.routeId,
       exchange.status,
       exchange.startedAt,
-      took(exchange.durationMs),
+      formatDuration(exchange.durationMs),
       exchange.errorCode ?? "",
     ]),
   );
@@ -412,7 +413,10 @@ export function renderExchange(
     ["status", exchange.status],
     ["started", exchange.startedAt],
     ["ended", exchange.completedAt],
-    ["duration", took(exchange.durationMs) || null],
+    [
+      "duration",
+      exchange.durationMs === null ? null : formatDuration(exchange.durationMs),
+    ],
     ["journey", exchange.correlationId],
     ["caused by", exchange.causationId],
     ["ran as", exchange.principal?.subject ?? null],
@@ -435,20 +439,12 @@ export function renderExchange(
       step.operation,
       step.adapter ?? "",
       step.outcome,
-      took(step.offsetMs),
-      took(step.durationMs),
+      formatDuration(step.offsetMs),
+      formatDuration(step.durationMs),
       String(step.attempt),
     ]),
   );
   return `${lines.join("\n")}\n\n${steps}`;
-}
-
-/** A length of time in the unit it reads best in; blank when it has none yet. */
-function took(ms: number | null): string {
-  if (ms === null) return "";
-  return ms < 1000
-    ? `${String(Math.round(ms))}ms`
-    : `${(ms / 1000).toFixed(1)}s`;
 }
 
 /** Render one route, optionally alongside its health component. */

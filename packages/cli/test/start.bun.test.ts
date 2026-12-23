@@ -447,6 +447,51 @@ describe("CLI start command", () => {
   });
 
   /**
+   * @case A bare --once that times out says nothing fired
+   * @preconditions One route whose source never fires, a timeout and no route named
+   * @expectedResult The message says no route produced an exchange
+   */
+  test("a bare --once times out naming the project", async () => {
+    const root = makeProject({
+      "craft.config.ts": EMPTY_CONFIG,
+      "capabilities/inbox.ts": [
+        `import { craft, direct, noop } from "@routecraft/routecraft";`,
+        `export default craft().id("inbox").from(direct()).to(noop());`,
+        "",
+      ].join("\n"),
+    });
+    const result = await startCommand(root, { once: true, timeoutMs: 250 });
+    expect(result.success === false && result.message).toMatch(
+      /Nothing in this project produced one;/,
+    );
+  });
+
+  /**
+   * @case --once names a route its predicate keeps off
+   * @preconditions A disabled route beside one that holds the context open, and no --timeout
+   * @expectedResult The command fails with the predicate's reason instead of waiting for ever
+   */
+  test("--once <routeId> refuses to wait for a disabled route", async () => {
+    const root = makeProject({
+      "craft.config.ts": EMPTY_CONFIG,
+      "capabilities/off.ts": [
+        `import { craft, simple, noop } from "@routecraft/routecraft";`,
+        `export default craft().id("off").enabled(() => "no key").from(simple("x")).to(noop());`,
+        "",
+      ].join("\n"),
+      "capabilities/inbox.ts": [
+        `import { craft, direct, noop } from "@routecraft/routecraft";`,
+        `export default craft().id("inbox").from(direct()).to(noop());`,
+        "",
+      ].join("\n"),
+    });
+    const result = await startCommand(root, { once: "off" });
+    expect(result.success === false && result.message).toMatch(
+      /"off" is disabled.*no key/,
+    );
+  });
+
+  /**
    * @case A config file with no default export fails rather than booting empty
    * @preconditions craft.config.ts exports a wrongly-named const
    * @expectedResult RC1120 naming the expected export, not a silent empty config

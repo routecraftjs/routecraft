@@ -77,8 +77,8 @@ describe("the craft command surface", () => {
 
   /**
    * @case A directory after a bare --once stays the project to start
-   * @preconditions A project whose one route takes its id from the project's own .env; `craft start --once <dir>`, then `craft start <dir> --once <routeId>` with the id and with a typo
-   * @expectedResult Both start the project and exit 0, the .env read from it in either order; the typo exits non-zero and names the route that exists
+   * @preconditions A project whose one route takes its id from the project's own .env; `craft start --once <dir>`, then `craft start <dir> --once <routeId>` with the id and with a typo; `craft info <dir> --env <file>`; inside the project, --once with the name of a nested project
+   * @expectedResult Both start the project and exit 0, the .env read from it in either order; the typo exits non-zero and names the route that exists; info lists the id the named file gives; the nested project's name is read as a route id
    */
   test("start --once takes a route id and still takes a directory", () => {
     const root = join(import.meta.dir, `tmp-commands-once-${Date.now()}`);
@@ -100,18 +100,33 @@ describe("the craft command surface", () => {
         "",
       ].join("\n"),
     );
-    const start = (...args: string[]) =>
-      spawnSync("bun", [ENTRY, "start", ...args, "--timeout", "10s"], {
-        cwd: import.meta.dir,
+    mkdirSync(join(root, "nested"));
+    writeFileSync(
+      join(root, "nested", "craft.config.ts"),
+      `export { default } from "../craft.config.ts";\n`,
+    );
+    writeFileSync(join(root, "other.env"), "ONCE_ROUTE_ID=from-other\n");
+    const craft = (cwd: string, ...args: string[]) =>
+      spawnSync("bun", [ENTRY, ...args], {
+        cwd,
         encoding: "utf8",
         env: { ...process.env, CRAFT_LOG_LEVEL: "silent" },
       });
+    const start = (...args: string[]) =>
+      craft(import.meta.dir, "start", ...args, "--timeout", "10s");
     try {
       expect(start("--once", root).status).toBe(0);
       expect(start(root, "--once", "from-env").status).toBe(0);
       const typo = start(root, "--once", "from-evn");
       expect(typo.status).not.toBe(0);
       expect(typo.stderr).toContain("from-env");
+      expect(
+        craft(import.meta.dir, "info", root, "--env", join(root, "other.env"))
+          .stdout,
+      ).toContain("from-other");
+      const nested = craft(root, "start", "--once", "nested");
+      expect(nested.status).not.toBe(0);
+      expect(nested.stderr).toContain('"nested"');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -218,9 +218,10 @@ one, the command exits non-zero saying nothing reached a terminal outcome in tim
 
 Name a route to wait for that one: on a project with a heartbeat timer beside the route you meant
 to exercise, a bare `--once` settles on whichever fires first. An id the project does not have is
-refused before anything starts, with the ids it does have. The other routes still run while the
-command waits. A value that is itself a project directory is read as `[dir]`, so
-`craft start --once ./apps/eywa` starts that project.
+refused before anything starts, with the ids it does have, and a route its `.enabled()` keeps off
+fails the command with the reason. The other routes still run while the command waits. A value that is
+itself a project directory is read as `[dir]`, so `craft start --once ./apps/eywa` starts that project;
+inside a project, write such a directory as a path (`./eywa`), because a bare word there is a route id.
 
 A project with a server ingress (`http`, `direct`, `mcp`) never finishes starting by design, which
 is why `--once` races the first exchange against startup rather than waiting for startup to
@@ -240,13 +241,14 @@ craft info [dir] [--env <.env path>] [--profile <name>]
 ```
 
 It prints the config file and the content root it picked, each convention folder and whether it was
-found, the plugins `craft.config.ts` and `plugins/` install, what `skills/` and `agents/` contribute,
+found, the plugins `craft.config.ts` and `plugins/` install (the framework's own defaults included), what `skills/` and `agents/` contribute,
 and every route id with the file it came from. Use it when a capability or an agent is not picked up:
 a file `start` does not see is missing from the list.
 
 It imports the project's modules, as `start` does, so code at the top level of a module runs. No
 plugin is bound and no route is started. When something fails to load, it prints what it found up to
-there with the error `start` would give, and exits `1`.
+there with the error `start` would give, and exits `1`. A fault that shows only when a plugin is bound
+or a route starts, such as a port in use, is not found here.
 
 ### exec
 

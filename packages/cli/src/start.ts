@@ -92,6 +92,7 @@ export async function startCommand(
   options: StartOptions = {},
 ): Promise<CommandOutcome> {
   const root = resolve(process.cwd(), dir ?? ".");
+  const onceRoute = typeof options.once === "string" ? options.once : undefined;
   const configPath = locateProject(root);
   if (typeof configPath !== "string") return fail(configPath.error);
 
@@ -127,8 +128,8 @@ export async function startCommand(
     }
 
     const { context } = await builder.build();
-    if (typeof options.once === "string") {
-      const refusal = refuseUnknownRoute(context, options.once);
+    if (onceRoute !== undefined) {
+      const refusal = refuseUnknownRoute(context, onceRoute);
       if (refusal !== undefined) {
         await context.stop();
         return fail(refusal, log);
@@ -140,12 +141,10 @@ export async function startCommand(
     // emits synchronously before it yields, so anything installed after
     // the call can miss the very events it exists to observe.
     const startupErrors = watchStartupErrors(context);
-    const firstExchange = options.once
-      ? watchFirstExchange(
-          context,
-          typeof options.once === "string" ? options.once : undefined,
-        )
-      : undefined;
+    const firstExchange =
+      onceRoute !== undefined || options.once === true
+        ? watchFirstExchange(context, onceRoute)
+        : undefined;
 
     try {
       // `context.start()` deliberately never resolves while a server
@@ -169,9 +168,9 @@ export async function startCommand(
       if (outcome === "drained") {
         await started;
         const startup = reportStartup(startupErrors.read(), log);
-        return startup.success && typeof options.once === "string"
+        return startup.success && onceRoute !== undefined
           ? fail(
-              `Every route finished and "${options.once}" produced no exchange.`,
+              `Every route finished and "${onceRoute}" produced no exchange.`,
               log,
             )
           : startup;
@@ -181,8 +180,21 @@ export async function startCommand(
         // Same reason as the shutdown path below: a route rejecting during
         // stop must not turn a diagnosed timeout into an unhandled rejection.
         await started.catch(() => undefined);
+        const why =
+          onceRoute === undefined
+            ? "Nothing in this project produced one; check that a source actually fires"
+            : `Route "${onceRoute}" produced none; check that its source actually fires`;
         return fail(
-          `No exchange reached a terminal outcome within ${String(timeout)}ms. ${typeof options.once === "string" ? `Route "${options.once}"` : "Nothing in this project"} produced none; check that ${typeof options.once === "string" ? "its" : "a"} source actually fires, or raise --timeout.`,
+          `No exchange reached a terminal outcome within ${String(timeout)}ms. ${why}, or raise --timeout.`,
+          log,
+        );
+      }
+      if (outcome === "disabled") {
+        const reason = context.disabledRoutes().get(onceRoute!);
+        await context.stop();
+        await started.catch(() => undefined);
+        return fail(
+          `Route "${onceRoute}" is disabled by its enabled() predicate, so --once would wait for nothing${reason === undefined ? "." : `: ${reason}`}`,
           log,
         );
       }
@@ -476,11 +488,15 @@ function refuseUnknownRoute(
 /** How the first exchange ended, for the `--once` shutdown decision. */
 type ExchangeOutcome = "completed" | "failed" | "dropped" | "deferred";
 
+/** What ends the `--once` wait; `disabled` is a named route that was not started. */
+type OnceOutcome = ExchangeOutcome | "disabled";
+
 /**
  * Resolve on the first exchange that reaches a terminal outcome, on any
- * route or on `routeId` alone. `--once` treats a failure, a drop and a deferral as terminal
- * alongside a completion, so a CI smoke check reports instead of
- * hanging until it is killed.
+ * route or on `routeId` alone. `--once` treats a failure, a drop and a
+ * deferral as terminal alongside a completion, so a CI smoke check reports
+ * instead of hanging until it is killed. For the same reason a `routeId`
+ * that `.enabled()` keeps from starting ends the wait at once.
  *
  * A deferral is terminal for the run that produced it: the exchange
  * defers durably and `route:exchange:deferred` takes the place of
@@ -495,17 +511,27 @@ type ExchangeOutcome = "completed" | "failed" | "dropped" | "deferred";
 function watchFirstExchange(
   context: CraftContext,
   routeId: string | undefined,
-): Promise<ExchangeOutcome> {
+): Promise<OnceOutcome> {
   return new Promise((settle) => {
     const offs: Array<() => void> = [];
+    const end = (outcome: OnceOutcome): void => {
+      for (const off of offs) off();
+      settle(outcome);
+    };
     const finish =
       (outcome: ExchangeOutcome) =>
       (event: { details: { routeId: string } }): void => {
-        if (routeId !== undefined && event.details.routeId !== routeId) return;
-        for (const off of offs) off();
-        settle(outcome);
+        if (routeId === undefined || event.details.routeId === routeId) {
+          end(outcome);
+        }
       };
     offs.push(
+      // Emitted once every predicate was asked and before a route starts.
+      context.on("context:started", () => {
+        if (routeId !== undefined && !context.isRouteEnabled(routeId)) {
+          end("disabled");
+        }
+      }),
       context.on("route:exchange:completed", finish("completed")),
       context.on("route:exchange:failed", finish("failed")),
       context.on("route:exchange:dropped", finish("dropped")),
