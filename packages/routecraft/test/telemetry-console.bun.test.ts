@@ -694,6 +694,48 @@ describe("retention by age", () => {
   });
 
   /**
+   * @case A store opens with far more past its age than one slice removes
+   * @preconditions 10,000 exchanges and events 40 days old and one of today, opened with a 30d age; a second store closed while its pass is paused
+   * @expectedResult Opening leaves part of the backlog, the thread runs other work while the rest goes, and only today's row stays; closing ends the pass without an error
+   */
+  test("prunes a backlog in slices that share the thread", async () => {
+    const now = Date.now();
+    const old = new Date(now - 40 * DAY).toISOString();
+    const w = await writer();
+    conn!.db.exec("BEGIN");
+    const event = conn!.db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c', 'route:exchange:started', '{}', ?)",
+    );
+    for (let i = 0; i < 10_000; i++) {
+      w.writeExchange(`old-${i}`, "r", "c", `old-${i}`, old);
+      event.run(old, `old-${i}`);
+    }
+    w.writeExchange("today", "r", "c", "today", new Date(now).toISOString());
+    conn!.db.exec("COMMIT");
+    conn!.close();
+    const retention = { exchanges: 30 * DAY, events: 30 * DAY };
+    (await SqliteConnection.open({ dbPath, retention }))!.close();
+    conn = (await SqliteConnection.open({ dbPath, retention }))!;
+    const left = () =>
+      (
+        conn!.db.prepare("SELECT COUNT(*) AS n FROM exchanges").get() as {
+          n: number;
+        }
+      ).n;
+    expect(left()).toBeGreaterThan(1);
+    let turns = 0;
+    while (left() > 1) {
+      await new Promise((r) => setTimeout(r, 1));
+      turns++;
+    }
+    expect(turns).toBeGreaterThan(1);
+    expect(conn.db.prepare("SELECT id FROM exchanges").all()).toEqual([
+      { id: "today" },
+    ]);
+    expect(conn.db.prepare("SELECT id FROM events").all()).toEqual([]);
+  });
+
+  /**
    * @case Two connections in one process share a database file
    * @preconditions Connection A marks context "live" and holds an unfinished 40 day old row there; context "gone" holds an unfinished 40 day old row no one runs; connection B opens the same file and prunes with a 30d exchange age, then A closes and B prunes again
    * @expectedResult B's first prune keeps A's running row and removes the crashed one; once A closes, B's next prune removes A's row too

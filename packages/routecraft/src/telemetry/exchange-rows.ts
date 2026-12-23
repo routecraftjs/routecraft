@@ -89,6 +89,7 @@ export function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
  * is kept off its own with a unary `+`. Without statistics SQLite cannot tell
  * two such indexes apart, and can walk every completed run to find one journey.
  * A tag comes late because its index holds no time: all its runs are read.
+ * A route and a principal lead together, through the index on both.
  */
 const LEADS = [
   "ids",
@@ -141,7 +142,9 @@ export function exchangeWhere(
     (key) => filter[key] !== undefined && (!sliced || SLICE_LEADS.has(key)),
   );
   const column = (key: ExchangeLead, name: string): string =>
-    key === lead ? name : `+${name}`;
+    key === lead || (key === "principal" && lead === "routeId")
+      ? name
+      : `+${name}`;
   const where: string[] = [];
   const params: unknown[] = [];
   let possible = true;

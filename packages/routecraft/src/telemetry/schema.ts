@@ -230,6 +230,14 @@ export const CREATE_EXCHANGES_PRINCIPAL_INDEX = sparseIndex(
   "principal_subject",
 );
 
+/**
+ * Index for one person's runs on one route. The principal index serves the
+ * person alone: it reads their runs on every route in time order.
+ */
+export const CREATE_EXCHANGES_PRINCIPAL_ROUTE_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_exchanges_principal_route_started ON exchanges(principal_subject, route_id, started_at, status)
+  WHERE principal_subject IS NOT NULL`;
+
 /** Index for the actor filter. */
 export const CREATE_EXCHANGES_ACTOR_INDEX = sparseIndex(
   "actor",
@@ -414,6 +422,7 @@ export const POST_MIGRATION_DDL = [
   CREATE_EVENTS_CORRELATION_ID_INDEX,
   CREATE_EXCHANGES_CAUSATION_INDEX,
   CREATE_EXCHANGES_PRINCIPAL_INDEX,
+  CREATE_EXCHANGES_PRINCIPAL_ROUTE_INDEX,
   CREATE_EXCHANGES_ACTOR_INDEX,
   CREATE_EXCHANGES_CLIENT_INDEX,
   CREATE_EXCHANGES_ERROR_CODE_INDEX,

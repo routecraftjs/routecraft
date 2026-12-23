@@ -55,8 +55,14 @@ const SQLITE_CONSUMER = "telemetry (sqlite)";
 /** How long a write waits on another connection's lock. */
 const BUSY_TIMEOUT_MS = 5_000;
 
-/** Rows one prune statement removes before it yields the write lock. */
-const PRUNE_BATCH = 5_000;
+/**
+ * Rows, exchanges or traces one prune statement takes before it yields the
+ * write lock.
+ */
+const PRUNE_BATCH = 200;
+
+/** How long a prune holds the thread before it pauses, give or take one batch. */
+const PRUNE_SLICE_MS = 20;
 
 /**
  * Default prune interval in milliseconds (60 seconds).
@@ -93,6 +99,8 @@ export class SqliteConnection {
   readonly db: TelemetryDatabase;
   readonly logger: Pick<Logger, "warn"> | undefined;
   private pruneTimer: ReturnType<typeof setInterval> | undefined;
+  /** The rest of a pass that ran out of its slice. */
+  private pruneRest: ReturnType<typeof setTimeout> | undefined;
   /** Contexts in this process writing to the same file, whose unfinished rows stay. */
   private readonly live: Set<string>;
   private readonly dbPath: string;
@@ -218,17 +226,49 @@ export class SqliteConnection {
    * and hour rollups have a span even when every age is off.
    */
   private startPruning(retention: RetentionMs): void {
-    this.prune(retention, Date.now());
-    this.pruneTimer = setInterval(
-      () => this.prune(retention, Date.now()),
-      PRUNE_INTERVAL_MS,
-    );
+    const pass = (): void => {
+      if (this.pruneRest === undefined) {
+        this.pruneFor(this.pruneBatches(retention, Date.now()));
+      }
+    };
+    pass();
+    this.pruneTimer = setInterval(pass, PRUNE_INTERVAL_MS);
     this.pruneTimer.unref();
+  }
+
+  /**
+   * Run a pass for {@link PRUNE_SLICE_MS} and leave the rest for after a
+   * pause as long, so a large backlog shares the thread with the exchanges in
+   * flight. A pass ends before the next one starts.
+   */
+  private pruneFor(pass: Iterator<void>): void {
+    const until = performance.now() + PRUNE_SLICE_MS;
+    this.pruneRest = undefined;
+    while (!pass.next().done) {
+      if (performance.now() < until) continue;
+      this.pruneRest = setTimeout(() => this.pruneFor(pass), PRUNE_SLICE_MS);
+      this.pruneRest.unref();
+      return;
+    }
+  }
+
+  /**
+   * Run a whole retention pass at once, however long it takes.
+   *
+   * @param retention - Ages in milliseconds; absent or `0` keeps that kind
+   * @param nowMs - The moment ages are measured from
+   *
+   * @internal
+   */
+  prune(retention: RetentionMs, nowMs: number): void {
+    const batches = this.pruneBatches(retention, nowMs);
+    while (!batches.next().done);
   }
 
   /**
    * Delete rows older than their kind's age, in batches of
    * {@link PRUNE_BATCH} so the writer never waits on one long transaction.
+   * Yields after each batch, with no transaction open.
    *
    * An exchange's age runs from when it ended, so a long run is not dropped
    * while it still writes, and a parked (`deferred`) exchange stays until it
@@ -245,10 +285,11 @@ export class SqliteConnection {
    *
    * @param retention - Ages in milliseconds; absent or `0` keeps that kind
    * @param nowMs - The moment ages are measured from
-   *
-   * @internal
    */
-  prune(retention: RetentionMs, nowMs: number): void {
+  private *pruneBatches(
+    retention: RetentionMs,
+    nowMs: number,
+  ): Generator<void, void> {
     const cutoff = (ms: number | undefined): string | undefined =>
       ms ? new Date(nowMs - ms).toISOString() : undefined;
     const exchanges = cutoff(retention.exchanges);
@@ -267,7 +308,7 @@ export class SqliteConnection {
               ? Math.min(kept, retention.rollups)
               : kept;
         if (!ms) continue;
-        this.pruneBatches(
+        yield* this.deleteBatches(
           `DELETE FROM rollups WHERE rowid IN (
              SELECT rowid FROM rollups WHERE resolution = ? AND bucket_start < ?
              LIMIT ${PRUNE_BATCH})`,
@@ -275,24 +316,27 @@ export class SqliteConnection {
         );
       }
       if (logs !== undefined) {
-        this.pruneBatches(
+        yield* this.deleteBatches(
           `DELETE FROM logs WHERE id IN (
              SELECT id FROM logs WHERE timestamp < ? LIMIT ${PRUNE_BATCH})`,
           [logs],
         );
       }
-      if (exchanges !== undefined) this.pruneExchanges(exchanges);
+      if (exchanges !== undefined) yield* this.pruneExchanges(exchanges);
       if (events !== undefined) {
-        this.pruneBatches(
+        // After the traces, so few events past the age are left to look
+        // through. The unary + keeps the read on the time index: the trace
+        // index would walk every event without an exchange.
+        yield* this.pruneTraces(events);
+        yield* this.deleteBatches(
           `DELETE FROM events WHERE id IN (
-             SELECT id FROM events WHERE exchange_id IS NULL AND timestamp < ?
+             SELECT id FROM events WHERE +exchange_id IS NULL AND timestamp < ?
              LIMIT ${PRUNE_BATCH})`,
           [events],
         );
-        this.pruneTraces(events);
       }
       if (snapshots !== undefined) {
-        this.pruneBatches(
+        yield* this.deleteBatches(
           `DELETE FROM exchange_snapshots WHERE rowid IN (
              SELECT rowid FROM exchange_snapshots
              WHERE julianday(captured_at) < julianday(?) LIMIT ${PRUNE_BATCH})`,
@@ -309,7 +353,7 @@ export class SqliteConnection {
     }
   }
 
-  private pruneExchanges(cutoff: string): void {
+  private *pruneExchanges(cutoff: string): Generator<void, void> {
     this.db.exec(
       "CREATE TEMP TABLE IF NOT EXISTS prune_exchanges (id TEXT NOT NULL, context_id TEXT NOT NULL)",
     );
@@ -323,11 +367,10 @@ export class SqliteConnection {
     );
     const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_exchanges");
     const batch = "SELECT id, context_id FROM prune_exchanges";
-    const live = JSON.stringify([...this.live]);
     for (;;) {
       this.db.exec("BEGIN IMMEDIATE");
       this.db.exec("DELETE FROM prune_exchanges");
-      pick.run(cutoff, cutoff, live);
+      pick.run(cutoff, cutoff, JSON.stringify([...this.live]));
       const { n } = picked.get() as { n: number };
       this.db.exec(
         `DELETE FROM events WHERE (exchange_id, context_id) IN (${batch});
@@ -337,6 +380,7 @@ export class SqliteConnection {
       );
       this.db.exec("COMMIT");
       if (n < PRUNE_BATCH) return;
+      yield;
     }
   }
 
@@ -344,15 +388,19 @@ export class SqliteConnection {
    * Remove whole traces: each batch picks exchanges whose newest event is
    * past the cutoff and deletes all their events in one statement, so no
    * reader or crash ever sees a trace with its front cut off.
+   *
+   * The unary `+` keeps `DISTINCT` off the trace index: SQLite would read
+   * all of it to get the pairs in order, instead of the few events past the
+   * cutoff.
    */
-  private pruneTraces(cutoff: string): void {
+  private *pruneTraces(cutoff: string): Generator<void, void> {
     this.db.exec(
       "CREATE TEMP TABLE IF NOT EXISTS prune_traces (exchange_id TEXT NOT NULL, context_id TEXT NOT NULL)",
     );
     const pick = this.db.prepare(
       `INSERT INTO prune_traces (exchange_id, context_id)
-       SELECT DISTINCT e.exchange_id, e.context_id FROM events e
-       WHERE e.exchange_id IS NOT NULL AND e.timestamp < ?
+       SELECT DISTINCT +e.exchange_id, +e.context_id FROM events e
+       WHERE +e.exchange_id IS NOT NULL AND e.timestamp < ?
          AND NOT EXISTS (SELECT 1 FROM events n
            WHERE n.exchange_id = e.exchange_id
              AND n.context_id = e.context_id AND n.timestamp >= ?)
@@ -363,11 +411,10 @@ export class SqliteConnection {
        LIMIT ${PRUNE_BATCH}`,
     );
     const picked = this.db.prepare("SELECT COUNT(*) AS n FROM prune_traces");
-    const live = JSON.stringify([...this.live]);
     for (;;) {
       this.db.exec("BEGIN IMMEDIATE");
       this.db.exec("DELETE FROM prune_traces");
-      pick.run(cutoff, cutoff, live);
+      pick.run(cutoff, cutoff, JSON.stringify([...this.live]));
       const { n } = picked.get() as { n: number };
       this.db.exec(
         `DELETE FROM events WHERE (exchange_id, context_id) IN (
@@ -375,13 +422,14 @@ export class SqliteConnection {
       );
       this.db.exec("COMMIT");
       if (n < PRUNE_BATCH) return;
+      yield;
     }
   }
 
-  private pruneBatches(
+  private *deleteBatches(
     sql: string,
     params: ReadonlyArray<string | number>,
-  ): void {
+  ): Generator<void, void> {
     const remove = this.db.prepare(sql);
     const changed = this.db.prepare("SELECT changes() AS n");
     for (;;) {
@@ -390,6 +438,7 @@ export class SqliteConnection {
       const { n } = changed.get() as { n: number };
       this.db.exec("COMMIT");
       if (n < PRUNE_BATCH) return;
+      yield;
     }
   }
 
@@ -413,6 +462,7 @@ export class SqliteConnection {
       clearInterval(this.pruneTimer);
       this.pruneTimer = undefined;
     }
+    clearTimeout(this.pruneRest);
     try {
       this.db.close();
     } catch {

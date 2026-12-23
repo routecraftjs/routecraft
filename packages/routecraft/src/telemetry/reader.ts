@@ -685,19 +685,27 @@ export class SqliteTelemetryReader implements TelemetryReader {
     if (!this.shape.events) return { items: [] };
     const limit = pageLimit(query.limit);
     const order = query.order ?? "desc";
+    // An exchange or a journey has few events and its own index leads; any
+    // other read walks the events by id, within one name when names are asked.
+    const narrowed =
+      query.exchangeId !== undefined || query.correlationId !== undefined;
     const where: string[] = [];
     const params: unknown[] = [];
     if (query.after !== undefined) {
       where.push("id > ?");
       params.push(query.after);
     }
-    if (query.from !== undefined) {
-      where.push("timestamp >= ?");
-      params.push(isoTime(query.from, "from"));
+    const from =
+      query.from === undefined ? undefined : isoTime(query.from, "from");
+    const to = query.to === undefined ? undefined : isoTime(query.to, "to");
+    const timestamp = narrowed ? "timestamp" : "+timestamp";
+    if (from !== undefined) {
+      where.push(`${timestamp} >= ?`);
+      params.push(from);
     }
-    if (query.to !== undefined) {
-      where.push("timestamp < ?");
-      params.push(isoTime(query.to, "to"));
+    if (to !== undefined) {
+      where.push(`${timestamp} < ?`);
+      params.push(to);
     }
     const scope = eventScope(query);
     if (query.cursor !== undefined) {
@@ -721,16 +729,15 @@ export class SqliteTelemetryReader implements TelemetryReader {
       );
       params.push(query.correlationId, query.correlationId);
     }
-    if (query.names !== undefined) {
-      if (query.names.length === 0) return { items: [] };
-      const name =
-        query.exchangeId === undefined
-          ? "event_name"
-          : this.besideExchange("event_name");
-      where.push(`${name} IN (SELECT value FROM json_each(?))`);
+    if (query.names?.length === 0) return { items: [] };
+    const names = narrowed ? undefined : this.eventNames(query);
+    if (names === undefined && query.names !== undefined) {
+      where.push(
+        `${this.besideExchange("event_name")} IN (SELECT value FROM json_each(?))`,
+      );
       params.push(JSON.stringify(query.names));
     }
-    if (query.namePrefix !== undefined) {
+    if (names === undefined && query.namePrefix !== undefined) {
       where.push("event_name LIKE ? ESCAPE '\\'");
       params.push(`${escapeLike(query.namePrefix)}%`);
     }
@@ -758,18 +765,90 @@ export class SqliteTelemetryReader implements TelemetryReader {
         params.push(value);
       }
     }
+    if (names?.length === 0) return { items: [] };
+    if (!narrowed && (from !== undefined || to !== undefined)) {
+      const ids = this.eventWindow(from, to);
+      if (ids === null) return { items: [] };
+      if (ids !== undefined) {
+        where.push("id BETWEEN ? AND ?");
+        params.push(ids.first, ids.last);
+      }
+    }
+    const byId = `ORDER BY id ${order === "desc" ? "DESC" : "ASC"} LIMIT ?`;
+    // The page is picked name by name: over several names at once the name
+    // index is not in id order, and SQLite reads every match to sort them.
+    const picked =
+      names === undefined
+        ? where
+        : [
+            `id IN (${names
+              .map(
+                () =>
+                  `SELECT * FROM (SELECT id FROM events
+                   WHERE ${["event_name = ?", ...where].join(" AND ")} ${byId})`,
+              )
+              .join(" UNION ALL ")})`,
+          ];
     const rows = this.db
       .prepare(
         `SELECT ${this.eventColumns()} FROM events
-         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-         ORDER BY id ${order === "desc" ? "DESC" : "ASC"} LIMIT ?`,
+         ${picked.length > 0 ? `WHERE ${picked.join(" AND ")}` : ""} ${byId}`,
       )
-      .all(...params, limit + 1) as TelemetryEventRecord[];
+      .all(
+        ...(names?.flatMap((name) => [name, ...params, limit + 1]) ?? params),
+        limit + 1,
+      ) as TelemetryEventRecord[];
     const items = rows.slice(0, limit);
     const last = items[items.length - 1];
     return rows.length > limit && last
       ? { items, next: encodeCursor(String(last.id), scope) }
       : { items };
+  }
+
+  /**
+   * The names to read one by one for a name filter: undefined without one, or
+   * with more names than {@link MAX_NAME_BRANCHES}. A prefix is matched
+   * against the stored names, found by stepping through the name index from
+   * one name to the next.
+   */
+  private eventNames(query: TelemetryEventQuery): string[] | undefined {
+    let names = query.names && [...new Set(query.names)];
+    if (query.namePrefix !== undefined) {
+      const stored = this.statement(
+        "eventNamesByPrefix",
+        `WITH RECURSIVE stored(name) AS (
+           SELECT MIN(event_name) FROM events
+           UNION ALL
+           SELECT (SELECT MIN(event_name) FROM events WHERE event_name > name)
+           FROM stored WHERE name IS NOT NULL)
+         SELECT name FROM stored WHERE name LIKE ? ESCAPE '\\'`,
+      ).all(`${escapeLike(query.namePrefix)}%`) as Array<{ name: string }>;
+      const asked = names && new Set(names);
+      names = stored
+        .map(({ name }) => name)
+        .filter((name) => asked?.has(name) ?? true);
+    }
+    return names && names.length <= MAX_NAME_BRANCHES ? names : undefined;
+  }
+
+  /**
+   * The first and last id of the events in a time window; null when it holds
+   * none, undefined when it holds more than {@link WINDOW_PROBE}. Such a
+   * window fills a page soon after the walk enters it, and finding its bounds
+   * would read all of it.
+   */
+  private eventWindow(
+    from: string | undefined,
+    to: string | undefined,
+  ): { first: number; last: number } | null | undefined {
+    const { n, first, last } = this.statement(
+      "eventWindow",
+      `SELECT COUNT(*) AS n, MIN(id) AS first, MAX(id) AS last FROM (
+         SELECT id FROM events WHERE timestamp >= ? AND timestamp < ?
+         LIMIT ${WINDOW_PROBE + 1})`,
+    ).get(from ?? "", to ?? "~") as { n: number; first: number; last: number };
+    if (n === 0) return null;
+    return n > WINDOW_PROBE ? undefined : { first, last };
   }
 
   lastEventId(): number {
@@ -1117,6 +1196,12 @@ function readShape(db: SqliteDatabase): StoreShape {
     logs: tables.has("logs"),
   };
 }
+
+/** Names read one by one; SQLite allows 500 selects in one statement. */
+const MAX_NAME_BRANCHES = 100;
+
+/** Events counted to find the ids a time window spans. */
+const WINDOW_PROBE = 10_000;
 
 /** Upper bounds that keep a traffic window allocatable and inside the dates `toISOString` accepts. */
 const MAX_TRAFFIC_BUCKETS = 10_000;
