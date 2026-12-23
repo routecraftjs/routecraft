@@ -441,7 +441,7 @@ The [telemetry plugin](/docs/introduction/monitoring) serves its store's reads a
 | `GET /ops/exchanges` | `route`, `status`, `from`, `to`, `correlationId`, `errorCode`, `subject` (with `issuer`), `id` (repeatable, at most 100), `limit`, `after` |
 | `GET /ops/exchanges/{id}` | `contextId`, to pick one run when several contexts recorded the same id; the latest otherwise |
 | `GET /ops/exchanges/{id}/snapshot` | `contextId`, as on the exchange |
-| `GET /ops/exchanges/{id}/snapshot/events` | `contextId`, to read one run; every run of the id otherwise. `limit` (20), `after` |
+| `GET /ops/exchanges/{id}/snapshot/events` | `contextId`, to read one run; every run of the id otherwise. `limit` (20, at most 100), `after` |
 | `GET /ops/events/history` | `afterId`, `from`, `to`, `order` (`desc` by default), `exchangeId` (repeatable), `correlationId`, `name` (repeatable), `namePrefix`, `nameContains`, `limit`, `after` |
 | `GET /ops/metrics` and `GET /ops/metrics/routes` | `windowSeconds`, the recent window averages and percentiles cover (300 by default) |
 | `GET /ops/metrics/traffic` | `buckets` (60), `bucketSeconds` (5), `route` |

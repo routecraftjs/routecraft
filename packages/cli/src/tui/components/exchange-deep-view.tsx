@@ -56,12 +56,7 @@ export function ExchangeDeepView({
   const hasSnapshot = snapshot !== null;
   const jsonLines = hasSnapshot
     ? buildSnapshotLines(snapshot, jsonWidth)
-    : [
-        "[Snapshots not captured]",
-        "",
-        "Enable with:",
-        "  telemetry: { sqlite: { captureSnapshots: true } }",
-      ];
+    : ["[Not stored: not captured, left out for this route, or past its age]"];
 
   // Clamp so overscrolling past the last line cannot blank the panel or
   // report an out-of-range line window.

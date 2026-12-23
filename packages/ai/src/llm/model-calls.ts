@@ -42,8 +42,6 @@ export interface ModelCall {
 export interface ModelText {
   readonly text?: string;
   readonly reasoning?: string;
-  /** Set by a store that cut the text or the reasoning at its limit. */
-  readonly truncated?: true;
 }
 
 /**

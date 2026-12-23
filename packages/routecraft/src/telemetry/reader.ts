@@ -106,7 +106,10 @@ export interface TelemetryEventSnapshot {
   readonly eventName: string;
   readonly timestamp: string;
   readonly contextId: string;
-  /** The `_snapshot` payload as JSON text. */
+  /**
+   * The `_snapshot` payload as JSON text. A model's text cut at
+   * `maxSnapshotBytes` has `truncated: true` beside it.
+   */
   readonly snapshot: string;
 }
 
@@ -945,7 +948,8 @@ export class SqliteTelemetryReader implements TelemetryReader {
       `SELECT id, event_name AS eventName, timestamp, context_id AS contextId,
          json_extract(details, '$._snapshot') AS snapshot
        FROM events
-       WHERE exchange_id = ? AND id > ? AND (? IS NULL OR context_id = ?)
+       WHERE ${this.idColumn("exchange")} = ? AND id > ?
+         AND (? IS NULL OR context_id = ?)
          AND CASE WHEN json_valid(details)
            THEN COALESCE(json_extract(details, '$._snapshot'), '{}') <> '{}'
            ELSE 0 END

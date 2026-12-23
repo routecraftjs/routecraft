@@ -151,14 +151,15 @@ describe("the age of what events carried", () => {
 
   /**
    * @case Ages the store cannot honour, and the ones an unset age resolves to
-   * @preconditions A payload age longer than the events age, `false` under aged events, a misspelled capture option; then a real store opened under each form of captureSnapshots with a payload of 10 days
-   * @expectedResult The contradictions and the misspelling are RC5003. Unset, `true` keeps the payload with its event as before, and the object form takes it at the snapshots age, or at the events age when snapshots are kept for good
+   * @preconditions A payload age longer than the events age, `false` under aged events, a misspelled capture option and a misspelled fact inside its exclude; then a real store opened under each form of captureSnapshots with a payload of 10 days
+   * @expectedResult The contradictions and the misspellings are RC5003. Unset, `true` keeps the payload with its event as before, and the object form takes it at the snapshots age, or at the events age when snapshots are kept for good
    */
   test("resolves an unset age by the form of captureSnapshots", async () => {
     const refused: TelemetrySqliteOptions[] = [
       { retention: { events: "5d", eventSnapshots: "6d" } },
       { retention: { eventSnapshots: false } },
       { captureSnapshots: { excludes: {} } as never },
+      { captureSnapshots: { exclude: { plugin: ["sign-in"] } as never } },
     ];
     for (const sqlite of refused) {
       expect(() => telemetryPlugin({ sqlite })).toThrow(

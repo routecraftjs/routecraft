@@ -184,10 +184,13 @@ function resolveCapture(
     };
   }
   const { exclude, modelText, ...unknown } = option;
-  const [stray] = Object.keys(unknown);
+  const facts = ["visibility", "plugins", "tags"];
+  const stray =
+    Object.keys(unknown)[0] ??
+    Object.keys(exclude ?? {}).find((key) => !facts.includes(key));
   if (stray !== undefined) {
     throw rcError("RC5003", undefined, {
-      message: `telemetry.sqlite.captureSnapshots has no option "${stray}"; it takes "exclude" and "modelText".`,
+      message: `telemetry.sqlite.captureSnapshots has no option "${stray}"; it takes "modelText" and "exclude", and "exclude" takes "visibility", "plugins" and "tags".`,
     });
   }
   return {

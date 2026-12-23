@@ -496,10 +496,14 @@ export class SqliteConnection {
    */
   private *stripPayloads(cutoff: string): Generator<void, void> {
     const pick = this.db.prepare(
-      `SELECT id, timestamp, instr(details, '"_snapshot"') > 0 AS marked
-       FROM events WHERE id > ? ORDER BY id LIMIT ${PRUNE_BATCH}`,
+      `SELECT id, timestamp FROM events
+       WHERE id > ? ORDER BY id LIMIT ${PRUNE_BATCH}`,
     );
-    const read = this.db.prepare("SELECT details FROM events WHERE id = ?");
+    // One row at a time, inside the time check: a payload has no size limit.
+    const read = this.db.prepare(
+      `SELECT details FROM events
+       WHERE id = ? AND instr(details, '"_snapshot"') > 0`,
+    );
     const write = this.db.prepare("UPDATE events SET details = ? WHERE id = ?");
     for (;;) {
       const until = performance.now() + PRUNE_SLICE_MS / 2;
@@ -509,21 +513,20 @@ export class SqliteConnection {
       const rows = pick.all(this.stripped) as Array<{
         id: number;
         timestamp: string;
-        marked: number;
       }>;
       if (rows.length === 0) return;
       let reached = this.stripped;
       let writing = false;
       let fresh = false;
-      for (const { id, timestamp, marked } of rows) {
+      for (const { id, timestamp } of rows) {
         fresh = timestamp >= cutoff && timestamp <= ahead;
         if (fresh) break;
-        if (marked) {
+        const row = read.get(id) as { details: string } | null | undefined;
+        if (row) {
           if (!writing) this.db.exec("BEGIN IMMEDIATE");
           writing = true;
-          const row = read.get(id) as { details: string } | undefined;
-          const kept = row && withoutPayloads(row.details);
-          if (row && kept !== row.details) write.run(kept, id);
+          const kept = withoutPayloads(row.details);
+          if (kept !== row.details) write.run(kept, id);
         }
         reached = id;
         if (performance.now() >= until) break;

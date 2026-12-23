@@ -162,10 +162,12 @@ export default defineProject({
 })
 ```
 
-- **`exclude`** takes the same facts as the `exclude` above, for payloads only: the run, its events and its log lines are still stored. Use it for a route that carries codes or tokens, such as a sign-in route. Under the object form a payload is stored only for an event that names a registered route this leaves in, so an event that names no route keeps none. Routes tagged `ops` or `site` are left out until you set `tags`.
-- **`modelText`** adds the text and the reasoning of every [model call](/docs/reference/events#model-calls), so a stored run shows why an agent acted and not only what it did. `true` alone does not store it.
-- **`retention.eventSnapshots`** is the age of what events carried. The event stays for its own age, with its timing and token counts. It may not be longer than `events` (`RC5003`). Left unset, `captureSnapshots: true` keeps a payload as long as its event, and the object form removes it at the shorter of the `snapshots` and `events` ages. An agent's answer is also the body of its exchange, which goes by `snapshots`, so set both.
+- **`exclude`** takes the same facts as the `exclude` above, for payloads only: the run, its events and its log lines are still stored. Use it for a route that carries codes or tokens, such as a sign-in route. Under the object form a payload is stored only for an event that names a registered route this leaves in, so an event that names no route keeps none. Routes tagged `ops` or `site` are left out until you set `tags`. The route an event names decides, so when a stored route calls one left out, the answer it got back is stored with the caller.
+- **`modelText`** adds the text and the reasoning of every [model call](/docs/reference/events#model-calls), so a stored run shows why an agent acted and not only what it did. `true` alone does not store it. The text is stored as written, with nothing redacted.
+- **`retention.eventSnapshots`** is the age of what events carried. The event stays for its own age, with its timing and token counts. A parked run loses its payloads at this age too. It may not be longer than `events` (`RC5003`). Left unset, `captureSnapshots: true` keeps a payload as long as its event, and the object form removes it at the shorter of the `snapshots` and `events` ages. An agent's answer is also the body of its exchange, which goes by `snapshots`, so set both.
 - **`maxSnapshotBytes`** (64 KB) cuts an exchange body, and a model's text and reasoning each, and flags it. Tool inputs and outputs are not cut.
+
+Both `exclude` and `modelText` decide what is stored from then on; what the store already holds goes by its age.
 
 An error message or a log line that quotes a payload is not a payload: it is stored for every route `exclude` leaves in at the top level, for its own age. Text past its age can no longer be read through Routecraft, but SQLite overwrites the space it held only when it needs it, and a backup keeps what it copied.
 

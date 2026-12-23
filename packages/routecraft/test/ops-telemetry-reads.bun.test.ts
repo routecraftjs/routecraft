@@ -307,6 +307,7 @@ describe("the telemetry ops reads", () => {
     );
     await record();
     const path = "/ops/exchanges/x1/snapshot/events";
+    expect((await call(`${path}?limit=101`, "snapshots")).status).toBe(400);
     expect((await call(path, "reader")).status).toBe(403);
     expect((await call(path)).status).toBe(401);
 

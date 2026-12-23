@@ -136,6 +136,12 @@ const EVENT_SNAPSHOTS_INPUT = opsInput(
         "Only the run in this context; every run of the exchange id when left out.",
     },
     ...PAGE_FIELDS,
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 100,
+      description: "Items per page, 20 when left out, at most 100.",
+    },
   },
   ["id"],
 );
