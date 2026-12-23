@@ -43,11 +43,11 @@ describe("MCP carries Deferred (#581)", () => {
   });
 
   /**
-   * @case A route with a static .defer() and .output() advertises oneOf [Output, Deferred]
+   * @case A route with a static .defer() and .output() advertises anyOf [Output, Deferred]
    * @preconditions mcp()-fronted route declaring .output(Payout) with a reachable .defer(); the author declared only the output arm
-   * @expectedResult tools/list carries outputSchema.oneOf with the payout schema first and the Deferred acknowledgment schema second (status const "deferred", required token)
+   * @expectedResult tools/list carries outputSchema.anyOf with the payout schema first and the Deferred acknowledgment schema second (status const "deferred", required token)
    */
-  test("a deferrable tool advertises the derived oneOf union", async () => {
+  test("a deferrable tool advertises the derived anyOf union", async () => {
     t = await testContext()
       .with({ plugins: [mcpPort()] })
       .with(deferring())
@@ -70,25 +70,21 @@ describe("MCP carries Deferred (#581)", () => {
     const tool = server
       .getAvailableTools()
       .find((entry) => entry.name === "approve-payout")!;
-    const oneOf = tool.outputSchema?.["oneOf"] as Array<
+    const anyOf = tool.outputSchema?.["anyOf"] as Array<
       Record<string, unknown>
     >;
-    expect(oneOf).toHaveLength(2);
-    expect(oneOf[0]).toMatchObject({
+    expect(anyOf).toHaveLength(2);
+    expect(anyOf[0]).toMatchObject({
       type: "object",
       properties: { paid: { type: "boolean" } },
     });
-    expect(oneOf[1]).toMatchObject({
+    expect(anyOf[1]).toMatchObject({
       type: "object",
       properties: { status: { const: "deferred" } },
     });
-    expect((oneOf[1]!["required"] as string[]) ?? []).toContain("token");
-    // Both wire enforcement points name the same key. The advertised arm is
-    // closed for additional properties, so an acknowledgment carrying the
-    // pre-rename `expect` would be rejected on this arm while the
-    // structural fallback still accepted it, or the reverse.
+    expect((anyOf[1]!["required"] as string[]) ?? []).toContain("token");
     expect(
-      Object.keys(oneOf[1]!["properties"] as Record<string, unknown>),
+      Object.keys(anyOf[1]!["properties"] as Record<string, unknown>),
     ).toContain("input");
     expect(tool.outputSchema?.type).toBeUndefined();
   });
@@ -125,9 +121,9 @@ describe("MCP carries Deferred (#581)", () => {
 
     const tools = server.getAvailableTools();
     const agentic = tools.find((entry) => entry.name === "agentic")!;
-    expect(agentic.outputSchema?.["oneOf"]).toHaveLength(2);
+    expect(agentic.outputSchema?.["anyOf"]).toHaveLength(2);
     const plain = tools.find((entry) => entry.name === "plain")!;
-    expect(plain.outputSchema?.["oneOf"]).toBeUndefined();
+    expect(plain.outputSchema?.["anyOf"]).toBeUndefined();
     expect(plain.outputSchema).toMatchObject({ type: "object" });
   });
 

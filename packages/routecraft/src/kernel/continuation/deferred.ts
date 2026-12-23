@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { BRAND, isBranded, setBrand } from "../../brand.ts";
+import type { DeferNotice } from "./notice.ts";
 
 /**
  * What execution one returns when a route defers.
@@ -18,7 +19,7 @@ import { BRAND, isBranded, setBrand } from "../../brand.ts";
  * The value is deliberately transport-shaped and JSON-safe: it crosses the
  * wire to whoever called the route.
  */
-export interface Deferred {
+export interface Deferred extends DeferNotice {
   readonly status: "deferred";
   /** The deferred exchange's deferral id. */
   readonly deferralId: string;
@@ -43,14 +44,15 @@ export interface Deferred {
  * Branded so a transport can recognise it (`http()` answers `202` rather
  * than `200`) without string-sniffing a `status` field that any user body
  * could also carry. The brand is a symbol-keyed own property, so it never
- * appears in the JSON that reaches the caller.
+ * appears in the JSON that reaches the caller. Frozen, so a `notify` hook
+ * cannot change what the caller is told after it was checked.
  *
  * @internal
  */
 export function createDeferred(value: Omit<Deferred, "status">): Deferred {
   const deferred: Deferred = { status: "deferred", ...value };
   setBrand(deferred, BRAND.Deferred);
-  return deferred;
+  return Object.freeze(deferred);
 }
 
 /**
@@ -69,10 +71,10 @@ export function isDeferred(value: unknown): value is Deferred {
  * JSON Schema for the {@link Deferred} acknowledgment, draft 2020-12.
  *
  * The shape a transport publishes when it advertises that a tool or route
- * may defer: the MCP server derives `oneOf: [Output, Deferred]` for a
- * deferrable tool's `outputSchema` from this rendering. Closed for
- * additional properties so the advertised contract is exactly the value
- * {@link createDeferred} mints.
+ * may defer: the MCP server derives `anyOf: [Output, Deferred]` for a
+ * deferrable tool's `outputSchema` from this rendering. Open for additional
+ * properties, so a client holding an earlier copy still accepts an
+ * acknowledgment that later gained a field.
  */
 export const DEFERRED_JSON_SCHEMA = {
   type: "object",
@@ -80,6 +82,15 @@ export const DEFERRED_JSON_SCHEMA = {
     "The run deferred at a durable deferral. The resume payload is delivered out of band with the resume token, and the real result is produced when the run continues.",
   properties: {
     status: { const: "deferred" },
+    message: {
+      type: "string",
+      description: "What the run waits for, for whoever made the call.",
+    },
+    url: {
+      type: "string",
+      format: "uri",
+      description: "Where a person can follow it up.",
+    },
     deferralId: { type: "string" },
     token: { type: "string" },
     input: {
@@ -89,7 +100,6 @@ export const DEFERRED_JSON_SCHEMA = {
     expiresAt: { type: "string", format: "date-time" },
   },
   required: ["status", "deferralId", "token"],
-  additionalProperties: false,
 } as const;
 
 /**
@@ -109,10 +119,8 @@ export const deferredSchema: StandardSchemaV1<unknown, Deferred> = {
     vendor: "routecraft",
     validate(value) {
       if (isDeferred(value)) return { value };
-      // Mirror DEFERRED_JSON_SCHEMA exactly (types of the optional fields
-      // included, undeclared string keys rejected) so the runtime check and
-      // the advertised contract cannot say different things. The brand rides
-      // a symbol key, which JSON never carries and Object.keys never lists.
+      // Mirror DEFERRED_JSON_SCHEMA (types of the optional fields included)
+      // so the runtime check and the advertised contract agree.
       if (
         typeof value === "object" &&
         value !== null &&
@@ -120,19 +128,9 @@ export const deferredSchema: StandardSchemaV1<unknown, Deferred> = {
         (value as { status?: unknown }).status === "deferred" &&
         typeof (value as { deferralId?: unknown }).deferralId === "string" &&
         typeof (value as { token?: unknown }).token === "string" &&
-        Object.entries(value).every(([key, field]) => {
-          switch (key) {
-            case "status":
-            case "deferralId":
-            case "token":
-              return true;
-            case "input":
-              return true;
-            case "expiresAt":
-              return typeof field === "string";
-            default:
-              return false;
-          }
+        ["message", "url", "expiresAt"].every((key) => {
+          const field = (value as Record<string, unknown>)[key];
+          return field === undefined || typeof field === "string";
         })
       ) {
         return { value: value as Deferred };
@@ -141,7 +139,7 @@ export const deferredSchema: StandardSchemaV1<unknown, Deferred> = {
         issues: [
           {
             message:
-              'Expected the framework Deferred acknowledgment: { status: "deferred", deferralId, token, ... } with no undeclared properties.',
+              'Expected the framework Deferred acknowledgment: { status: "deferred", deferralId, token, ... }.',
           },
         ],
       };

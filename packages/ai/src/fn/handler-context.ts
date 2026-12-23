@@ -7,7 +7,7 @@ import {
   type Logger,
   type Principal,
 } from "@routecraft/routecraft";
-import { carryAdmission } from "@routecraft/routecraft/internal";
+import { carryAdmission, checkedNotice } from "@routecraft/routecraft/internal";
 import {
   createDeferSentinel,
   type AgentDeferOptions,
@@ -124,9 +124,12 @@ function makeDefer(
         });
       }
     }
-    // Validated here, not only at signal conversion, so a malformed
-    // duration throws from the handler's own call frame instead of after
-    // the handler has already unwound.
+    // Validated here, not only at signal conversion, so a bad value throws
+    // from the handler's own call frame instead of after the handler has
+    // already unwound.
+    if (options !== undefined) {
+      checkedNotice(options, `ctx.defer() in tool "${toolName}"`);
+    }
     if (options?.ttl !== undefined) {
       parseDuration(options.ttl, `ctx.defer({ ttl }) in tool "${toolName}"`);
     }

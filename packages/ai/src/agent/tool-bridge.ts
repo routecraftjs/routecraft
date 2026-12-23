@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { rcCodeOf, rcError, type Principal } from "@routecraft/routecraft";
+import { readableNotice } from "@routecraft/routecraft/internal";
 import { isBlockLoaderTool } from "../block/resolve.ts";
 import { toAiInputSchema } from "../llm/structured-output.ts";
 import { makeFnHandlerContext } from "../fn/handler-context.ts";
 import type { FnHandlerContext } from "../fn/types.ts";
 import { isDeferError, isDeferSentinel } from "./defer.ts";
-import { isDownstreamDeferred } from "./downstream-deferred.ts";
+import { downstreamDeferred } from "./downstream-deferred.ts";
 import { errorMessage, errorName } from "./error-text.ts";
 import {
   DEFERRED_TOOL_PLACEHOLDER,
@@ -217,11 +218,15 @@ export async function buildVercelTools(
           }
           let output = await handler(input, callCtx);
           let deferred = false;
-          if (isDownstreamDeferred(output)) {
+          const parked = downstreamDeferred(output);
+          if (parked !== undefined) {
             // The downstream route owns this park. Its bearer token must
             // reach neither model messages nor result snapshots; this does
             // not defer the calling agent or settle the downstream action.
-            output = DEFERRED_TOOL_PLACEHOLDER;
+            output = {
+              ...DEFERRED_TOOL_PLACEHOLDER,
+              ...readableNotice(parked),
+            };
             deferred = true;
           } else if (isDeferSentinel(output)) {
             // ctx.defer already refuses (AI1006) when the bridge has no
@@ -295,6 +300,7 @@ export async function buildVercelTools(
                 ...(err.input !== undefined ? { input: err.input } : {}),
                 ...(err.ttl !== undefined ? { ttl: err.ttl } : {}),
                 ...(err.meta !== undefined ? { meta: err.meta } : {}),
+                ...err.notice,
               },
             });
             if (!isLoader && dispatchIdentity) {

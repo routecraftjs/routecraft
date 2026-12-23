@@ -116,6 +116,7 @@ export type {
   DeferRevival,
   ResumeFn,
 } from "../../kernel/continuation/handles.ts";
+export type { DeferNotice } from "../../kernel/continuation/notice.ts";
 
 export { isDeferSignal } from "../../kernel/continuation/signal.ts";
 

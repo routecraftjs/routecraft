@@ -724,9 +724,9 @@ describe("the deferred answer schema", () => {
   });
 
   /**
-   * @case Both wire enforcement points accept the declared key and reject the old one
-   * @preconditions A structurally valid acknowledgment carrying `input`, and the same value carrying `expect`
-   * @expectedResult The structural fallback accepts the first and refuses the second, matching the advertised JSON Schema, which is closed for additional properties
+   * @case Both wire enforcement points name the same keys and stay open for later ones
+   * @preconditions A structurally valid acknowledgment carrying every declared key, one carrying a key this release does not know, and one whose url is a number
+   * @expectedResult The structural fallback accepts the first two and refuses the third, matching the advertised JSON Schema
    */
   test("the structural fallback and the advertised schema agree", () => {
     const advertised = DEFERRED_JSON_SCHEMA.properties as Record<
@@ -735,18 +735,25 @@ describe("the deferred answer schema", () => {
     >;
     expect(Object.keys(advertised)).toContain("input");
     expect(Object.keys(advertised)).not.toContain("expect");
-    expect(DEFERRED_JSON_SCHEMA.additionalProperties).toBe(false);
+    expect(Object.keys(advertised)).toEqual(
+      expect.arrayContaining(["message", "url"]),
+    );
+    expect(DEFERRED_JSON_SCHEMA).not.toHaveProperty("additionalProperties");
 
     const base = { status: "deferred", deferralId: "s-1", token: "t-1" };
     const accepted = deferredSchema["~standard"].validate({
       ...base,
+      message: "Waits for a yes.",
+      url: "https://harness.example/a",
       input: { type: "object" },
     });
     expect("value" in accepted).toBe(true);
+    const later = deferredSchema["~standard"].validate({ ...base, later: 1 });
+    expect("value" in later).toBe(true);
 
     const refused = deferredSchema["~standard"].validate({
       ...base,
-      expect: { type: "object" },
+      url: 1,
     });
     expect("issues" in refused).toBe(true);
   });

@@ -37,6 +37,7 @@ export {
   type InferredNode,
   type StepsDescription,
 } from "./kernel/continuation/identity.ts";
+export { checkedNotice, readableNotice } from "./kernel/continuation/notice.ts";
 export { clipText } from "./shared/text.ts";
 export {
   principalIdentity,

@@ -1070,7 +1070,7 @@ export interface McpTool {
   /**
    * JSON Schema for the tool output when the route declares one. The root
    * is usually an object schema, but not always: a deferrable tool
-   * advertises `oneOf: [Output, Deferred]` with no `type` at the root
+   * advertises `anyOf: [Output, Deferred]` with no `type` at the root
    * (SEP-2106 permits non-object roots; see #574 for the wider question).
    */
   outputSchema?: {

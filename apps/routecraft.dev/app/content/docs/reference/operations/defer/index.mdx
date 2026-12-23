@@ -11,6 +11,8 @@ defer(options: {
   input?: StandardSchemaV1
   ttl?: Duration
   meta?: JsonValue
+  message?: string
+  url?: string
 }): RouteBuilder<Current>
 ```
 
@@ -44,6 +46,8 @@ craft()
 | `input` | `StandardSchemaV1` | -- | No | What a valid resume payload looks like. Types `ex.deferral.input` for every step after the defer, and is what the submitted payload is validated against at resume time. Omit to declare no contract: nothing is validated at the ingress and `ex.deferral.input` types `unknown`. |
 | `ttl` | `Duration`: milliseconds, or `"<n><unit>"` with unit `ms` / `s` / `m` / `h` / `d` | [`deferral.defaultTtl`](/docs/reference/configuration#deferral), itself `72h` | No | How long the deferral stays resumable, for example `"500ms"`, `"30s"`, `"72h"`, `"7d"`. Omit to inherit the context default. A deferral with no deadline at all needs `defaultTtl: 'never'` on the context, because a deferred exchange nothing will ever retire is a leak rather than a default. A malformed value fails at the call site with `RC5003`, on `.defer()` and `ctx.defer()` alike; code that computes a ttl can validate it under the same rules with the exported `parseDuration(value, field)`. |
 | `meta` | plain JSON | -- | No | Anything the resuming route needs to decide who may resume, or an operator needs to read off the record. Persisted verbatim, never interpreted, and never surfaced on the acknowledgment. See [Who may resume](#who-may-resume). |
+| `message` | `string` | -- | No | One sentence for whoever made the call that says what the run waits for. One line, at most 500 characters. See [What the caller reads](#what-the-caller-reads). |
+| `url` | `string` | -- | No | Where a person can follow it up: an absolute `http` or `https` link without a user name or password, at most 2,048 characters. |
 
 <Callout type="warning" title="There is no approve or deny">
 
@@ -58,6 +62,8 @@ A durable defer cannot hold a caller: the resume payload arrives in hours or day
 ```jsonc
 {
   "status": "deferred",
+  "message": "This waits for a person's approval.",       // when the author gives one
+  "url": "https://harness.example/approvals/42",           // when the author gives one
   "deferralId": "3f1c…~0",
   "token": "eyJ2Ijox…",       // signed, single use
   "input": { "type": "object", … },   // when a declared input schema renders one
@@ -65,19 +71,39 @@ A durable defer cannot hold a caller: the resume payload arrives in hours or day
 }
 ```
 
-That is the whole acknowledgment. It carries the CONTRACT (what to send back, where, and until when) and nothing else: everything policy-shaped lives on the record, because the acknowledgment crosses the wire to whoever called the route, including the party a resume hook exists to judge.
+That is the whole acknowledgment. It carries the CONTRACT (what to send back, where, and until when) and, when the author gives them, one sentence and one link for the caller. Nothing else is on it: everything policy-shaped lives on the record, because the acknowledgment crosses the wire to whoever called the route, including the party a resume hook exists to judge.
 
 A route with a reachable defer therefore has output type `Output | Deferred`. Each source renders that its own way:
 
 | Source | Rendering |
 |--------|-----------|
 | `http()` | `202 Accepted`, the `Deferred` value as the body, `Retry-After` from the `ttl` |
-| `mcp()` | an ordinary `isError: false` tool result whose `structuredContent` is the acknowledgment; a tool that declares `.output()` and can defer advertises `oneOf: [Output, Deferred]`, and on the 2025 protocol revision both sides arrive inside the `{ result: ... }` envelope (see [the `mcp()` adapter reference](/docs/reference/adapters/mcp)) |
+| `mcp()` | an ordinary `isError: false` tool result whose text block is the acknowledgment as JSON; a tool that declares `.output()` and can defer advertises `anyOf: [Output, Deferred]` and carries the same value in `structuredContent`, and on the 2025 protocol revision both sides arrive inside the `{ result: ... }` envelope (see [the `mcp()` adapter reference](/docs/reference/adapters/mcp)) |
 | `direct()` | the value itself; the caller narrows with `isDeferred(result)` |
 | `cron()`, `simple()`, file | nothing on the wire, a log line only; completion is simply deferred |
 | queue sources | ack, never nack: the work is deferred in the deferral store, and a redelivery would ask the approver twice |
 
 The route's real output flows to its destinations on execution two, not back to the original transport. One caller is settled from execution two rather than from the acknowledgment: an agent's [background tool](/docs/reference/plugins/agentplugin#background-tools) over this route keeps its handle open through the park, and the continuation settles it once it reaches a terminal outcome (one that parks again keeps the handle open for the run after it), so a decline reaches the model as an ordinary background message rather than as a receipt.
+
+### What the caller reads
+
+Without words of your own, the caller of a parked run sees a status and a token. Give it a sentence and a link:
+
+```ts skip="fragment: a chain shown without its route"
+.defer({
+  input: Approval,
+  message: "This waits for a manager's approval. Nothing has been paid yet.",
+  url: 'https://harness.example/approvals',
+})
+```
+
+`ctx.defer()`, `recovery.defer()`, `info.defer()` and an agent tool's `ctx.defer()` take the same two options at runtime, so there the text and the link can name the request.
+
+- **They go to whoever made the call.** They leave the application on the acknowledgment, and an agent that made the call keeps them in its thread. Say only what that caller may see.
+- **Never put a resume token in `url`.** A model may read it, and whoever holds the token can resume the run. Link to a page that signs the person in.
+- **They are nowhere else.** The deferral record, the events and the logs do not carry them. What an operator needs belongs in `meta`.
+
+A value that breaks a rule in the table is refused with [`RC5003`](/docs/reference/errors#rc-5003) before anything is stored: at build for `.defer()`, at the call for the others.
 
 ## Everything else is existing grammar
 
