@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactElement } from 'react'
+import type { CSSProperties, ReactElement, ReactNode } from 'react'
 
 import {
   COVER_HEIGHT,
@@ -18,6 +18,55 @@ import { siteName, siteTagline } from '@/lib/site'
  * out.
  */
 export function SiteCover(): ReactElement {
+  const { accent } = COVER_PALETTE_LIGHT
+
+  return (
+    <Cover eyebrow="routecraft.dev" name={siteName} tagline={siteTagline}>
+      <span style={{ display: 'flex' }}>
+        <span>Tools for</span>
+        <span style={{ color: accent, marginLeft: 24 }}>agents</span>
+        <span>.</span>
+      </span>
+      <span style={{ display: 'flex' }}>
+        <span style={{ fontStyle: 'italic' }}>Or the</span>
+        <span style={{ fontStyle: 'italic', color: accent, marginLeft: 18 }}>
+          agent harness
+        </span>
+        <span style={{ marginLeft: 18 }}>itself.</span>
+      </span>
+    </Cover>
+  )
+}
+
+/** The social card of the Convoy page. */
+export function ConvoyCover(): ReactElement {
+  const { accent } = COVER_PALETTE_LIGHT
+
+  return (
+    <Cover
+      eyebrow="routecraft.dev/convoy"
+      name="Routecraft Convoy"
+      tagline="Managed by DevOptix"
+    >
+      <span style={{ display: 'flex' }}>Agents that know</span>
+      <span style={{ display: 'flex', fontStyle: 'italic', color: accent }}>
+        your company.
+      </span>
+    </Cover>
+  )
+}
+
+function Cover({
+  eyebrow,
+  name,
+  tagline,
+  children,
+}: {
+  eyebrow: string
+  name: string
+  tagline: string
+  children: ReactNode
+}): ReactElement {
   const { bg, fg, accent, muted40, muted55 } = COVER_PALETTE_LIGHT
 
   return (
@@ -25,6 +74,7 @@ export function SiteCover(): ReactElement {
       style={{
         width: COVER_WIDTH,
         height: COVER_HEIGHT,
+        boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
@@ -49,7 +99,7 @@ export function SiteCover(): ReactElement {
           color: accent,
         }}
       >
-        routecraft.dev
+        {eyebrow}
       </div>
 
       <div
@@ -61,18 +111,7 @@ export function SiteCover(): ReactElement {
           letterSpacing: '-0.025em',
         }}
       >
-        <span style={{ display: 'flex' }}>
-          <span>Tools for</span>
-          <span style={{ color: accent, marginLeft: 24 }}>agents</span>
-          <span>.</span>
-        </span>
-        <span style={{ display: 'flex' }}>
-          <span style={{ fontStyle: 'italic' }}>Or the</span>
-          <span style={{ fontStyle: 'italic', color: accent, marginLeft: 18 }}>
-            agent harness
-          </span>
-          <span style={{ marginLeft: 18 }}>itself.</span>
-        </span>
+        {children}
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center' }}>
@@ -85,7 +124,7 @@ export function SiteCover(): ReactElement {
         <span
           style={{ marginLeft: 16, fontSize: 40, letterSpacing: '-0.02em' }}
         >
-          {siteName}
+          {name}
         </span>
         <span
           style={{
@@ -97,7 +136,7 @@ export function SiteCover(): ReactElement {
             color: muted55,
           }}
         >
-          {siteTagline}
+          {tagline}
         </span>
       </div>
     </div>

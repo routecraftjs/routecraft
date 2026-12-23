@@ -19,7 +19,7 @@ export function SectionHeading({
   return (
     <header className="max-w-3xl">
       <h2
-        className="font-editorial text-[2.5rem] leading-[1.05] tracking-[-0.02em] text-ink"
+        className="font-editorial text-[2.5rem] leading-[1.05] tracking-[-0.02em] text-balance text-ink"
         style={{ fontVariationSettings: HEADLINE_SOFT }}
       >
         {plain}{' '}

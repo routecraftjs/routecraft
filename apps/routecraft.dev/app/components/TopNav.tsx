@@ -7,6 +7,7 @@ export const topNavLinks: Array<{
   href: string
   match: RegExp
 }> = [
+  { title: 'Convoy', href: '/convoy', match: /^\/convoy(\/|$)/ },
   { title: 'Blog', href: '/blog', match: /^\/blog(\/|$)/ },
   {
     title: 'Docs',
@@ -25,7 +26,12 @@ export function TopNav({ className }: { className?: string }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname }) ?? '/'
 
   return (
-    <nav className={clsx('hidden items-center gap-7 lg:flex', className)}>
+    <nav
+      className={clsx(
+        'hidden items-center gap-4 whitespace-nowrap lg:flex xl:gap-7',
+        className,
+      )}
+    >
       {topNavLinks.map((link) => {
         const isActive = link.match.test(pathname)
         return (
