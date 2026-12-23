@@ -301,10 +301,15 @@ export {
   OpsClientError,
   type OpsBearerToken,
   type OpsDeferralFilter,
+  type OpsExchangeFilter,
   type OpsFailureKind,
   type OpsHttpClient,
   type OpsHttpClientOptions,
 } from "./plugins/ops/client.ts";
+export type {
+  OpsExchangeDetail,
+  OpsExchangePage,
+} from "./telemetry/ops-routes.ts";
 export { standardSchemaFromJsonSchema } from "./shared/standard-schema.ts";
 /** @deprecated Use `CraftConfig.direct` instead. Will be removed in next major version. */
 export { type DirectConfig } from "./adapters/direct/types.ts";

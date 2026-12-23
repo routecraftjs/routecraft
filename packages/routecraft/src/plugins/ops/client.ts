@@ -19,6 +19,11 @@
  * address came from, and what to do when refused).
  */
 
+import type {
+  OpsExchangeDetail,
+  OpsExchangePage,
+} from "../../telemetry/ops-routes.ts";
+import type { TelemetryExchangeStatus } from "../../telemetry/exchange-types.ts";
 import type { TraceContextCarrier } from "../../trace-context.ts";
 import type { DeferralState } from "../../kernel/continuation/types.ts";
 import {
@@ -202,6 +207,8 @@ export interface OpsHttpClientOptions {
     missingCredential?: string;
     /** What to do when nothing answered at the address. */
     unreachable?: string;
+    /** What to do when the instance took longer than {@link OpsHttpClientOptions.timeout}. */
+    timeout?: string;
   };
   /**
    * Override the runtime detection behind the per-dispatch connection.
@@ -252,6 +259,22 @@ export interface OpsHttpClient {
     filter?: OpsDeferralFilter,
   ): Promise<OpsPage<OpsDeferralSummary>>;
   describeDeferral(id: string): Promise<OpsDeferralSummary>;
+  /** One page of recorded exchanges, newest first, and the cursor for the next. */
+  listExchanges(filter?: OpsExchangeFilter): Promise<OpsExchangePage>;
+  /** One exchange with its steps; its latest run when several recorded the id. */
+  describeExchange(id: string): Promise<OpsExchangeDetail>;
+}
+
+/** What {@link OpsHttpClient.listExchanges} narrows `GET /ops/exchanges` by. */
+export interface OpsExchangeFilter {
+  /** Only exchanges of this route. */
+  route?: string;
+  /** Only exchanges in this state. */
+  status?: TelemetryExchangeStatus;
+  /** Rows in one page. The server bounds it and refuses a larger ask. */
+  limit?: number;
+  /** The previous page's `nextCursor`, passed back unchanged. */
+  after?: string;
 }
 
 /** What `GET /ops/deferrals` accepts. */
@@ -338,6 +361,9 @@ export function createOpsHttpClient(
         method,
         headers,
         signal: AbortSignal.timeout(timeoutMs),
+        // Bun cuts a request after five quiet minutes of its own accord, and
+        // this turns that off. Node keeps its own limit of five minutes.
+        ...({ timeout: false } as RequestInit),
         // Derived from the method rather than declared per call, so the
         // next non-idempotent call added here is protected on arrival
         // instead of inheriting the hazard by forgetting a flag.
@@ -509,7 +535,9 @@ export function createOpsHttpClient(
     if (aborted) {
       return new OpsClientError(
         "error",
-        `The instance at ${address} accepted the request but did not answer within ${String(timeoutMs / 1000)}s. Any work it started is still running there, so do not simply re-run this.`,
+        `The instance at ${address} accepted the request but did not answer within ${String(timeoutMs / 1000)}s. Any work it started is still running there, so do not simply re-run this.${
+          advice.timeout === undefined ? "" : `\n${advice.timeout}`
+        }`,
       );
     }
     if (phase === "request" && neverConnected(error)) {
@@ -557,24 +585,17 @@ export function createOpsHttpClient(
      * minted with, which is the only way the server will honour it.
      */
     async listRoutes(filter: OpsRouteFilter = {}): Promise<OpsRouteSummary[]> {
-      // Serialised here, the one place that knows the wire, so no caller has
-      // to spell a filter name as a string the compiler does not own.
-      const query: Record<string, string> = {
-        ...(filter.dispatchable !== undefined
-          ? { dispatchable: String(filter.dispatchable) }
-          : {}),
-        ...(filter.id !== undefined ? { id: filter.id } : {}),
-        ...(filter.source !== undefined ? { source: filter.source } : {}),
-      };
       const items: OpsRouteSummary[] = [];
       const seen = new Set<string>();
       let cursor: string | undefined;
       do {
-        const params = new URLSearchParams(query);
-        if (cursor !== undefined) params.set("after", cursor);
-        const suffix = params.toString();
         const page = await call<OpsPage<OpsRouteSummary>>(
-          `/ops/routes${suffix.length > 0 ? `?${suffix}` : ""}`,
+          withQuery("/ops/routes", {
+            dispatchable: filter.dispatchable,
+            id: filter.id,
+            source: filter.source,
+            after: cursor,
+          }),
         );
         items.push(...page.items);
         cursor = page.nextCursor;
@@ -582,12 +603,13 @@ export function createOpsHttpClient(
         // instances it did not build: a repeated cursor would page forever and
         // grow `items` without bound. Refusing beats hanging, and beats
         // silently returning a listing with the same rows in it many times.
-        if (cursor !== undefined && !seen.add(cursor)) {
+        if (cursor !== undefined && seen.has(cursor)) {
           throw new OpsClientError(
             "error",
             "The instance repeated a pagination cursor, so the route listing cannot be completed. This is a fault in the instance rather than in the request.",
           );
         }
+        if (cursor !== undefined) seen.add(cursor);
       } while (cursor !== undefined);
       return items;
     },
@@ -595,21 +617,21 @@ export function createOpsHttpClient(
     describeRoute: (id: string) =>
       call<OpsRouteDetail>(`/ops/routes/${encodeURIComponent(id)}`),
 
-    listDeferrals(filter: OpsDeferralFilter = {}) {
-      const params = new URLSearchParams({
-        ...(filter.state !== undefined ? { state: filter.state } : {}),
-        ...(filter.route !== undefined ? { route: filter.route } : {}),
-        ...(filter.limit !== undefined ? { limit: String(filter.limit) } : {}),
-        ...(filter.after !== undefined ? { after: filter.after } : {}),
-      });
-      const suffix = params.toString();
-      return call<OpsPage<OpsDeferralSummary>>(
-        `/ops/deferrals${suffix.length > 0 ? `?${suffix}` : ""}`,
-      );
-    },
+    listDeferrals: ({ state, route, limit, after }: OpsDeferralFilter = {}) =>
+      call<OpsPage<OpsDeferralSummary>>(
+        withQuery("/ops/deferrals", { state, route, limit, after }),
+      ),
 
     describeDeferral: (id: string) =>
       call<OpsDeferralSummary>(`/ops/deferrals/${encodeURIComponent(id)}`),
+
+    listExchanges: ({ route, status, limit, after }: OpsExchangeFilter = {}) =>
+      call<OpsExchangePage>(
+        withQuery("/ops/exchanges", { route, status, limit, after }),
+      ),
+
+    describeExchange: (id: string) =>
+      call<OpsExchangeDetail>(`/ops/exchanges/${encodeURIComponent(id)}`),
 
     dispatch: (id: string, body: unknown, trace?: TraceContextCarrier) =>
       call<OpsDispatchOutcome>(
@@ -893,4 +915,17 @@ function messageOf(error: unknown): string {
   return typeof error === "object" && error !== null && "message" in error
     ? String((error as { message: unknown }).message)
     : String(error);
+}
+
+/** A path with the filters that are set as its query, spelled as the wire has them. */
+function withQuery(
+  path: string,
+  filters: Readonly<Record<string, string | number | boolean | undefined>>,
+): string {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(filters)) {
+    if (value !== undefined) params.set(name, String(value));
+  }
+  const query = params.toString();
+  return query.length > 0 ? `${path}?${query}` : path;
 }
