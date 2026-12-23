@@ -74,6 +74,7 @@ function Cover({
       style={{
         width: COVER_WIDTH,
         height: COVER_HEIGHT,
+        boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
