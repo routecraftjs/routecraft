@@ -19,7 +19,7 @@ import { z } from "zod";
 import type { McpServer } from "../src/mcp/server.ts";
 import { mcpPort, mcpServerFor } from "./helpers/mcp-port.ts";
 import { mcp, mcpPlugin } from "../src/index.ts";
-import { type McpLocalToolEntry } from "../src/mcp/types.ts";
+import type { McpLocalToolEntry } from "../src/mcp/types.ts";
 import { enforceAdvertisedOutput } from "../src/mcp/tool-result-guards.ts";
 import { rpcBody } from "./fixtures/rpc-body.ts";
 import { callTool } from "./helpers/mcp-tool-call.ts";

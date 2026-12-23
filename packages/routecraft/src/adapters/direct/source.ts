@@ -100,17 +100,23 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
       return result as Exchange<T>;
     };
 
-    // Wired before subscribing, so an abort landing mid-setup is caught.
+    const unsubscribe = () =>
+      channel.unsubscribe(context, endpoint).catch((err) => {
+        context.logger.error(
+          { err, adapter: "direct", endpoint, operation: "unsubscribe" },
+          "Failed to unsubscribe from direct endpoint during abort",
+        );
+      });
+
+    // An unsubscribe overtaking a pending subscribe is undone by it, and the
+    // channel keeps a handler for a stopped route. So an abort landing
+    // mid-setup only withdraws the registration, and setup unsubscribes.
+    let subscribed = false;
     sub.signal.addEventListener(
       "abort",
       () => {
         unregister();
-        channel.unsubscribe(context, endpoint).catch((err) => {
-          context.logger.error(
-            { err, adapter: "direct", endpoint, operation: "unsubscribe" },
-            "Failed to unsubscribe from direct endpoint during abort",
-          );
-        });
+        if (subscribed) void unsubscribe();
       },
       { once: true },
     );
@@ -121,6 +127,12 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
     } catch (error: unknown) {
       unregister();
       throw error;
+    }
+    subscribed = true;
+
+    if (sub.signal.aborted) {
+      await unsubscribe();
+      return;
     }
 
     sub.ready();

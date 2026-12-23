@@ -390,8 +390,7 @@ function readDirectRoute(
   routeId: string,
   fnId: string,
 ): Capability {
-  const capabilities = host.capabilities();
-  const route = capabilities.find((c) => c.endpoint === routeId);
+  const route = host.capability(routeId);
   if (!route) {
     // A route that exists without a capability is not a typo, so "unknown
     // route id" would be a lie and "register it" wrong advice.
@@ -400,7 +399,8 @@ function readDirectRoute(
         message: `directTool: route "${routeId}" exists but is not a discoverable direct() capability: it is declared internal (.visibility("internal")), is disabled, or has no direct() source, so it cannot be exposed as a tool (referenced as fn "${fnId}"). Expose a boundary route carrying .input(), .description() and .authorize() instead, and point the tool at that.`,
       });
     }
-    const known = capabilities
+    const known = host
+      .capabilities()
       .filter((c) => (c.visibility ?? "public") === "public")
       .map((c) => c.endpoint)
       .sort();

@@ -575,8 +575,16 @@ Emitted when a tool of a [pinned client](/docs/reference/plugins/mcpplugin#pinni
 
 ### Client events
 
+`<id>` is the client's key in `mcpPlugin({ clients })`.
+
 | Event | When it fires | Details |
 | --- | --- | --- |
+| `plugin:mcp:client:<id>:registered` | A configured client was set up as the application started | `{ serverId, transport }`, where `transport` is `http` or `stdio` |
+| `plugin:mcp:client:<id>:tools:listed` | The client's tools were listed, at start, on a refresh or when the server announced a change | `{ serverId, toolCount }` |
+| `plugin:mcp:client:<id>:started` | A stdio client's process is up and its tools are listed | `{ serverId, toolCount }` |
+| `plugin:mcp:client:<id>:stopped` | A stdio client's process ended | `{ serverId, reason }`, where `reason` is `graceful` or `unexpected` |
+| `plugin:mcp:client:<id>:restarted` | A stdio client came back after an unexpected stop | `{ serverId, restartCount }` |
+| `plugin:mcp:client:<id>:error` | A stdio client failed to start, its transport failed, a restart failed, or it used up its restarts | `{ serverId, error }` |
 | `plugin:mcp:client:<id>:disabled` | A client declared with [`connect()`](/docs/advanced/call-an-mcp#servers-behind-a-login) was switched off: at bind it held no credential or no credential store was installed, or it calls with each caller's own account and no plugin provides `MCP_BROWSER_IDENTITY`; at bind or later its stored credential was not one this build can read; while running, the authorization server refused its refresh or the credential was removed | `{ serverId, reason }`, where `reason` is a sentence for a person, not a fixed value |
 
 A client disabled this way stays off until the application restarts.

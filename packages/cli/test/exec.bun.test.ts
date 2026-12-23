@@ -84,6 +84,20 @@ async function execAgainst(status: number, body: Record<string, unknown>) {
   }
 }
 
+/** Accepts a body whose `name` is a string; the CLI package has no schema library. */
+const namedBody = {
+  "~standard": {
+    version: 1 as const,
+    vendor: "test",
+    validate: (value: unknown) => {
+      const name = (value as { name?: unknown } | null)?.name;
+      return typeof name === "string"
+        ? { value: { name } }
+        : { issues: [{ path: ["name"], message: "Expected string" }] };
+    },
+  },
+};
+
 let context: TestContext | undefined;
 let url: string;
 
@@ -127,6 +141,7 @@ async function start(tiers: Record<string, boolean | string>): Promise<void> {
           throw new Error("upstream said no");
         })
         .to(noop()),
+      craft().id("strict").input({ body: namedBody }).from(direct()).to(noop()),
     ]);
 
   context = await builder.build();
@@ -325,23 +340,22 @@ describe("craft exec", () => {
 
   /**
    * @case A payload the route's own schema refused
-   * @preconditions An instance answering 400 with RC5065, the shape the ops
-   *   dispatch surface returns when `.input()` rejects the caller's body
+   * @preconditions A real route whose `.input()` schema rejects the body it
+   *   is dispatched with
    * @expectedResult The command exits 2 as a usage error, the schema's issues are in the message, and the next
    *   step is the local command that prints the schema, not "read the
    *   instance's log": the answer is one command away and nothing on the
    *   instance says so
    */
   test("names the schema command when the payload was refused", async () => {
-    const result = await execAgainst(400, {
-      error: "bad request",
-      code: "RC5065",
-      in: "body",
-      issues: [{ path: "name", message: "Expected string" }],
+    await start({ dispatch: true });
+    const result = await execCommand("strict", ["--other=world"], {
+      url,
+      ...isolated(),
     });
     expect(result.code).toBe(EXEC_EXIT.usage);
     expect(result.error).toContain("name: Expected string");
-    expect(result.error).toContain("craft ops routes greet");
+    expect(result.error).toContain("craft ops routes strict");
     expect(result.error).not.toMatch(/its own log/);
   });
 

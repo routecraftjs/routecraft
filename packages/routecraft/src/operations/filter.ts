@@ -8,11 +8,9 @@ import {
 import {
   type Exchange,
   OperationType,
-  HeadersKeys,
-  getExchangeContext,
-  getExchangeRoute,
   emitExchangeDropped,
 } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 import { rcError } from "../error.ts";
 
 /**
@@ -75,14 +73,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
   }
 
   async execute(exchange: Exchange<T>): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { context, routeId, correlationId } = operationEventScope(exchange);
     const adapterLabel = getAdapterLabel(this.adapter);
     const stepStart = Date.now();
     const stepLabel = this.label ?? this.operation;

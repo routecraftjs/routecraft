@@ -9,6 +9,7 @@ import {
   getExchangeContext,
   getExchangeRoute,
 } from "../exchange.ts";
+import { operationEventScope } from "../operations/event-scope.ts";
 import { rcError } from "../error.ts";
 import { bindRateLimit } from "./rate-limit-refusal.ts";
 import { isRoutecraftError } from "../brand.ts";
@@ -76,15 +77,7 @@ export function buildParseStep(
     adapter: PARSE_STEP_ADAPTER,
     skipStepEvents: true,
     async execute(exchange) {
-      const internals = EXCHANGE_INTERNALS.get(exchange);
-      const context = internals?.context;
-      const route = internals?.route;
-      const routeId =
-        route?.definition.id ??
-        (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-      const correlationId = exchange.headers[
-        HeadersKeys.CORRELATION_ID
-      ] as string;
+      const { context, routeId, correlationId } = operationEventScope(exchange);
       const stepStart = Date.now();
 
       const emitStepStarted = () => {
@@ -198,15 +191,7 @@ export function buildInputValidationStep(
     adapter: INPUT_STEP_ADAPTER,
     skipStepEvents: true,
     async execute(exchange) {
-      const internals = EXCHANGE_INTERNALS.get(exchange);
-      const context = internals?.context;
-      const route = internals?.route;
-      const routeId =
-        route?.definition.id ??
-        (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-      const correlationId = exchange.headers[
-        HeadersKeys.CORRELATION_ID
-      ] as string;
+      const { context, routeId, correlationId } = operationEventScope(exchange);
       const stepStart = Date.now();
 
       context?.emit("route:step:started", {
@@ -289,14 +274,8 @@ export function buildCacheCheckStep(
     skipStepEvents: true,
     async execute(exchange) {
       const internals = EXCHANGE_INTERNALS.get(exchange);
-      const context = internals?.context;
-      const route = internals?.route;
-      const routeId =
-        route?.definition.id ??
-        (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-      const correlationId = exchange.headers[
-        HeadersKeys.CORRELATION_ID
-      ] as string;
+      const { route, context, routeId, correlationId } =
+        operationEventScope(exchange);
 
       // The store step reads the key off the internals, so a bypass must
       // leave none behind: a retry re-runs this check on the same exchange,
@@ -447,14 +426,7 @@ export function buildCacheStoreStep(
     skipStepEvents: true,
     async execute(exchange) {
       const internals = EXCHANGE_INTERNALS.get(exchange);
-      const context = internals?.context;
-      const route = internals?.route;
-      const routeId =
-        route?.definition.id ??
-        (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-      const correlationId = exchange.headers[
-        HeadersKeys.CORRELATION_ID
-      ] as string;
+      const { context, routeId, correlationId } = operationEventScope(exchange);
       const key = internals?.cacheKey;
 
       // Only cache successful runs whose terminal body is not

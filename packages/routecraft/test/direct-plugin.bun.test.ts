@@ -10,6 +10,7 @@ import {
 } from "../src/adapters/direct/registry.ts";
 import { CraftContext } from "../src/context.ts";
 import { DefaultExchange } from "../src/exchange.ts";
+import { craft, direct, noop } from "../src/index.ts";
 import { definePlugin } from "../src/kernel/plugin.ts";
 import type {
   DirectChannel,
@@ -62,6 +63,90 @@ describe("CraftConfig.direct defaults", () => {
 
     expect(ctx.lookup(DIRECT)).toBeDefined();
     expect(ctx.lookup(DIRECT)?.channelType).toBeUndefined();
+  });
+});
+
+describe("direct source shutdown", () => {
+  /**
+   * @case A route stopped while its channel is still subscribing leaves no handler behind
+   * @preconditions A channel whose subscribe resolves only when released and installs its handler at that point; the route stops before the release
+   * @expectedResult The channel is unsubscribed after its subscribe completed, not before, and holds no handler
+   */
+  test("unsubscribes after a pending subscribe settles", async () => {
+    const calls: string[] = [];
+    let handler: unknown;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    class SlowChannel implements DirectChannel {
+      constructor(public endpoint: string) {}
+      async send(_endpoint: string, message: unknown) {
+        return message;
+      }
+      async subscribe(_ctx: unknown, _endpoint: string, next: unknown) {
+        entered.resolve();
+        await release.promise;
+        handler = next;
+        calls.push("subscribed");
+      }
+      async unsubscribe() {
+        handler = undefined;
+        calls.push("unsubscribed");
+      }
+    }
+    const ctx = new CraftContext({
+      direct: {
+        channelType: SlowChannel as unknown as DirectChannelType<DirectChannel>,
+      },
+    });
+    await ctx.initPlugins();
+    ctx.registerRoutes(
+      craft().id("slow").from(direct()).to(noop()).build()[0]!,
+    );
+
+    const running = ctx.start();
+    await entered.promise;
+    const stopping = ctx.stop();
+    release.resolve();
+    await Promise.all([stopping, running]);
+
+    expect(calls).toEqual(["subscribed", "unsubscribed"]);
+    expect(handler).toBeUndefined();
+  });
+});
+
+describe("capability lookup by endpoint", () => {
+  /**
+   * @case One capability is read by its endpoint, by the rule the full list follows
+   * @preconditions A public direct route, an internal one, and one disabled by its enabled() predicate
+   * @expectedResult The public route's entry equals the one in capabilities(); the internal, disabled and unknown ids answer undefined
+   */
+  test("answers what capabilities() lists, for one id", async () => {
+    const ctx = new CraftContext({});
+    await ctx.initPlugins();
+    ctx.registerRoutes(
+      ...[
+        craft().id("open").description("Open").from(direct()).to(noop()),
+        craft().id("hidden").visibility("internal").from(direct()).to(noop()),
+        craft()
+          .id("off")
+          .enabled(() => false)
+          .from(direct())
+          .to(noop()),
+      ].flatMap((route) => route.build()),
+    );
+    const running = ctx.start();
+    await ctx.whenStarted();
+    try {
+      const open = ctx.capability("open");
+      expect(open?.description).toBe("Open");
+      expect(ctx.capabilities()).toEqual([open!]);
+      for (const id of ["hidden", "off", "unknown"]) {
+        expect(ctx.capability(id)).toBeUndefined();
+      }
+    } finally {
+      await ctx.stop();
+      await running;
+    }
   });
 });
 

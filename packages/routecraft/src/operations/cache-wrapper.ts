@@ -30,7 +30,7 @@ import type {
 } from "../kernel/continuation/identity.ts";
 import { nestedStepsOf } from "../kernel/continuation/sites.ts";
 import { describeSteps } from "../kernel/continuation/identity.ts";
-import { type CacheProvider } from "./cache-provider.ts";
+import type { CacheProvider } from "./cache-provider.ts";
 import { CACHE_STORE } from "../kernel/positions.ts";
 import type { PositionScope } from "../kernel/positions.ts";
 import type { PortLookup } from "../kernel/port.ts";

@@ -14,7 +14,7 @@ import FakeTimers from "@sinonjs/fake-timers";
 import { Cron } from "croner";
 import { cron } from "../src/index.ts";
 import { CronSourceAdapter, CronHeaders } from "../src/adapters/cron/index.ts";
-import { type Exchange, type ExchangeHeaders } from "../src/exchange.ts";
+import type { Exchange, ExchangeHeaders } from "../src/exchange.ts";
 import { CraftContext } from "../src/context.ts";
 
 // Bun:test 1.3.11 does not implement `node:test`'s `mock.timers` (the
