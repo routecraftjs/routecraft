@@ -435,4 +435,127 @@ describe("Telemetry: causation", () => {
       conn!.close();
     }
   });
+
+  /**
+   * @case A resume that finishes before the park is announced keeps both runs apart
+   * @preconditions telemetry with SQLite and an in-memory tracer; a route whose .error() parks with a notify hook that resumes the park and waits for that run to finish
+   * @expectedResult Two exchange spans finish: the parked one with routecraft.deferral.id and the resumed one with its duration and no deferral id; the exchange row reads completed
+   */
+  test("a resume inside the notify hook keeps both spans", async () => {
+    const { exporter, provider } = tracing();
+    const dbPath = resolve(testDir, "race.db");
+    let failed = false;
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          telemetryPlugin({ sqlite: { dbPath }, tracerProvider: provider }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("span-race")
+          .error(() =>
+            recovery.defer({
+              ttl: "1h",
+              notify: async (ack) => {
+                await t!.client.sendDirect("race-answers", {
+                  token: ack.token,
+                  input: {},
+                });
+              },
+            }),
+          )
+          .from(direct())
+          .transform((body) => {
+            if (failed) return body;
+            failed = true;
+            throw new Error("needs a human");
+          })
+          .to(noop()),
+        craft().id("race-answers").from(direct()).resume(),
+      ])
+      .build();
+    const events: string[] = [];
+    for (const name of ["deferred", "completed"] as const) {
+      t.ctx.on(`route:exchange:${name}`, ({ details }) => {
+        if (details.routeId === "span-race") events.push(name);
+      });
+    }
+    await t.startAndWaitReady();
+    await t.client.sendDirect("span-race", {});
+    expect(events).toEqual(["completed", "deferred"]);
+
+    const spans = exporter
+      .getFinishedSpans()
+      .filter(
+        (s) =>
+          s.attributes["routecraft.span.kind"] === "exchange" &&
+          s.attributes["routecraft.route.id"] === "span-race",
+      );
+    expect(
+      spans.map((s) => [
+        "routecraft.deferral.id" in s.attributes,
+        "routecraft.duration_ms" in s.attributes,
+      ]),
+    ).toEqual([
+      [true, false],
+      [false, true],
+    ]);
+    await t.stop();
+    t = undefined;
+    const db = new Database(dbPath, { readonly: true });
+    expect(
+      db
+        .prepare("SELECT status FROM exchanges WHERE route_id = 'span-race'")
+        .all(),
+    ).toEqual([{ status: "completed" }]);
+    db.close();
+  });
+
+  /**
+   * @case The log line that announces a park links to the parked run's span
+   * @preconditions telemetry storing info logs in SQLite, with an in-memory tracer; a route parks at .defer()
+   * @expectedResult The stored "Exchange deferred" line carries the span id of the exchange span that ended at the park
+   */
+  test("the park's log line carries its span", async () => {
+    const { exporter, provider } = tracing();
+    const dbPath = resolve(testDir, "park-log.db");
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          telemetryPlugin({
+            sqlite: { dbPath, logs: { level: "info" } },
+            tracerProvider: provider,
+          }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("log-parks")
+          .from(direct())
+          .defer({ input: z.object({ approved: z.boolean() }), ttl: "1h" })
+          .to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("log-parks", "x");
+    await t.stop();
+    t = undefined;
+
+    const db = new Database(dbPath, { readonly: true });
+    const lines = db
+      .prepare("SELECT span_id FROM logs WHERE body = 'Exchange deferred'")
+      .all();
+    db.close();
+    expect(lines).toEqual([
+      {
+        span_id: exchangeSpan(
+          exporter.getFinishedSpans(),
+          "log-parks",
+        ).spanContext().spanId,
+      },
+    ]);
+  });
 });

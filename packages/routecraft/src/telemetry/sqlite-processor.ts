@@ -189,11 +189,14 @@ export class SqliteSpanProcessor {
        WHERE id = ? AND context_id = ?`,
     );
 
+    // A resume can finish before the park is announced, while its notify hook
+    // is still settling. A finished row stays finished.
     this.updateExchangeDeferredStmt = connection.db.prepare(
       `UPDATE exchanges SET status = 'deferred', deferral_id = ?, completed_at = ?,
          duration_ms = CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER),
          ${CALLER_UPDATE}
-       WHERE id = ? AND context_id = ?`,
+       WHERE id = ? AND context_id = ?
+         AND status NOT IN ('completed', 'failed', 'refused', 'dropped')`,
     );
 
     // Tags only accumulate, so a resumed run adds to what it parked with.

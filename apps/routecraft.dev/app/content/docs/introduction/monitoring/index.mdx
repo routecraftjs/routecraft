@@ -335,8 +335,9 @@ defineProject({ telemetry: { tracerProvider, disableSqlite: true } })
 Telemetry creates OTel spans for:
 
 - **Route lifecycle**: registration, start, stop (long-lived spans)
-- **Exchange lifecycle**: start, complete, fail, drop (per-message spans with duration)
-- **Step execution**: each adapter operation as a child span (from, to, process, filter, etc.)
+- **Exchange lifecycle**: start, complete, fail, drop, park (per-message spans with duration)
+
+Steps have no spans of their own; the `route:step:*` events carry them.
 
 Span attributes use the `routecraft.*` namespace (`routecraft.route.id`, `routecraft.exchange.id`, `routecraft.correlation.id`, `routecraft.causation.id`, etc.) so you can filter and query traces in your provider's UI.
 

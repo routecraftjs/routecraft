@@ -135,6 +135,11 @@ export async function deferExchange(
   }
 
   markDeferred(deferred);
+  // Before the event, which ends the run's span: the line then carries it.
+  deferred.logger.info(
+    { deferralId: id, routeId, position: request.site.position },
+    "Exchange deferred",
+  );
   context.emit(
     "route:exchange:deferred",
     {
@@ -146,10 +151,6 @@ export async function deferExchange(
       ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}),
     },
     deferred,
-  );
-  deferred.logger.info(
-    { deferralId: id, routeId, position: request.site.position },
-    "Exchange deferred",
   );
   return deferred;
 }
