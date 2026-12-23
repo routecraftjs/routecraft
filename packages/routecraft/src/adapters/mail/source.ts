@@ -12,6 +12,8 @@ import {
   createImapClient,
   fetchMessages,
   markMessagesSeen,
+  marksSeen,
+  openMailbox,
   buildSearchCriteriaSets,
   isMailAuthError,
   throwMailConnectionError,
@@ -192,7 +194,7 @@ export class MailSourceAdapter implements Source<MailBody> {
 
     validateSourceOptions(resolved, logger);
 
-    const markSeenEnabled = resolved.markSeen !== false;
+    const markSeenEnabled = marksSeen(resolved);
 
     // Mutable ref so the connect/idle/poll paths can swap the client on
     // reconnect while the abort handler still releases whatever connection
@@ -332,7 +334,7 @@ export class MailSourceAdapter implements Source<MailBody> {
       }
     }
     try {
-      await client.mailboxOpen(folder);
+      await openMailbox(client, folder, resolved);
       if (usePool) manager!.trackMailbox(account, client, folder);
       return client;
     } catch (error) {
@@ -373,8 +375,8 @@ export class MailSourceAdapter implements Source<MailBody> {
       );
     } catch (error) {
       if (abortController.signal.aborted) return;
-      if (isMissingOptionalPeer(error)) {
-        // Missing optional peer: reconnecting cannot install the package.
+      if (isMissingOptionalPeer(error) || isMailConfigError(error)) {
+        // A missing optional peer or a config fault: reconnecting fixes neither.
         throw error;
       }
       if (isMailAuthError(error)) {
@@ -741,18 +743,22 @@ function validateSourceOptions(
   options: MailServerOptions,
   logger?: MailLogger,
 ): void {
-  const disabledSeen = options.markSeen === false;
+  const disabledSeen = !marksSeen(options);
   const disabledUnseen = options.unseen === false;
   const hasPoll = resolvePollIntervalMs(options) > 0;
 
   if ((disabledSeen || disabledUnseen) && !hasPoll) {
-    const which = disabledSeen ? "markSeen: false" : "unseen: false";
+    const which = options.readOnly
+      ? "readOnly: true"
+      : disabledSeen
+        ? "markSeen: false"
+        : "unseen: false";
     throw rcError("RC5003", undefined, {
       message:
         `Mail source configured with ${which} requires pollInterval. ` +
         "IDLE mode cannot bound re-delivery cycles and would refetch the " +
         "entire folder on every incoming message. Set pollInterval to " +
-        "poll on a cadence, or remove the markSeen/unseen override.",
+        "poll on a cadence, or remove the readOnly/markSeen/unseen override.",
     });
   }
 

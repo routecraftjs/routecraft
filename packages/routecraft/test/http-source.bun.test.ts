@@ -1,6 +1,7 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { testContext, type TestContext } from "@routecraft/testing";
 import { z } from "zod";
+import { parseRequestBody } from "../src/plugins/http/body-parser.ts";
 import {
   apiKey,
   authorize,
@@ -1362,6 +1363,139 @@ describe("HTTP Source Adapter", () => {
     expect(((await res.json()) as { error: string }).error).toBe(
       "content too large",
     );
+  });
+
+  /**
+   * @case A body that does not declare its length is refused at the cap, not after it
+   * @preconditions A request whose stream never ends, in chunks of 8 bytes, and a cap of 16; then the same stream ending exactly at the cap
+   * @expectedResult 413 after three chunks were read, with the stream cancelled; the body of exactly 16 bytes is accepted. Buffering it first would never return
+   */
+  test("a chunked body stops being read at maxBodySize", async () => {
+    let produced = 0;
+    let cancelled = false;
+    const post = (chunks: number) =>
+      parseRequestBody(
+        new Request("http://test.local/", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (produced === chunks) return controller.close();
+                produced += 1;
+                controller.enqueue(new TextEncoder().encode("12345678"));
+              },
+              cancel() {
+                cancelled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          duplex: "half",
+        } as RequestInit),
+        { maxBodySize: 16 },
+      );
+    const refused = await post(Number.POSITIVE_INFINITY).then(
+      () => undefined,
+      (error: unknown) => error as { rc?: string; httpStatus?: number },
+    );
+    expect(refused).toMatchObject({ rc: "RC5018", httpStatus: 413 });
+    expect(produced).toBe(3);
+    expect(cancelled).toBe(true);
+
+    produced = 0;
+    expect((await post(2)).body).toBe("1234567812345678");
+  });
+
+  /**
+   * @case A body sent in tiny chunks costs its size in memory, not its chunk count
+   * @preconditions 4,000,000 chunks of one byte, under the cap; longer than the first buffer, so it grows on the way
+   * @expectedResult The bytes come back in order and the process grew by less than 200 MB, which leaves room for the runtime's own garbage; holding every chunk took over 400 MB
+   */
+  test("a body of one-byte chunks is held as one buffer", async () => {
+    const size = 4_000_000;
+    let sent = 0;
+    const before = process.memoryUsage().rss;
+    let peak = before;
+    const { rawBytes } = await parseRequestBody(
+      new Request("http://test.local/", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              if (sent === size) return controller.close();
+              controller.enqueue(new Uint8Array([sent % 251]));
+              sent += 1;
+              if (sent % 100_000 === 0) {
+                peak = Math.max(peak, process.memoryUsage().rss);
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        duplex: "half",
+      } as RequestInit),
+      { maxBodySize: 10 * 1024 * 1024 },
+    );
+    expect(rawBytes.byteLength).toBe(size);
+    expect(rawBytes[size - 1]).toBe((size - 1) % 251);
+    expect(peak - before).toBeLessThan(200 * 1024 * 1024);
+  });
+
+  /**
+   * @case A mount's own maxBodySize replaces the plugin's for that mount alone
+   * @preconditions http.maxBodySize is 16; mount "uploads" sets 128; the same
+   *   64-byte body goes to a route on each mount
+   * @expectedResult The uploads route takes it with 200; the default mount
+   *   still answers 413
+   */
+  test("a mount's maxBodySize overrides the plugin cap for that mount", async () => {
+    const bound = await bootHttp({
+      routes: [
+        craft()
+          .id("small")
+          .from(http({ path: "/small", method: "POST" }))
+          .transform(() => ({ ok: true }))
+          .to(noop()),
+        craft()
+          .id("large")
+          .from(http({ mount: "uploads", path: "/large", method: "POST" }))
+          .transform(() => ({ ok: true }))
+          .to(noop()),
+      ],
+      http: {
+        port: 0,
+        maxBodySize: 16,
+        mounts: {
+          uploads: { path: "/uploads", maxBodySize: 128 },
+          default: { path: "/" },
+        },
+      },
+    });
+    t = bound.ctx;
+
+    const post = (path: string) =>
+      fetch(`http://127.0.0.1:${bound.port}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new Uint8Array(64),
+      });
+    expect((await post("/uploads/large")).status).toBe(200);
+    expect((await post("/small")).status).toBe(413);
+  });
+
+  /**
+   * @case A mount's maxBodySize is validated like the plugin's
+   * @preconditions A mount declares maxBodySize 0, then Infinity
+   * @expectedResult httpPlugin construction fails with RC5003 naming the mount
+   */
+  test("a mount's maxBodySize refuses zero and Infinity", () => {
+    for (const maxBodySize of [0, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        httpPlugin({ mounts: { uploads: { path: "/uploads", maxBodySize } } }),
+      ).toThrow(/mount "uploads": invalid maxBodySize/);
+    }
   });
 
   /**
@@ -4317,7 +4451,7 @@ describe("HTTP Source Adapter: raw body and webhook signatures", () => {
  * `http()`'s client accepts `Infinity` as a named opt-out, because there the
  * route author chose the endpoint and is spending their own process on a
  * response they asked for. Inbound, the caller is a stranger and
- * `parseRequestBody` buffers the whole request before it can measure it, so
+ * `parseRequestBody` holds the request in memory as it reads it, so
  * an unbounded cap means one request can exhaust the process. The two sides
  * share a resolver, which is exactly why this needs a guard: the sharing is
  * what could quietly widen the plugin next time someone refactors it.

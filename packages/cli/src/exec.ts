@@ -92,6 +92,7 @@ async function introspect(
     "Options:",
     "  --url <url>        Instance ops server (default: the settings file, else http://127.0.0.1:8080)",
     "  --token <token>    Bearer credential presented at the management door",
+    "  --timeout <time>   How long to wait for the answer, such as 10m (default: 30s)",
     "  --format <format>  pretty (default), json, or raw",
     "",
     "Route input is passed as --field=value pairs after the route name, or as JSON on stdin.",
