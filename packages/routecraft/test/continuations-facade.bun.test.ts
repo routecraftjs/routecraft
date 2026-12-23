@@ -149,7 +149,7 @@ describe("continuations: the read view and the acts", () => {
 
     expect(events).toEqual([
       ["continuation:token:minted", { deferralId }],
-      ["continuation:token:minted", { deferralId, callBinding: "call-1" }],
+      ["continuation:token:minted", { deferralId }],
       [
         "continuation:state:rewritten",
         { ...continuations.eventScope(parked), deferralId },

@@ -143,7 +143,7 @@ What a plugin does to a parked exchange through [`continuations`](/docs/referenc
 
 | Event | When it fires | Details |
 | --- | --- | --- |
-| `continuation:token:minted` | `continuations.mintToken()` handed out a resume token. The token is never in the event, and minting reads no record, so the exchange is named by its deferral id alone | `{ deferralId, callBinding? }` |
+| `continuation:token:minted` | `continuations.mintToken()` handed out a resume token. The token is never in the event, and minting reads no record, so the exchange is named by its deferral id alone | `{ deferralId }` |
 | `continuation:state:rewritten` | `continuations.rewriteStepState()` replaced what a parked step is revived with. A swap that lost to a resume emits nothing | `{ routeId, exchangeId, correlationId, deferralId }` |
 
 ### Why a run ended early \{#reasons}

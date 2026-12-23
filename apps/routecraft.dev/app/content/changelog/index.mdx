@@ -34,7 +34,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 ### Core
 
 - **Ports, hooks and facets** -- plugins share values through versioned ports, add hooks to the slots of the fixed chain, declare typed builder steps, and expose a facet on the exchange. A plugin can replace what fills `.authorize()`, the resilience operations and the cache store. See [plugins](/docs/next/advanced/plugins).
-- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#31-what-is-new-in-080).
+- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#32-what-is-new-in-080).
 - **`auth:rejected` says why** -- the event carries a bounded `code` and `claim` for a refused JWT, never the token or the verifier's message. See [events](/docs/next/reference/events).
 - **An error can become a deferral** -- `recovery.defer()` in an `.error()` handler, or a plugin's `error` hook, parks the failing exchange instead of ending it, and `route:exchange:denied` announces a deferral settled as denied.
 - **Bytes survive a deferral** -- a `Buffer` or `Uint8Array` in the body or headers is stored and revived, so a mail message with attachments and an agent prompted with a file can defer.
@@ -52,6 +52,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **A route proxies a remote MCP server** -- `mcpPlugin({ proxy })` and its `guard` are removed; `.from(mcp({ proxy: 'server:*' }))` re-exposes a client's tools behind the chain every route has. See [MCP proxy routes](/docs/next/migrating/0.7-to-0.8#8-mcp-proxy-route).
 - **Invalid plugin options are `RC5003`** -- `mcpPlugin()` and `llmPlugin()` threw a `TypeError` for an invalid option; code that caught one tests `err.rc`. See [coded errors](/docs/next/migrating/0.7-to-0.8#25-coded-errors).
 - **A remote MCP server is reached over `https`** -- a client on plain `http` to a host that is not loopback sets `allowHttp: true`. See [MCP outbound](/docs/next/migrating/0.7-to-0.8#15-mcp-outbound).
+- **Declared fn ids are checked** -- in a project that augments `FnRegistry`, an undeclared name in `tools([...])` no longer compiles. See [typed fn ids](/docs/next/migrating/0.7-to-0.8#31-typed-fn-ids).
 - **An editor turn's body is the prompt text**, and an MCP tool call's arguments ride in `_snapshot`. See [ACP turn body](/docs/next/migrating/0.7-to-0.8#7-acp-turn-body) and [tool call arguments](/docs/next/migrating/0.7-to-0.8#14-mcp-tool-called-args).
 
 ### AI & MCP

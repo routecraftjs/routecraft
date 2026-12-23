@@ -436,9 +436,8 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
         by: caller?.subject ?? null,
         ...(revivedDeferral === undefined ? { message: user } : {}),
         ...(defer !== undefined ? { defer } : {}),
-        ...(revivedDeferral !== undefined
-          ? { revived: revivedDeferral.deferralId }
-          : {}),
+        ...(revivedDeferral !== undefined ? { revived: revivedDeferral } : {}),
+        signal: abortSignal,
         ...(perCall?.hold === true ? { hold: true } : {}),
         interrupt:
           revivedDeferral === undefined &&

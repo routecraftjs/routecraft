@@ -870,6 +870,20 @@ Do it.
   });
 
   /**
+   * @case A denied MCP reference no longer names its client
+   * @preconditions tools grants a tool of github and one of jira; disallowedTools denies the jira one
+   * @expectedResult The selection names github alone, so a dispatch does not ask jira for a listing
+   */
+  test("disallowedTools drops the client of a denied MCP tool", async () => {
+    const dir = makeDir({
+      "x.md":
+        "---\nname: x\ndescription: d\ntools:\n  - MCP(github:a)\n  - MCP(jira:b)\ndisallowedTools:\n  - MCP(jira:b)\n---\nsystem",
+    });
+    const loaded = await agents(dir);
+    expect([...loaded["x"]!.tools!.mcpClients!]).toEqual(["github"]);
+  });
+
+  /**
    * @case disallowedTools removes a reference from the agent's own list
    * @preconditions tools grants two fns; disallowedTools denies one
    * @expectedResult Only the allowed fn resolves

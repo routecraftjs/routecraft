@@ -1280,11 +1280,7 @@ export interface EventDetailsMap {
    * exchange. Never carries the token. Minting reads no record, so the
    * deferral id is all the event can name the exchange by.
    */
-  "continuation:token:minted": {
-    deferralId: string;
-    /** The tool call the token is bound to, when it is bound to one. */
-    callBinding?: string;
-  };
+  "continuation:token:minted": { deferralId: string };
   /** `continuations.rewriteStepState()` replaced what a parked step is revived with. Not emitted when the swap was lost. */
   "continuation:state:rewritten": ExchangeScoped & { deferralId: string };
 

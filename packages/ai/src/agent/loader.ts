@@ -150,9 +150,12 @@ const OVERRIDE_ONLY_AGENT_KEYS = new Set(["blocks", "output"]);
  * the fields that make sense to override at config time are exposed
  * here: everything a file can declare about the call to the model, every
  * sampling key included. `disallowedTools` has no key of its own, because
- * `tools` here replaces the file's selection outright. Lifecycle fields like `validate` and `onDelta` belong in code
- * (markdown frontmatter cannot express closures) so set those on the
- * agent at the call site or via `agentPlugin({ defaultOptions })`.
+ * `tools` here replaces the file's selection outright. Lifecycle fields
+ * like `validate` and `onDelta` belong in code (markdown frontmatter
+ * cannot express closures) so set those on the agent at the call site or
+ * via `agentPlugin({ defaultOptions })`. `session`, `interrupt` and
+ * `stream` are absent because they describe one dispatch, and only the
+ * route that makes it knows them.
  *
  * `principal` accepts the full {@link AgentRegisteredOptions.principal}
  * shape here (`boolean | AgentPrincipalRenderer`). Frontmatter can only
@@ -380,12 +383,12 @@ function toolSelection(
     }
   }
   const warned = new Set<string>();
-  return toolsAmong(refs, (catalog) => {
+  const granted = refs.filter((ref) => !denied.has(ref.trim()));
+  return toolsAmong(granted, (catalog) => {
     const registered = new Set(catalog.fns.map((fn) => fn.name));
     const kept: string[] = [];
-    for (const ref of refs) {
+    for (const ref of granted) {
       const name = ref.trim();
-      if (denied.has(name)) continue;
       if (!registered.has(name) && CLAUDE_BUILTIN_TOOLS.has(name)) {
         if (!warned.has(name)) {
           warned.add(name);

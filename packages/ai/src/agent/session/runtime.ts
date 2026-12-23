@@ -42,6 +42,7 @@ import type {
   AgentSessionKey,
   AgentSessionOverrides,
   AgentSessionDeferral,
+  AgentSessionDeferralMarker,
   AgentSessionRecord,
   AgentSessionScope,
   AgentSessionSummary,
@@ -134,8 +135,13 @@ export interface AgentTurnRequest<T = unknown> {
   readonly defer?: (
     announce: (deferral: AgentSessionDeferral) => Promise<void>,
   ) => Promise<AgentSessionDeferral>;
-  /** The stored continuation this exchange revives, when it is one. */
-  readonly revived?: string;
+  /**
+   * The stored continuation this exchange revives, when it is one. The same
+   * object on every attempt at the step, and another on every revival.
+   */
+  readonly revived?: AgentSessionDeferralMarker;
+  /** Aborts when the route has given up on this attempt at the step. */
+  readonly signal?: AbortSignal;
   /**
    * Keep this dispatch open when its message queues behind a running
    * turn, and answer it with the result of the turn that consumes the
@@ -208,12 +214,22 @@ interface ActiveTurn {
   readonly outcome: Promise<AgentResult>;
 }
 
-/** What a failed revived turn was reading, for the attempt that retries it. */
-interface Unanswered {
-  readonly entries: readonly AgentInboxMessage[];
-  /** The outcomes the failed attempt was allowed to read; see {@link Revival.judged}. */
+/** One run of a revived agent step, for the attempt that retries it. */
+interface Attempt {
+  readonly outcome: Promise<AgentResult>;
+  /** What this attempt and the ones before it read, by id. */
+  readonly entries: () => ReadonlyMap<string, AgentInboxMessage>;
+  /** The outcomes it was allowed to read; see {@link Revival.judged}. */
   readonly judged: ReadonlySet<string> | undefined;
 }
+
+/**
+ * What a retried turn is told when its transcript already ends in a reply.
+ * The entries are in that transcript, so repeating them would read as a
+ * second approval to act on.
+ */
+const RETRY_PROMPT =
+  "[This turn failed after the work above and is run again. Give the reply it still owes. Do not repeat work that is already done.]";
 
 /**
  * The refusal for a session in an application with no continuations store.
@@ -274,11 +290,14 @@ export class AgentSessionRuntime {
     AgentTurnRequest<unknown>
   >(SESSION_MEMORY_BOUND);
   /**
-   * What each failed revived turn was reading, by the continuation it
-   * revived, until that run ends. Its entries left the inbox with the failed
-   * attempt, so without this a retried step would find nothing to answer.
+   * The latest attempt at each revived agent step. A step `.timeout()`
+   * abandons an attempt without waiting for it, so a retry settles this one
+   * before it runs.
    */
-  private readonly unanswered = new Map<string, Unanswered>();
+  private readonly attempts = new WeakMap<
+    AgentSessionDeferralMarker,
+    Attempt
+  >();
   /** Revivals started by this process and not yet settled. */
   private readonly revivals = new Set<Promise<unknown>>();
   /** Set at teardown, so the boot drive starts no further revival. */
@@ -383,7 +402,6 @@ export class AgentSessionRuntime {
       // first. A real re-park always mints a new id.
       if (prior === undefined || prior === details.deferralId) return;
       this.resumedRuns.delete(details.exchangeId);
-      this.unanswered.delete(prior);
       this.track(this.reparkBackground(details.deferralId), {
         deferralId: prior,
         next: details.deferralId,
@@ -416,7 +434,6 @@ export class AgentSessionRuntime {
     const revived = this.resumedRuns.get(exchangeId);
     if (revived === undefined) return;
     this.resumedRuns.delete(exchangeId);
-    this.unanswered.delete(revived);
     const call = snapshot && backgroundCallOf(snapshot.exchange.headers);
     if (!call) return;
     this.track(
@@ -522,12 +539,12 @@ export class AgentSessionRuntime {
    */
   async turn<T>(req: AgentTurnRequest<T>): Promise<AgentResult> {
     const k = req.key;
-    const failed =
-      req.revived === undefined ? undefined : this.unanswered.get(req.revived);
-    if (failed !== undefined) return this.retryRevived(k, req, failed);
+    const { revived } = req;
+    const prior = revived && this.attempts.get(revived);
+    if (prior) return this.retryRevived(k, req, revived, prior);
     const revival = this.reviving.get(k);
     const arrived =
-      req.revived !== undefined && revival?.deferralId === req.revived;
+      revived !== undefined && revival?.deferralId === revived.deferralId;
     if (arrived) {
       this.reviving.delete(k);
       // The outcome this turn leaves in the inbox keeps the run it came from.
@@ -545,7 +562,14 @@ export class AgentSessionRuntime {
           ? new Set<string>()
           : undefined;
       const turn = this.start(k, req, req.message, judged);
-      return this.keepUnanswered(req, turn, judged);
+      if (revived !== undefined) {
+        this.attempts.set(revived, {
+          outcome: turn.outcome,
+          entries: () => turn.consumed,
+          judged,
+        });
+      }
+      return turn.outcome;
     }
     if (req.message === undefined) {
       // A revived continuation that found a turn already running: that
@@ -645,43 +669,41 @@ export class AgentSessionRuntime {
   }
 
   /**
-   * Run a revived turn again after an attempt that failed, reading what that
-   * attempt read. A turn that started in between (the failed one's boundary)
-   * is waited out: this exchange still owes the route a reply.
+   * Answer a revived agent step that is run again. The attempt before it can
+   * still be unwinding, or can have finished after its deadline: its reply is
+   * this one's. After a failure the turn runs again on what that attempt
+   * read. A turn that started in between (the failed one's boundary) is
+   * waited out: this exchange still owes the route a reply.
    */
-  private async retryRevived<T>(
+  private retryRevived<T>(
     k: string,
     req: AgentTurnRequest<T>,
-    failed: Unanswered,
+    revived: AgentSessionDeferralMarker,
+    prior: Attempt,
   ): Promise<AgentResult> {
-    for (;;) {
-      const running = this.active.get(k);
-      if (running === undefined) break;
-      await running.outcome.catch(() => undefined);
-    }
-    const turn = this.start(k, req, undefined, failed.judged, failed.entries);
-    return this.keepUnanswered(req, turn, failed.judged);
-  }
-
-  /** The turn's outcome, keeping what a failed revived turn read for its retry. */
-  private async keepUnanswered<T>(
-    req: AgentTurnRequest<T>,
-    turn: ActiveTurn,
-    judged: ReadonlySet<string> | undefined,
-  ): Promise<AgentResult> {
-    const { revived } = req;
-    if (revived === undefined) return turn.outcome;
-    try {
-      const result = await turn.outcome;
-      this.unanswered.delete(revived);
-      return result;
-    } catch (err: unknown) {
-      this.unanswered.set(revived, {
-        entries: [...turn.consumed.values()],
-        judged,
-      });
-      throw err;
-    }
+    const { judged } = prior;
+    let turn: ActiveTurn | undefined;
+    const entries = (): ReadonlyMap<string, AgentInboxMessage> =>
+      new Map([...prior.entries(), ...(turn?.consumed ?? [])]);
+    const outcome = (async (): Promise<AgentResult> => {
+      try {
+        return await prior.outcome;
+      } catch {
+        // Already reported by the attempt it belongs to.
+      }
+      for (;;) {
+        const running = this.active.get(k);
+        if (running === undefined) break;
+        await running.outcome.catch(() => undefined);
+      }
+      // Given up on while it waited: the attempt after this one runs instead.
+      req.signal?.throwIfAborted();
+      turn = this.start(k, req, undefined, judged, [...entries().values()]);
+      return turn.outcome;
+    })();
+    outcome.catch(() => undefined);
+    this.attempts.set(revived, { outcome, entries, judged });
+    return outcome;
   }
 
   /**
@@ -1484,7 +1506,8 @@ export class AgentSessionRuntime {
     // one, and its arrival ends the hold this is read from.
     const overtaken = this.reviving.get(k);
     const spent =
-      req.revived ?? (overtaken?.resuming ? overtaken.deferralId : undefined);
+      req.revived?.deferralId ??
+      (overtaken?.resuming ? overtaken.deferralId : undefined);
     let after: AgentSessionRecord | undefined;
     try {
       let lostBackground = 0;
@@ -1554,14 +1577,14 @@ export class AgentSessionRuntime {
           return next;
         }
         for (const entry of [...taken, ...inbox]) consumed.set(entry.id, entry);
-        // A transcript that stops at them, or at a tool result after them, is
-        // continued: said twice, the model could act on them twice.
-        const repeated = awaitsReply(next.messages) ? [] : taken;
-        const read = [...repeated, ...inbox];
-        const user =
-          incoming === undefined && read.length === 0
-            ? []
-            : [renderUserMessage(read, incoming, req.by)];
+        // What a failed attempt took is in the transcript already: said
+        // twice, the model could act on it twice.
+        const user: ThreadMessage[] =
+          incoming !== undefined || inbox.length > 0
+            ? [renderUserMessage(inbox, incoming, req.by)]
+            : awaitsReply(next.messages)
+              ? []
+              : [{ role: "user", content: RETRY_PROMPT }];
         return {
           ...withoutTurn(next),
           // Written once, by whoever opened the conversation. A later turn
@@ -1591,7 +1614,7 @@ export class AgentSessionRuntime {
         this.emit(exchange, "route:agent:session:revived", {
           agentName: req.agent,
           session: key,
-          deferralId: req.revived,
+          deferralId: req.revived.deferralId,
         });
       }
       if (stale) {
@@ -1685,11 +1708,11 @@ export class AgentSessionRuntime {
       // The boundary: what queued while the turn ran is delivered now, as
       // the next turn. Through the stored continuation when there is one,
       // so the turn runs on the route's own pipeline and its reply reaches
-      // the route's downstream steps; in process otherwise. The session
-      // stays marked active until the follow-up is scheduled, so no
-      // caller starts a second turn in the gap, and a post that landed
-      // after this turn's last read is read from the store again, as
-      // often as one lands while the reading goes on.
+      // the route's downstream steps; in process otherwise. A post that
+      // landed after this turn's last read is read from the store again,
+      // as often as one lands while the reading goes on. The session is
+      // released and the follow-up scheduled in one tick: an await between
+      // them would let a caller start a second turn in the gap.
       let boundary = after;
       while (this.postedDuring.delete(k) && after !== undefined) {
         boundary = (await this.store.load(key).catch(() => undefined)) ?? after;
@@ -1706,26 +1729,22 @@ export class AgentSessionRuntime {
       ) {
         this.lastRequests.pin(k);
       }
+      this.active.delete(k);
       if (
         boundary !== undefined &&
         boundary.inbox.length > 0 &&
         !this.stopping
       ) {
         if (boundary.deferral !== undefined) {
-          this.active.delete(k);
           this.revive(key, req.agent, boundary.deferral, boundary.inbox, {
             fallback: { k, req },
             wokenBy,
           });
         } else if (reidentified && wakeOf(boundary.inbox) === "message") {
-          this.active.delete(k);
           this.logMessageWaits(req);
         } else {
-          this.active.delete(k);
-          this.followUpInProcess(k, req, boundary.inbox);
+          this.followUpInProcess(k, req, boundary.inbox, wokenBy);
         }
-      } else {
-        this.active.delete(k);
       }
     }
   }
@@ -1887,12 +1906,7 @@ export class AgentSessionRuntime {
     const { fallback, wokenBy, wake = wakeOf(inbox) } = opts;
     const k = key;
     if (this.stopping || this.active.has(k)) return;
-    const inFlight = this.reviving.get(k);
-    if (inFlight !== undefined) {
-      const by = wokenBy ?? inFlight.again?.wokenBy;
-      inFlight.again = by === undefined ? {} : { wokenBy: by };
-      return;
-    }
+    if (this.foldWake(k, wokenBy)) return;
     if (!this.host.continuations.available) return;
     const revival: Revival = {
       deferralId: deferral.deferralId,
@@ -1901,69 +1915,71 @@ export class AgentSessionRuntime {
         ? { judged: new Set(inbox.map((entry) => entry.id)) }
         : {}),
     };
-    this.reviving.set(k, revival);
-    const run = (async () => {
-      const woken = wokenBy === undefined ? {} : { exchangeId: wokenBy };
-      let options: RevivalOptions = woken;
-      if (wake !== "message") {
-        const identified = await this.reidentify(key, agent, deferral, wake);
-        // Refused: the continuation stays stored for whatever wakes the
-        // session next, and no turn runs in the parked identity's name.
-        if (identified === undefined) return;
-        options = { ...identified, ...woken };
-        // The hook can take long enough for a message to have run a turn,
-        // which read the inbox and owns the continuation from there.
-        const now = await this.store.load(key).catch((err: unknown) => {
-          this.host.logger.error(
-            { err, agent, session: key },
-            "Agent session inbox could not be read before a revival; it waits for the next wake",
-          );
-          return undefined;
-        });
-        if (
-          now?.deferral?.deferralId !== deferral.deferralId ||
-          now.inbox.length === 0 ||
-          this.stopping ||
-          this.active.has(k)
-        ) {
-          return;
+    this.hold(
+      k,
+      revival,
+      async () => {
+        const woken = wokenBy === undefined ? {} : { exchangeId: wokenBy };
+        let options: RevivalOptions = woken;
+        if (wake !== "message") {
+          const identified = await this.reidentify(key, agent, deferral, wake);
+          // Refused: the continuation stays stored for whatever wakes the
+          // session next, and no turn runs in the parked identity's name.
+          if (identified === undefined) return;
+          options = { ...identified, ...woken };
+          // The hook can take long enough for a message to have run a turn,
+          // which read the inbox and owns the continuation from there.
+          const now = await this.store.load(key).catch((err: unknown) => {
+            this.host.logger.error(
+              { err, agent, session: key },
+              "Agent session inbox could not be read before a revival; it waits for the next wake",
+            );
+            return undefined;
+          });
+          if (
+            now?.deferral?.deferralId !== deferral.deferralId ||
+            now.inbox.length === 0 ||
+            this.stopping ||
+            this.active.has(k)
+          ) {
+            return;
+          }
+          if (
+            options.reidentified !== undefined &&
+            (now.inbox.some(isInterrupt) || wakeOf(now.inbox) === "message")
+          ) {
+            // A message's turn runs restored. Whoever stopped a turn is heard
+            // before the approval is acted on: that boundary asks again.
+            options = {};
+            revival.judged = new Set();
+            if (wakeOf(now.inbox) === "mixed") revival.leftBy = wokenBy;
+          } else if (options.reidentified === undefined && wake === "mixed") {
+            // The message a refusal was waived for was read by that turn; what
+            // is left is an outcome alone, and its own wake asks the hook again.
+            if (wakeOf(now.inbox) === "settlement") return;
+            revival.judged = new Set(inbox.map((entry) => entry.id));
+          }
         }
-        if (
-          options.reidentified !== undefined &&
-          (now.inbox.some(isInterrupt) || wakeOf(now.inbox) === "message")
-        ) {
-          // A message's turn runs restored. Whoever stopped a turn is heard
-          // before the approval is acted on: that boundary asks again.
-          options = {};
-          revival.judged = new Set();
-          if (wakeOf(now.inbox) === "mixed") revival.leftBy = wokenBy;
-        } else if (options.reidentified === undefined && wake === "mixed") {
-          // The message a refusal was waived for was read by that turn; what
-          // is left is an outcome alone, and its own wake asks the hook again.
-          if (wakeOf(now.inbox) === "settlement") return;
-          revival.judged = new Set(inbox.map((entry) => entry.id));
-        }
-      }
-      // eslint-disable-next-line @routecraft/routecraft/restrict-continuation-minting -- the session runtime revives its own stored turn
-      const token = this.host.continuations.mintToken(deferral.deferralId);
-      revival.resuming = true;
-      // eslint-disable-next-line @routecraft/routecraft/restrict-continuation-minting -- same act: no door stands between a session and its turn
-      await this.host.continuations.resume(
-        { token, input: undefined },
-        options,
-      );
-      if (this.reviving.get(k) === revival) {
-        this.host.logger.error(
-          {
-            session: key,
-            deferralId: deferral.deferralId,
-            routeId: deferral.routeId,
-          },
-          "Agent session revival ended before the agent step; its inbox waits for the next message",
+        // eslint-disable-next-line @routecraft/routecraft/restrict-continuation-minting -- the session runtime revives its own stored turn
+        const token = this.host.continuations.mintToken(deferral.deferralId);
+        revival.resuming = true;
+        // eslint-disable-next-line @routecraft/routecraft/restrict-continuation-minting -- same act: no door stands between a session and its turn
+        await this.host.continuations.resume(
+          { token, input: undefined },
+          options,
         );
-      }
-    })()
-      .catch(async (err: unknown) => {
+        if (this.reviving.get(k) === revival) {
+          this.host.logger.error(
+            {
+              session: key,
+              deferralId: deferral.deferralId,
+              routeId: deferral.routeId,
+            },
+            "Agent session revival ended before the agent step; its inbox waits for the next message",
+          );
+        }
+      },
+      async (err: unknown) => {
         this.host.logger.error(
           {
             err,
@@ -1983,12 +1999,36 @@ export class AgentSessionRuntime {
           }
           await this.startInProcess(fallback.k, fallback.req, revival);
         }
-      })
+      },
+    );
+  }
+
+  /**
+   * Hold a session while `work` decides whether a turn starts. Kept until
+   * settled, so a teardown waits for the store writes it makes rather than
+   * closing the store under them.
+   */
+  private hold(
+    k: string,
+    revival: Revival,
+    work: () => Promise<void>,
+    failed: (err: unknown) => void | Promise<void>,
+  ): void {
+    this.reviving.set(k, revival);
+    const run: Promise<void> = work()
+      .catch(failed)
       .then(() => this.endRevival(k, revival))
       .finally(() => this.revivals.delete(run));
-    // Held until settled, so a teardown waits for the store writes a
-    // revival makes rather than closing the store under them.
     this.revivals.add(run);
+  }
+
+  /** Whether a revival already holds the session, which then wakes once more for this. */
+  private foldWake(k: string, wokenBy: string | undefined): boolean {
+    const inFlight = this.reviving.get(k);
+    if (inFlight === undefined) return false;
+    const by = wokenBy ?? inFlight.again?.wokenBy;
+    inFlight.again = by === undefined ? {} : { wokenBy: by };
+    return true;
   }
 
   /**
@@ -2178,7 +2218,7 @@ export class AgentSessionRuntime {
         wokenBy,
       });
     } else if (record.inbox.length > 0 && last && !this.active.has(k)) {
-      this.followUpInProcess(k, last, record.inbox);
+      this.followUpInProcess(k, last, record.inbox, wokenBy);
     }
   }
 
@@ -2200,36 +2240,40 @@ export class AgentSessionRuntime {
     k: string,
     req: AgentTurnRequest<T>,
     inbox: readonly AgentInboxMessage[],
+    wokenBy: string | undefined,
   ): void {
-    if (wakeOf(inbox) === "message" || principalOf(req) === undefined) {
+    if (principalOf(req) === undefined) {
       this.runInProcess(k, req);
       return;
     }
-    if (this.stopping) return;
-    const inFlight = this.reviving.get(k);
-    if (inFlight !== undefined) {
-      inFlight.again ??= {};
+    if (wakeOf(inbox) === "message") {
+      // An outcome that lands before this turn reads its inbox is left to
+      // the turn's boundary, which asks the hook.
+      this.runInProcess(k, req, NO_OUTCOMES);
       return;
     }
+    if (this.stopping || this.foldWake(k, wokenBy)) return;
     const revival: Revival = { resuming: false };
-    this.reviving.set(k, revival);
-    const run = this.startInProcess(k, req, revival)
-      .catch((err: unknown) => {
+    this.hold(
+      k,
+      revival,
+      () => this.startInProcess(k, req, revival),
+      (err) => {
         this.host.logger.error(
           { err, agent: req.agent, session: req.key },
           "Agent session follow-up turn could not be started; its inbox waits for the next wake",
         );
-      })
-      .then(() => this.endRevival(k, revival))
-      .finally(() => this.revivals.delete(run));
-    this.revivals.add(run);
+      },
+    );
   }
 
   /**
    * Ask the hook about the last request's principal and start the turn it
    * allows. Refused, an outcome stays in the inbox. A message beside it is
    * answered, and only an exchange that carries no authority may read the
-   * outcome with it: unlike a revival's, this exchange can be live.
+   * outcome with it: unlike a revival's, this exchange can be live. Accepted,
+   * a restored exchange still cannot use the authority, so the outcome waits
+   * for a live one rather than being spent on a turn every gate refuses.
    */
   private async startInProcess<T>(
     k: string,
@@ -2270,15 +2314,27 @@ export class AgentSessionRuntime {
     ) {
       return;
     }
-    if (refusal === undefined) {
+    if (principal === undefined) {
       this.runInProcess(k, req);
       return;
+    }
+    if (outcomes && refusal === undefined) {
+      if (!isRestored(req)) {
+        this.runInProcess(k, req);
+        return;
+      }
+      this.host.logger.error(
+        { agent: req.agent, session: req.key },
+        "Agent session outcome waits for the next message: only a restored exchange is left to run it on",
+      );
     }
     if (wakeOf(now.inbox) === "settlement") return;
     this.runInProcess(
       k,
       req,
-      new Set(isRestored(req) ? before.map((entry) => entry.id) : []),
+      refusal !== undefined && isRestored(req)
+        ? new Set(before.map((entry) => entry.id))
+        : NO_OUTCOMES,
     );
   }
 
@@ -2726,6 +2782,9 @@ interface IdentityRefusal {
   readonly reason: string;
   readonly err?: unknown;
 }
+
+/** For a turn that may read messages but no outcome; see {@link Revival.judged}. */
+const NO_OUTCOMES: ReadonlySet<string> = new Set();
 
 /** Whether a transcript stops where the model speaks next. */
 function awaitsReply(messages: readonly ThreadMessage[]): boolean {

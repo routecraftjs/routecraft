@@ -190,15 +190,11 @@ export function continuationsFacade(
       reviveDeferral(context, request, options),
     sweep,
     mintToken(id: string, options?: { readonly callBinding?: string }) {
-      const callBinding = options?.callBinding;
       const token = requireContinuations(
         context,
         "Minting a resume token",
-      ).signer.mint(id, new Date(), callBinding);
-      context.emit("continuation:token:minted", {
-        deferralId: id,
-        ...(callBinding !== undefined ? { callBinding } : {}),
-      });
+      ).signer.mint(id, new Date(), options?.callBinding);
+      context.emit("continuation:token:minted", { deferralId: id });
       return token;
     },
     async rewriteStepState(
