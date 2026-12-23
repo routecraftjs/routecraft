@@ -208,8 +208,8 @@ export function deferralCommand(
  * `craft ops exchanges`: what this instance ran, newest first.
  *
  * One page, like {@link deferralsCommand} and for the same reason: the
- * store holds every run its retention keeps. The status and the limit go to
- * the instance as typed, which owns the rule and names the accepted values.
+ * store holds every run its retention keeps. The status and the limit are
+ * not checked here: the instance owns the rule and names the accepted values.
  */
 export function exchangesCommand(
   options: OpsExchangesOptions = {},
@@ -274,7 +274,7 @@ async function recorded<T>(run: () => Promise<T>, id?: string): Promise<T> {
           : [
               "  - no exchange by that id is stored, or its retention removed it",
             ]),
-        "  - the introspection tier is not enabled: set `ops: { tiers: { introspection: true } }` in craft.config.ts, or a scope string to gate it",
+        "  - the introspection tier is not enabled: set `ops: { auth, tiers: { introspection: true } }` in craft.config.ts, or a scope string to gate it. The tier needs an `auth` (here or on the server) either way",
         "  - it records no runs: add `telemetry: {}` to craft.config.ts",
       ].join("\n"),
       error.status,

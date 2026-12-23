@@ -465,6 +465,11 @@ export function resolveSettings(
     value: DEFAULT_TIMEOUT_MS,
     source: "default" as const,
   };
+  if (typeof timeout.value !== "string" && typeof timeout.value !== "number") {
+    throw new SettingsError(
+      `The timeout from the ${describeSource(timeout)} must be a number of milliseconds or a duration string like "10m".`,
+    );
+  }
 
   const envValue = pickEnv(profile, project, projectPath, global, globalPath);
 

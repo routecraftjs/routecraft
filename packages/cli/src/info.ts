@@ -74,14 +74,18 @@ export async function infoCommand(
     found.push("Folders", ...folders(contentRoot), "");
 
     config = await withFolderPlugins(root, contentRoot, config);
-    found.push(
-      "Plugins",
-      ...installedPluginIds(config).map(indent),
-      ...notes.splice(0).map(indent),
-      "",
-    );
-
-    config = await applyDiscoverers(root, contentRoot, config);
+    const pluginNotes = notes.splice(0);
+    try {
+      // An agents/ folder installs plugins too, so the list waits for it.
+      config = await applyDiscoverers(root, contentRoot, config);
+    } finally {
+      found.push(
+        "Plugins",
+        ...installedPluginIds(config).map(indent),
+        ...pluginNotes.map(indent),
+        "",
+      );
+    }
     if (notes.length > 0) {
       found.push("Skills and agents", ...notes.splice(0).map(indent), "");
     }
@@ -161,10 +165,17 @@ function routes(capabilities: readonly LoadedCapability[]): RouteRow[] {
   );
 }
 
+/** The builder gives a route without `.id()` a new UUID on every build. */
+const GENERATED_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 function table(rows: readonly RouteRow[]): string[] {
   if (rows.length === 0) return [indent("none")];
-  const width = Math.max(...rows.map(({ id }) => id.length));
-  return rows.map(({ id, where }) => indent(`${id.padEnd(width)}  ${where}`));
+  const named = rows.map(({ id, where }) => ({
+    id: GENERATED_ID.test(id) ? "(no id)" : id,
+    where,
+  }));
+  const width = Math.max(...named.map(({ id }) => id.length));
+  return named.map(({ id, where }) => indent(`${id.padEnd(width)}  ${where}`));
 }
 
 function indent(line: string): string {

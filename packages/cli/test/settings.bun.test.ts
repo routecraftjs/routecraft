@@ -133,6 +133,23 @@ describe("CLI settings resolution", () => {
   });
 
   /**
+   * @case A timeout that is neither a number nor text is refused
+   * @preconditions A settings file with `timeout: true` and one with a list
+   * @expectedResult A SettingsError naming the file, not a request that runs with a coerced value
+   */
+  test("refuses a timeout of another type", () => {
+    for (const value of ["true", "[30000]"]) {
+      expect(() =>
+        resolveSettings({
+          home,
+          cwd: scratch(`timeout: ${value}\n`),
+          env: {},
+        }),
+      ).toThrow(/The timeout from the .*settings\.yaml/s);
+    }
+  });
+
+  /**
    * @case The timeout resolves like every other setting
    * @preconditions Nothing set; then the file, the environment and the flag in turn, the file holding a bare number
    * @expectedResult 30 seconds by default, then each source beating the one below it, named as where the value came from

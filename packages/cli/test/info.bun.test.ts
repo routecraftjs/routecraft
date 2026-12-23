@@ -130,6 +130,10 @@ describe("craft info", () => {
     expect(found.stdout).toMatch(/Skills: loaded 1 house skill/);
     expect(found.stdout).toMatch(/Agent "aria": loaded from .*AGENT\.md/);
     expect(found.stdout).toMatch(/skill "tone" from .* shadows/);
+    // Installed only because the agents/ folder held one.
+    expect(found.stdout).toMatch(
+      /Plugins\n( {2}.+\n)* {2}routecraft\.ai\.agent\n/,
+    );
 
     const unread = info({
       "craft.config.ts": CONFIG,
@@ -138,6 +142,23 @@ describe("craft info", () => {
     expect(unread.status).toBe(1);
     expect(unread.stderr).toMatch(/agents.*@routecraft\/ai/s);
   }, 60_000);
+
+  /**
+   * @case A route without an id is listed as such
+   * @preconditions A capability whose route calls no `.id()`, which the builder gives a new UUID each time
+   * @expectedResult The row reads "(no id)" beside the file, not an id nobody can use
+   */
+  test("does not print a generated id", async () => {
+    const { output } = await infoCommand(
+      project({
+        "craft.config.ts": CONFIG,
+        "capabilities/a.ts": ROUTE.replace(`.id("tick")`, ""),
+      }),
+    );
+    expect(output).toMatch(
+      /Capabilities\n {2}\(no id\) {2}capabilities\/a\.ts/,
+    );
+  });
 
   /**
    * @case Two files declare one route id, which start refuses
