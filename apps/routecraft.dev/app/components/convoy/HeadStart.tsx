@@ -5,7 +5,7 @@ const PARTS = [
   'Memory',
   'Approvals',
   'Work system',
-  'Run log',
+  'Audit trail',
   'Shared lists',
 ]
 const START = 'day one'

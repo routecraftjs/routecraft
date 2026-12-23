@@ -25,7 +25,7 @@ const CARD_TITLE = '"opsz" 72, "SOFT" 50'
 const GROUNDWORK = [
   {
     title: 'It arrives piece by piece',
-    body: 'First sign-in and rights, then memory, approvals, a log and a place to work. Each one turns up just as an agent is about to go live.',
+    body: 'First sign-in and rights, then memory, approvals, an audit trail and a place to work. Each one turns up just as an agent is about to go live.',
   },
   {
     title: 'Your software was made for people',
@@ -33,7 +33,7 @@ const GROUNDWORK = [
   },
   {
     title: 'Nothing fits together',
-    body: 'Each product has its own users, its own rights and its own log. Connecting them becomes your job.',
+    body: 'Each product has its own users, its own rights and its own audit trail. Connecting them becomes your job.',
   },
   {
     title: 'The agent still knows nothing',
@@ -89,7 +89,7 @@ const TOOL_POINTS = [
     body: 'Rules decide who may call which tool, person or agent. A call that matters waits until someone approves it.',
   },
   {
-    title: 'Every call on record',
+    title: 'An audit trail of every call',
     body: 'Each call is recorded with who made it and for whom. Pin the tool definitions, and a vendor cannot change them without you noticing.',
   },
 ]
@@ -180,9 +180,9 @@ function Hero() {
           <p className="mt-8 max-w-2xl text-[1.12rem] leading-[1.75] text-ink/75">
             Everyone who builds their own agents ends up building the same
             things around them: sign-in, access rights, memory, approvals, a
-            work system and a log. Convoy has them in place, on Routecraft.
-            DevOptix builds your agents, teaches them how your company works,
-            and keeps them running.
+            work system and an audit trail. Convoy has them in place, on
+            Routecraft. DevOptix builds your agents, teaches them how your
+            company works, and keeps them running.
           </p>
           <div className="mt-10 flex flex-wrap items-center gap-x-8 gap-y-4">
             <ActionLink
@@ -255,7 +255,8 @@ function Modules() {
         accent="and built as one system."
       >
         Everything works together from the start. People sign in once, one set
-        of rules applies everywhere, and one log shows what every agent did.
+        of rules applies everywhere, and one audit trail shows what every agent
+        did.
       </SectionHeading>
       <div className="mt-12 grid grid-cols-1 gap-x-6 gap-y-14 md:grid-cols-2 xl:grid-cols-3">
         {MODULES.map((module) => (
@@ -292,8 +293,8 @@ function Tools() {
         Software vendors now publish their own MCP servers, and the public
         registry lists thousands. Most of the tools your agents need already
         exist, so nobody has to build them. The Routecraft MCP gateway puts them
-        behind your sign-in, your rules and your log. In Convoy, we connect the
-        ones you need.
+        behind your sign-in and your policies, and logs who used what, so you
+        have an audit trail. In Convoy, we connect the ones you need.
       </SectionHeading>
 
       <dl className="mt-12 border-b border-ink/15">

@@ -36,7 +36,7 @@ export const MODULES: Array<{
     id: 'console',
     name: 'Console',
     question: 'What did it do, and why?',
-    body: 'Every run step by step, with the reason and what it cost.',
+    body: 'Follow every run as it happens, step by step, with the reason. See what your agents cost and how much they are used, what waits for a person and where something goes wrong. The audit trail shows who did what, and for whom.',
   },
   {
     id: 'records',
