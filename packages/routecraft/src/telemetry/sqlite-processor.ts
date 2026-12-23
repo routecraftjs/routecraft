@@ -15,6 +15,9 @@ export const ATTR = {
   DURATION_MS: "routecraft.duration_ms",
   DROP_REASON: "routecraft.drop.reason",
   DROPPED: "routecraft.dropped",
+  DEFERRAL_ID: "routecraft.deferral.id",
+  DEFERRAL_OUTCOME: "routecraft.deferral.outcome",
+  DEFERRAL_REASON: "routecraft.deferral.reason",
   ERROR: "routecraft.error",
   OPERATION_TYPE: "routecraft.operation.type",
   ADAPTER_ID: "routecraft.adapter.id",
@@ -27,6 +30,7 @@ export const SPAN_KIND = {
   ROUTE: "route",
   EXCHANGE: "exchange",
   OPERATION: "operation",
+  DEFERRAL: "deferral",
 } as const;
 
 /**
@@ -508,6 +512,13 @@ export class SqliteSpanProcessor {
       if (attrs[ATTR.DROPPED] === true) {
         const reason = (attrs[ATTR.DROP_REASON] as string) ?? "dropped";
         this.dropExchange(exchangeId, contextId, ts, reason);
+      } else if (typeof attrs[ATTR.DEFERRAL_ID] === "string") {
+        this.deferExchange(
+          exchangeId,
+          contextId,
+          ts,
+          attrs[ATTR.DEFERRAL_ID] as string,
+        );
       } else if (span.status.code === 2) {
         // SpanStatusCode.ERROR = 2
         const error =

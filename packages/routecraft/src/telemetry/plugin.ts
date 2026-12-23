@@ -721,15 +721,34 @@ class TelemetryRun {
           callerOf(principal),
           tags,
         );
+
+        const key = `${exchangeId}:${payload.contextId}`;
+        const span = this.exchangeSpans.get(key);
+        if (span) {
+          span.setAttribute(ATTR.DEFERRAL_ID, deferralId);
+          span.end();
+          this.exchangeSpans.delete(key);
+          this.liveSpans.delete(exchangeId);
+        }
       }) as EventHandler<EventName>),
     );
     for (const outcome of ["resumed", "expired", "denied"] as const) {
       this.unsubscribers.push(
         ctx.observe(`route:exchange:${outcome}`, ((payload: {
           ts: string;
-          details: { routeId: string; deferralId: string; reason?: string };
+          contextId: string;
+          details: {
+            routeId: string;
+            exchangeId: string;
+            correlationId: string;
+            deferralId: string;
+            reason?: string;
+          };
         }) => {
-          if (outcome !== "resumed") this.measureEnd(payload, outcome);
+          if (outcome !== "resumed") {
+            this.measureEnd(payload, outcome);
+            this.recordUnresumed(payload, outcome);
+          }
           this.sinkFor(payload)?.settleDeferral(
             payload.details.deferralId,
             outcome,
@@ -739,6 +758,42 @@ class TelemetryRun {
         }) as EventHandler<EventName>),
       );
     }
+  }
+
+  /**
+   * A span for a deferral nobody can resume any more. The parked run's own
+   * span ended when it parked, possibly in another process, so the outcome
+   * gets a span of its own that names the exchange and the journey.
+   */
+  private recordUnresumed(
+    payload: {
+      contextId: string;
+      details: {
+        routeId: string;
+        exchangeId: string;
+        correlationId: string;
+        deferralId: string;
+        reason?: string;
+      };
+    },
+    outcome: "expired" | "denied",
+  ): void {
+    const { routeId, exchangeId, correlationId, deferralId, reason } =
+      payload.details;
+    this.tracer
+      ?.startSpan(`deferral:${outcome}`, {
+        attributes: {
+          [ATTR.SPAN_KIND]: SPAN_KIND.DEFERRAL,
+          [ATTR.ROUTE_ID]: routeId,
+          [ATTR.CONTEXT_ID]: payload.contextId,
+          [ATTR.EXCHANGE_ID]: exchangeId,
+          [ATTR.CORRELATION_ID]: correlationId,
+          [ATTR.DEFERRAL_ID]: deferralId,
+          [ATTR.DEFERRAL_OUTCOME]: outcome,
+          ...(reason !== undefined ? { [ATTR.DEFERRAL_REASON]: reason } : {}),
+        },
+      })
+      .end();
   }
 
   /**

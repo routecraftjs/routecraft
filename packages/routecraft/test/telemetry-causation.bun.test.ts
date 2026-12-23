@@ -12,12 +12,14 @@ import {
   SimpleSpanProcessor,
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace-base";
-import { testContext, type TestContext } from "@routecraft/testing";
+import { asDeferred, testContext, type TestContext } from "@routecraft/testing";
+import { z } from "zod";
 import {
   craft,
   direct,
   http,
   noop,
+  recovery,
   simple,
   telemetryPlugin,
   type CraftConfig,
@@ -301,5 +303,136 @@ describe("Telemetry: causation", () => {
       .get(callee.id) as { causation_id: string | null };
     expect(started.causation_id).toBe(caller.id);
     db.close();
+  });
+
+  /**
+   * @case A parked run's span ends when it parks, and the resumed run gets its own
+   * @preconditions telemetry with an in-memory tracer and no SQLite; a route parks at .defer() and is resumed in the same process
+   * @expectedResult Before the resume one finished exchange span for the route carries routecraft.deferral.id; after it a second one without that attribute is finished too
+   */
+  test("ends a parked run's span at the park", async () => {
+    const { exporter, provider } = tracing();
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          telemetryPlugin({ disableSqlite: true, tracerProvider: provider }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("span-parks")
+          .from(direct())
+          .defer({ input: z.object({ approved: z.boolean() }), ttl: "1h" })
+          .to(noop()),
+        craft().id("span-answers").from(direct()).resume(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    const parkedSpans = () =>
+      exporter
+        .getFinishedSpans()
+        .filter(
+          (s) =>
+            s.attributes["routecraft.span.kind"] === "exchange" &&
+            s.attributes["routecraft.route.id"] === "span-parks",
+        )
+        .map((s) => s.attributes["routecraft.deferral.id"]);
+
+    const deferred = asDeferred(await t.client.sendDirect("span-parks", "x"));
+    expect(parkedSpans()).toEqual([deferred.deferralId]);
+
+    await t.client.sendDirect("span-answers", {
+      token: deferred.token,
+      input: { approved: true },
+    });
+    expect(parkedSpans()).toEqual([deferred.deferralId, undefined]);
+  });
+
+  /**
+   * @case A denied deferral leaves a span that says why
+   * @preconditions telemetry with an in-memory tracer; a route whose .error() parks with a notify hook that throws, so the park is denied
+   * @expectedResult One span of kind "deferral" names the route, the outcome "denied" and the reason route:exchange:denied carried
+   */
+  test("records why a deferral was denied", async () => {
+    const { exporter, provider } = tracing();
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          telemetryPlugin({ disableSqlite: true, tracerProvider: provider }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("span-denied")
+          .error(() =>
+            recovery.defer({
+              ttl: "1h",
+              notify: () => {
+                throw new Error("the mail server said no");
+              },
+            }),
+          )
+          .from(direct())
+          .transform(() => {
+            throw new Error("needs a human");
+          })
+          .to(noop()),
+      ])
+      .build();
+    const reasons: string[] = [];
+    t.ctx.on("route:exchange:denied", ({ details }) => {
+      reasons.push(details.reason);
+    });
+    await t.startAndWaitReady();
+    await expect(t.client.sendDirect("span-denied", {})).rejects.toMatchObject({
+      rc: "RC5067",
+    });
+
+    const spans = exporter
+      .getFinishedSpans()
+      .filter((s) => s.attributes["routecraft.span.kind"] === "deferral");
+    expect(reasons).toHaveLength(1);
+    expect(spans.map((s) => s.attributes)).toEqual([
+      expect.objectContaining({
+        "routecraft.route.id": "span-denied",
+        "routecraft.deferral.outcome": "denied",
+        "routecraft.deferral.reason": reasons[0]!,
+      }),
+    ]);
+  });
+
+  /**
+   * @case The span processor records a parked run as parked
+   * @preconditions A SqliteSpanProcessor fed the start and the end of an exchange span that carries routecraft.deferral.id
+   * @expectedResult The exchange row reads deferred, not completed
+   */
+  test("the span processor stores a parked span as deferred", async () => {
+    const conn = await SqliteConnection.open({
+      dbPath: resolve(testDir, "parked.db"),
+    });
+    try {
+      const processor = new SqliteSpanProcessor(conn!);
+      const attributes = {
+        "routecraft.span.kind": "exchange",
+        "routecraft.context.id": "c",
+        "routecraft.exchange.id": "e",
+        "routecraft.route.id": "r",
+        "routecraft.correlation.id": "k",
+      };
+      processor.onStart({ attributes } as unknown as Parameters<
+        SqliteSpanProcessor["onStart"]
+      >[0]);
+      processor.onEnd({
+        attributes: { ...attributes, "routecraft.deferral.id": "d" },
+        status: { code: 0 },
+      } as unknown as Parameters<SqliteSpanProcessor["onEnd"]>[0]);
+      expect(
+        conn!.db.prepare("SELECT status FROM exchanges WHERE id = 'e'").get(),
+      ).toEqual({ status: "deferred" });
+    } finally {
+      conn!.close();
+    }
   });
 });
