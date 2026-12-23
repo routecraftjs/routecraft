@@ -43,6 +43,14 @@
     "anchor": "exchange-events"
   },
   {
+    "pattern": "continuation:*",
+    "events": [
+      "token:minted",
+      "state:rewritten"
+    ],
+    "anchor": "acts-on-parked-exchanges"
+  },
+  {
     "pattern": "route:step:*",
     "events": [
       "started",

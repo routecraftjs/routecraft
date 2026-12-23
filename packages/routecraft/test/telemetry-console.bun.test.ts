@@ -22,6 +22,7 @@ import {
   type Exchange,
   type StepSignalContext,
   type TelemetryExchangeStatus,
+  type TelemetryEventQuery,
   type TelemetryReader,
   type TelemetrySqliteOptions,
 } from "@routecraft/routecraft";
@@ -691,6 +692,121 @@ describe("retention by age", () => {
         .items.map((e) => `${e.exchangeId}@${e.contextId}`)
         .sort(),
     ).toEqual(["long@c", "long@c", "old@c2", "parked@c", "young@c"]);
+  });
+
+  /**
+   * @case A store opens with far more past its age than one slice removes
+   * @preconditions 10,000 exchanges and events 40 days old and one of today, opened with a 30d age; a second store closed while its pass is paused
+   * @expectedResult Opening leaves part of the backlog, the thread runs other work while the rest goes, and only today's row stays; closing ends the pass without an error
+   */
+  test("prunes a backlog in slices that share the thread", async () => {
+    const now = Date.now();
+    const old = new Date(now - 40 * DAY).toISOString();
+    const w = await writer();
+    conn!.db.exec("BEGIN");
+    const event = conn!.db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c', 'route:exchange:started', '{}', ?)",
+    );
+    for (let i = 0; i < 10_000; i++) {
+      w.writeExchange(`old-${i}`, "r", "c", `old-${i}`, old);
+      event.run(old, `old-${i}`);
+    }
+    w.writeExchange("today", "r", "c", "today", new Date(now).toISOString());
+    conn!.db.exec("COMMIT");
+    conn!.close();
+    const retention = { exchanges: 30 * DAY, events: 30 * DAY };
+    (await SqliteConnection.open({ dbPath, retention }))!.close();
+    conn = (await SqliteConnection.open({ dbPath, retention }))!;
+    const left = () =>
+      (
+        conn!.db.prepare("SELECT COUNT(*) AS n FROM exchanges").get() as {
+          n: number;
+        }
+      ).n;
+    expect(left()).toBeGreaterThan(1);
+    let turns = 0;
+    while (left() > 1) {
+      await new Promise((r) => setTimeout(r, 1));
+      turns++;
+    }
+    expect(turns).toBeGreaterThan(1);
+    expect(conn.db.prepare("SELECT id FROM exchanges").all()).toEqual([
+      { id: "today" },
+    ]);
+    expect(conn.db.prepare("SELECT id FROM events").all()).toEqual([]);
+  });
+
+  /**
+   * @case A backlog longer than several batches lies between rows the pass must keep
+   * @preconditions 1,500 moments 40 days old, two rows to a moment: a parked run with an event, a finished run with an event and its row, a trace whose row is gone, and an event of no exchange, in turn; 30d ages
+   * @expectedResult One pass keeps exactly the parked runs with their events and removes everything else, whatever shares a timestamp
+   */
+  test("steps over the rows it keeps and misses none behind them", async () => {
+    const now = Date.parse("2026-03-01T00:00:00.000Z");
+    const w = await writer();
+    const event = conn!.db.prepare(
+      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c', 'route:exchange:started', '{}', ?)",
+    );
+    conn!.db.exec("BEGIN");
+    for (let i = 0; i < 3_000; i++) {
+      const at = new Date(now - 40 * DAY + Math.floor(i / 2)).toISOString();
+      const kind = (["parked", "done", "bare", null] as const)[i % 4]!;
+      const id = kind && `${kind}-${i}`;
+      event.run(at, id);
+      if (id === null || kind === "bare") continue;
+      w.writeExchange(id, "r", "c", id, at);
+      if (kind === "parked") w.deferExchange(id, "c", at, `d-${i}`);
+      else w.completeExchange(id, "c", at, 0);
+    }
+    conn!.db.exec("COMMIT");
+
+    conn!.prune({ exchanges: 30 * DAY, events: 30 * DAY }, now);
+
+    const kinds = (table: string, column: string) =>
+      conn!.db
+        .prepare(
+          `SELECT substr(${column}, 1, 4) AS kind, COUNT(*) AS n FROM ${table} GROUP BY 1`,
+        )
+        .all();
+    expect(kinds("exchanges", "id")).toEqual([{ kind: "park", n: 750 }]);
+    expect(kinds("events", "exchange_id")).toEqual([{ kind: "park", n: 750 }]);
+  });
+
+  /**
+   * @case A time window holds more events than the reader counts to find its ids
+   * @preconditions 300,000 events a second apart under two names, read newest and oldest first through a window of 120,000 in the middle, with and without a name filter
+   * @expectedResult Each page starts at the window's edge and holds only the names asked for; the next page continues it
+   */
+  test("reads a large window away from both ends of the log", async () => {
+    await writer();
+    const start = Date.parse("2026-01-01T00:00:00.000Z");
+    conn!.db.exec(
+      `INSERT INTO events (timestamp, context_id, event_name, details)
+       WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300000)
+       SELECT strftime('%Y-%m-%dT%H:%M:%S.000Z', ${start / 1000} + i, 'unixepoch'), 'c',
+         CASE i % 2 WHEN 0 THEN 'route:even' ELSE 'plugin:odd' END, '{}' FROM n`,
+    );
+    reader = await openTelemetryReader({ dbPath });
+    const window = {
+      from: new Date(start + 100_000_000).toISOString(),
+      to: new Date(start + 220_000_000).toISOString(),
+      limit: 2,
+    };
+    const ids = (query: TelemetryEventQuery) => {
+      const first = reader!.events(query);
+      const next = reader!.events({ ...query, cursor: first.next! });
+      return [...first.items, ...next.items].map(({ id }) => id);
+    };
+    expect(ids(window)).toEqual([219_999, 219_998, 219_997, 219_996]);
+    expect(ids({ ...window, order: "asc" })).toEqual([
+      100_000, 100_001, 100_002, 100_003,
+    ]);
+    expect(ids({ ...window, namePrefix: "route:" })).toEqual([
+      219_998, 219_996, 219_994, 219_992,
+    ]);
+    expect(ids({ ...window, order: "asc", names: ["plugin:odd"] })).toEqual([
+      100_001, 100_003, 100_005, 100_007,
+    ]);
   });
 
   /**

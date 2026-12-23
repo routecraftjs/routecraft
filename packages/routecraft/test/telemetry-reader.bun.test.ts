@@ -14,6 +14,7 @@ import {
   simple,
   TELEMETRY,
   telemetryPlugin,
+  type TelemetryEventQuery,
   type TelemetryExchangeFilter,
   type TelemetryReader,
   type TelemetrySqliteOptions,
@@ -158,6 +159,30 @@ describe("telemetry reader over a store the sink wrote", () => {
 
     const tail = reader.events({ after: reader.lastEventId() });
     expect(tail.items).toEqual([]);
+  });
+
+  /**
+   * @case A malformed event read is refused when its time window holds no event too
+   * @preconditions A store with events, read from a time after the last of them
+   * @expectedResult RC5059 for a foreign cursor and RC5003 for a detail key that is no plain name; a well formed read answers an empty page
+   */
+  test("checks the cursor and detail keys of a read over an empty window", async () => {
+    await record(
+      {},
+      craft()
+        .id("one")
+        .from(simple([1]))
+        .to(noop()),
+    );
+    reader = await openTelemetryReader({ dbPath });
+    const from = "2999-01-01T00:00:00.000Z";
+    expect(reader!.events({ from }).items).toEqual([]);
+    expect(() => reader!.events({ from, cursor: "junk" })).toThrow(
+      expect.objectContaining({ rc: "RC5059" }),
+    );
+    expect(() => reader!.events({ from, details: { "a b": "x" } })).toThrow(
+      expect.objectContaining({ rc: "RC5003" }),
+    );
   });
 
   /**
@@ -806,6 +831,11 @@ describe("telemetry reads on a large store", () => {
           [{ errorCode: "RC5001", principal }, "error_code_started"],
           [{ principal, clientId: "k" }, "principal_started"],
           [{ principal, tag: "t" }, "principal_started"],
+          [{ routeId: "a", principal }, "principal_route_started"],
+          [
+            { routeId: "a", principal, status: "failed" },
+            "principal_route_started",
+          ],
         ] as const) {
           expect(await page(filter)).toContain(
             `INDEX idx_exchanges_${index} (`,
@@ -861,6 +891,136 @@ describe("telemetry reads on a large store", () => {
       }
     });
   }
+
+  for (const analyzed of [false, true]) {
+    /**
+     * @case Which index each filter of the event log reads through when no exchange narrows it
+     * @preconditions 1,000 exchanges with two events each, with and without statistics; the plans are of the reader's own SQL
+     * @expectedResult Names and a prefix read the name index once per stored name and sort no more than those pages; a time window narrower than the probe becomes a range of ids
+     */
+    test(`reads the event log through one index ${analyzed ? "with" : "without"} statistics`, async () => {
+      const conn = await seed({ a: { completed: 960, failed: 40 } });
+      try {
+        if (analyzed) conn.db.exec("ANALYZE");
+        const planOf = plans(conn.db);
+        const page = (query: TelemetryEventQuery): Promise<string> =>
+          planOf((r) => r.events(query), "context_id AS contextId");
+        const from = "2026-01-01T00:00:00.000Z";
+        const byName = /idx_events_event_name \(event_name=\?/g;
+        for (const query of [
+          { names: ["route:step:started", "route:step:completed"] },
+          { namePrefix: "ROUTE:step:" },
+          { namePrefix: "route:step:", after: 5 },
+          { namePrefix: "route:step:", order: "asc" },
+        ] as const) {
+          const plan = await page(query);
+          expect(plan.match(byName)).toHaveLength(2);
+          expect(plan).not.toContain("SCAN events");
+        }
+        for (const query of [{ from }, { from, to: "2100-01-01T00:00:00Z" }]) {
+          expect(await page(query)).toBe(
+            "SEARCH events USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)",
+          );
+        }
+        expect(
+          await planOf((r) => r.events({ from }), "COUNT(*) AS n, MIN(id)"),
+        ).toContain("COVERING INDEX idx_events_timestamp (timestamp>?");
+        expect(
+          await planOf((r) => r.events({ namePrefix: "route:" }), "RECURSIVE"),
+        ).not.toMatch(/SCAN events/);
+      } finally {
+        conn.close();
+      }
+    });
+  }
+
+  /**
+   * @case Every combination of name, time, order, tail and page over a log whose ids and times disagree
+   * @preconditions 12,000 events over seven names, two differing only in case and one holding a LIKE wildcard, with times shuffled against the ids; the same filter applied in memory as the reference
+   * @expectedResult Paging through each read returns exactly the reference rows in the same order, for windows on both sides of the probe's size
+   */
+  test("returns the same events whichever way it reads them", async () => {
+    const conn = await seed({});
+    try {
+      const names = ["a:one", "a:two", "A:one", "a_:x", "b:one", "b:two", "c"];
+      const base = Date.parse("2026-02-01T00:00:00.000Z");
+      const at = (n: number): string => new Date(base + n * 1000).toISOString();
+      const insert = conn.db.prepare(
+        "INSERT INTO events (id, timestamp, context_id, event_name, details) VALUES (?, ?, 'c', ?, '{}')",
+      );
+      const all: Array<{ id: number; time: string; name: string }> = [];
+      conn.db.exec("BEGIN");
+      for (let id = 1; id <= 12_000; id++) {
+        const row = {
+          id,
+          time: at((id * 7919) % 12_000),
+          name: names[(id * 31) % names.length]!,
+        };
+        all.push(row);
+        insert.run(row.id, row.time, row.name);
+      }
+      conn.db.exec("COMMIT");
+      const reads = new SqliteTelemetryReader(conn.db);
+      const like = (name: string, prefix: string): boolean =>
+        name.toLowerCase().startsWith(prefix.toLowerCase());
+      const nameFilters: TelemetryEventQuery[] = [
+        {},
+        { names: ["a:one", "c", "c", "gone"] },
+        { namePrefix: "a:" },
+        { namePrefix: "a_" },
+        { namePrefix: "gone" },
+        { names: ["A:one", "b:one"], namePrefix: "a:" },
+        { names: Array.from({ length: 150 }, (_, i) => `n${i}`).concat("c") },
+      ];
+      const windows: TelemetryEventQuery[] = [
+        {},
+        { from: at(11_900) },
+        { from: at(100) },
+        { to: at(50) },
+        { from: at(5_000), to: at(5_040) },
+        { from: at(20_000) },
+      ];
+      for (const byName of nameFilters) {
+        for (const window of windows) {
+          for (const order of ["asc", "desc"] as const) {
+            for (const after of [undefined, 11_000]) {
+              const query: TelemetryEventQuery = {
+                ...byName,
+                ...window,
+                order,
+                ...(after === undefined ? {} : { after }),
+                limit: 1000,
+              };
+              const expected = all
+                .filter(
+                  ({ id, time, name }) =>
+                    (byName.names?.includes(name) ?? true) &&
+                    like(name, byName.namePrefix ?? "") &&
+                    time >= (window.from ?? "") &&
+                    time < (window.to ?? "~") &&
+                    id > (after ?? 0),
+                )
+                .map(({ id }) => id);
+              if (order === "desc") expected.reverse();
+              const got: number[] = [];
+              let cursor: string | undefined;
+              do {
+                const page = reads.events({
+                  ...query,
+                  ...(cursor === undefined ? {} : { cursor }),
+                });
+                got.push(...page.items.map(({ id }) => id));
+                cursor = page.next;
+              } while (cursor !== undefined);
+              expect(got, JSON.stringify(query)).toEqual(expected);
+            }
+          }
+        }
+      }
+    } finally {
+      conn.close();
+    }
+  });
 
   /**
    * @case A store with the indexes of an older version

@@ -146,6 +146,33 @@ What a plugin does to a parked exchange through [`continuations`](/docs/referenc
 | `continuation:token:minted` | `continuations.mintToken()` handed out a resume token. The token is never in the event, and minting reads no record, so the exchange is named by its deferral id alone | `{ deferralId, callBinding? }` |
 | `continuation:state:rewritten` | `continuations.rewriteStepState()` replaced what a parked step is revived with. A swap that lost to a resume emits nothing | `{ routeId, exchangeId, correlationId, deferralId }` |
 
+### Why a run ended early \{#reasons}
+
+A run that completes needs no explanation: its steps show what happened. Every early exit says why, on the event and on the run's span:
+
+| Exit | On the event | On the span |
+| --- | --- | --- |
+| Dropped | `reason` on `route:exchange:dropped` | `routecraft.drop.reason`, beside `routecraft.dropped` |
+| Failed, a refusal by `.authorize()` included | `error` on `route:exchange:failed` | `routecraft.error` and an error status |
+| Parked | `deferralId` on `route:exchange:deferred` | `routecraft.deferral.id` |
+| Denied after it parked | `reason` on `route:exchange:denied` | `routecraft.deferral.reason`, on a `deferral:denied` span |
+| Expired after it parked | `expiresAt` on `route:exchange:expired` | `routecraft.deferral.outcome`, on a `deferral:expired` span |
+
+Two of these are yours to word. A [`.filter()`](/docs/reference/operations/filter) that returns `false` records only `"filtered"`, so return `{ reason }` when the predicate knows more, and pass one to [`recovery.drop(reason)`](/docs/reference/operations/error):
+
+```ts
+import { craft, direct, noop, recovery } from '@routecraft/routecraft'
+
+craft()
+  .id('send-reply')
+  .error(() => recovery.drop('reply could not be classified'))
+  .from<{ verdict: string }>(direct())
+  .filter((ex) => ex.body.verdict === 'send' || { reason: 'classified as do-not-send' })
+  .to(noop())
+```
+
+Write a reason as a short fixed phrase, so runs that ended for the same cause can be counted together. It is stored with the run and sent with the trace: leave out body values, addresses and secrets.
+
 ## Operation events
 
 Operation events are scoped to a capability and an operation type. They fire for individual steps in the pipeline.

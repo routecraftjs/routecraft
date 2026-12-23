@@ -23,7 +23,7 @@ export const DEFAULT_MAX_BODY_SIZE = 10 * 1024 * 1024;
  * the two sides answer differently. Outbound, the route author chose the
  * endpoint and is spending their own process on a response they asked for,
  * so `Infinity` is a legitimate opt-out. Inbound, the caller is a stranger
- * and the request is buffered whole before it can be measured, so an
+ * and the request is held in memory as it is read, so an
  * unbounded cap means one request can exhaust the process, which is the
  * exact thing the option exists to prevent. Refusing is therefore the
  * default and permitting it is opt-in, never the other way around.

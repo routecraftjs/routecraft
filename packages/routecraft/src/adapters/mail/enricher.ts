@@ -6,6 +6,8 @@ import {
   createImapClient,
   fetchMessages,
   markMessagesSeen,
+  marksSeen,
+  openMailbox,
   throwMailConnectionError,
   type MailLogger,
 } from "./shared.ts";
@@ -70,7 +72,7 @@ export class MailEnricherAdapter implements Enricher<unknown, MailFetchResult> {
     }
 
     try {
-      await client.mailboxOpen(folder);
+      await openMailbox(client, folder, resolved);
       if (usePool) manager!.trackMailbox(account, client, folder);
       const logger: MailLogger | undefined = exchange.logger;
       const messages = await fetchMessages(client, resolved, folder, logger);
@@ -78,7 +80,7 @@ export class MailEnricherAdapter implements Enricher<unknown, MailFetchResult> {
       // The fetch role has no post-commit hook, so mark Seen here.
       // Best-effort: a flag failure must not fail the enrichment since
       // messages have already been fetched.
-      if (resolved.markSeen !== false && messages.length > 0) {
+      if (marksSeen(resolved) && messages.length > 0) {
         await markMessagesSeen(
           client,
           messages.map((m) => m.uid),

@@ -82,6 +82,8 @@ export interface CraftSettingValues {
   format?: OutputFormat;
   /** Which agent `craft acp` asks the instance to talk to. */
   agent?: string;
+  /** How long one request may take: milliseconds, or a duration like `10m`. */
+  timeout?: number | string;
   /** The environment this profile selects. */
   env?: ProfileEnv;
 }
@@ -101,6 +103,8 @@ export interface SettingsOverrides {
   format?: string;
   /** The agent `craft acp` asks for. */
   agent?: string;
+  /** How long one request may take: milliseconds, or a duration like `10m`. */
+  timeout?: string;
   /** Which profile to select, above every other way of choosing one. */
   profile?: string;
   /**
@@ -136,6 +140,12 @@ export interface ResolvedSettings {
   /** The agent `craft acp` asks for, when one was named. */
   agent: Resolved<string> | undefined;
   /**
+   * How long one request may take, as written. Read by the client rather
+   * than here: the duration grammar is core's, and this module loads before
+   * core so the environment can still decide how core logs.
+   */
+  timeout: Resolved<number | string>;
+  /**
    * The selected profile, when one was selected. The value is its name and
    * the source says who chose it, which is the first thing to check when a
    * command reaches an instance nobody expected.
@@ -154,6 +164,13 @@ export interface ResolvedSettings {
  * ops health` means "the instance I am running here".
  */
 export const DEFAULT_URL = "http://127.0.0.1:8080";
+
+/**
+ * How long one request may take when nothing says otherwise. An instance
+ * that accepts a connection and never answers looks like work in progress,
+ * so a command that hangs with no output is the failure this bounds.
+ */
+export const DEFAULT_TIMEOUT_MS = 30_000;
 
 /**
  * File names looked for in both locations, in preference order. `.yaml` is
@@ -192,6 +209,7 @@ const ENV_TOKEN = "CRAFT_TOKEN";
 const ENV_FORMAT = "CRAFT_FORMAT";
 const ENV_AGENT = "CRAFT_AGENT";
 const ENV_PROFILE = "CRAFT_PROFILE";
+const ENV_TIMEOUT = "CRAFT_TIMEOUT";
 
 /** A settings file that exists but cannot be used. */
 export class SettingsError extends Error {}
@@ -443,6 +461,16 @@ export function resolveSettings(
     );
   }
 
+  const timeout = pick("timeout", overrides.timeout, env[ENV_TIMEOUT]) ?? {
+    value: DEFAULT_TIMEOUT_MS,
+    source: "default" as const,
+  };
+  if (typeof timeout.value !== "string" && typeof timeout.value !== "number") {
+    throw new SettingsError(
+      `The timeout from the ${describeSource(timeout)} must be a number of milliseconds or a duration string like "10m".`,
+    );
+  }
+
   const envValue = pickEnv(profile, project, projectPath, global, globalPath);
 
   return {
@@ -450,6 +478,7 @@ export function resolveSettings(
     token,
     format,
     agent,
+    timeout,
     profile,
     env: envValue,
   };
