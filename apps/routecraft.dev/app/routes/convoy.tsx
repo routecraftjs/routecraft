@@ -212,7 +212,7 @@ function Groundwork() {
     <section className="container-page pt-12 pb-20 lg:pt-14 lg:pb-24">
       <SectionHeading
         plain="The first agent takes an afternoon."
-        accent="What it needs around it takes months."
+        accent="Getting everything around it right takes months."
       >
         Before an agent can do real work, it has to know who is asking, remember
         what was agreed, stop before a payment goes out and show what it did.
@@ -254,9 +254,8 @@ function Modules() {
         plain="Built for agents,"
         accent="and built as one system."
       >
-        We build every module ourselves, on the same platform. One sign-in, one
-        set of rules and one log cover all of them, and new modules arrive in
-        the same place.
+        Everything works together from the start. People sign in once, one set
+        of rules applies everywhere, and one log shows what every agent did.
       </SectionHeading>
       <div className="mt-12 grid grid-cols-1 gap-x-6 gap-y-14 md:grid-cols-2 xl:grid-cols-3">
         {MODULES.map((module) => (
