@@ -521,37 +521,53 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const limit = pageLimit(query.limit);
     const matched = exchangeWhere(query, this.shape);
     if (matched === undefined) return { items: [], total: 0 };
-    const where = [...matched.where];
-    const params = [...matched.params];
-    const filter = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-    const countParams = [...params];
+    const filter =
+      matched.where.length > 0 ? `WHERE ${matched.where.join(" AND ")}` : "";
     const scope = exchangeScope(query);
-    if (query.cursor !== undefined) {
-      // (id, context_id) is the row key: one exchange id can recur in a
-      // second context after a restart, at the same instant.
-      const [startedAt, id, contextId] = decodeExchangeCursor(
-        query.cursor,
-        scope,
-      );
-      where.push("(started_at, id, context_id) < (?, ?, ?)");
-      params.push(startedAt, id, contextId);
-    }
-    // Always true: with no term to search on, SQLite sorts the whole table
-    // instead of walking the index on started_at.
-    if (where.length === 0) where.push("started_at >= ''");
+    // (id, context_id) is the row key: one exchange id can recur in a second
+    // context after a restart, at the same instant.
+    const before =
+      query.cursor === undefined
+        ? undefined
+        : decodeExchangeCursor(query.cursor, scope);
+    // One walk of the index per status: over several at once it is not in
+    // time order, and SQLite sorts every match.
+    const branches =
+      matched.lead === "status"
+        ? [...new Set([query.status!].flat())].map((status) =>
+            exchangeWhere({ ...query, status }, this.shape)!,
+          )
+        : [matched];
     // The page is picked before its columns are read: SQLite computes every
     // selected column of every match when it has to sort them.
     const newestFirst = "ORDER BY started_at DESC, id DESC, context_id DESC";
     const page = this.db.prepare(
       `SELECT ${exchangeColumns(this.shape)} FROM exchanges
-       WHERE rowid IN (SELECT rowid FROM exchanges
-         WHERE ${where.join(" AND ")}
-         ${newestFirst} LIMIT ?)
-       ${newestFirst}`,
+       WHERE rowid IN (${branches
+         .map(({ where }) => {
+           const terms = [
+             // Always true: with no term to search on, SQLite sorts the whole
+             // table instead of walking the index on started_at.
+             ...(where.length > 0 ? where : ["started_at >= ''"]),
+             ...(before ? ["(started_at, id, context_id) < (?, ?, ?)"] : []),
+           ];
+           return `SELECT * FROM (SELECT rowid FROM exchanges
+             WHERE ${terms.join(" AND ")} ${newestFirst} LIMIT ?)`;
+         })
+         .join(" UNION ALL ")})
+       ${newestFirst} LIMIT ?`,
     );
+    const pageParams = [
+      ...branches.flatMap(({ params }) => [
+        ...params,
+        ...(before ?? []),
+        limit + 1,
+      ]),
+      limit + 1,
+    ];
     if (query.cursor !== undefined) {
       return this.pageOf(
-        page.all(...params, limit + 1) as ExchangeRow[],
+        page.all(...pageParams) as ExchangeRow[],
         limit,
         scope,
       );
@@ -560,10 +576,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
     // from while a writer keeps adding rows.
     this.db.exec("BEGIN");
     try {
-      const rows = page.all(...params, limit + 1) as ExchangeRow[];
+      const rows = page.all(...pageParams) as ExchangeRow[];
       const { n } = this.db
         .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
-        .get(...countParams) as { n: number };
+        .get(...matched.params) as { n: number };
       return { ...this.pageOf(rows, limit, scope), total: n };
     } finally {
       this.db.exec("COMMIT");
@@ -792,6 +808,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
     };
   }
 
+  /** Completed exchanges are counted as the total less the rest, as in {@link routes}. */
   metrics(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryMetrics {
     const since = isoSecondsAgo(windowSeconds);
     const totalRoutes = this.shape.routes
@@ -807,7 +824,9 @@ export class SqliteTelemetryReader implements TelemetryReader {
           "metrics",
           `SELECT
               (SELECT COUNT(*) FROM exchanges) AS totalExchanges,
-              (SELECT COUNT(*) FROM exchanges WHERE status = 'completed') AS completedExchanges,
+              (SELECT COUNT(*) FROM exchanges)
+                - (SELECT COUNT(*) FROM exchanges WHERE status < 'completed')
+                - (SELECT COUNT(*) FROM exchanges WHERE status > 'completed') AS completedExchanges,
               (SELECT COUNT(*) FROM exchanges WHERE status = 'failed') AS failedExchanges,
               (SELECT COUNT(*) FROM exchanges WHERE status = 'dropped') AS droppedExchanges,
               (SELECT AVG(duration_ms) FROM exchanges WHERE started_at >= ?) AS avgDurationMs`,
