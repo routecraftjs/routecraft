@@ -42,8 +42,8 @@ const GROUNDWORK = [
 ]
 
 /**
- * Only products whose own vendor publishes the MCP server belong here: the fine
- * print under the list promises it.
+ * Only products whose own vendor publishes the MCP server belong here, never a
+ * community one.
  */
 const TOOL_GROUPS = [
   {
@@ -322,7 +322,7 @@ function Tools() {
       </dl>
       <p className="mt-6 max-w-3xl text-[1rem] leading-[1.7] text-ink/70">
         And thousands more in the registry. No MCP server for your system? Then
-        the connection is a Routecraft capability, written by you or by us.
+        the connection becomes a Routecraft capability.
       </p>
 
       <div className="mt-12 grid grid-cols-1 gap-px border border-ink/15 bg-ink/15 md:grid-cols-3">
@@ -341,13 +341,7 @@ function Tools() {
         ))}
       </div>
 
-      <div className="mt-8 flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between lg:gap-16">
-        <p className="max-w-3xl text-[0.85rem] leading-[1.7] text-ink/60">
-          The MCP gateway is part of open source Routecraft. Every product named
-          here has an MCP server published by the vendor itself; those are the
-          only ones we list. Product names and trademarks belong to their
-          owners.
-        </p>
+      <div className="mt-8">
         <AppLink
           href="/docs/next/advanced/call-an-mcp"
           className="group inline-flex shrink-0 items-center gap-2 font-mono text-[0.7rem] tracking-[0.18em] text-cobalt-500 uppercase hover:text-cobalt-600"
@@ -454,9 +448,9 @@ function Closing() {
         </h2>
         <div>
           <p className="max-w-xl text-[1.1rem] leading-[1.75] text-paper/80">
-            Convoy is fully managed, and you get it from DevOptix. It starts
-            with a 30-minute call about the first job you want an agent to
-            learn.
+            DevOptix sets Convoy up, trains your agents and manages all of it
+            for you. It starts with a 30-minute call about the first job you
+            want an agent to learn.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-x-8 gap-y-4">
             <ActionLink
