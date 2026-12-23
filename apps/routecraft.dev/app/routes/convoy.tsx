@@ -181,8 +181,8 @@ function Hero() {
             Everyone who builds their own agents ends up building the same
             things around them: sign-in, access rights, memory, approvals, a
             work system and a log. Convoy has them in place, on Routecraft.
-            DevOptix builds your agents, writes the skills that teach them your
-            company, and runs them for you.
+            DevOptix builds your agents, teaches them how your company works,
+            and keeps them running.
           </p>
           <div className="mt-10 flex flex-wrap items-center gap-x-8 gap-y-4">
             <ActionLink
