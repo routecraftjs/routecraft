@@ -133,6 +133,30 @@ describe("CLI settings resolution", () => {
   });
 
   /**
+   * @case The timeout resolves like every other setting
+   * @preconditions Nothing set; then the file, the environment and the flag in turn, the file holding a bare number
+   * @expectedResult 30 seconds by default, then each source beating the one below it, named as where the value came from
+   */
+  test("resolves the timeout with the same precedence", () => {
+    expect(resolveSettings({ home, cwd: home, env: {} }).timeout).toMatchObject(
+      { value: 30_000, source: "default" },
+    );
+    const base = { home, cwd: scratch("timeout: 60000\n") };
+    const env = { CRAFT_TIMEOUT: "5m" };
+    expect(resolveSettings({ ...base, env: {} }).timeout).toMatchObject({
+      value: 60_000,
+      source: "project file",
+    });
+    expect(resolveSettings({ ...base, env }).timeout).toMatchObject({
+      value: "5m",
+      source: "environment",
+    });
+    expect(
+      resolveSettings({ ...base, env, timeout: "10m" }).timeout,
+    ).toMatchObject({ value: "10m", source: "flag" });
+  });
+
+  /**
    * @case An unparseable settings file is an error, not a silent fallback
    * @preconditions A settings file containing YAML that cannot be parsed
    * @expectedResult SettingsError naming the file. An operator who wrote a settings file and silently got default behaviour would reasonably conclude the setting does not work

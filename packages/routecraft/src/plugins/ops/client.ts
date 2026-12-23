@@ -19,6 +19,11 @@
  * address came from, and what to do when refused).
  */
 
+import type {
+  OpsExchangeDetail,
+  OpsExchangePage,
+} from "../../telemetry/ops-routes.ts";
+import type { TelemetryExchangeStatus } from "../../telemetry/exchange-types.ts";
 import type { TraceContextCarrier } from "../../trace-context.ts";
 import type { DeferralState } from "../../kernel/continuation/types.ts";
 import {
@@ -202,6 +207,8 @@ export interface OpsHttpClientOptions {
     missingCredential?: string;
     /** What to do when nothing answered at the address. */
     unreachable?: string;
+    /** What to do when the instance took longer than {@link OpsHttpClientOptions.timeout}. */
+    timeout?: string;
   };
   /**
    * Override the runtime detection behind the per-dispatch connection.
@@ -252,6 +259,22 @@ export interface OpsHttpClient {
     filter?: OpsDeferralFilter,
   ): Promise<OpsPage<OpsDeferralSummary>>;
   describeDeferral(id: string): Promise<OpsDeferralSummary>;
+  /** One page of recorded exchanges, newest first, and the cursor for the next. */
+  listExchanges(filter?: OpsExchangeFilter): Promise<OpsExchangePage>;
+  /** One exchange with its steps; its latest run when several recorded the id. */
+  describeExchange(id: string): Promise<OpsExchangeDetail>;
+}
+
+/** What {@link OpsHttpClient.listExchanges} narrows `GET /ops/exchanges` by. */
+export interface OpsExchangeFilter {
+  /** Only exchanges of this route. */
+  route?: string;
+  /** Only exchanges in this state. */
+  status?: TelemetryExchangeStatus;
+  /** Rows in one page. The server bounds it and refuses a larger ask. */
+  limit?: number;
+  /** The previous page's `nextCursor`, passed back unchanged. */
+  after?: string;
 }
 
 /** What `GET /ops/deferrals` accepts. */
@@ -338,6 +361,9 @@ export function createOpsHttpClient(
         method,
         headers,
         signal: AbortSignal.timeout(timeoutMs),
+        // Bun cuts a request after five quiet minutes of its own accord;
+        // the deadline above is the only one here.
+        ...({ timeout: false } as RequestInit),
         // Derived from the method rather than declared per call, so the
         // next non-idempotent call added here is protected on arrival
         // instead of inheriting the hazard by forgetting a flag.
@@ -509,7 +535,9 @@ export function createOpsHttpClient(
     if (aborted) {
       return new OpsClientError(
         "error",
-        `The instance at ${address} accepted the request but did not answer within ${String(timeoutMs / 1000)}s. Any work it started is still running there, so do not simply re-run this.`,
+        `The instance at ${address} accepted the request but did not answer within ${String(timeoutMs / 1000)}s. Any work it started is still running there, so do not simply re-run this.${
+          advice.timeout === undefined ? "" : `\n${advice.timeout}`
+        }`,
       );
     }
     if (phase === "request" && neverConnected(error)) {
@@ -610,6 +638,22 @@ export function createOpsHttpClient(
 
     describeDeferral: (id: string) =>
       call<OpsDeferralSummary>(`/ops/deferrals/${encodeURIComponent(id)}`),
+
+    listExchanges(filter: OpsExchangeFilter = {}) {
+      const params = new URLSearchParams({
+        ...(filter.route !== undefined ? { route: filter.route } : {}),
+        ...(filter.status !== undefined ? { status: filter.status } : {}),
+        ...(filter.limit !== undefined ? { limit: String(filter.limit) } : {}),
+        ...(filter.after !== undefined ? { after: filter.after } : {}),
+      });
+      const suffix = params.toString();
+      return call<OpsExchangePage>(
+        `/ops/exchanges${suffix.length > 0 ? `?${suffix}` : ""}`,
+      );
+    },
+
+    describeExchange: (id: string) =>
+      call<OpsExchangeDetail>(`/ops/exchanges/${encodeURIComponent(id)}`),
 
     dispatch: (id: string, body: unknown, trace?: TraceContextCarrier) =>
       call<OpsDispatchOutcome>(

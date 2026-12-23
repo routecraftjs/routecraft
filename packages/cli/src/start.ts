@@ -47,7 +47,7 @@ const PLUGINS_FOLDER = "plugins";
 const DISCOVERED_FOLDERS = ["skills", "agents"];
 
 /** Every folder the convention knows, used to pick the content root. */
-const CONVENTION_FOLDERS = [
+export const CONVENTION_FOLDERS = [
   CAPABILITIES_FOLDER,
   PLUGINS_FOLDER,
   ...DISCOVERED_FOLDERS,
@@ -57,9 +57,10 @@ const CONVENTION_FOLDERS = [
 export interface StartOptions {
   /**
    * Shut down cleanly once the first exchange reaches a terminal
-   * outcome on any route. For CI smoke checks and one-shot runs.
+   * outcome: on any route, or on the one route named here. For CI smoke
+   * checks and one-shot runs.
    */
-  once?: boolean;
+  once?: boolean | string;
   /**
    * Give up after this many milliseconds and exit non-zero. Without it
    * a project whose sources never produce an exchange waits forever,
@@ -91,16 +92,8 @@ export async function startCommand(
   options: StartOptions = {},
 ): Promise<CommandOutcome> {
   const root = resolve(process.cwd(), dir ?? ".");
-  if (!isDirectory(root)) {
-    return fail(`Project directory "${root}" does not exist.`);
-  }
-
-  const configPath = findConfigFile(root);
-  if (configPath === undefined) {
-    return fail(
-      `No ${CONFIG_STEM}.ts found in "${root}". A project needs one at its root: it is what pulls plugins and ecosystem packages into the module graph. Create it with \`export default defineProject({ ... })\`, or run a single file with \`craft run <file>\`.`,
-    );
-  }
+  const configPath = locateProject(root);
+  if (typeof configPath !== "string") return fail(configPath.error);
 
   let config: CraftConfig;
   try {
@@ -118,7 +111,7 @@ export async function startCommand(
     // registry, which throws on a dependency cycle, and every failure
     // this command can hit belongs in its CommandOutcome rather than as a
     // rejection its caller has to catch.
-    const contentRoot = pickContentRoot(root, log);
+    const contentRoot = projectContentRoot(root, log);
     log.info(`Starting project "${root}" (content root: "${contentRoot}").`);
 
     config = await withFolderPlugins(root, contentRoot, config);
@@ -129,14 +122,18 @@ export async function startCommand(
 
     const builder = new ContextBuilder().with(config);
 
-    const capabilitiesDir = join(contentRoot, CAPABILITIES_FOLDER);
-    if (isDirectory(capabilitiesDir)) {
-      for (const route of await loadCapabilities(root, capabilitiesDir, log)) {
-        builder.routes(route);
-      }
+    for (const { routes } of await loadCapabilities(root, contentRoot, log)) {
+      for (const route of routes) builder.routes(route);
     }
 
     const { context } = await builder.build();
+    if (typeof options.once === "string") {
+      const refusal = refuseUnknownRoute(context, options.once);
+      if (refusal !== undefined) {
+        await context.stop();
+        return fail(refusal, log);
+      }
+    }
     shutdownHandler(context);
 
     // Both watchers subscribe before the first route runs. `start()`
@@ -144,7 +141,10 @@ export async function startCommand(
     // the call can miss the very events it exists to observe.
     const startupErrors = watchStartupErrors(context);
     const firstExchange = options.once
-      ? watchFirstExchange(context)
+      ? watchFirstExchange(
+          context,
+          typeof options.once === "string" ? options.once : undefined,
+        )
       : undefined;
 
     try {
@@ -168,7 +168,13 @@ export async function startCommand(
 
       if (outcome === "drained") {
         await started;
-        return reportStartup(startupErrors.read(), log);
+        const startup = reportStartup(startupErrors.read(), log);
+        return startup.success && typeof options.once === "string"
+          ? fail(
+              `Every route finished and "${options.once}" produced no exchange.`,
+              log,
+            )
+          : startup;
       }
       if (outcome === "timeout") {
         await context.stop();
@@ -176,7 +182,7 @@ export async function startCommand(
         // stop must not turn a diagnosed timeout into an unhandled rejection.
         await started.catch(() => undefined);
         return fail(
-          `No exchange reached a terminal outcome within ${String(timeout)}ms. Nothing in this project produced one; check that a source actually fires, or raise --timeout.`,
+          `No exchange reached a terminal outcome within ${String(timeout)}ms. ${typeof options.once === "string" ? `Route "${options.once}"` : "Nothing in this project"} produced none; check that ${typeof options.once === "string" ? "its" : "a"} source actually fires, or raise --timeout.`,
           log,
         );
       }
@@ -210,6 +216,18 @@ export async function startCommand(
   }
 }
 
+/** The project's config file, or why there is no project at `root`. */
+export function locateProject(root: string): string | { error: string } {
+  if (!isDirectory(root)) {
+    return { error: `Project directory "${root}" does not exist.` };
+  }
+  return (
+    findConfigFile(root) ?? {
+      error: `No ${CONFIG_STEM}.ts found in "${root}". A project needs one at its root: it is what pulls plugins and ecosystem packages into the module graph. Create it with \`export default defineProject({ ... })\`, or run a single file with \`craft run <file>\`.`,
+    }
+  );
+}
+
 /**
  * The configuration with the plugins the `plugins/` folder declares merged
  * in, as the application runs with it. `craft connect` reads the clients to
@@ -230,11 +248,6 @@ export async function withFolderPlugins(
       config.logger ?? defaultLogger(),
     ),
   });
-}
-
-/** The content root of a project: where its convention folders live. */
-export function projectContentRoot(root: string, log?: Logger): string {
-  return pickContentRoot(root, log);
 }
 
 /**
@@ -311,7 +324,10 @@ function expire(ms: number): Promise<"timeout"> {
  * uses one or the other; when both hold convention folders the root
  * wins and the other is reported rather than silently dropped.
  */
-function pickContentRoot(root: string, log: Logger = defaultLogger()): string {
+export function projectContentRoot(
+  root: string,
+  log: Logger = defaultLogger(),
+): string {
   const src = join(root, "src");
   // Registered folders count too, so a project whose only convention
   // folder comes from an ecosystem package still resolves its layout.
@@ -340,7 +356,7 @@ function pickContentRoot(root: string, log: Logger = defaultLogger()): string {
  * A convention folder that needs a discoverer and has none fails here
  * rather than booting a project with an agent quietly missing.
  */
-async function applyDiscoverers(
+export async function applyDiscoverers(
   projectRoot: string,
   contentRoot: string,
   config: CraftConfig,
@@ -404,16 +420,24 @@ async function loadPlugins(
   return out;
 }
 
+/** A capability module's routes, with its path relative to the project. */
+export interface LoadedCapability {
+  readonly where: string;
+  readonly routes: ReadonlyArray<RouteDefinition | AnyRouteBuilder>;
+}
+
 /**
- * Import every capability module and collect the routes each one
+ * Import every module under `capabilities/` and collect the routes each one
  * default-exports.
  */
-async function loadCapabilities(
+export async function loadCapabilities(
   root: string,
-  dir: string,
+  contentRoot: string,
   log: Logger,
-): Promise<(RouteDefinition | AnyRouteBuilder)[]> {
-  const out: (RouteDefinition | AnyRouteBuilder)[] = [];
+): Promise<LoadedCapability[]> {
+  const dir = join(contentRoot, CAPABILITIES_FOLDER);
+  if (!isDirectory(dir)) return [];
+  const out: LoadedCapability[] = [];
   for (const file of discoverCapabilityModules(dir)) {
     const where = displayPath(root, file);
     const module = await importModule(file, where);
@@ -421,7 +445,7 @@ async function loadCapabilities(
     if (!collected.ok) {
       throw new Error(`${where}: ${collected.reason}`);
     }
-    out.push(...collected.routes);
+    out.push({ where, routes: collected.routes });
     log.info(
       `Capability: loaded ${collected.routes.length} route(s) from "${where}".`,
     );
@@ -429,12 +453,32 @@ async function loadCapabilities(
   return out;
 }
 
+/**
+ * Why `--once <routeId>` would wait for nothing, or undefined when the route
+ * runs. Asked before the start, so a typo is an answer instead of a wait
+ * that ends at `--timeout`.
+ */
+function refuseUnknownRoute(
+  context: CraftContext,
+  routeId: string,
+): string | undefined {
+  const ids = context.getRoutes().map((route) => route.definition.id);
+  if (ids.includes(routeId)) return undefined;
+  // The framework's own routes (health, ops) are not what a check is about.
+  const own = ids.filter((id) => !id.startsWith("routecraft."));
+  return `--once names route "${routeId}", which this project does not have. ${
+    own.length === 0
+      ? "No routes were found."
+      : `Routes found: ${own.sort().join(", ")}.`
+  }`;
+}
+
 /** How the first exchange ended, for the `--once` shutdown decision. */
 type ExchangeOutcome = "completed" | "failed" | "dropped" | "deferred";
 
 /**
- * Resolve on the first exchange that reaches a terminal outcome on any
- * route. `--once` treats a failure, a drop and a deferral as terminal
+ * Resolve on the first exchange that reaches a terminal outcome, on any
+ * route or on `routeId` alone. `--once` treats a failure, a drop and a deferral as terminal
  * alongside a completion, so a CI smoke check reports instead of
  * hanging until it is killed.
  *
@@ -448,13 +492,19 @@ type ExchangeOutcome = "completed" | "failed" | "dropped" | "deferred";
  * exchange during route startup would fire into a watcher that does not
  * exist yet.
  */
-function watchFirstExchange(context: CraftContext): Promise<ExchangeOutcome> {
+function watchFirstExchange(
+  context: CraftContext,
+  routeId: string | undefined,
+): Promise<ExchangeOutcome> {
   return new Promise((settle) => {
     const offs: Array<() => void> = [];
-    const finish = (outcome: ExchangeOutcome) => (): void => {
-      for (const off of offs) off();
-      settle(outcome);
-    };
+    const finish =
+      (outcome: ExchangeOutcome) =>
+      (event: { details: { routeId: string } }): void => {
+        if (routeId !== undefined && event.details.routeId !== routeId) return;
+        for (const off of offs) off();
+        settle(outcome);
+      };
     offs.push(
       context.on("route:exchange:completed", finish("completed")),
       context.on("route:exchange:failed", finish("failed")),

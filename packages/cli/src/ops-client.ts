@@ -10,6 +10,8 @@
 import {
   createOpsHttpClient,
   isLoopbackHostname,
+  parseDuration,
+  type Duration,
   type OpsHttpClient,
 } from "@routecraft/routecraft";
 import {
@@ -41,6 +43,30 @@ export function refuseClearTextBearer(settings: ResolvedSettings): void {
   );
 }
 
+/**
+ * A duration as a flag, a variable or a settings file spells it: a bare
+ * number is milliseconds, anything else is the framework's grammar (`30s`).
+ *
+ * @throws RC5003 when it is neither, or below 1ms
+ */
+export function parseTimeout(value: number | string, field: string): number {
+  const text = String(value).trim();
+  return parseDuration(
+    /^\d+(\.\d+)?$/.test(text) ? Number(text) : (text as Duration),
+    field,
+  );
+}
+
+function timeoutOf({ timeout }: ResolvedSettings): number {
+  try {
+    return parseTimeout(timeout.value, "timeout");
+  } catch {
+    throw new SettingsError(
+      `The timeout from the ${describeSource(timeout)} must be a number of milliseconds (at least 1) or a duration string like "10m"; received "${String(timeout.value)}".`,
+    );
+  }
+}
+
 export function createOpsClient(settings: ResolvedSettings): OpsHttpClient {
   const token = settings.token?.value;
   if (token !== undefined) refuseClearTextBearer(settings);
@@ -48,12 +74,14 @@ export function createOpsClient(settings: ResolvedSettings): OpsHttpClient {
   return createOpsHttpClient({
     url: settings.url.value,
     ...(token !== undefined ? { token } : {}),
+    timeout: timeoutOf(settings),
     describeAddress: () => `${base} (from the ${describeSource(settings.url)})`,
     advice: {
       missingCredential:
         "Put a token in .routecraft/settings.yaml, set CRAFT_TOKEN, or pass --token.",
       unreachable:
         "Start one with 'craft start', or point at another instance with --url.",
+      timeout: `That limit is from the ${describeSource(settings.timeout)}. Work that needs longer: --timeout 10m, CRAFT_TIMEOUT, or timeout in .routecraft/settings.yaml.`,
     },
   });
 }

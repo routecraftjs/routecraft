@@ -11,13 +11,18 @@
  * differ.
  */
 
-import type { OpsDeferralFilter } from "@routecraft/routecraft";
+import type {
+  OpsDeferralFilter,
+  OpsExchangeFilter,
+} from "@routecraft/routecraft";
 import { OpsClientError, type OpsClient } from "./ops-client.js";
 import { prepare } from "./prepare.js";
 import {
   renderComponent,
   renderDeferral,
   renderDeferrals,
+  renderExchange,
+  renderExchanges,
   renderIndicators,
   renderReport,
   renderRouteDetail,
@@ -38,6 +43,14 @@ export interface OpsRoutesOptions extends SettingsOverrides {
 export interface OpsDeferralsOptions extends SettingsOverrides {
   state?: string;
   route?: string;
+  limit?: string;
+  after?: string;
+}
+
+/** Filters accepted by `craft ops exchanges`. */
+export interface OpsExchangesOptions extends SettingsOverrides {
+  route?: string;
+  status?: string;
   limit?: string;
   after?: string;
 }
@@ -189,6 +202,85 @@ export function deferralCommand(
   return read(options, async (client, format) =>
     renderDeferral(await client.describeDeferral(id), format),
   );
+}
+
+/**
+ * `craft ops exchanges`: what this instance ran, newest first.
+ *
+ * One page, like {@link deferralsCommand} and for the same reason: the
+ * store holds every run its retention keeps. The status and the limit go to
+ * the instance as typed, which owns the rule and names the accepted values.
+ */
+export function exchangesCommand(
+  options: OpsExchangesOptions = {},
+): Promise<ExecResult> {
+  return read(options, async (client, format) =>
+    renderExchanges(
+      await recorded(() =>
+        client.listExchanges({
+          ...(options.route !== undefined ? { route: options.route } : {}),
+          ...(options.status !== undefined
+            ? {
+                status: options.status as NonNullable<
+                  OpsExchangeFilter["status"]
+                >,
+              }
+            : {}),
+          ...(options.limit !== undefined
+            ? { limit: Number(options.limit) }
+            : {}),
+          ...(options.after !== undefined ? { after: options.after } : {}),
+        }),
+      ),
+      format,
+    ),
+  );
+}
+
+/** `craft ops exchanges <id>`: one exchange with its steps. */
+export function exchangeCommand(
+  id: string,
+  options: SettingsOverrides = {},
+): Promise<ExecResult> {
+  return read(options, async (client, format) =>
+    renderExchange(
+      await recorded(() => client.describeExchange(id), id),
+      format,
+    ),
+  );
+}
+
+/**
+ * Run a read of the run history, saying what a bare 404 can mean.
+ *
+ * The door answers a disabled tier, an instance that records nothing and an
+ * unknown id alike, so the message names each reading instead of picking one.
+ */
+async function recorded<T>(run: () => Promise<T>, id?: string): Promise<T> {
+  try {
+    return await run();
+  } catch (error: unknown) {
+    if (!(error instanceof OpsClientError) || error.kind !== "absent") {
+      throw error;
+    }
+    throw new OpsClientError(
+      "absent",
+      [
+        id === undefined
+          ? "This instance did not serve its run history. One of these is true:"
+          : `No exchange "${id}" was readable on this instance. One of these is true:`,
+        ...(id === undefined
+          ? []
+          : [
+              "  - no exchange by that id is stored, or its retention removed it",
+            ]),
+        "  - the introspection tier is not enabled: set `ops: { tiers: { introspection: true } }` in craft.config.ts, or a scope string to gate it",
+        "  - it records no runs: add `telemetry: {}` to craft.config.ts",
+      ].join("\n"),
+      error.status,
+      error.detail,
+    );
+  }
 }
 
 /**

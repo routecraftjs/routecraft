@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 const { createOpsClient } = await import("../src/ops-client");
 const { SettingsError } = await import("../src/settings");
@@ -11,13 +13,18 @@ import type { ResolvedSettings } from "../src/settings";
  * it separately.
  */
 
-function settings(url: string, token?: string): ResolvedSettings {
+function settings(
+  url: string,
+  token?: string,
+  timeout: number | string = 30_000,
+): ResolvedSettings {
   return {
     url: { value: url, source: "flag" },
     token:
       token === undefined ? undefined : { value: token, source: "environment" },
     format: { value: "json", source: "default" },
     agent: undefined,
+    timeout: { value: timeout, source: "flag" },
     profile: undefined,
     env: undefined,
   };
@@ -58,6 +65,51 @@ describe("ops client", () => {
     expect(createOpsClient(settings("http://ops.example")).authenticated).toBe(
       false,
     );
+  });
+
+  /**
+   * @case The timeout decides how long an unanswered request waits
+   * @preconditions A server that accepts and never answers; the timeout given as a number, a numeric string and a duration string
+   * @expectedResult Each ends as the client's timeout error, naming the source of the limit and how to raise it
+   */
+  test("gives up after the configured timeout and says how to raise it", async () => {
+    const silent = createServer(() => {});
+    await new Promise<void>((done) => silent.listen(0, "127.0.0.1", done));
+    const { port } = silent.address() as AddressInfo;
+    try {
+      for (const timeout of [50, "50", "50ms"]) {
+        const failure = await createOpsClient(
+          settings(`http://127.0.0.1:${String(port)}`, undefined, timeout),
+        )
+          .listRoutes()
+          .then(
+            () => undefined,
+            (error: unknown) => error as Error,
+          );
+        expect(failure?.message).toMatch(
+          /did not answer within 0\.05s.*limit is from the flag.*--timeout 10m/s,
+        );
+      }
+    } finally {
+      silent.closeAllConnections();
+      silent.close();
+    }
+  });
+
+  /**
+   * @case A timeout that is not a duration is refused before any request
+   * @preconditions "soon", "0" and a negative number
+   * @expectedResult A SettingsError naming the source and the value
+   */
+  test("refuses a timeout it cannot read", () => {
+    for (const timeout of ["soon", "0", -5]) {
+      expect(() =>
+        createOpsClient(settings("http://localhost:8080", undefined, timeout)),
+      ).toThrow(SettingsError);
+    }
+    expect(() =>
+      createOpsClient(settings("http://localhost:8080", undefined, "soon")),
+    ).toThrow(/timeout from the flag.*"soon"/);
   });
 });
 

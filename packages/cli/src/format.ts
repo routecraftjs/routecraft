@@ -15,6 +15,8 @@ import type {
   HealthReport,
   RouteHealthReport,
   OpsDeferralSummary,
+  OpsExchangeDetail,
+  OpsExchangePage,
   OpsDispatchOutcome,
   OpsPage,
   OpsRouteDetail,
@@ -371,6 +373,82 @@ export function renderDeferral(
     }
   }
   return lines.join("\n");
+}
+
+/** Render a page of recorded exchanges, naming the cursor for the next. */
+export function renderExchanges(
+  page: OpsExchangePage,
+  format: OutputFormat,
+): string {
+  if (format === "json") return asJson(page);
+  if (format === "raw") return page.items.map(({ id }) => id).join("\n");
+  if (page.items.length === 0) return "No exchanges match.";
+  const listing = table(
+    ["EXCHANGE", "ROUTE", "STATUS", "STARTED", "DURATION", "ERROR"],
+    page.items.map((exchange) => [
+      exchange.id,
+      exchange.routeId,
+      exchange.status,
+      exchange.startedAt,
+      took(exchange.durationMs),
+      exchange.errorCode ?? "",
+    ]),
+  );
+  return page.nextCursor === undefined
+    ? listing
+    : `${listing}\n\nMore: --after ${page.nextCursor}`;
+}
+
+/** Render one recorded exchange with its steps. */
+export function renderExchange(
+  exchange: OpsExchangeDetail,
+  format: OutputFormat,
+): string {
+  if (format === "json") return asJson(exchange);
+  if (format === "raw") return asRaw(exchange);
+  const fields: Array<[string, string | null]> = [
+    ["exchange", exchange.id],
+    ["route", exchange.routeId],
+    ["status", exchange.status],
+    ["started", exchange.startedAt],
+    ["ended", exchange.completedAt],
+    ["duration", took(exchange.durationMs) || null],
+    ["journey", exchange.correlationId],
+    ["caused by", exchange.causationId],
+    ["ran as", exchange.principal?.subject ?? null],
+    ["actor", exchange.principal?.actor ?? null],
+    ["deferral", exchange.deferralId],
+    ["tags", exchange.tags.join(", ") || null],
+    [
+      "error",
+      [exchange.errorCode, exchange.error].filter(Boolean).join(" ") || null,
+    ],
+  ];
+  const lines = fields.flatMap(([name, value]) =>
+    value === null ? [] : [`  ${name.padEnd(11)} ${value}`],
+  );
+  if (exchange.steps.length === 0) return lines.join("\n");
+  const steps = table(
+    ["STEP", "OPERATION", "ADAPTER", "OUTCOME", "AFTER", "DURATION", "ATTEMPT"],
+    exchange.steps.map((step) => [
+      String(step.index),
+      step.operation,
+      step.adapter ?? "",
+      step.outcome,
+      took(step.offsetMs),
+      took(step.durationMs),
+      String(step.attempt),
+    ]),
+  );
+  return `${lines.join("\n")}\n\n${steps}`;
+}
+
+/** A length of time in the unit it reads best in; blank when it has none yet. */
+function took(ms: number | null): string {
+  if (ms === null) return "";
+  return ms < 1000
+    ? `${String(Math.round(ms))}ms`
+    : `${(ms / 1000).toFixed(1)}s`;
 }
 
 /** Render one route, optionally alongside its health component. */

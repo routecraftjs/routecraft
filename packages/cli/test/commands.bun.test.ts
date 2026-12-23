@@ -76,6 +76,48 @@ describe("the craft command surface", () => {
   }, 60_000);
 
   /**
+   * @case A directory after a bare --once stays the project to start
+   * @preconditions A project whose one route takes its id from the project's own .env; `craft start --once <dir>`, then `craft start <dir> --once <routeId>` with the id and with a typo
+   * @expectedResult Both start the project and exit 0, the .env read from it in either order; the typo exits non-zero and names the route that exists
+   */
+  test("start --once takes a route id and still takes a directory", () => {
+    const root = join(import.meta.dir, `tmp-commands-once-${Date.now()}`);
+    mkdirSync(join(root, "capabilities"), { recursive: true });
+    writeFileSync(join(root, ".env"), "ONCE_ROUTE_ID=from-env\n");
+    writeFileSync(
+      join(root, "craft.config.ts"),
+      [
+        `import { defineProject } from "@routecraft/routecraft";`,
+        `export default defineProject({});`,
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(root, "capabilities", "tick.ts"),
+      [
+        `import { craft, noop, simple } from "@routecraft/routecraft";`,
+        `export default craft().id(process.env.ONCE_ROUTE_ID ?? "unset").from(simple("x")).to(noop());`,
+        "",
+      ].join("\n"),
+    );
+    const start = (...args: string[]) =>
+      spawnSync("bun", [ENTRY, "start", ...args, "--timeout", "10s"], {
+        cwd: import.meta.dir,
+        encoding: "utf8",
+        env: { ...process.env, CRAFT_LOG_LEVEL: "silent" },
+      });
+    try {
+      expect(start("--once", root).status).toBe(0);
+      expect(start(root, "--once", "from-env").status).toBe(0);
+      const typo = start(root, "--once", "from-evn");
+      expect(typo.status).not.toBe(0);
+      expect(typo.stderr).toContain("from-env");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  /**
    * @case The editor bridge is registered and described
    * @preconditions `craft --help`
    * @expectedResult `acp` is listed, so an editor configured to run it finds it

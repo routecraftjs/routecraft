@@ -17,6 +17,7 @@ export const RESERVED_VERBS: readonly string[] = [
   "run",
   "start",
   "exec",
+  "info",
   "connect",
   "disconnect",
   "tui",
@@ -39,7 +40,14 @@ export const SHARED_VERBS: Readonly<
   acp: { bare: "craft", shipped: [] },
   ops: {
     bare: "craft",
-    shipped: ["health", "ready", "routes", "deferrals", "indicators"],
+    shipped: [
+      "health",
+      "ready",
+      "routes",
+      "exchanges",
+      "deferrals",
+      "indicators",
+    ],
   },
 };
 

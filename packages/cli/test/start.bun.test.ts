@@ -395,6 +395,58 @@ describe("CLI start command", () => {
   });
 
   /**
+   * @case --once with a route id waits for that route, not for the first one
+   * @preconditions A route that fires at once and fails, beside a slower one that completes; --once names the slower
+   * @expectedResult Success: the other route's failed exchange does not settle the wait. Naming the failing route reports its failure
+   */
+  test("--once <routeId> waits for the named route", async () => {
+    const root = makeProject({
+      "craft.config.ts": EMPTY_CONFIG,
+      "capabilities/noisy.ts": [
+        `import { craft, simple, noop } from "@routecraft/routecraft";`,
+        `export default craft().id("noisy").from(simple("hi")).transform(() => { throw new Error("noise"); }).to(noop());`,
+        "",
+      ].join("\n"),
+      "capabilities/slow.ts": [
+        `import { craft, simple, noop } from "@routecraft/routecraft";`,
+        `export default craft().id("slow").from(simple(async () => { await new Promise((done) => setTimeout(done, 100)); return "hi"; })).to(noop());`,
+        "",
+      ].join("\n"),
+    });
+    expect(
+      await startCommand(root, { once: "slow", timeoutMs: 10_000 }),
+    ).toMatchObject({ success: true });
+    expect(
+      await startCommand(root, { once: "noisy", timeoutMs: 10_000 }),
+    ).toMatchObject({ success: false });
+  });
+
+  /**
+   * @case --once names a route that cannot answer
+   * @preconditions An id the project does not have; then a route whose source never fires, with a timeout
+   * @expectedResult The unknown id fails before the start, listing the routes; the silent one fails at the timeout naming the route
+   */
+  test("--once <routeId> says why the route produced nothing", async () => {
+    const root = makeProject({
+      "craft.config.ts": EMPTY_CONFIG,
+      "capabilities/tick.ts": routeFile("tick"),
+      "capabilities/inbox.ts": [
+        `import { craft, direct, noop } from "@routecraft/routecraft";`,
+        `export default craft().id("inbox").from(direct()).to(noop());`,
+        "",
+      ].join("\n"),
+    });
+    const unknown = await startCommand(root, { once: "tock" });
+    expect(unknown.success === false && unknown.message).toMatch(
+      /"tock".*inbox, tick/,
+    );
+    const silent = await startCommand(root, { once: "inbox", timeoutMs: 250 });
+    expect(silent.success === false && silent.message).toMatch(
+      /within 250ms\. Route "inbox" produced none/,
+    );
+  });
+
+  /**
    * @case A config file with no default export fails rather than booting empty
    * @preconditions craft.config.ts exports a wrongly-named const
    * @expectedResult RC1120 naming the expected export, not a silent empty config
