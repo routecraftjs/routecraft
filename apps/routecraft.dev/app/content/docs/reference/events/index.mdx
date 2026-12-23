@@ -152,11 +152,11 @@ A run that completes needs no explanation: its steps show what happened. Every e
 Two of these are yours to word. A [`.filter()`](/docs/reference/operations/filter) that returns `false` records only `"filtered"`, so return `{ reason }` when the predicate knows more, and pass one to [`recovery.drop(reason)`](/docs/reference/operations/error):
 
 ```ts
-import { craft, direct, noop } from '@routecraft/routecraft'
+import { craft, direct, noop, recovery } from '@routecraft/routecraft'
 
 craft()
   .id('send-reply')
-  .error((_error, _exchange, _forward, recovery) => recovery.drop('reply could not be classified'))
+  .error(() => recovery.drop('reply could not be classified'))
   .from<{ verdict: string }>(direct())
   .filter((ex) => ex.body.verdict === 'send' || { reason: 'classified as do-not-send' })
   .to(noop())
