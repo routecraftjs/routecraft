@@ -270,6 +270,13 @@ class TelemetryRun {
   // (exchange ids are UUIDs, so they never collide across contexts)
   private liveSpans = new Map<string, Span>();
 
+  /**
+   * Deferrals resumed before their own `route:exchange:deferred`: the token
+   * works while the park's notify hook still settles. The resumed run reuses
+   * the exchange id, so that late event must not end the new run's span.
+   */
+  private resumedBeforeDeferred = new Set<string>();
+
   constructor(options: TelemetryOptions, settings: TelemetrySettings) {
     this.options = options;
     this.batchSize = settings.batchSize;
@@ -366,6 +373,7 @@ class TelemetryRun {
     }
     this.unsubscribers = [];
     this.liveSpans.clear();
+    this.resumedBeforeDeferred.clear();
 
     // End any lingering route spans
     for (const span of this.routeSpans.values()) {
@@ -721,15 +729,36 @@ class TelemetryRun {
           callerOf(principal),
           tags,
         );
+
+        if (this.resumedBeforeDeferred.delete(deferralId)) return;
+        this.endParkedSpan(exchangeId, payload.contextId, deferralId);
       }) as EventHandler<EventName>),
     );
     for (const outcome of ["resumed", "expired", "denied"] as const) {
       this.unsubscribers.push(
         ctx.observe(`route:exchange:${outcome}`, ((payload: {
           ts: string;
-          details: { routeId: string; deferralId: string; reason?: string };
+          contextId: string;
+          details: {
+            routeId: string;
+            exchangeId: string;
+            correlationId: string;
+            deferralId: string;
+            reason?: string;
+          };
         }) => {
-          if (outcome !== "resumed") this.measureEnd(payload, outcome);
+          if (outcome !== "resumed") {
+            this.measureEnd(payload, outcome);
+            this.recordUnresumed(payload, outcome);
+          } else if (
+            this.endParkedSpan(
+              payload.details.exchangeId,
+              payload.contextId,
+              payload.details.deferralId,
+            )
+          ) {
+            this.resumedBeforeDeferred.add(payload.details.deferralId);
+          }
           this.sinkFor(payload)?.settleDeferral(
             payload.details.deferralId,
             outcome,
@@ -739,6 +768,58 @@ class TelemetryRun {
         }) as EventHandler<EventName>),
       );
     }
+  }
+
+  /** Ends the span of a run that parked. Answers whether one was still open. */
+  private endParkedSpan(
+    exchangeId: string,
+    contextId: string,
+    deferralId: string,
+  ): boolean {
+    const key = `${exchangeId}:${contextId}`;
+    const span = this.exchangeSpans.get(key);
+    if (!span) return false;
+    span.setAttribute(ATTR.DEFERRAL_ID, deferralId);
+    span.end();
+    this.exchangeSpans.delete(key);
+    this.liveSpans.delete(exchangeId);
+    return true;
+  }
+
+  /**
+   * A span for a deferral nobody can resume any more. The parked run's own
+   * span ended when it parked, possibly in another process, so the outcome
+   * gets a span of its own that names the exchange and the journey.
+   */
+  private recordUnresumed(
+    payload: {
+      contextId: string;
+      details: {
+        routeId: string;
+        exchangeId: string;
+        correlationId: string;
+        deferralId: string;
+        reason?: string;
+      };
+    },
+    outcome: "expired" | "denied",
+  ): void {
+    const { routeId, exchangeId, correlationId, deferralId, reason } =
+      payload.details;
+    this.tracer
+      ?.startSpan(`deferral:${outcome}`, {
+        attributes: {
+          [ATTR.SPAN_KIND]: SPAN_KIND.DEFERRAL,
+          [ATTR.ROUTE_ID]: routeId,
+          [ATTR.CONTEXT_ID]: payload.contextId,
+          [ATTR.EXCHANGE_ID]: exchangeId,
+          [ATTR.CORRELATION_ID]: correlationId,
+          [ATTR.DEFERRAL_ID]: deferralId,
+          [ATTR.DEFERRAL_OUTCOME]: outcome,
+          ...(reason !== undefined ? { [ATTR.DEFERRAL_REASON]: reason } : {}),
+        },
+      })
+      .end();
   }
 
   /**
