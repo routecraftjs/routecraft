@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { getDirectChannel } from "../src/adapters/direct/shared.ts";
 // Registers the `direct` config applier and the default `routecraft.direct`
 // plugin, which importing the context alone does not.
@@ -70,7 +71,7 @@ describe("direct source shutdown", () => {
   /**
    * @case A route stopped while its channel is still subscribing leaves no handler behind
    * @preconditions A channel whose subscribe resolves only when released and installs its handler at that point; the route stops before the release
-   * @expectedResult The channel is unsubscribed after its subscribe completed, not before, and holds no handler
+   * @expectedResult The channel is told to give up at once and unsubscribed again after its subscribe completed, and holds no handler
    */
   test("unsubscribes after a pending subscribe settles", async () => {
     const calls: string[] = [];
@@ -109,7 +110,75 @@ describe("direct source shutdown", () => {
     release.resolve();
     await Promise.all([stopping, running]);
 
-    expect(calls).toEqual(["subscribed", "unsubscribed"]);
+    expect(calls).toEqual(["unsubscribed", "subscribed", "unsubscribed"]);
+    expect(handler).toBeUndefined();
+  });
+
+  /**
+   * @case A route disabled and enabled again while its first subscribe is pending keeps answering
+   * @preconditions A channel that runs its commands one after another, and an enabled() predicate flipped off and on before the first subscribe completes
+   * @expectedResult The restarted run's handler is still on the channel, because the stopped run does not withdraw it
+   */
+  test("a late subscribe does not withdraw the restarted run's handler", async () => {
+    let handler: unknown;
+    const release = Promise.withResolvers<void>();
+    let queue: Promise<void> = release.promise;
+    const enqueue = (command: () => void) => (queue = queue.then(command));
+    class QueuedChannel implements DirectChannel {
+      constructor(public endpoint: string) {}
+      async send(_endpoint: string, message: unknown) {
+        return message;
+      }
+      subscribe(_ctx: unknown, _endpoint: string, next: unknown) {
+        return enqueue(() => (handler = next));
+      }
+      unsubscribe() {
+        return enqueue(() => (handler = undefined));
+      }
+    }
+    let on = true;
+    const ctx = new CraftContext({
+      direct: {
+        channelType:
+          QueuedChannel as unknown as DirectChannelType<DirectChannel>,
+      },
+    });
+    await ctx.initPlugins();
+    ctx.registerRoutes(
+      ...[
+        craft()
+          .id("flips")
+          .enabled(() => on)
+          .from(direct())
+          .to(noop()),
+        // Holds the context open while the other route is off.
+        craft()
+          .id("keeper")
+          .from({
+            subscribe: (sub) =>
+              new Promise<void>((resolve) => {
+                sub.ready();
+                sub.signal.addEventListener("abort", () => resolve());
+              }),
+          })
+          .to(noop()),
+      ].flatMap((route) => route.build()),
+    );
+
+    const running = ctx.start();
+    while (ctx.capability("flips") === undefined) await sleep(1);
+    on = false;
+    await ctx.reevaluateEnablement("flips");
+    on = true;
+    const enabled = ctx.reevaluateEnablement("flips");
+    await sleep(5);
+    release.resolve();
+    await enabled;
+    await sleep(5);
+
+    expect(handler).toBeDefined();
+    await ctx.stop();
+    await running;
     expect(handler).toBeUndefined();
   });
 });

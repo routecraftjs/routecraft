@@ -40,9 +40,20 @@ function templateName(node: ts.TemplateExpression): string {
   )
 }
 
+/** The literal in `"some:event" as EventName`, which skips the declared map. */
+function castEventName(node: ts.Node): string | undefined {
+  return ts.isAsExpression(node) &&
+    ts.isStringLiteralLike(node.expression) &&
+    ts.isTypeReferenceNode(node.type) &&
+    node.type.typeName.getText() === 'EventName'
+    ? node.expression.text
+    : undefined
+}
+
 /**
- * Every event name the packages declare in `EventDetailsMap`, plus the ones
- * built around an id, which a `string` key cannot declare.
+ * Every event name the packages declare in `EventDetailsMap`, the literals
+ * cast to `EventName` past it, and the ones built around an id, which a
+ * `string` key cannot declare.
  */
 function emittedNames(): Set<string> {
   const names = new Set<string>()
@@ -52,6 +63,7 @@ function emittedNames(): Set<string> {
       file,
       readFileSync(path.join(REPO_ROOT, file), 'utf8'),
       ts.ScriptTarget.Latest,
+      true,
     )
     const visit = (node: ts.Node): void => {
       if (
@@ -65,6 +77,8 @@ function emittedNames(): Set<string> {
         }
       }
       if (ts.isTemplateExpression(node)) templates.add(templateName(node))
+      const literal = castEventName(node)
+      if (literal !== undefined) names.add(literal)
       ts.forEachChild(node, visit)
     }
     visit(source)

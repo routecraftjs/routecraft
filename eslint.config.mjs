@@ -113,7 +113,8 @@ export default [
   {
     files: ["packages/*/test/**/*.test.{ts,tsx}", "examples/test/**/*.test.ts"],
     ignores: [
-      "**/*.{bun,vitest,cross,integration}.test.{ts,tsx}",
+      "**/*.{bun,vitest,integration}.test.{ts,tsx}",
+      "**/test/cross-runtime/**/*.cross.test.ts",
       "**/integration.test.ts",
     ],
     rules: {

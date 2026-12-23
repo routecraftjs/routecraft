@@ -6,6 +6,9 @@ import type { DirectServerOptions } from "./types";
 import { getDirectChannel, registerRoute, sanitizeEndpoint } from "./shared";
 import { DIRECT } from "../../kernel/direct";
 
+/** The signal of the latest run to subscribe on each channel, which outlives a run. */
+const subscribers = new WeakMap<object, AbortSignal>();
+
 /**
  * DirectSourceAdapter implements the Source interface for the direct adapter.
  *
@@ -108,18 +111,17 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
         );
       });
 
-    // An unsubscribe overtaking a pending subscribe is undone by it, and the
-    // channel keeps a handler for a stopped route. So an abort landing
-    // mid-setup only withdraws the registration, and setup unsubscribes.
-    let subscribed = false;
+    // At the abort even when the subscribe is still pending, so a channel can
+    // use it to give up on a connection it is waiting for.
     sub.signal.addEventListener(
       "abort",
       () => {
         unregister();
-        if (subscribed) void unsubscribe();
+        void unsubscribe();
       },
       { once: true },
     );
+    subscribers.set(channel, sub.signal);
 
     // Roll the registration back if the channel refuses the handler.
     try {
@@ -128,10 +130,12 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
       unregister();
       throw error;
     }
-    subscribed = true;
 
+    // A subscribe that settles after the abort may have installed its handler
+    // behind the unsubscribe, so it is withdrawn again, unless a restarted run
+    // of the route has the channel by now.
     if (sub.signal.aborted) {
-      await unsubscribe();
+      if (subscribers.get(channel)?.aborted) await unsubscribe();
       return;
     }
 
