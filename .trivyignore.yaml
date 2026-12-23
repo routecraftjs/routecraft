@@ -13,3 +13,18 @@ vulnerabilities:
     statement: cheerio 1.2.0, the latest release, pins parse5 to ^7.3.0 and the fix is only in 8.1.1; the html adapter never passes it an unpaired surrogate
     purls: ["pkg:npm/parse5"]
     expired_at: 2027-01-20
+  # domutils, also through cheerio 1.2.0 (and mailparser's html-to-text), whose
+  # dependencies ask for ^3; the fixes are only in 4.1.0, a major they do not
+  # work with. getFeed() is called by nothing we load.
+  - id: CVE-2026-145164
+    statement: cheerio 1.2.0, the latest release, needs domutils 3 and the fix is only in 4.1.0; nothing the adapters load calls getFeed()
+    purls: ["pkg:npm/domutils"]
+    expired_at: 2027-01-20
+  # removeSubsets() is quadratic in the number of nodes a search starts from.
+  # The html adapter starts every search of its own from one node. Only a route
+  # whose own selector combines a jQuery position with a combinator
+  # (`p:even b`) still starts one from many.
+  - id: CVE-2026-145165
+    statement: cheerio 1.2.0, the latest release, needs domutils 3 and the fix is only in 4.1.0; the html adapter searches from a single node, so a page cannot reach the slow path by itself
+    purls: ["pkg:npm/domutils"]
+    expired_at: 2027-01-20
