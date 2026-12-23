@@ -349,7 +349,7 @@ function Tools() {
           owners.
         </p>
         <AppLink
-          href="/docs/advanced/call-an-mcp"
+          href="/docs/next/advanced/call-an-mcp"
           className="group inline-flex shrink-0 items-center gap-2 font-mono text-[0.7rem] tracking-[0.18em] text-cobalt-500 uppercase hover:text-cobalt-600"
         >
           <span>Read the docs on calling MCP servers</span>
