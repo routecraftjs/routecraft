@@ -66,20 +66,3 @@ export function declaredLengthOver(
   const declared = parseInt(header ?? "", 10);
   return !isNaN(declared) && declared > max ? declared : undefined;
 }
-
-/**
- * Join the chunks as they arrived. `total` is already known from the cap
- * accounting, so the result is allocated once rather than grown per chunk.
- */
-export function concatBytes(
-  chunks: readonly Uint8Array[],
-  total: number,
-): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}

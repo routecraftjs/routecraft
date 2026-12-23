@@ -1408,6 +1408,42 @@ describe("HTTP Source Adapter", () => {
   });
 
   /**
+   * @case A body sent in tiny chunks costs its size in memory, not its chunk count
+   * @preconditions 3,000,000 chunks of one byte, under the cap; longer than the first buffer, so it grows on the way
+   * @expectedResult The bytes come back in order and the process grew by less than 100 MB; holding every chunk took over 300 MB
+   */
+  test("a body of one-byte chunks is held as one buffer", async () => {
+    const size = 3_000_000;
+    let sent = 0;
+    const before = process.memoryUsage().rss;
+    let peak = before;
+    const { rawBytes } = await parseRequestBody(
+      new Request("http://test.local/", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              if (sent === size) return controller.close();
+              controller.enqueue(new Uint8Array([sent % 251]));
+              sent += 1;
+              if (sent % 100_000 === 0) {
+                peak = Math.max(peak, process.memoryUsage().rss);
+              }
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        duplex: "half",
+      } as RequestInit),
+      { maxBodySize: 10 * 1024 * 1024 },
+    );
+    expect(rawBytes.byteLength).toBe(size);
+    expect(rawBytes[size - 1]).toBe((size - 1) % 251);
+    expect(peak - before).toBeLessThan(100 * 1024 * 1024);
+  });
+
+  /**
    * @case A mount's own maxBodySize replaces the plugin's for that mount alone
    * @preconditions http.maxBodySize is 16; mount "uploads" sets 128; the same
    *   64-byte body goes to a route on each mount

@@ -471,7 +471,7 @@ HTTP source request rejected
 The HTTP source (`http({ path, method })` via `defineProject({ http })`) could not service a request at the adapter boundary. It covers an oversized request body (returned to the client as `413 Content Too Large`) and a body that cannot be parsed for its declared `Content-Type` (`400 Bad Request`, e.g. malformed JSON or multipart).
 
 **Suggestion**  
-For 413, raise `http: { maxBodySize }` or have the client send a smaller payload. For 400, fix the request body so it matches the `Content-Type`.
+For 413, raise `http: { maxBodySize }`, or the mount's own `maxBodySize` if it sets one, or have the client send a smaller payload. For 400, fix the request body so it matches the `Content-Type`.
 
 ## RC5019
 HTTP server bind failed

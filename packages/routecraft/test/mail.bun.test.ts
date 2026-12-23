@@ -1263,8 +1263,8 @@ describe("Mail Adapter", () => {
 
     /**
      * @case Credentials that carry both or neither are a config error, and a failing token provider is not
-     * @preconditions auth with pass and accessToken, auth with neither (a missing environment variable), and a provider that throws a message containing "oauth"
-     * @expectedResult RC5003 naming the user for the first two; RC5010, which a source retries, for the third, never read as rejected credentials
+     * @preconditions auth with pass and accessToken, with neither (a missing environment variable), and with an empty token; a provider that throws a message containing "oauth", and one that returns nothing
+     * @expectedResult RC5003 for the credentials; RC5010, which a source retries, for both providers, never read as rejected credentials
      */
     test("refuses ambiguous credentials and retries a failing provider", async () => {
       const connect = (auth: unknown) =>
@@ -1287,6 +1287,41 @@ describe("Mail Adapter", () => {
       });
       expect(down?.rc).toBe("RC5010");
       expect(isMailAuthError(down)).toBe(false);
+
+      const none = await connect({ user: "me", accessToken: () => undefined });
+      expect(none?.rc).toBe("RC5010");
+      expect(none?.message).toMatch(/returned none/);
+      const empty = await connect({ user: "me", accessToken: "" });
+      expect(empty?.rc).toBe("RC5003");
+    });
+
+    /**
+     * @case A source with ambiguous credentials stops at once
+     * @preconditions A polling route whose auth holds both pass and accessToken, with an hour before its first reconnect
+     * @expectedResult The route fails with RC5003 without waiting for a reconnect, which cannot mend a configuration
+     */
+    test("a configuration fault stops the source without a reconnect", async () => {
+      t = await testContext()
+        .routes(
+          craft()
+            .id("read")
+            .from(
+              mail("INBOX", {
+                host: "i.test",
+                auth: { user: "me", pass: "p", accessToken: "t" } as never,
+                pollInterval: 10,
+                reconnect: { baseDelay: 3_600_000 },
+              }),
+            )
+            .to(spy()),
+        )
+        .build();
+      const failed: Array<Error & { rc?: string }> = [];
+      t.ctx.on("context:error", ({ details }) => {
+        failed.push(details.error as Error);
+      });
+      await t.ctx.start();
+      expect(failed[0]?.rc).toBe("RC5003");
     });
 
     /**

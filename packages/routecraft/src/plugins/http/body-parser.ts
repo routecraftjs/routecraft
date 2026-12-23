@@ -1,6 +1,6 @@
 import { isRoutecraftError } from "../../brand";
 import { rcError, type RCCode, type RoutecraftError } from "../../error";
-import { concatBytes, declaredLengthOver } from "./max-body-size.ts";
+import { declaredLengthOver } from "./max-body-size.ts";
 import type { RefusalStatus } from "./response.ts";
 import {
   verifyWebhookSignature,
@@ -90,8 +90,14 @@ export const METHODS_WITHOUT_BODY: ReadonlySet<string> = new Set([
 
 const EMPTY_BODY = new Uint8Array(0);
 
+/** What a body of unknown length is read into at first, in bytes. */
+const FIRST_BUFFER = 64 * 1024;
+
 /**
  * Read the body, giving up on it the moment it passes `max`.
+ *
+ * Copied into one buffer that doubles, never kept chunk by chunk: a body sent
+ * a byte at a time costs about a hundred bytes per chunk held.
  *
  * @throws HttpBodyError RC5018 tagged with `httpStatus` 413 past the cap.
  */
@@ -101,21 +107,29 @@ async function readCapped(
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (req.body === null) return EMPTY_BODY;
   const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
+  let held = new Uint8Array(Math.min(max, FIRST_BUFFER));
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return concatBytes(chunks, total);
-    total += value.byteLength;
-    if (total > max) {
+    if (done) return held.slice(0, total);
+    const end = total + value.byteLength;
+    if (end > max) {
       // Not awaited: the caller may never stop sending.
       void reader.cancel().catch(() => {});
       throw bodyError(
         413,
-        `request body of at least ${total} bytes exceeds maxBodySize ${max}`,
+        `request body of at least ${end} bytes exceeds maxBodySize ${max}`,
       );
     }
-    chunks.push(value);
+    if (end > held.byteLength) {
+      const grown = new Uint8Array(
+        Math.min(max, Math.max(end, held.byteLength * 2)),
+      );
+      grown.set(held.subarray(0, total));
+      held = grown;
+    }
+    held.set(value, total);
+    total = end;
   }
 }
 

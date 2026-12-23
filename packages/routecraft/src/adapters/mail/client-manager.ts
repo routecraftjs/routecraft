@@ -10,7 +10,7 @@ import type {
   MailContextConfig,
   MailServerOptions,
   MailClientOptions,
-  MailAuth,
+  MailCredentials,
 } from "./types.ts";
 import { buildImapConfig, createSmtpTransport } from "./shared.ts";
 import { loadOptionalPeer } from "../shared/optional-peer.ts";
@@ -49,14 +49,14 @@ export class ImapPool {
     host?: string;
     port?: number;
     secure?: boolean;
-    auth?: MailAuth;
+    auth?: MailCredentials;
   };
 
   constructor(imapConfig: {
     host?: string;
     port?: number;
     secure?: boolean;
-    auth?: MailAuth;
+    auth?: MailCredentials;
     poolSize?: number;
   }) {
     this.imapConfig = imapConfig;

@@ -9,7 +9,8 @@ import { rcError } from "../../error.ts";
 import { lookupOf } from "../../kernel/application.ts";
 import { isRoutecraftError } from "../../brand.ts";
 import type {
-  MailAuth,
+  MailCredentials,
+  MailTokenAuth,
   MailBody,
   MailMessage,
   MailServerOptions,
@@ -344,7 +345,7 @@ export async function buildImapConfig(options: {
   host?: string;
   port?: number;
   secure?: boolean;
-  auth?: MailAuth;
+  auth?: MailCredentials;
 }): Promise<{
   host: string;
   port: number;
@@ -396,19 +397,22 @@ export function marksSeen(
   return options.markSeen !== false && options.readOnly !== true;
 }
 
-type MailTokenAuth = Extract<MailAuth, { accessToken: unknown }>;
-
 /**
  * Whether these credentials carry an access token rather than a password.
  *
  * @throws RC5003 when they carry both or neither, which untyped callers and a
  *   missing environment variable can produce
  */
-function hasAccessToken(auth: MailAuth): auth is MailTokenAuth {
+function hasAccessToken(auth: MailCredentials): auth is MailTokenAuth {
   const token = auth.accessToken !== undefined;
   if (token === (auth.pass !== undefined)) {
     throw rcError("RC5003", undefined, {
       message: `Mail adapter auth for "${auth.user}" has ${token ? "both pass and accessToken" : "neither pass nor accessToken"}. Set exactly one.`,
+    });
+  }
+  if (auth.accessToken === "") {
+    throw rcError("RC5003", undefined, {
+      message: `Mail adapter auth for "${auth.user}" has an empty accessToken.`,
     });
   }
   return token;
@@ -417,7 +421,7 @@ function hasAccessToken(auth: MailAuth): auth is MailTokenAuth {
 /**
  * The access token as it is now.
  *
- * @throws RC5010 when the provider fails: getting a token is a step of
+ * @throws RC5010 when the provider fails or returns no token: getting a token is a step of
  *   connecting, so a source retries it as it retries an unreachable server
  */
 async function readAccessToken(
@@ -425,7 +429,11 @@ async function readAccessToken(
 ): Promise<string> {
   if (typeof token === "string") return token;
   try {
-    return await token();
+    const current: unknown = await token();
+    if (typeof current !== "string" || current === "") {
+      throw new Error("the accessToken function returned none");
+    }
+    return current;
   } catch (error: unknown) {
     throw rcError("RC5010", error instanceof Error ? error : undefined, {
       message: `Mail adapter could not get an access token: ${error instanceof Error ? error.message : String(error)}`,
@@ -495,7 +503,7 @@ export async function createSmtpTransport(
 const ALREADY_EXPIRED = 1;
 
 /** The credentials in nodemailer's shape. */
-function smtpAuth(auth: MailAuth) {
+function smtpAuth(auth: MailCredentials) {
   if (!hasAccessToken(auth)) return { user: auth.user, pass: auth.pass };
   const { user, accessToken } = auth;
   if (typeof accessToken === "string") {

@@ -270,6 +270,8 @@ function serverOnlyKeysIn(opts: object): string[] {
 // Re-export types for public API
 export type {
   MailAuth,
+  MailCredentials,
+  MailTokenAuth,
   MailReconnectOptions,
   MailServerOptions,
   MailClientOptions,

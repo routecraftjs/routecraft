@@ -5,7 +5,6 @@ import { parseDuration } from "../../shared/duration.ts";
 import { rcError } from "../../error";
 import { sendsTraceContextFor, traceContextOf } from "../../trace-context.ts";
 import {
-  concatBytes,
   declaredLengthOver,
   resolveMaxBodySize,
 } from "../../plugins/http/max-body-size";
@@ -432,4 +431,18 @@ function setHeader(
     if (key.toLowerCase() === wanted) delete headers[key];
   }
   headers[name] = value;
+}
+
+/**
+ * Join the chunks as they arrived. `total` is already known from the cap
+ * accounting, so the result is allocated once rather than grown per chunk.
+ */
+function concatBytes(chunks: readonly Uint8Array[], total: number): Uint8Array {
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }

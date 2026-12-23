@@ -11,27 +11,33 @@ import { MailHeaders } from "./shared.ts";
 import type { MailSender } from "./analysis.ts";
 import type { OnParseError } from "../shared/parse.ts";
 
+/** A password login, an app password included. */
+export interface MailAuth {
+  user: string;
+  pass: string;
+  accessToken?: never;
+}
+
 /**
- * Credentials for a mail server: a password (an app password included), or an
- * OAuth 2.0 access token, sent as XOAUTH2. Exactly one of the two.
+ * A login with an OAuth 2.0 access token, sent as XOAUTH2.
  *
- * An access token lives about an hour, so give a function for anything that
- * runs longer: it is called for every new connection, and the token it returns
- * is not kept.
+ * A token lives about an hour, so give a function for anything that runs
+ * longer: it is called for every new connection, and the token it returns is
+ * not kept.
  *
  * @example
  * ```typescript
- * { user: "me@co.com", pass: process.env.MAIL_APP_PASSWORD! }
  * { user: "me@co.com", accessToken: () => tokens.current() }
  * ```
  */
-export type MailAuth =
-  | { user: string; pass: string; accessToken?: never }
-  | {
-      user: string;
-      accessToken: string | (() => string | Promise<string>);
-      pass?: never;
-    };
+export interface MailTokenAuth {
+  user: string;
+  accessToken: string | (() => string | Promise<string>);
+  pass?: never;
+}
+
+/** How to log in to a mail server: a password or an access token, never both. */
+export type MailCredentials = MailAuth | MailTokenAuth;
 
 // ---------------------------------------------------------------------------
 // Context-level configuration (named accounts)
@@ -48,7 +54,7 @@ export interface MailAccountImapConfig {
   /** Use TLS (default true) */
   secure?: boolean;
   /** Authentication credentials */
-  auth?: MailAuth;
+  auth?: MailCredentials;
   /** Max concurrent IMAP connections for this account (default 3) */
   poolSize?: number;
 }
@@ -70,7 +76,7 @@ export interface MailAccountSmtpConfig {
    */
   requireTLS?: boolean;
   /** Authentication credentials */
-  auth?: MailAuth;
+  auth?: MailCredentials;
   /** Default sender address */
   from?: string;
   /** Default reply-to address */
@@ -174,7 +180,7 @@ export interface MailServerOptions {
   /** Use TLS (default true) */
   secure?: boolean;
   /** Authentication credentials */
-  auth?: MailAuth;
+  auth?: MailCredentials;
   /**
    * IMAP mailbox folder. Required in the object-form fetch destination
    * (`mail({ folder: 'INBOX', ... })`), where it is the key that
@@ -355,7 +361,7 @@ export interface MailClientOptions {
    */
   requireTLS?: boolean;
   /** Authentication credentials */
-  auth?: MailAuth;
+  auth?: MailCredentials;
   /** Default sender address */
   from?: string;
   /** Default reply-to address */

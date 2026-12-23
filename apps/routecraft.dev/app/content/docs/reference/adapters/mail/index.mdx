@@ -48,7 +48,7 @@ craft()
 **Source delivery modes:** the source runs in one of two modes.
 
 - **IDLE (default):** the server pushes notifications when new mail arrives. The `\Seen` flag is the cross-cycle dedupe state, so each message is delivered exactly once per subscription. IDLE is the right default for "process each new email once" workloads.
-- **Poll (opt-in):** set `pollInterval` to fetch on a cadence instead of IDLE. Required whenever you opt out of the `\Seen` dedupe model (`markSeen: false` or `unseen: false`), for example to re-evaluate the inbox on every cycle and rely on a folder move as the done-signal. IDLE has no cycle boundary, so combining it with those overrides would refetch the entire folder on every inbound message; the source throws `RC5003` at startup to prevent this footgun.
+- **Poll (opt-in):** set `pollInterval` to fetch on a cadence instead of IDLE. Required whenever you opt out of the `\Seen` dedupe model (`markSeen: false`, `unseen: false` or `readOnly: true`), for example to re-evaluate the inbox on every cycle and rely on a folder move as the done-signal. IDLE has no cycle boundary, so combining it with those overrides would refetch the entire folder on every inbound message; the source throws `RC5003` at startup to prevent this footgun.
 
 ```ts skip="fragment: matchesCriteria, processMessage are illustrative"
 // Re-evaluate the inbox every minute; archive a message to mark it done.
@@ -132,7 +132,7 @@ craft()
   .to(mail())
 ```
 
-**IMAP operations:** Call with a `MailAction` object to move, copy, delete, flag, unflag, or append messages.
+**IMAP operations:** Call with a `MailAction` object to move, copy, delete, flag, unflag, or append messages. An appended message keeps its Bcc header, which a sent one never carries.
 
 ```ts skip="fragment: processMessage is illustrative"
 // Archive after processing
@@ -215,7 +215,7 @@ Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP.
 | `host` | `string` | | IMAP host (e.g. `'imap.gmail.com'`) |
 | `port` | `number` | `993` | IMAP port |
 | `secure` | `boolean` | `true` | Use TLS |
-| `auth` | `MailAuth` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
+| `auth` | `MailCredentials` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
 | `folder` | `string` | | IMAP mailbox folder. Required in the object-form fetch destination, where it is the fetch/send discriminator; passed positionally in the source form |
 | `markSeen` | `boolean` | `true` | Mark fetched messages as seen |
 | `readOnly` | `boolean` | `false` | Open the folder read-only (IMAP `EXAMINE`), so the server refuses any change on this connection. Nothing is marked seen, so it cannot be combined with `markSeen: true`, and a source needs `pollInterval`. It limits this call, not what the credential may do elsewhere |
@@ -243,7 +243,7 @@ Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP.
 | `port` | `number` | `465` | SMTP port |
 | `secure` | `boolean` | `true` | Use TLS from the first byte. `false` starts in clear text and upgrades with STARTTLS when the server offers it |
 | `requireTLS` | `boolean` | `false` | With `secure: false`, refuse to log in or send unless the connection was upgraded. Set it on port 587: without it, somebody on the network path can hide the server's offer and read the password |
-| `auth` | `MailAuth` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
+| `auth` | `MailCredentials` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
 | `from` | `string` | | Default sender address |
 | `replyTo` | `string` | | Default reply-to address |
 | `cc` | `string \| string[]` | | Default CC recipients |
@@ -361,6 +361,6 @@ A `.to(mail())` send never touches the body. The receipt is surfaced through the
 | `routecraft.mail.accepted` (`MailHeaders.ACCEPTED`) | `string[]` | Accepted recipient addresses |
 | `routecraft.mail.rejected` (`MailHeaders.REJECTED`) | `string[]` | Rejected recipient addresses |
 
-**Exported types:** `MailAuth`, `MailServerOptions`, `MailClientOptions`, `MailOptions`, `MailBody`, `MailMessage`, `MailAttachment`, `MailSendPayload`, `MailFetchResult`, `MailContextConfig`, `MailAccountConfig`, `MailAction`, `MailSender`, `EmailAddress`, `ForwardHop`, `ForwardType`, `TrustLevel`, `MailClientManager`, `MAIL_CLIENT_MANAGER`. Header keys: the `MailHeaders` object (`UID`, `FOLDER`, `MESSAGE_ID`, `FROM`, `TO`, `CC`, `BCC`, `SUBJECT`, `DATE`, `REPLY_TO`, `FLAGS`, `SENDER`, `RAW_HEADERS`, `SENT_MESSAGE_ID`, `ACCEPTED`, `REJECTED`, `RESPONSE`). Helpers: `analyzeHeaders`, `parseAuthResults`.
+**Exported types:** `MailAuth`, `MailTokenAuth`, `MailCredentials`, `MailServerOptions`, `MailClientOptions`, `MailOptions`, `MailBody`, `MailMessage`, `MailAttachment`, `MailSendPayload`, `MailFetchResult`, `MailContextConfig`, `MailAccountConfig`, `MailAction`, `MailSender`, `EmailAddress`, `ForwardHop`, `ForwardType`, `TrustLevel`, `MailClientManager`, `MAIL_CLIENT_MANAGER`. Header keys: the `MailHeaders` object (`UID`, `FOLDER`, `MESSAGE_ID`, `FROM`, `TO`, `CC`, `BCC`, `SUBJECT`, `DATE`, `REPLY_TO`, `FLAGS`, `SENDER`, `RAW_HEADERS`, `SENT_MESSAGE_ID`, `ACCEPTED`, `REJECTED`, `RESPONSE`). Helpers: `analyzeHeaders`, `parseAuthResults`.
 
 ---
