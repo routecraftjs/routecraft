@@ -2,14 +2,8 @@ import { IDENTITY, type Identity } from "../kernel/continuation/identity.ts";
 import type { Adapter, Step, StepContext, StepOutcome } from "../types.ts";
 import { NESTED_STEPS } from "../dsl-symbol.ts";
 import type { NestedSteps } from "../kernel/continuation/sites.ts";
-import {
-  type Exchange,
-  OperationType,
-  HeadersKeys,
-  cloneExchange,
-  getExchangeContext,
-  getExchangeRoute,
-} from "../exchange.ts";
+import { type Exchange, OperationType, cloneExchange } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 
 /**
  * Marker adapter for the MulticastStep. Exposes no configuration; the paths
@@ -67,14 +61,8 @@ export class MulticastStep<In = unknown> implements Step<MulticastAdapter> {
     exchange: Exchange<In>,
     ctx: StepContext,
   ): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { route, context, routeId, correlationId } =
+      operationEventScope(exchange);
 
     // With no context there is nothing to run paths against; pass the
     // exchange through unchanged. In practice the executor always supplies a

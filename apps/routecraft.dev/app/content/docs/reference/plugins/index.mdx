@@ -118,6 +118,7 @@ The command line reads a project and nothing else: `craft.config.ts` default-exp
 | `deliver(endpoint, body, headers?)` | Hand a body to the route listening on a `direct()` endpoint and resolve with its reply, typed `unknown` for the caller to narrow. `RC5004` when nothing listens. |
 | `trackTask(task, { route }?)` | Background work the application waits for when it drains. Name the route it belongs to and that route drains it before it stops. A rejection is logged, never thrown. |
 | `capabilities()` | Discoverable capabilities of the enabled routes. |
+| `capability(endpoint)` | The capability on one endpoint, or `undefined` when no enabled route advertises it. Reads that one entry instead of copying them all. |
 | `whenStarted()` | Resolves once every route signalled readiness and every `start` returned. |
 | `requestStop()` | Ask the application to stop. Returns at once; never await a stop from inside a lifecycle function. |
 

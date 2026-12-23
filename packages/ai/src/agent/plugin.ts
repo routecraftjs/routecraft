@@ -280,6 +280,7 @@ function createAgentRuntimePlugin(): Plugin {
       );
       const tools: ToolHost = {
         capabilities: () => c.execution.capabilities(),
+        capability: (endpoint) => c.execution.capability(endpoint),
         hasRoute: (routeId) => c.routes.get(routeId) !== undefined,
         disabledReason: (routeId) => {
           const view = c.routes.get(routeId);

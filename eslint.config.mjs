@@ -61,6 +61,12 @@ export default [
   },
   pluginJs.configs.recommended,
   ...tseslint.configs.recommended,
+  // Under `verbatimModuleSyntax` a braced import of nothing but types still
+  // loads the module it names, which has closed a runtime import cycle before.
+  {
+    files: ["**/*.{ts,tsx,mts,cts}"],
+    rules: { "@typescript-eslint/no-import-type-side-effects": "error" },
+  },
   {
     plugins: { "@routecraft/routecraft": routecraftPlugin },
   },
@@ -101,6 +107,29 @@ export default [
       "@typescript-eslint/no-explicit-any": "off",
       "custom/test-case-doc": "error",
       "no-console": "off",
+    },
+  },
+  // The suffix selects the runner, so a file without one would run nowhere.
+  {
+    files: [
+      "packages/*/test/**/*.test.{ts,tsx}",
+      "examples/test/**/*.test.{ts,tsx}",
+    ],
+    ignores: [
+      "**/*.{bun,vitest}.test.{ts,tsx}",
+      "**/*.integration.test.ts",
+      "**/test/cross-runtime/**/*.cross.test.ts",
+      "**/integration.test.ts",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Program",
+          message:
+            "No runner picks this file up. Name it *.bun.test.ts; see .standards/testing.md section 1.1 for the other suffixes.",
+        },
+      ],
     },
   },
   {

@@ -18,14 +18,14 @@ import {
 } from "./exchange-types.ts";
 import { DAY_MS, ROLLUP_RESOLUTIONS } from "./meter.ts";
 import { parseWithoutSnapshots } from "./query-values.ts";
-import {
-  type TelemetryEventRecord,
-  type TelemetryMetrics,
-  type TelemetryQueries,
-  type TelemetryRollups,
-  type TelemetryRouteSummary,
-  type TelemetryStep,
-  type TelemetryTraffic,
+import type {
+  TelemetryEventRecord,
+  TelemetryMetrics,
+  TelemetryQueries,
+  TelemetryRollups,
+  TelemetryRouteSummary,
+  TelemetryStep,
+  TelemetryTraffic,
 } from "./reader.ts";
 
 /**

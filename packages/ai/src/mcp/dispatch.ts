@@ -19,12 +19,12 @@ import type {
 import { callsAsCaller } from "./connect.ts";
 import { callerTokenFor, callerTokenOf } from "./caller-token.ts";
 import type { McpCaller } from "./consent.ts";
-import {
-  type McpClientAuthOptions,
-  type McpClientHttpConfig,
-  type McpRawToolResult,
-  type McpRemoteResource,
-  type McpStdioToolCaller,
+import type {
+  McpClientAuthOptions,
+  McpClientHttpConfig,
+  McpRawToolResult,
+  McpRemoteResource,
+  McpStdioToolCaller,
 } from "./types.ts";
 import { firstInCauses } from "./cause-chain.ts";
 

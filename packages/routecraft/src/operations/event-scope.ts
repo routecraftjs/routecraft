@@ -14,12 +14,16 @@ export interface WrappingStep {
   readonly operation: OperationType;
 }
 
+/** What an exchange's events are emitted with, read off the exchange. */
+export interface OperationEventScope {
+  readonly route: Route | undefined;
+  readonly context: CraftContext | undefined;
+  readonly routeId: string;
+  readonly correlationId: string;
+}
+
 /**
- * Per-exchange event-scope bindings shared by every resilience wrapper's
- * `runInner`. Derives the route, context, route id, step label, and
- * correlation id once so the wrappers (`.delay()`, `.timeout()`,
- * `.retry()`, `.throttle()`, `.cache()`) stop hand-rolling the same six
- * lines.
+ * The bindings every operation needs to emit events about an exchange.
  *
  * Returned for DESTRUCTURING rather than as a ready-made `shouldEmit`
  * flag on purpose: the caller keeps its own
@@ -30,8 +34,6 @@ export interface WrappingStep {
  * re-assert it.
  *
  * @param exchange Live exchange whose internals carry the route / context.
- * @param step The wrapper step; `label` and `operation` form the display
- *   label.
  * @returns The scope bindings. `route` / `context` are `undefined` when the
  *   exchange has no attached route (e.g. a step run in isolation), so the
  *   caller's `shouldEmit` is falsy and no events fire. `routeId` falls back
@@ -40,16 +42,7 @@ export interface WrappingStep {
  *   with only a context binding still carry a stable id.
  * @internal
  */
-export function wrapperEventScope(
-  exchange: Exchange,
-  step: WrappingStep,
-): {
-  route: Route | undefined;
-  context: CraftContext | undefined;
-  routeId: string;
-  stepLabel: string;
-  correlationId: string;
-} {
+export function operationEventScope(exchange: Exchange): OperationEventScope {
   const route = getExchangeRoute(exchange);
   return {
     route,
@@ -57,7 +50,25 @@ export function wrapperEventScope(
     routeId:
       route?.definition.id ??
       (exchange.headers[HeadersKeys.ROUTE_ID] as string),
-    stepLabel: step.label ?? String(step.operation),
     correlationId: exchange.headers[HeadersKeys.CORRELATION_ID] as string,
+  };
+}
+
+/**
+ * {@link operationEventScope} plus the display label a step-scope wrapper
+ * (`.delay()`, `.timeout()`, `.retry()`, `.throttle()`, `.cache()`)
+ * reports its events under.
+ *
+ * @param exchange Live exchange whose internals carry the route / context.
+ * @param step The wrapper step; `label` and `operation` form the label.
+ * @internal
+ */
+export function wrapperEventScope(
+  exchange: Exchange,
+  step: WrappingStep,
+): OperationEventScope & { readonly stepLabel: string } {
+  return {
+    ...operationEventScope(exchange),
+    stepLabel: step.label ?? String(step.operation),
   };
 }

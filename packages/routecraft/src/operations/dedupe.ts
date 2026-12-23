@@ -10,12 +10,10 @@ import {
 import {
   type Exchange,
   OperationType,
-  HeadersKeys,
-  getExchangeContext,
-  getExchangeRoute,
   emitExchangeDropped,
   principalOf,
 } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 import { type Duration, parseDuration } from "../shared/duration.ts";
 import { rcError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
@@ -352,14 +350,8 @@ export class DedupeStep implements Step<DedupeAdapter> {
   }
 
   async execute(exchange: Exchange): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
+    const { route, context, routeId, correlationId } =
+      operationEventScope(exchange);
     const stepLabel = this.label ?? this.operation;
     const stepStart = Date.now();
 

@@ -17,10 +17,9 @@ import {
   HeadersKeys,
   splitHierarchyOf,
   DefaultExchange,
-  getExchangeContext,
-  getExchangeRoute,
   setExchangeRoute,
 } from "../exchange.ts";
+import { operationEventScope } from "./event-scope.ts";
 import type { Route } from "../route.ts";
 
 /**
@@ -160,19 +159,13 @@ export class SplitStep<T = unknown, R = unknown> implements Step<
   }
 
   async execute(exchange: Exchange<T>): Promise<StepOutcome> {
-    const context = getExchangeContext(exchange);
-    const route = getExchangeRoute(exchange);
+    const { route, context, routeId, correlationId } =
+      operationEventScope(exchange);
 
     if (!context) {
       throw new Error("Exchange has no context; cannot execute split");
     }
 
-    const routeId =
-      route?.definition.id ??
-      (exchange.headers[HeadersKeys.ROUTE_ID] as string);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
     const adapterLabel = getAdapterLabel(this.adapter);
     const stepStart = Date.now();
 
