@@ -200,13 +200,11 @@ import { agent } from "@routecraft/ai";
 craft()
   .id("memory:get")
   .from(direct())
-  // `.transform(body => body)` is body-in / body-out; the exchange
-  // itself is frozen in 0.6 (copy-on-write), so `ex.body = ...` from
-  // a `.process()` step would throw. Return the new body instead.
-  .transform(async (body) => {
-    const { subject } = body as { subject: string };
-    return await loadMemoryFor(subject);
-  });
+  // The load is a read from outside the route, so it is an `.enrich()`:
+  // what it returns becomes the body. The exchange itself is frozen in
+  // 0.6 (copy-on-write), so `ex.body = ...` from a `.process()` step
+  // would throw.
+  .enrich((ex) => loadMemoryFor((ex.body as { subject: string }).subject));
 
 agent({
   model: "anthropic:claude-sonnet-4-6",

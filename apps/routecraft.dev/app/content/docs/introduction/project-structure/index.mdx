@@ -18,12 +18,12 @@ my-app
 │   ├── comms
 │   │   └── send-email
 │   │       ├── route.ts
-│   │       ├── route.test.ts
+│   │       ├── route.bun.test.ts
 │   │       └── README.md
 │   └── reports
 │       └── daily-summary
 │           ├── route.ts
-│           ├── route.test.ts
+│           ├── route.bun.test.ts
 │           ├── summarise.ts          # internal helper, private to this capability
 │           └── __fixtures__
 ├── shared
@@ -94,7 +94,7 @@ folder. `bunx create-routecraft` scaffolds this shape for you.
 | File | Purpose |
 | --- | --- |
 | `route.ts` | The public surface. Default-exports the capability and re-exports its input/output types. The only file other capabilities may import. |
-| `route.test.ts` | Colocated test, written with `@routecraft/testing`. `bun test` runs any `*.test.ts`; the scaffold names its own `route.bun.test.ts`. |
+| `route.bun.test.ts` | Colocated test, written with `@routecraft/testing`. The name says which runner it is written for; `bun test` picks up any `*.test.ts`. |
 | `README.md` | Short description of what the capability does. Add a mermaid diagram and an integrations table for non-trivial ones. |
 | internal files | Mappers, helpers, fixtures. Private to the folder; never imported from outside it. |
 
