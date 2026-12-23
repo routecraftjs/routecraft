@@ -34,7 +34,7 @@
     "access": "public"
   },
   "devDependencies": {
-    "@opentelemetry/sdk-trace-base": "^2.12.1",
+    "@opentelemetry/sdk-trace-base": "^2.12.2",
     "@routecraft/testing": "workspace:*",
     "@types/better-sqlite3": "^7.6.13",
     "@types/mailparser": "^3.9.0",
