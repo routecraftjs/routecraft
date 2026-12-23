@@ -10,9 +10,9 @@ import type {
   MailContextConfig,
   MailServerOptions,
   MailClientOptions,
-  MailAuth,
+  MailCredentials,
 } from "./types.ts";
-import { buildImapConfig } from "./shared.ts";
+import { buildImapConfig, createSmtpTransport } from "./shared.ts";
 import { loadOptionalPeer } from "../shared/optional-peer.ts";
 
 // ---------------------------------------------------------------------------
@@ -49,14 +49,14 @@ export class ImapPool {
     host?: string;
     port?: number;
     secure?: boolean;
-    auth?: MailAuth;
+    auth?: MailCredentials;
   };
 
   constructor(imapConfig: {
     host?: string;
     port?: number;
     secure?: boolean;
-    auth?: MailAuth;
+    auth?: MailCredentials;
     poolSize?: number;
   }) {
     this.imapConfig = imapConfig;
@@ -196,7 +196,7 @@ export class ImapPool {
   private async createClient(): Promise<
     InstanceType<typeof import("imapflow").ImapFlow>
   > {
-    const config = buildImapConfig(this.imapConfig);
+    const config = await buildImapConfig(this.imapConfig);
     const { ImapFlow } = await loadOptionalPeer(() => import("imapflow"), {
       consumer: "mail adapter",
       packageName: "imapflow",
@@ -308,16 +308,7 @@ export class MailClientManager {
       });
     }
 
-    const nodemailer = await loadOptionalPeer(() => import("nodemailer"), {
-      consumer: "mail adapter",
-      packageName: "nodemailer",
-    });
-    const transport = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port ?? 465,
-      secure: smtp.secure ?? true,
-      auth: smtp.auth,
-    });
+    const transport = await createSmtpTransport(smtp);
     this.transports.set(name, transport);
     return transport;
   }
@@ -344,6 +335,7 @@ export class MailClientManager {
     const auth = overrides.auth ?? acct?.imap?.auth;
     if (auth !== undefined) result.auth = auth;
 
+    if (overrides.readOnly !== undefined) result.readOnly = overrides.readOnly;
     if (overrides.since !== undefined) result.since = overrides.since;
     if (overrides.limit !== undefined) result.limit = overrides.limit;
     if (overrides.pollInterval !== undefined)
@@ -390,6 +382,9 @@ export class MailClientManager {
 
     const auth = overrides.auth ?? acct?.smtp?.auth;
     if (auth !== undefined) result.auth = auth;
+
+    const requireTLS = overrides.requireTLS ?? acct?.smtp?.requireTLS;
+    if (requireTLS !== undefined) result.requireTLS = requireTLS;
 
     const from = overrides.from ?? acct?.smtp?.from;
     if (from !== undefined) result.from = from;

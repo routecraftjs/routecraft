@@ -3,7 +3,6 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { rcError } from "../../../error";
 import type { HttpServerRuntime } from "./index.ts";
@@ -109,7 +108,7 @@ async function handle(
     nRes.once("close", () => {
       if (!nRes.writableEnded) onAborted();
     });
-    const webReq = toWebRequest(nReq, fallbackHost, abort.signal);
+    const webReq = toWebRequest(nReq, nRes, fallbackHost, abort.signal);
     const runtime: HttpServerRuntime = {
       // Node timeouts do not govern response streaming, so the exemption is inert.
       exemptFromIdleTimeout: () => {},
@@ -133,8 +132,43 @@ async function handle(
   }
 }
 
+/**
+ * The request body as a stream that can be given up on while the response
+ * still has to go out, as a body over the cap is.
+ *
+ * `Readable.toWeb` destroys the request when it is cancelled, which takes the
+ * socket along: the caller would see a dropped connection instead of the 413.
+ * Here a cancel discards what still arrives and closes the connection after
+ * the response, so a caller that never stops sending is cut off. Nothing is
+ * read before it is asked for, so Node itself discards an unread body.
+ */
+function requestBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+): ReadableStream<Uint8Array> {
+  const chunks = req.iterator({ destroyOnReturn: false });
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { done, value } = await chunks.next();
+        if (done) controller.close();
+        else controller.enqueue(value as Uint8Array);
+      },
+      cancel() {
+        if (!res.headersSent) res.setHeader("connection", "close");
+        chunks.return?.().then(
+          () => req.resume(),
+          () => {},
+        );
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 function toWebRequest(
   req: IncomingMessage,
+  res: ServerResponse,
   fallbackHost: string,
   signal: AbortSignal,
 ): Request {
@@ -156,10 +190,7 @@ function toWebRequest(
   const hasBody = method !== "GET" && method !== "HEAD";
   const init: RequestInit = { method, headers, signal };
   if (hasBody) {
-    // Readable.toWeb returns ReadableStream<any>; the Request constructor
-    // wants ReadableStream<Uint8Array>. Cast through unknown so TS does not
-    // complain about variance on the chunk type.
-    init.body = Readable.toWeb(req) as unknown as ReadableStream<Uint8Array>;
+    init.body = requestBody(req, res);
     // Node's fetch Request requires `duplex: "half"` when constructed with a
     // stream body. The field is not yet on the standard RequestInit so we
     // attach it via a cast.

@@ -9,6 +9,8 @@ import { rcError } from "../../error.ts";
 import { lookupOf } from "../../kernel/application.ts";
 import { isRoutecraftError } from "../../brand.ts";
 import type {
+  MailCredentials,
+  MailTokenAuth,
   MailBody,
   MailMessage,
   MailServerOptions,
@@ -309,7 +311,11 @@ export function buildMessageOptions(
 }
 
 /**
- * Build a raw MIME message from a MailSendPayload using nodemailer's MailComposer.
+ * Build a raw MIME message from a MailSendPayload using nodemailer's
+ * MailComposer, for appending to a folder. The Bcc header is kept: an
+ * appended message is a stored copy (a draft, a Sent copy), and nodemailer
+ * strips Bcc by default because it assumes the message is being delivered,
+ * which would drop a draft's Bcc recipients without a word.
  */
 export async function buildMimeMessage(
   payload: MailSendPayload,
@@ -322,7 +328,9 @@ export async function buildMimeMessage(
     })
   ).default;
   const composer = new MailComposer(buildMessageOptions(payload, smtpDefaults));
-  return composer.compile().build();
+  const root = composer.compile();
+  root.keepBcc = true;
+  return root.build();
 }
 
 // ---------------------------------------------------------------------------
@@ -333,18 +341,18 @@ export async function buildMimeMessage(
  * Validate IMAP connection options and return a config object for ImapFlow.
  * Shared by both standalone `createImapClient` and `ImapPool.createClient`.
  */
-export function buildImapConfig(options: {
+export async function buildImapConfig(options: {
   host?: string;
   port?: number;
   secure?: boolean;
-  auth?: { user: string; pass: string };
-}): {
+  auth?: MailCredentials;
+}): Promise<{
   host: string;
   port: number;
   secure: boolean;
-  auth: { user: string; pass: string };
+  auth: { user: string; pass: string } | { user: string; accessToken: string };
   logger: false;
-} {
+}> {
   if (!options.host) {
     throw rcError("RC5003", undefined, {
       message:
@@ -361,9 +369,76 @@ export function buildImapConfig(options: {
     host: options.host,
     port: options.port ?? 993,
     secure: options.secure ?? true,
-    auth: options.auth,
+    auth: hasAccessToken(options.auth)
+      ? {
+          user: options.auth.user,
+          accessToken: await readAccessToken(options.auth.accessToken),
+        }
+      : { user: options.auth.user, pass: options.auth.pass },
     logger: false,
   };
+}
+
+/** Open a folder the way its options ask: read-only (`EXAMINE`) or not. */
+export async function openMailbox(
+  client: InstanceType<typeof import("imapflow").ImapFlow>,
+  folder: string,
+  { readOnly }: Pick<MailServerOptions, "readOnly">,
+): Promise<void> {
+  await (readOnly === true
+    ? client.mailboxOpen(folder, { readOnly })
+    : client.mailboxOpen(folder));
+}
+
+/** Whether a read marks what it fetched as seen, which a read-only one cannot. */
+export function marksSeen(
+  options: Pick<MailServerOptions, "markSeen" | "readOnly">,
+): boolean {
+  return options.markSeen !== false && options.readOnly !== true;
+}
+
+/**
+ * Whether these credentials carry an access token rather than a password.
+ *
+ * @throws RC5003 when they carry both or neither, which untyped callers and a
+ *   missing environment variable can produce
+ */
+function hasAccessToken(auth: MailCredentials): auth is MailTokenAuth {
+  const token = auth.accessToken !== undefined;
+  if (token === (auth.pass !== undefined)) {
+    throw rcError("RC5003", undefined, {
+      message: `Mail adapter auth for "${auth.user}" has ${token ? "both pass and accessToken" : "neither pass nor accessToken"}. Set exactly one.`,
+    });
+  }
+  if (auth.accessToken === "") {
+    throw rcError("RC5003", undefined, {
+      message: `Mail adapter auth for "${auth.user}" has an empty accessToken.`,
+    });
+  }
+  return token;
+}
+
+/**
+ * The access token as it is now.
+ *
+ * @throws RC5010 when the provider fails or returns no token: getting a token is a step of
+ *   connecting, so a source retries it as it retries an unreachable server
+ */
+async function readAccessToken(
+  token: MailTokenAuth["accessToken"],
+): Promise<string> {
+  if (typeof token === "string") return token;
+  try {
+    const current: unknown = await token();
+    if (typeof current !== "string" || current === "") {
+      throw new Error("the accessToken function returned none");
+    }
+    return current;
+  } catch (error: unknown) {
+    throw rcError("RC5010", error instanceof Error ? error : undefined, {
+      message: `Mail adapter could not get an access token: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +452,7 @@ export function buildImapConfig(options: {
 export async function createImapClient(
   options: MailServerOptions,
 ): Promise<InstanceType<typeof import("imapflow").ImapFlow>> {
-  const config = buildImapConfig(options);
+  const config = await buildImapConfig(options);
   const { ImapFlow } = await loadOptionalPeer(() => import("imapflow"), {
     consumer: "mail adapter",
     packageName: "imapflow",
@@ -386,11 +461,14 @@ export async function createImapClient(
 }
 
 /**
- * Create a nodemailer SMTP transporter from resolved client options.
- * Used when an adapter provides inline host/auth overrides (no named account).
+ * Create a nodemailer SMTP transporter, for a named account and for inline
+ * options alike.
  */
 export async function createSmtpTransport(
-  options: MailClientOptions,
+  options: Pick<
+    MailClientOptions,
+    "host" | "port" | "secure" | "requireTLS" | "auth"
+  >,
 ): Promise<ReturnType<typeof import("nodemailer").createTransport>> {
   if (!options.host) {
     throw rcError("RC5003", undefined, {
@@ -404,6 +482,7 @@ export async function createSmtpTransport(
         "Mail adapter auth is required. Set auth in account config or adapter options.",
     });
   }
+  const auth = smtpAuth(options.auth);
 
   const nodemailer = await loadOptionalPeer(() => import("nodemailer"), {
     consumer: "mail adapter",
@@ -413,8 +492,37 @@ export async function createSmtpTransport(
     host: options.host,
     port: options.port ?? 465,
     secure: options.secure ?? true,
-    auth: options.auth,
+    ...(options.requireTLS !== undefined
+      ? { requireTLS: options.requireTLS }
+      : {}),
+    auth,
   });
+}
+
+/** Expiry handed to nodemailer with every token, so it never reuses one. */
+const ALREADY_EXPIRED = 1;
+
+/** The credentials in nodemailer's shape. */
+function smtpAuth(auth: MailCredentials) {
+  if (!hasAccessToken(auth)) return { user: auth.user, pass: auth.pass };
+  const { user, accessToken } = auth;
+  if (typeof accessToken === "string") {
+    return { type: "OAUTH2" as const, user, accessToken };
+  }
+  return {
+    type: "OAUTH2" as const,
+    user,
+    provisionCallback: (
+      _user: string,
+      _renew: boolean,
+      done: (error: Error | null, token?: string, expires?: number) => void,
+    ): void => {
+      readAccessToken(accessToken).then(
+        (token) => done(null, token, ALREADY_EXPIRED),
+        (error: Error) => done(error),
+      );
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +543,8 @@ export function isMailConfigError(error: unknown): boolean {
  */
 export function isMailAuthError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  // Already classed as a connection failure, whatever its text mentions.
+  if (isRoutecraftError(error) && error.rc === "RC5010") return false;
   const msg = error.message.toLowerCase();
   return (
     msg.includes("auth") ||

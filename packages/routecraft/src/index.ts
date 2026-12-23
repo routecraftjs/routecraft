@@ -1096,6 +1096,8 @@ export {
 } from "./plugins/deferral/public.ts";
 export {
   type MailAuth,
+  type MailCredentials,
+  type MailTokenAuth,
   type MailReconnectOptions,
   type MailServerOptions,
   type MailClientOptions,

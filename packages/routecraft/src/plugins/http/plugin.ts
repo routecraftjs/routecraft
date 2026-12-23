@@ -50,6 +50,7 @@ interface ResolvedMount {
   readonly traceContext: TraceContextMode;
   readonly identifyOptionally?: boolean;
   readonly scopesSupported?: readonly string[];
+  readonly maxBodySize: number;
 }
 
 /**
@@ -291,7 +292,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           ...(mount.identifyOptionally === true
             ? { identifyOptionally: true }
             : {}),
-          maxBodySize,
+          maxBodySize: mount.maxBodySize,
           builtins,
           ...(authAwareBuiltins !== undefined ? { authAwareBuiltins } : {}),
           ...(gatedBuiltins !== undefined ? { gatedBuiltins } : {}),
@@ -394,6 +395,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             contribution,
             mounts,
             traceContextModeOf(options.traceContext, "httpPlugin"),
+            maxBodySize,
           );
           mountOne(mount, requireWebIngress(ingressMap, mount.server));
         },
@@ -495,10 +497,13 @@ function validate(options: HttpPluginOptions): {
     }
   }
 
-  return { mounts: resolveMounts(options), maxBodySize };
+  return { mounts: resolveMounts(options, maxBodySize), maxBodySize };
 }
 
-function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
+function resolveMounts(
+  options: HttpPluginOptions,
+  maxBodySize: number,
+): ResolvedMount[] {
   if (options.mounts === undefined) {
     return [
       {
@@ -507,6 +512,7 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
         server: options.server ?? "default",
         auth: options.auth,
         traceContext: traceContextModeOf(options.traceContext, "httpPlugin"),
+        maxBodySize,
       },
     ];
   }
@@ -553,6 +559,13 @@ function resolveMounts(options: HttpPluginOptions): ResolvedMount[] {
               definition.traceContext,
               `httpPlugin: mount "${name}"`,
             ),
+      maxBodySize:
+        definition.maxBodySize === undefined
+          ? maxBodySize
+          : resolveMaxBodySize(
+              definition.maxBodySize,
+              `httpPlugin: mount "${name}"`,
+            ),
     });
   }
   return resolved;
@@ -569,6 +582,7 @@ function resolveContribution(
   contribution: HttpMountContribution,
   existing: readonly ResolvedMount[],
   defaultTraceContext: ResolvedMount["traceContext"],
+  maxBodySize: number,
 ): ResolvedMount {
   const { name } = contribution;
   const site = `http mount contribution "${name}"`;
@@ -614,6 +628,7 @@ function resolveContribution(
       contribution.traceContext === undefined
         ? defaultTraceContext
         : traceContextModeOf(contribution.traceContext, site),
+    maxBodySize,
     ...(contribution.identify === "optional"
       ? { identifyOptionally: true }
       : {}),
