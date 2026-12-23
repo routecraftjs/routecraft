@@ -30,7 +30,7 @@ export const MODULES: Array<{
     id: 'access',
     name: 'Access',
     question: 'Who is it, and what may they do?',
-    body: 'Sign-in with the accounts you already have, and scopes for what each person and each agent may see and do. An agent working for someone never gets more than that person has.',
+    body: 'Sign-in with the accounts you already have, and scopes for what each person and each agent may see and do. Give an agent rights of its own, or let it work with the rights of the person it helps.',
   },
   {
     id: 'console',
