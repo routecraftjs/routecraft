@@ -40,12 +40,26 @@ function templateName(node: ts.TemplateExpression): string {
   )
 }
 
+/** Whether a name is only listened for: the first argument of `observe(...)` or `on(...)`. */
+function isSubscribed(node: ts.Expression): boolean {
+  let argument: ts.Expression = node
+  while (ts.isAsExpression(argument.parent)) argument = argument.parent
+  const call = argument.parent
+  return (
+    ts.isCallExpression(call) &&
+    call.arguments[0] === argument &&
+    ts.isPropertyAccessExpression(call.expression) &&
+    ['observe', 'on', 'once'].includes(call.expression.name.text)
+  )
+}
+
 /** The literal in `"some:event" as EventName`, which skips the declared map. */
 function castEventName(node: ts.Node): string | undefined {
   return ts.isAsExpression(node) &&
     ts.isStringLiteralLike(node.expression) &&
     ts.isTypeReferenceNode(node.type) &&
-    node.type.typeName.getText() === 'EventName'
+    node.type.typeName.getText() === 'EventName' &&
+    !isSubscribed(node)
     ? node.expression.text
     : undefined
 }
@@ -76,7 +90,9 @@ function emittedNames(): Set<string> {
           }
         }
       }
-      if (ts.isTemplateExpression(node)) templates.add(templateName(node))
+      if (ts.isTemplateExpression(node) && !isSubscribed(node)) {
+        templates.add(templateName(node))
+      }
       const literal = castEventName(node)
       if (literal !== undefined) names.add(literal)
       ts.forEachChild(node, visit)

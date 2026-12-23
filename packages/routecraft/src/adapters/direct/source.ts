@@ -6,8 +6,12 @@ import type { DirectServerOptions } from "./types";
 import { getDirectChannel, registerRoute, sanitizeEndpoint } from "./shared";
 import { DIRECT } from "../../kernel/direct";
 
-/** The signal of the latest run to subscribe on each channel, which outlives a run. */
-const subscribers = new WeakMap<object, AbortSignal>();
+/**
+ * What earlier runs still have in flight on each channel: a subscribe or an
+ * unsubscribe that has not settled. A run waits for it before it subscribes,
+ * because either could otherwise land on the handler the new run installed.
+ */
+const pending = new WeakMap<object, Promise<void>>();
 
 /**
  * DirectSourceAdapter implements the Source interface for the direct adapter.
@@ -111,33 +115,38 @@ export class DirectSourceAdapter<T = unknown> implements Source<T> {
         );
       });
 
-    // At the abort even when the subscribe is still pending, so a channel can
-    // use it to give up on a connection it is waiting for.
-    sub.signal.addEventListener(
-      "abort",
-      () => {
-        unregister();
-        void unsubscribe();
-      },
-      { once: true },
-    );
-    subscribers.set(channel, sub.signal);
+    const earlier = pending.get(channel);
+    const track = (work: Promise<void>) => {
+      const all = Promise.allSettled([pending.get(channel), work]).then(() => {
+        if (pending.get(channel) === all) pending.delete(channel);
+      });
+      pending.set(channel, all);
+      return work;
+    };
+
+    const subscribe = async () => {
+      if (earlier) await earlier;
+      if (sub.signal.aborted) return;
+      // At the abort even when the subscribe is still pending, so a channel can
+      // use it to give up on a connection it is waiting for.
+      sub.signal.addEventListener("abort", () => void track(unsubscribe()), {
+        once: true,
+      });
+      await channel.subscribe(context, endpoint, wrappedHandler);
+      // The handler may have been installed behind that unsubscribe.
+      if (sub.signal.aborted) await unsubscribe();
+    };
+
+    sub.signal.addEventListener("abort", unregister, { once: true });
 
     // Roll the registration back if the channel refuses the handler.
     try {
-      await channel.subscribe(context, endpoint, wrappedHandler);
+      await track(subscribe());
     } catch (error: unknown) {
       unregister();
       throw error;
     }
-
-    // A subscribe that settles after the abort may have installed its handler
-    // behind the unsubscribe, so it is withdrawn again, unless a restarted run
-    // of the route has the channel by now.
-    if (sub.signal.aborted) {
-      if (subscribers.get(channel)?.aborted) await unsubscribe();
-      return;
-    }
+    if (sub.signal.aborted) return;
 
     sub.ready();
 

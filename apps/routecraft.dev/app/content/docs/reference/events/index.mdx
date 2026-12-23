@@ -581,7 +581,7 @@ Emitted when a tool of a [pinned client](/docs/reference/plugins/mcpplugin#pinni
 | --- | --- | --- |
 | `plugin:mcp:client:<id>:registered` | A configured client was set up as the application started | `{ serverId, transport }`, where `transport` is `http` or `stdio` |
 | `plugin:mcp:client:<id>:tools:listed` | The client's tools were listed, at start, on a refresh or when the server announced a change | `{ serverId, toolCount }` |
-| `plugin:mcp:client:<id>:started` | A stdio client's process is up and its tools are listed | `{ serverId, toolCount }` |
+| `plugin:mcp:client:<id>:started` | A stdio client connected. `toolCount` is 0 when its first listing failed; `tools:listed` is the event that says a listing arrived | `{ serverId, toolCount }` |
 | `plugin:mcp:client:<id>:stopped` | A stdio client's process ended | `{ serverId, reason }`, where `reason` is `graceful` or `unexpected` |
 | `plugin:mcp:client:<id>:restarted` | A stdio client came back after an unexpected stop | `{ serverId, restartCount }` |
 | `plugin:mcp:client:<id>:error` | A stdio client failed to start, its transport failed, a restart failed, or it used up its restarts | `{ serverId, error }` |

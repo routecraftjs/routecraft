@@ -115,6 +115,76 @@ describe("direct source shutdown", () => {
   });
 
   /**
+   * @case A route disabled and enabled again keeps answering when its channel is slow to unsubscribe
+   * @preconditions A channel whose unsubscribe removes the handler only when released, and does not queue its commands; the route is enabled again before the release
+   * @expectedResult The restarted run subscribes after the stopped run's unsubscribe, so its handler is still on the channel
+   */
+  test("a slow unsubscribe does not remove the restarted run's handler", async () => {
+    const calls: string[] = [];
+    let handler: unknown;
+    const release = Promise.withResolvers<void>();
+    class SlowChannel implements DirectChannel {
+      constructor(public endpoint: string) {}
+      async send(_endpoint: string, message: unknown) {
+        return message;
+      }
+      async subscribe(_ctx: unknown, _endpoint: string, next: unknown) {
+        handler = next;
+        calls.push("subscribed");
+      }
+      async unsubscribe() {
+        await release.promise;
+        handler = undefined;
+        calls.push("unsubscribed");
+      }
+    }
+    let on = true;
+    const ctx = new CraftContext({
+      direct: {
+        channelType: SlowChannel as unknown as DirectChannelType<DirectChannel>,
+      },
+    });
+    await ctx.initPlugins();
+    ctx.registerRoutes(
+      ...[
+        craft()
+          .id("flips")
+          .enabled(() => on)
+          .from(direct())
+          .to(noop()),
+        // Holds the context open while the other route is off.
+        craft()
+          .id("keeper")
+          .from({
+            subscribe: (sub) =>
+              new Promise<void>((resolve) => {
+                sub.ready();
+                sub.signal.addEventListener("abort", () => resolve());
+              }),
+          })
+          .to(noop()),
+      ].flatMap((route) => route.build()),
+    );
+
+    const running = ctx.start();
+    while (handler === undefined) await sleep(1);
+    on = false;
+    await ctx.reevaluateEnablement("flips");
+    on = true;
+    const enabled = ctx.reevaluateEnablement("flips");
+    await sleep(5);
+    release.resolve();
+    await enabled;
+    await sleep(5);
+
+    expect(calls).toEqual(["subscribed", "unsubscribed", "subscribed"]);
+    expect(handler).toBeDefined();
+
+    await ctx.stop();
+    await running;
+  });
+
+  /**
    * @case A route disabled and enabled again while its first subscribe is pending keeps answering
    * @preconditions A channel that runs its commands one after another, and an enabled() predicate flipped off and on before the first subscribe completes
    * @expectedResult The restarted run's handler is still on the channel, because the stopped run does not withdraw it

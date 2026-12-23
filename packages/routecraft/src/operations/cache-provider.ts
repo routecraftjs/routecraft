@@ -40,8 +40,8 @@ type CacheEnvelope = { v: unknown };
  *
  * A reference implementation backed by `lru-cache` ships as
  * {@link MemoryCacheProvider}. Custom providers can be supplied
- * per operation via `cache({ provider })`, or for every cache site of an
- * application by a plugin that replaces the `CACHE_STORE` port.
+ * per operation via `cache({ provider })`; a plugin that replaces the
+ * `CACHE_STORE` port sets the default for every site that names none.
  *
  * Stampede protection (deduping concurrent computations for the same
  * key) is the provider's responsibility via {@link getOrCompute} so the

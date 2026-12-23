@@ -111,9 +111,13 @@ export default [
   },
   // The suffix selects the runner, so a file without one would run nowhere.
   {
-    files: ["packages/*/test/**/*.test.{ts,tsx}", "examples/test/**/*.test.ts"],
+    files: [
+      "packages/*/test/**/*.test.{ts,tsx}",
+      "examples/test/**/*.test.{ts,tsx}",
+    ],
     ignores: [
-      "**/*.{bun,vitest,integration}.test.{ts,tsx}",
+      "**/*.{bun,vitest}.test.{ts,tsx}",
+      "**/*.integration.test.ts",
       "**/test/cross-runtime/**/*.cross.test.ts",
       "**/integration.test.ts",
     ],
