@@ -27,7 +27,7 @@ import {
 } from "../../mcp/remote-call.ts";
 import { consentFor } from "../../mcp/consent.ts";
 import { MCP, type McpService } from "../../mcp/port.ts";
-import { coveringProxy, proxiedEntry } from "../../mcp/proxy.ts";
+import { coveringProxy, isForModel, proxiedEntry } from "../../mcp/proxy.ts";
 import { mcpRuntime } from "../../mcp/runtime.ts";
 import type { AgentHost } from "../host.ts";
 import {
@@ -202,9 +202,9 @@ export interface ToolsCatalog {
     readonly tags?: readonly Tag[];
   }>;
   /**
-   * MCP tools populated by `mcpPlugin({ clients })`. Reference them in
-   * a `ToolsItem` as `"MCP(<server>:<tool>)"` or
-   * `"mcp__<server>__<tool>"`.
+   * MCP tools populated by `mcpPlugin({ clients })`, without those that
+   * are for MCP Apps views only. Reference them in a `ToolsItem` as
+   * `"MCP(<server>:<tool>)"` or `"mcp__<server>__<tool>"`.
    */
   readonly mcp: ReadonlyArray<{
     readonly server: string;
@@ -523,9 +523,10 @@ function buildCatalog(ctx: AgentHost): ToolsCatalog {
   }
 
   const mcp: ToolsCatalog["mcp"][number][] = [];
-  const mcpRegistry = ctx.lookup(MCP)?.tools;
-  if (mcpRegistry) {
-    for (const entry of mcpRegistry.getTools()) {
+  const service = ctx.lookup(MCP);
+  if (service?.tools) {
+    for (const entry of service.tools.getTools()) {
+      if (!isForModel(service, entry)) continue;
       const tags =
         entry.tags && entry.tags.length > 0
           ? Object.freeze([...entry.tags])
@@ -999,7 +1000,10 @@ function resolveMcpRefs(
   }
   if (toolName === "*") {
     return clientTools
-      .map((entry) => mcpEntryToResolvedTool(ctx, registry, entry, guard))
+      .map((entry) => {
+        const tool = mcpEntryToResolvedTool(ctx, registry, entry, guard);
+        return isForModel(service, entry) ? tool : undefined;
+      })
       .filter((tool): tool is ResolvedTool => tool !== undefined);
   }
   const entry = clientTools.find((t) => t.name === toolName);
@@ -1017,7 +1021,17 @@ function resolveMcpRefs(
     return [];
   }
   const resolved = mcpEntryToResolvedTool(ctx, registry, entry, guard);
-  return resolved === undefined ? [] : [resolved];
+  if (resolved === undefined) return [];
+  if (!isForModel(service, entry)) {
+    if (registry.shouldReport(`mcp-tool-app-only:${ref}`)) {
+      ctx.logger.warn(
+        { tool: ref, client: clientName, proxy: `${clientName}:${toolName}` },
+        'Agent tool refers to an MCP tool that is for views only (its visibility leaves out "model"); leaving it out of the agent\'s tools. To offer it to agents, give it an exact route: mcp({ proxy: "<client>:<tool>", visibility: ["model", "app"] }).',
+      );
+    }
+    return [];
+  }
+  return [resolved];
 }
 
 /**

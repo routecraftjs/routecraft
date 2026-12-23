@@ -95,11 +95,11 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 ### Packages <Badge color="red">Breaking</Badge>
 
 - **`agentBrowser()` is removed** from `@routecraft/os`. See [agentBrowser](/docs/next/migrating/0.7-to-0.8#11-agent-browser).
-- **Three optional peers need a newer major** -- `mailauth` is `^8.2.1`, `@ai-sdk/openai-compatible` is `^2.0.0` and `@huggingface/transformers` is `^4.3.1`. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
+- **Four optional peers need a newer major** -- `mailauth` is `^8.2.1`, `nodemailer` is `^10.1.4`, `@ai-sdk/openai-compatible` is `^2.0.0` and `@huggingface/transformers` is `^4.3.1`. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
 
 ### Packages
 
-- **Five optional peers start at a patched release** -- `fast-xml-parser`, `papaparse`, `mailparser`, `yaml` and `nodemailer` 10 no longer accept releases with a known advisory that a later one of the same major fixes. `nodemailer` 6 is still accepted and has open advisories no 6.x release fixes, so prefer 10. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
+- **Four optional peers start at a patched release** -- `fast-xml-parser`, `papaparse`, `mailparser` and `yaml` no longer accept releases with a known advisory that a later one of the same major fixes. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
 - **Three optional peers take a new major beside the old one** -- `croner` 10 or 11, `imapflow` 1 or 2, and `execa` 9 or 10.
 
 ## [v0.7.2](https://github.com/routecraftjs/routecraft/releases/tag/v0.7.2) <Badge color="yellow">Pre-release</Badge>

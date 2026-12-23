@@ -14,7 +14,7 @@ Expose capabilities as MCP tools or call remote MCP servers. Requires the `mcp` 
 
 **Source mode -- define a discoverable MCP tool:**
 
-The tool name is the route id; the tool's title, description, and schemas live on the route builder (enforced framework-wide). Only MCP-protocol extras (`annotations`, `icons`, `ui`) remain on `mcp()` itself.
+The tool name is the route id; the tool's title, description, and schemas live on the route builder (enforced framework-wide). Only MCP-protocol extras (`annotations`, `icons`, `ui`, `visibility`) remain on `mcp()` itself.
 
 ```ts
 import { mcp } from '@routecraft/ai'
@@ -83,6 +83,7 @@ A `serverId` call (recommended) sends the auth registered on the client in `mcpP
 | `annotations` | `McpToolAnnotations` | No | Behavior hints forwarded to MCP clients in the `tools/list` response |
 | `icons` | `McpIcon[]` | No | Icons forwarded on `tools/list` per the MCP spec |
 | `ui` | `McpUiOptions` | No | An [MCP Apps](#mcp-apps-views) view the host renders the tool result in. Requires `.output()`; on an exact proxy it replaces the remote's view instead |
+| `visibility` | `('model' \| 'app')[]` | No | [Who the tool is for](#who-a-tool-is-for): the host's model, MCP Apps views, or both. Left out, both |
 | `proxy` | `string` | No | Make this route the tools of a registered client (`'github:*'` or `'github'`) or one of them (`'github:create_issue'`). See [Proxying a remote server](#proxying-a-remote-server) |
 | `prefix` | `string` | No | What an exposed proxied tool's name starts with; defaults to the client's name and an underscore (`github_`). `''` exposes the remote names bare. Only with `proxy` |
 | `name` | `string` | No | The exposed name of the one tool an exact `proxy` names, in place of the prefixed remote name. Refused with a star `proxy` |
@@ -234,9 +235,10 @@ const readOnlyTool = (ex: Exchange) =>
 - Every call leaves a record: [`plugin:mcp:remote:requested` and `plugin:mcp:remote:settled`](/docs/reference/events#remote-call-events) name the client (an inline `url` call names the URL's origin), the remote tool, the caller when the call has a principal, and the outcome, with `policy: 'route'`. A call that reaches the client with no proxy route in front of it leaves the same pair with `policy: 'bypassed'`.
 - The remote's annotations are the remote's own claims. `McpHeadersKeys.ANNOTATIONS` carries what the server said about its tool, and a server can say `readOnlyHint` of a tool that writes. A `.cache({ when })` or an approval keyed on them trusts the server that far; where that is too far, [pin the client](/docs/advanced/call-an-mcp#pinning-a-servers-tools) and key on `McpHeadersKeys.CLASS`, or name the tools in the route.
 - A `.cache()` hit answers with the cached body as one text block (and as `structuredContent` when an output schema is advertised). The remote's other content blocks and its `_meta` are on the first answer only.
-- A remote tool's own MCP Apps view passes through: a tool its client lists with `_meta.ui.resourceUri` is listed with a `ui://` URI of this server (and the remote's `visibility`), and `resources/read` of it reads the view from the client, on the credential a call by the same caller would use, and returns the vendor's HTML and `_meta` (`csp`, `permissions`, `domain`, `prefersBorder`) as written. The view is behind the route's `.authorize()` and the `tools` filter, as the tool is. Every outbound connection declares MCP Apps support, so a vendor that gates its views or their data on it sends them, and does so on calls from routes and agents too, which read the same result. A vendor view that calls other tools from the page calls them by the vendor's names, which the client's own mount (`/mcp/<client>`) serves and a prefixed root does not.
+- A remote tool's own MCP Apps view passes through: a tool its client lists with `_meta.ui.resourceUri` is listed with a `ui://` URI of this server, and `resources/read` of it reads the view from the client, on the credential a call by the same caller would use, and returns the vendor's HTML and `_meta` (`csp`, `permissions`, `domain`, `prefersBorder`) as written. The view is behind the route's `.authorize()` and the `tools` filter, as the tool is. Every outbound connection declares MCP Apps support, so a vendor that gates its views or their data on it sends them, and does so on calls from routes and agents too, which read the same result. A vendor view that calls other tools from the page calls them by the vendor's names, which the client's own mount (`/mcp/<client>`) serves and a prefixed root does not.
 - An exact route's `ui` replaces the remote's view for its tool, or gives it one, and needs no `.output()`: the remote's output schema is advertised as before, and without one the view reads the result's `content`. Removing the route returns the tool to the star route with the vendor's view. A star route refuses `ui` (`RC5003`, and at the type level): one view cannot fit every tool of a client.
-- A pinned client's tool is approved with its view's URI and `visibility`: a view added, moved or changed by URI is a changed definition, held for review like a changed schema. The HTML behind the URI is not hashed.
+- A remote tool's `visibility` is listed as the remote gives it, with or without a view. An exact route's `visibility` replaces it, and `ui` on its own leaves it. A star route refuses `visibility` for the same reason as `ui`.
+- A pinned client's tool is approved with its `visibility` and, when it has one, its view's URI: a change to either is a changed definition, held for review like a changed schema. The HTML behind the URI is not hashed.
 - An exact route whose remote tool the client does not list (renamed or removed by the vendor, or not listed yet) serves nothing: the tool is not listed and a call to it is refused. It also says so. At start, and whenever it goes missing again or the reason changes, it is logged once at warn with the tools the client does list, and reported `inactive` on `/health` with lifecycle `standby` and the reason (`route:standby:changed`). It returns to `running` with an info line when a listing carries the tool again. A star route over the same client does not pick the tool up while the exact route covers it, so a renamed tool is served under its new name only by the star route, to whoever that route admits.
 - A route that leaves the hop's result alone answers an external caller with the remote's result as published: its content blocks of every type (images and resources with their `mimeType`, several text blocks as several), its `structuredContent` beside its own text when the tool advertises an output schema, and its `_meta`. The test is that the route's final body is the value set by the hop to the tool the caller addressed, unedited. Any step that replaces the body or edits it in place (a `.transform()` to a new value, a `.process()` that deletes a field) is the route shaping the answer, and the server serialises that body into one text block as for any route, with `structuredContent` when an output schema is advertised. A remote `isError` result still fails the hop with `AI2003`.
 
@@ -386,6 +388,31 @@ Rules the adapter enforces:
 - The view receives the wire result, not your route's body: a non-object `.output()` arrives as `{ result }` on the 2025 protocol revision, a deferrable tool (see **Deferrable tools** above) can answer with the `{ status: "deferred", ... }` acknowledgment, and an `isError` result carries no `structuredContent`. Write the view to handle each it can meet.
 - The view renders after the tool has run. It is not a confirmation step; use `destructiveHint` and the host's own permission prompt for that.
 
+#### Who a tool is for
+
+A view can call tools of its own server: a refresh button, a form that saves. `visibility` says whether a host offers a tool to its model, to views, or to both. It needs no `ui`: the view that calls the tool usually belongs to another one.
+
+```ts skip="fragment: saveLayout is illustrative"
+craft()
+  .id('save-layout')
+  .description('Save the layout of the board')
+  .input({ body: z.object({ columns: z.array(z.string()) }) })
+  .from(mcp({ visibility: ['app'] }))
+  .to(saveLayout)
+```
+
+| Value | Offered to the model | Callable from a view |
+| --- | --- | --- |
+| left out, or `['model', 'app']` | yes | yes |
+| `['app']` | no | yes |
+| `['model']` | yes | no |
+
+**It is a hint for the host, not access control.** It is listed as `_meta.ui.visibility`, and the host applies it. A host without MCP Apps support does not read it and offers the tool to its model like any other. The server cannot tell a view's call from a model's, so it answers both: [`.authorize()`](/docs/reference/operations/authorize) decides who may call the tool, and an action the model must never take needs a check of its own.
+
+It is not the route's [`.visibility()`](/docs/reference/operations/visibility), which says who may find the route. An empty list, a repeated or unknown value, and `visibility` inside `ui` throw `RC5003` when `mcp()` is called.
+
+A Routecraft agent is the host of its own model, so it is not offered a remote tool that leaves out `'model'`. To give an agent such a tool, proxy it with its own route: `mcp({ proxy: 'vendor:save_layout', visibility: ['model', 'app'] })`.
+
 **Options (McpClientOptions -- destination):**
 
 | Option | Type | Required | Description |
@@ -416,7 +443,7 @@ const ctx = await new ContextBuilder().routes(...).build()
 await ctx.start()
 
 const tools = Array.from(ctx.lookup(MCP)?.local.values() ?? [])
-// [{ endpoint, title?, description, input?, output?, annotations?, icons?, ui?, handler }]
+// [{ endpoint, title?, description, input?, output?, annotations?, icons?, ui?, visibility?, handler }]
 ```
 
 `mcp()` and `direct()` maintain separate, fully isolated registries. An MCP route with `.id('foo').from(mcp())` and a direct route with `.id('bar').from(direct())` both register by their own ids in their own registries; direct routes never appear in the MCP `tools/list` response.

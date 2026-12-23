@@ -70,21 +70,28 @@ CREATE INDEX IF NOT EXISTS idx_events_event_name ON events(event_name)`;
 export const CREATE_EVENTS_CONTEXT_ID_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_events_context_id ON events(context_id)`;
 
-/** Index on exchanges.route_id for route-scoped queries. */
-export const CREATE_EXCHANGES_ROUTE_ID_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_route_id ON exchanges(route_id)`;
-
-/** Index on exchanges.status for filtered queries. */
+/**
+ * Index on exchanges by status and start, for the newest of one status. It
+ * carries the route so the counts per route read no row, and replaces an
+ * earlier index on the status alone.
+ */
 export const CREATE_EXCHANGES_STATUS_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_status ON exchanges(status)`;
+CREATE INDEX IF NOT EXISTS idx_exchanges_status_started ON exchanges(status, started_at, route_id);
+DROP INDEX IF EXISTS idx_exchanges_status`;
 
 /** Index on exchanges.started_at for time-bucketed queries. */
 export const CREATE_EXCHANGES_STARTED_AT_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_started_at ON exchanges(started_at)`;
 
-/** Composite index on exchanges(route_id, started_at) for per-route time queries. */
+/**
+ * Index on exchanges by route and start. It carries the status, so a route's
+ * failures are found without reading its other rows, and replaces two earlier
+ * indexes that led with the route.
+ */
 export const CREATE_EXCHANGES_ROUTE_STARTED_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_route_started ON exchanges(route_id, started_at)`;
+CREATE INDEX IF NOT EXISTS idx_exchanges_route_started_status ON exchanges(route_id, started_at, status);
+DROP INDEX IF EXISTS idx_exchanges_route_started;
+DROP INDEX IF EXISTS idx_exchanges_route_id`;
 
 /**
  * Index on exchanges by correlation id and start, for reading a journey in
@@ -207,21 +214,36 @@ CREATE INDEX IF NOT EXISTS idx_exchanges_causation_id ON exchanges(causation_id)
 export const CREATE_EVENTS_TIMESTAMP_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp)`;
 
-/** Index on exchanges.principal_subject, for the principal filter. */
-export const CREATE_EXCHANGES_PRINCIPAL_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_principal ON exchanges(principal_subject, principal_issuer)`;
+/**
+ * An index for one filter whose column can be empty: in time order, with the
+ * status, over the rows that have a value. It replaces an earlier index
+ * without the time.
+ */
+const sparseIndex = (name: string, column: string): string => `
+CREATE INDEX IF NOT EXISTS idx_exchanges_${name}_started ON exchanges(${column}, started_at, status)
+  WHERE ${column} IS NOT NULL;
+DROP INDEX IF EXISTS idx_exchanges_${name}`;
 
-/** Index on exchanges.actor_subject, for the actor filter. */
-export const CREATE_EXCHANGES_ACTOR_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_actor ON exchanges(actor_subject)`;
+/** Index for the principal filter. */
+export const CREATE_EXCHANGES_PRINCIPAL_INDEX = sparseIndex(
+  "principal",
+  "principal_subject",
+);
 
-/** Index on exchanges.client_id, for the client filter. */
-export const CREATE_EXCHANGES_CLIENT_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_client ON exchanges(client_id)`;
+/** Index for the actor filter. */
+export const CREATE_EXCHANGES_ACTOR_INDEX = sparseIndex(
+  "actor",
+  "actor_subject",
+);
 
-/** Index on exchanges.error_code, for the error code filter. */
-export const CREATE_EXCHANGES_ERROR_CODE_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_error_code ON exchanges(error_code)`;
+/** Index for the client filter. */
+export const CREATE_EXCHANGES_CLIENT_INDEX = sparseIndex("client", "client_id");
+
+/** Index for the error code filter. */
+export const CREATE_EXCHANGES_ERROR_CODE_INDEX = sparseIndex(
+  "error_code",
+  "error_code",
+);
 
 /** Index on exchanges.deferral_id, so a continuation outcome finds the run that parked. */
 export const CREATE_EXCHANGES_DEFERRAL_INDEX = `
@@ -407,7 +429,6 @@ export const ALL_DDL = [
   CREATE_EVENTS_EVENT_NAME_INDEX,
   CREATE_EVENTS_CONTEXT_ID_INDEX,
   CREATE_EVENTS_TIMESTAMP_INDEX,
-  CREATE_EXCHANGES_ROUTE_ID_INDEX,
   CREATE_EXCHANGES_STATUS_INDEX,
   CREATE_EXCHANGES_STARTED_AT_INDEX,
   CREATE_EXCHANGES_ROUTE_STARTED_INDEX,

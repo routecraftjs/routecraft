@@ -83,7 +83,7 @@
     "jose": "^6.0.0",
     "mailauth": "^8.2.1",
     "mailparser": "^3.9.3",
-    "nodemailer": "^6.0.0 || ^10.1.4",
+    "nodemailer": "^10.1.4",
     "papaparse": "^5.7.1",
     "pino-pretty": "^13.2.0",
     "tsdav": "^2.1.0"
