@@ -11,10 +11,14 @@ import {
   type ParsedMarkdown,
 } from "../block/markdown.ts";
 import { validateAdvertisedChoices } from "./advertised.ts";
-import { tools } from "./tools/index.ts";
+import { toolsAmong } from "./tools/index.ts";
 import type { ToolSelection } from "./tools/selection.ts";
 import { isBlockMode, type BlockMode } from "../block/types.ts";
-import type { LlmModelId, LlmReasoningEffort } from "../llm/types.ts";
+import type {
+  LlmModelId,
+  LlmReasoningEffort,
+  LlmSamplingOptions,
+} from "../llm/types.ts";
 import type { AgentRegisteredOptions } from "./types.ts";
 
 /**
@@ -144,7 +148,9 @@ const OVERRIDE_ONLY_AGENT_KEYS = new Set(["blocks", "output"]);
 /**
  * Per-agent override layered on top of the markdown frontmatter. Only
  * the fields that make sense to override at config time are exposed
- * here. Lifecycle fields like `validate` and `onDelta` belong in code
+ * here: everything a file can declare about the call to the model, every
+ * sampling key included. `disallowedTools` has no key of its own, because
+ * `tools` here replaces the file's selection outright. Lifecycle fields like `validate` and `onDelta` belong in code
  * (markdown frontmatter cannot express closures) so set those on the
  * agent at the call site or via `agentPlugin({ defaultOptions })`.
  *
@@ -162,10 +168,10 @@ const OVERRIDE_ONLY_AGENT_KEYS = new Set(["blocks", "output"]);
 export interface AgentMarkdownOverride extends Partial<
   Pick<
     AgentRegisteredOptions,
+    | keyof LlmSamplingOptions
     | "description"
     | "model"
     | "models"
-    | "reasoning"
     | "reasoningLevels"
     | "maxTurns"
     | "tools"
@@ -374,7 +380,7 @@ function toolSelection(
     }
   }
   const warned = new Set<string>();
-  return tools((catalog) => {
+  return toolsAmong(refs, (catalog) => {
     const registered = new Set(catalog.fns.map((fn) => fn.name));
     const kept: string[] = [];
     for (const ref of refs) {
@@ -678,22 +684,10 @@ function applyOverride(
   override: AgentMarkdownOverride | undefined,
 ): AgentRegisteredOptions {
   if (!override) return agent;
-  const out: AgentRegisteredOptions = { ...agent };
-  if (override.description !== undefined)
-    out.description = override.description;
-  if (override.model !== undefined) out.model = override.model;
-  if (override.models !== undefined) out.models = override.models;
-  if (override.reasoning !== undefined) out.reasoning = override.reasoning;
-  if (override.reasoningLevels !== undefined) {
-    out.reasoningLevels = override.reasoningLevels;
-  }
-  if (override.maxTurns !== undefined) out.maxTurns = override.maxTurns;
-  if (override.tools !== undefined) out.tools = override.tools;
-  if (override.principal !== undefined) out.principal = override.principal;
-  if (override.blocks !== undefined) out.blocks = override.blocks;
-  if (override.output !== undefined) out.output = override.output;
-  if (override.system !== undefined) out.system = override.system;
-  return out;
+  const given = Object.entries(override).filter(
+    ([, value]) => value !== undefined,
+  );
+  return { ...agent, ...Object.fromEntries(given) };
 }
 
 /**
@@ -824,8 +818,9 @@ export async function loadAgentFiles(path: string): Promise<LoadedAgentFile[]> {
  *
  * Pass `overrides` keyed by agent name to replace any of
  * `description` / `model` / `models` / `reasoning` / `reasoningLevels` /
- * `maxTurns` / `tools` / `blocks` / `principal` / `output` / `system`
- * per agent without editing the markdown source. `blocks` and `output`
+ * `temperature` / `maxTokens` / `topP` / `frequencyPenalty` /
+ * `presencePenalty` / `providerOptions` / `maxTurns` / `tools` / `blocks` /
+ * `principal` / `output` / `system` per agent without editing the markdown source. `blocks` and `output`
  * are override-only because YAML cannot express the function-form
  * resolvers a block may carry, nor a Standard Schema (a live object with
  * a `validate` function).

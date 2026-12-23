@@ -1,4 +1,5 @@
 import { HeadersKeys } from "../../exchange.ts";
+import type { RefusalKind } from "../refusal.ts";
 /**
  * Whether a deferred exchange is still waiting or has settled.
  *
@@ -333,8 +334,18 @@ export interface SerializedOutcome {
    * characters (code points, so at most twice that in UTF-16 units) before
    * it is recorded, so a cause that interpolates an upstream response cannot
    * grow the store by its size.
+   *
+   * `refusal` is set only when the deferred route itself refused the
+   * exchange (a validate hook, a `.validate()` step or a step declared
+   * `refuses: true`): the reason written for the refused party, cut the same
+   * way, and its kind. The message carries operator text and may name an
+   * upstream, so this is the field to answer that party from.
    */
-  readonly error?: { readonly rc?: string; readonly message: string };
+  readonly error?: {
+    readonly rc?: string;
+    readonly message: string;
+    readonly refusal?: { readonly reason: string; readonly kind: RefusalKind };
+  };
   /** Drop reason on a dropped run. */
   readonly reason?: string;
   readonly at: Date;

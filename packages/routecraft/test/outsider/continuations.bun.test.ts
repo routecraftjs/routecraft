@@ -11,6 +11,7 @@ import {
   direct,
   rcError,
   step,
+  type DeferHandle,
   type DeferralRuntime,
   type DeferralStore,
   type PluginContext,
@@ -55,6 +56,33 @@ interface DoorRequest {
 const hosts = applicationState<PluginContext>();
 let holdRuns = 0;
 const captured: unknown[] = [];
+
+/** What a `.to()` / `.enrich()` adapter reads off the context it is called with. */
+interface AdapterContext {
+  readonly defer?: DeferHandle;
+}
+
+/** An adapter that parks from `fetch` and is fetched again with what it stored. */
+const asks = (fetches: unknown[]) => ({
+  adapterId: "acme.asks",
+  [DEFERS]: () => ({ revival: "this-step" as const }),
+  fetch: (exchange: { body: unknown }, ctx?: AdapterContext) => {
+    fetches.push(exchange.body);
+    const revived = ctx!.defer!.revived;
+    if (revived) return { state: revived.stepState, answer: revived.input };
+    return ctx!.defer!({ stepState: { when: WHEN } });
+  },
+});
+
+/** An adapter that sends, then parks the exchange for the step after it. */
+const sendsThenWaits = (sent: unknown[]) => ({
+  adapterId: "acme.sends",
+  [DEFERS]: () => ({ revival: "next-step" as const, input: AnswerSchema }),
+  send: async (exchange: { body: unknown }, ctx?: AdapterContext) => {
+    sent.push(exchange.body);
+    await ctx!.defer!({ ttl: "1h" });
+  },
+});
 
 const approvals = definePlugin({
   id: "acme.approvals",
@@ -323,6 +351,75 @@ describe("outsider: steps that defer and resume, on the published entry", () => 
     expect(body.held.bytes).toEqual(BYTES);
     expect(body.answer).toEqual({ approved: true });
     expect(t.errors).toHaveLength(0);
+  });
+
+  /**
+   * @case A third-party adapter defers itself from .enrich() and is called again with what it stored
+   * @preconditions An adapter declaring DEFERS with "this-step"; a third-party resume door
+   * @expectedResult The first call parks; the resume fetches again with the stored Date and the door's input, and the next step reads the result
+   */
+  test("an adapter declaring this-step is fetched again with its state", async () => {
+    const sink = spy();
+    const fetches: unknown[] = [];
+    t = await testContext()
+      .with(shipped)
+      .routes([
+        project
+          .craft()
+          .id("asking")
+          .from(direct())
+          .enrich(asks(fetches))
+          .to(sink),
+        project.craft().id("door").from(direct<DoorRequest>()).door(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const { token } = asDeferred(await t.client.sendDirect("asking", "work"));
+    expect(sink.received).toHaveLength(0);
+    await t.client.sendDirect("door", { token, answer: { approved: true } });
+
+    expect(fetches).toEqual(["work", "work"]);
+    expect(sink.received.map((exchange) => exchange.body)).toEqual([
+      { state: { when: WHEN }, answer: { approved: true } },
+    ]);
+    expect(t.errors).toHaveLength(0);
+  });
+
+  /**
+   * @case A third-party adapter sends from .to() and parks the exchange for the next step
+   * @preconditions An adapter declaring DEFERS with "next-step" and an input schema; a third-party resume door
+   * @expectedResult A refused answer is RC5049; a valid one resumes behind the adapter, which has sent once, with the answer on the deferral facet
+   */
+  test("an adapter declaring next-step sends once and resumes behind itself", async () => {
+    const sent: unknown[] = [];
+    const seen: unknown[] = [];
+    t = await testContext()
+      .with(shipped)
+      .routes([
+        project
+          .craft()
+          .id("sending")
+          .from(direct())
+          .to(sendsThenWaits(sent))
+          .process((exchange) => {
+            seen.push([exchange.body, deferralOf(exchange).input]);
+            return exchange;
+          }),
+        project.craft().id("door").from(direct<DoorRequest>()).door(),
+      ])
+      .build();
+    await t.startAndWaitReady();
+
+    const { token } = asDeferred(await t.client.sendDirect("sending", "work"));
+    await expect(
+      t.client.sendDirect("door", { token, answer: "yes" }),
+    ).rejects.toMatchObject({ rc: "RC5049" });
+    await t.client.sendDirect("door", { token, answer: { approved: true } });
+
+    expect(sent).toEqual(["work"]);
+    expect(seen).toEqual([["work", { approved: true }]]);
+    expect(t.errors).toHaveLength(1);
   });
 
   /**

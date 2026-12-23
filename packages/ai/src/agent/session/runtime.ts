@@ -175,9 +175,13 @@ export interface AgentSessionInit {
   readonly title?: string;
 }
 
-/** A stored continuation on its way to the agent step. */
+/**
+ * A session on its way to a turn nobody is calling for: a stored continuation
+ * being revived, or an in-process turn waiting on the `reidentify` hook.
+ */
 interface Revival {
-  readonly deferralId: string;
+  /** The continuation being revived; absent for a turn that starts in process. */
+  readonly deferralId?: string;
   /** Set once core was asked to resume it: the continuation is spent whatever follows. */
   resuming: boolean;
   /** The latest wake that arrived meanwhile, served if this revival runs no turn. */
@@ -199,9 +203,16 @@ interface ActiveTurn {
   readonly controller: AbortController;
   /** The exchange the turn runs on, for attributing events. */
   readonly exchange: Exchange<unknown>;
-  /** Inbox entries the turn consumed at its start. */
-  readonly consumed: Set<string>;
+  /** Inbox entries the turn consumed at its start, by id. */
+  readonly consumed: Map<string, AgentInboxMessage>;
   readonly outcome: Promise<AgentResult>;
+}
+
+/** What a failed revived turn was reading, for the attempt that retries it. */
+interface Unanswered {
+  readonly entries: readonly AgentInboxMessage[];
+  /** The outcomes the failed attempt was allowed to read; see {@link Revival.judged}. */
+  readonly judged: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -262,6 +273,12 @@ export class AgentSessionRuntime {
     string,
     AgentTurnRequest<unknown>
   >(SESSION_MEMORY_BOUND);
+  /**
+   * What each failed revived turn was reading, by the continuation it
+   * revived, until that run ends. Its entries left the inbox with the failed
+   * attempt, so without this a retried step would find nothing to answer.
+   */
+  private readonly unanswered = new Map<string, Unanswered>();
   /** Revivals started by this process and not yet settled. */
   private readonly revivals = new Set<Promise<unknown>>();
   /** Set at teardown, so the boot drive starts no further revival. */
@@ -366,6 +383,7 @@ export class AgentSessionRuntime {
       // first. A real re-park always mints a new id.
       if (prior === undefined || prior === details.deferralId) return;
       this.resumedRuns.delete(details.exchangeId);
+      this.unanswered.delete(prior);
       this.track(this.reparkBackground(details.deferralId), {
         deferralId: prior,
         next: details.deferralId,
@@ -395,7 +413,10 @@ export class AgentSessionRuntime {
   ): void {
     // The bus copies the exchange when it is read, so only a resumed run
     // pays for one.
-    if (!this.resumedRuns.delete(exchangeId)) return;
+    const revived = this.resumedRuns.get(exchangeId);
+    if (revived === undefined) return;
+    this.resumedRuns.delete(exchangeId);
+    this.unanswered.delete(revived);
     const call = snapshot && backgroundCallOf(snapshot.exchange.headers);
     if (!call) return;
     this.track(
@@ -501,6 +522,9 @@ export class AgentSessionRuntime {
    */
   async turn<T>(req: AgentTurnRequest<T>): Promise<AgentResult> {
     const k = req.key;
+    const failed =
+      req.revived === undefined ? undefined : this.unanswered.get(req.revived);
+    if (failed !== undefined) return this.retryRevived(k, req, failed);
     const revival = this.reviving.get(k);
     const arrived =
       req.revived !== undefined && revival?.deferralId === req.revived;
@@ -515,12 +539,13 @@ export class AgentSessionRuntime {
     // by stop() until it settles; a caller's message on an idle session
     // after that point is kept in the record for the next process.
     if (!running && (req.message === undefined || !this.stopping)) {
-      return this.start(
-        k,
-        req,
-        req.message,
-        arrived ? revival.judged : isRestored(req) ? new Set() : undefined,
-      ).outcome;
+      const judged = arrived
+        ? revival.judged
+        : isRestored(req)
+          ? new Set<string>()
+          : undefined;
+      const turn = this.start(k, req, req.message, judged);
+      return this.keepUnanswered(req, turn, judged);
     }
     if (req.message === undefined) {
       // A revived continuation that found a turn already running: that
@@ -616,6 +641,46 @@ export class AgentSessionRuntime {
           },
         };
       }
+    }
+  }
+
+  /**
+   * Run a revived turn again after an attempt that failed, reading what that
+   * attempt read. A turn that started in between (the failed one's boundary)
+   * is waited out: this exchange still owes the route a reply.
+   */
+  private async retryRevived<T>(
+    k: string,
+    req: AgentTurnRequest<T>,
+    failed: Unanswered,
+  ): Promise<AgentResult> {
+    for (;;) {
+      const running = this.active.get(k);
+      if (running === undefined) break;
+      await running.outcome.catch(() => undefined);
+    }
+    const turn = this.start(k, req, undefined, failed.judged, failed.entries);
+    return this.keepUnanswered(req, turn, failed.judged);
+  }
+
+  /** The turn's outcome, keeping what a failed revived turn read for its retry. */
+  private async keepUnanswered<T>(
+    req: AgentTurnRequest<T>,
+    turn: ActiveTurn,
+    judged: ReadonlySet<string> | undefined,
+  ): Promise<AgentResult> {
+    const { revived } = req;
+    if (revived === undefined) return turn.outcome;
+    try {
+      const result = await turn.outcome;
+      this.unanswered.delete(revived);
+      return result;
+    } catch (err: unknown) {
+      this.unanswered.set(revived, {
+        entries: [...turn.consumed.values()],
+        judged,
+      });
+      throw err;
     }
   }
 
@@ -1369,10 +1434,11 @@ export class AgentSessionRuntime {
     req: AgentTurnRequest<T>,
     incoming: string | LlmPromptPart[] | undefined,
     judged?: ReadonlySet<string>,
+    unanswered: readonly AgentInboxMessage[] = [],
   ): ActiveTurn {
     const id = randomUUID();
     const controller = new AbortController();
-    const consumed = new Set<string>();
+    const consumed = new Map<string, AgentInboxMessage>();
     const outcome = this.execute(
       k,
       req,
@@ -1381,6 +1447,7 @@ export class AgentSessionRuntime {
       consumed,
       id,
       judged,
+      unanswered,
     );
     // Observed here so a turn nobody awaits (a boundary follow-up that the
     // route tracks) never surfaces as an unhandled rejection; the waiters
@@ -1403,9 +1470,10 @@ export class AgentSessionRuntime {
     req: AgentTurnRequest<T>,
     incoming: string | LlmPromptPart[] | undefined,
     controller: AbortController,
-    consumed: Set<string>,
+    consumed: Map<string, AgentInboxMessage>,
     turnId: string,
     judged: ReadonlySet<string> | undefined,
+    unanswered: readonly AgentInboxMessage[],
   ): Promise<AgentResult> {
     const { key, exchange, executor } = req;
     const reidentified = isReidentified(req);
@@ -1471,21 +1539,36 @@ export class AgentSessionRuntime {
             ? reidentified
             : judged !== undefined && !judged.has(entry.id);
         const inbox = next.inbox.filter((entry) => !left(entry));
-        if (incoming === undefined && inbox.length === 0) {
+        // Still in the inbox when the failed attempt never got to write.
+        const taken = unanswered.filter(
+          (entry) => !next.inbox.some((waiting) => waiting.id === entry.id),
+        );
+        if (
+          incoming === undefined &&
+          inbox.length === 0 &&
+          taken.length === 0
+        ) {
           // A revival with nothing left to consume: another turn got to
           // the inbox first. No model call for an empty user message.
           empty = true;
           return next;
         }
-        for (const entry of inbox) consumed.add(entry.id);
-        const user = renderUserMessage(inbox, incoming, req.by);
+        for (const entry of [...taken, ...inbox]) consumed.set(entry.id, entry);
+        // A transcript that stops at them, or at a tool result after them, is
+        // continued: said twice, the model could act on them twice.
+        const repeated = awaitsReply(next.messages) ? [] : taken;
+        const read = [...repeated, ...inbox];
+        const user =
+          incoming === undefined && read.length === 0
+            ? []
+            : [renderUserMessage(read, incoming, req.by)];
         return {
           ...withoutTurn(next),
           // Written once, by whoever opened the conversation. A later turn
           // under another principal does not transfer it, because the
           // field gates who may list and read the session.
           ...(next.owner === undefined ? { owner: req.by } : {}),
-          messages: [...next.messages, user],
+          messages: [...next.messages, ...user],
           inbox: next.inbox.filter(left),
           turn: {
             exchangeId: exchange.id,
@@ -1638,7 +1721,8 @@ export class AgentSessionRuntime {
           this.active.delete(k);
           this.logMessageWaits(req);
         } else {
-          this.followUpInProcess(k, req);
+          this.active.delete(k);
+          this.followUpInProcess(k, req, boundary.inbox);
         }
       } else {
         this.active.delete(k);
@@ -1897,7 +1981,7 @@ export class AgentSessionRuntime {
             this.logMessageWaits(fallback.req);
             return;
           }
-          this.followUpInProcess(fallback.k, fallback.req);
+          await this.startInProcess(fallback.k, fallback.req, revival);
         }
       })
       .then(() => this.endRevival(k, revival))
@@ -1981,43 +2065,27 @@ export class AgentSessionRuntime {
     if (!stored) return {};
     const parked = this.host.continuations.deferredPrincipal(stored);
     if (parked === undefined) return {};
-    const refuse = (
-      reason: string,
-      err?: unknown,
-    ): RevivalOptions | undefined => {
-      const runs = wake === "mixed" && !this.stopping;
-      this.host.logger.warn(
-        {
-          agent,
-          session: key,
-          deferralId: deferral.deferralId,
-          routeId: deferral.routeId,
-          subject: parked.subject,
-          reason,
-          ...(err !== undefined ? { err } : {}),
-        },
-        runs
-          ? "Agent session revived without authority for its queued message: the parked principal could not be re-identified"
-          : "Agent session revival refused: the parked principal could not be re-identified",
-      );
-      if (runs) return {};
-      this.emitAt(
-        this.host.continuations.eventScope(stored),
-        "route:agent:session:revival:refused",
-        {
-          agentName: agent,
-          session: key,
-          deferralId: deferral.deferralId,
-          reason,
-        },
-      );
-      return undefined;
-    };
+    const answer = await this.askReidentify(parked);
+    if ("live" in answer) return { reidentified: answer.live };
+    const runs = wake === "mixed" && !this.stopping;
+    this.reportRefusal(
+      answer,
+      { key, agent, parked, deferral, runs },
+      this.host.continuations.eventScope(stored),
+    );
+    return runs ? {} : undefined;
+  }
+
+  /** Ask the application's hook for a live principal, and hold it to the parked one. */
+  private async askReidentify(
+    parked: Principal,
+  ): Promise<{ readonly live: Principal } | IdentityRefusal> {
     const hook = this.host.reidentify();
     if (hook === undefined) {
-      return refuse(
-        "no reidentify hook is registered; agentPlugin({ reidentify }) re-verifies the parked identity from live state",
-      );
+      return {
+        reason:
+          "no reidentify hook is registered; agentPlugin({ reidentify }) re-verifies the parked identity from live state",
+      };
     }
     // Bounded: an unsettled hook would hold the session in `reviving`,
     // keeping every later wake of it waiting, and hold `stop()` with it.
@@ -2028,24 +2096,64 @@ export class AgentSessionRuntime {
     try {
       live = await settleOrAbort(() => hook(parked, { signal }), signal);
     } catch (err: unknown) {
-      if (err !== HOOK_ABORTED) return refuse("the reidentify hook threw", err);
-      return refuse(
-        this.halt.signal.aborted
+      if (err !== HOOK_ABORTED) {
+        return { reason: "the reidentify hook threw", err };
+      }
+      return {
+        reason: this.halt.signal.aborted
           ? "the reidentify hook had not settled when the runtime stopped"
           : `the reidentify hook did not settle within ${REIDENTIFY_TIMEOUT_MS}ms`,
-      );
+      };
     } finally {
       clearTimeout(timer);
     }
-    if (live === undefined) return refuse("the reidentify hook declined");
+    if (live === undefined) return { reason: "the reidentify hook declined" };
     const deviation = this.host.continuations.reidentificationDeviation(
       parked,
       live,
     );
-    if (deviation !== undefined) {
-      return refuse(`the reidentify hook ${deviation}`);
-    }
-    return { reidentified: live };
+    return deviation === undefined
+      ? { live }
+      : { reason: `the reidentify hook ${deviation}` };
+  }
+
+  /** Log a refused identity, and announce it unless a turn runs for a message beside the outcome. */
+  private reportRefusal(
+    refusal: IdentityRefusal,
+    about: {
+      readonly key: AgentSessionKey;
+      readonly agent: string;
+      readonly parked: Principal;
+      readonly deferral?: AgentSessionDeferral;
+      readonly runs: boolean;
+    },
+    scope: ExchangeScoped | undefined,
+  ): void {
+    const { key, agent, parked, deferral, runs } = about;
+    this.host.logger.warn(
+      {
+        agent,
+        session: key,
+        ...(deferral !== undefined
+          ? { deferralId: deferral.deferralId, routeId: deferral.routeId }
+          : {}),
+        subject: parked.subject,
+        reason: refusal.reason,
+        ...(refusal.err !== undefined ? { err: refusal.err } : {}),
+      },
+      !runs
+        ? "Agent session revival refused: the parked principal could not be re-identified"
+        : deferral !== undefined
+          ? "Agent session revived without authority for its queued message: the parked principal could not be re-identified"
+          : "Agent session message is answered without the outcome beside it: the last request's principal could not be re-identified",
+    );
+    if (runs || scope === undefined) return;
+    this.emitAt(scope, "route:agent:session:revival:refused", {
+      agentName: agent,
+      session: key,
+      ...(deferral !== undefined ? { deferralId: deferral.deferralId } : {}),
+      reason: refusal.reason,
+    });
   }
 
   /**
@@ -2070,7 +2178,7 @@ export class AgentSessionRuntime {
         wokenBy,
       });
     } else if (record.inbox.length > 0 && last && !this.active.has(k)) {
-      this.followUpInProcess(k, last);
+      this.followUpInProcess(k, last, record.inbox);
     }
   }
 
@@ -2082,12 +2190,108 @@ export class AgentSessionRuntime {
     );
   }
 
-  /** The boundary turn without a continuation: started here, tracked by the route for drain. */
-  private followUpInProcess<T>(k: string, req: AgentTurnRequest<T>): void {
+  /**
+   * The turn a session without a usable continuation gets for its inbox. It
+   * runs on the exchange of the session's last request, so an outcome in the
+   * inbox is held to the rule a revival follows: the hook is asked first,
+   * and the session is held as a revival holds it until the hook has answered.
+   */
+  private followUpInProcess<T>(
+    k: string,
+    req: AgentTurnRequest<T>,
+    inbox: readonly AgentInboxMessage[],
+  ): void {
+    if (wakeOf(inbox) === "message" || principalOf(req) === undefined) {
+      this.runInProcess(k, req);
+      return;
+    }
+    if (this.stopping) return;
+    const inFlight = this.reviving.get(k);
+    if (inFlight !== undefined) {
+      inFlight.again ??= {};
+      return;
+    }
+    const revival: Revival = { resuming: false };
+    this.reviving.set(k, revival);
+    const run = this.startInProcess(k, req, revival)
+      .catch((err: unknown) => {
+        this.host.logger.error(
+          { err, agent: req.agent, session: req.key },
+          "Agent session follow-up turn could not be started; its inbox waits for the next wake",
+        );
+      })
+      .then(() => this.endRevival(k, revival))
+      .finally(() => this.revivals.delete(run));
+    this.revivals.add(run);
+  }
+
+  /**
+   * Ask the hook about the last request's principal and start the turn it
+   * allows. Refused, an outcome stays in the inbox. A message beside it is
+   * answered, and only an exchange that carries no authority may read the
+   * outcome with it: unlike a revival's, this exchange can be live.
+   */
+  private async startInProcess<T>(
+    k: string,
+    req: AgentTurnRequest<T>,
+    revival: Revival,
+  ): Promise<void> {
+    const before = (await this.store.load(req.key))?.inbox ?? [];
+    const principal = principalOf(req);
+    const outcomes = wakeOf(before) !== "message";
+    let refusal: IdentityRefusal | undefined;
+    if (outcomes && principal !== undefined) {
+      const parked = authorityOf(req.exchange).restore(principal);
+      const answer = await this.askReidentify(parked);
+      if (!("live" in answer)) {
+        refusal = answer;
+        this.reportRefusal(
+          answer,
+          {
+            key: req.key,
+            agent: req.agent,
+            parked,
+            runs: wakeOf(before) === "mixed" && !this.stopping,
+          },
+          identityOf(req.exchange),
+        );
+        if (wakeOf(before) === "settlement") return;
+      }
+    }
+    // The hook can take long enough for a message to have run a turn, which
+    // read the inbox and may have stored a continuation to revive instead.
+    const now = await this.store.load(req.key);
+    if (
+      now === undefined ||
+      now.inbox.length === 0 ||
+      (now.deferral !== undefined &&
+        now.deferral.deferralId !== revival.deferralId) ||
+      this.active.has(k)
+    ) {
+      return;
+    }
+    if (refusal === undefined) {
+      this.runInProcess(k, req);
+      return;
+    }
+    if (wakeOf(now.inbox) === "settlement") return;
+    this.runInProcess(
+      k,
+      req,
+      new Set(isRestored(req) ? before.map((entry) => entry.id) : []),
+    );
+  }
+
+  /** Start a turn on a request kept here, tracked by the route for drain. */
+  private runInProcess<T>(
+    k: string,
+    req: AgentTurnRequest<T>,
+    judged?: ReadonlySet<string>,
+  ): void {
     // A revival that failed after shutdown began lands here too; the
     // messages stay in the record, as on every other path once stopping.
     if (this.stopping) return;
-    const next = this.start(k, req, undefined);
+    const next = this.start(k, req, undefined, judged);
     const routeId = req.exchange.headers[HeadersKeys.ROUTE_ID];
     if (typeof routeId === "string") {
       this.host.trackTask(next.outcome, routeId);
@@ -2510,6 +2714,23 @@ function isRestored<T>(req: AgentTurnRequest<T>): boolean {
     authorityOf(req.exchange).read(req.exchange) !== undefined &&
     !isReidentified(req)
   );
+}
+
+/** The principal a request's exchange acts for, when it carries one. */
+function principalOf<T>(req: AgentTurnRequest<T>): Principal | undefined {
+  return authorityOf(req.exchange).read(req.exchange);
+}
+
+/** Why the application did not vouch for a principal. */
+interface IdentityRefusal {
+  readonly reason: string;
+  readonly err?: unknown;
+}
+
+/** Whether a transcript stops where the model speaks next. */
+function awaitsReply(messages: readonly ThreadMessage[]): boolean {
+  const last = messages.at(-1)?.role;
+  return last === "user" || last === "tool";
 }
 
 /** Whether an entry is a message that stopped the turn it arrived in. */

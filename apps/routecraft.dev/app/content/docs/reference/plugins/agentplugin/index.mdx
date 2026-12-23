@@ -566,6 +566,8 @@ The hook is handed no context, so it brands through `defaultAuthority`, the auth
 
 It is not `.resume({ elevate })`. `elevate` raises authority on a resume door; this hook changes nothing about authority and only asks whether the identity is still live and what it looks like now. The framework holds its answer to the same identity, and refuses on any difference in either direction: it must be live-branded (`isAuthentic`), and it is compared with the parked principal on `(issuer, subject)`, `roles`, `subjectProfile`, `email`, `name`, `audience`, `clientId`, `mayAct`, the actor chain's depth and every actor whole, and `scopes` on the subject and on every actor. A revival must not grant more than the park held, and it must not quietly grant less either: somebody offboarded during the park, or whose roles changed, gets nothing run in their name. They ask again, and the new park carries the new state. A hook that declines, throws, or answers with the restored principal refuses the same way.
 
+The same rule holds for a turn that starts in process, which is what a session gets when its continuation could not be stored or revived (an agent step inside a `.split()`, a store that refused it). The hook is asked about the principal of the session's last request before that turn reads an outcome. Refused, the outcome stays in the inbox; a person's message beside it is answered without it, because that request's exchange may still carry live authority.
+
 The hook is bounded: one that has not settled within 30 seconds, or by the time the application stops, refuses the revival, because the session cannot be woken while it runs and shutdown would otherwise wait on it. Its second argument carries a `signal` that aborts at either point; pass it to the hook's own I/O (a `fetch`, a directory client) so the lookup stops with it.
 
 With no hook registered, a revival over a principal-bearing exchange is refused rather than run restored. The settlement is still written to the session inbox, so the outcome is recorded, and `route:agent:session:revival:refused` names the reason; the session sees it at its next boundary when something else wakes it. An agent dispatched anonymously revives as it always did. The rule follows what the revived turn will read, not what woke the session: a revival whose inbox holds a settlement asks the hook, whether it settled an idle session, landed while a turn was running, or was left for the next boot. A message with no settlement beside it, and a boot that delivers only lost calls, revive as before.
@@ -854,7 +856,7 @@ Hard-coded assertions like the one above cover mechanical requirements ("this to
 
 ## Typed fn ids (`FnRegistry`)
 
-For compile-time autocomplete of fn ids in the agent `tools: [...]` field (follow-up story), populate the `FnRegistry` marker interface via declaration merging in your project:
+To have the compiler check the names in `tools([...])`, declare the fns you register on the `FnRegistry` marker interface in your project:
 
 ```ts
 // src/types/routecraft.d.ts
@@ -866,6 +868,8 @@ declare module '@routecraft/ai' {
 }
 ```
 
-When `FnRegistry` is empty, the id type falls back to `string` (no breaking change).
+The list then accepts a declared fn id, or a `Direct(...)`, `MCP(...)` or `mcp__...` reference, and a misspelled fn id is a compile error instead of an `RC5003` at the first dispatch. Declare every fn the project registers, because one left out no longer compiles in a list. The builder form is not narrowed: its names come from the live catalog.
+
+When `FnRegistry` is empty, any string is accepted.
 
 ---

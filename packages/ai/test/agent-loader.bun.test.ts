@@ -496,6 +496,28 @@ Do it.
   });
 
   /**
+   * @case Every sampling key a file may declare can be overridden per agent
+   * @preconditions A file declaring reasoning, temperature and maxTokens; an override for every other sampling key
+   * @expectedResult Each given key replaces the file's value, and the one not given keeps it
+   */
+  test("applies per-agent sampling overrides", async () => {
+    const dir = makeDir({
+      "x.md":
+        "---\nname: x\ndescription: from-md\nreasoning: low\ntemperature: 0.2\nmaxTokens: 100\n---\nsystem",
+    });
+    const sampling = {
+      reasoning: "high",
+      maxTokens: 9000,
+      topP: 0.5,
+      frequencyPenalty: 0.1,
+      presencePenalty: 0.3,
+      providerOptions: { anthropic: { sendReasoning: true } },
+    } as const;
+    const result = await agents(dir, { x: sampling });
+    expect(result["x"]).toMatchObject({ ...sampling, temperature: 0.2 });
+  });
+
+  /**
    * @case Override referencing an unknown agent name fails loudly
    * @preconditions Override key for an agent that wasn't loaded
    * @expectedResult Throws RC5003 with the offending key

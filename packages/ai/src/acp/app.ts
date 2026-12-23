@@ -57,6 +57,7 @@ import { registerSurface, SurfaceDisconnected } from "../surface/index.ts";
 import type {
   AgentSurfaceConnection,
   AgentSurfaceRef,
+  SurfaceSession,
 } from "../surface/index.ts";
 import {
   configOptionsFor,
@@ -150,6 +151,12 @@ export class AcpConnection implements AgentSurfaceConnection {
    * set holds is membership and nothing else.
    */
   private readonly attachedSessions = new Set<string>();
+  /**
+   * The directory this editor named for each session it took hold of. Kept
+   * per connection because two editors can hold one conversation from two
+   * directories, and a turn belongs to the one that asked for it.
+   */
+  private readonly directories = new Map<string, string>();
   private client: AgentContext | undefined;
   private closedHandler: (() => void) | undefined;
   private retire: (() => void) | undefined;
@@ -287,6 +294,18 @@ export class AcpConnection implements AgentSurfaceConnection {
     }
   }
 
+  /**
+   * The directory this editor named for the session. A client may prompt a
+   * session it never attached on this connection, so what the session was
+   * opened with is the fallback, read under this caller's own scope.
+   */
+  async describe(session: string): Promise<SurfaceSession> {
+    const cwd =
+      this.directories.get(session) ??
+      (await this.runtime.sessions().summary(session, this.scope))?.cwd;
+    return cwd === undefined || cwd === "" ? {} : { cwd };
+  }
+
   // ------------------------------------------------------------- lifecycle
 
   /** Called once the SDK has opened the connection and given us its context. */
@@ -354,8 +373,10 @@ export class AcpConnection implements AgentSurfaceConnection {
     sessionId: string,
     agentName: string,
     how: "new" | "load" | "resume",
+    cwd: string | undefined,
   ): void {
     this.attachedSessions.add(sessionId);
+    if (cwd !== undefined && cwd !== "") this.directories.set(sessionId, cwd);
     this.runtime.plugin.emit("plugin:acp:session:attached", {
       connectionId: this.id,
       sessionId,
@@ -556,7 +577,7 @@ export class AcpConnection implements AgentSurfaceConnection {
       owner: this.principal?.subject ?? null,
       ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
     });
-    this.attached(sessionId, agent, "new");
+    this.attached(sessionId, agent, "new", params.cwd);
     const state = await this.stateFor(sessionId, agent);
     return {
       sessionId,
@@ -564,9 +585,12 @@ export class AcpConnection implements AgentSurfaceConnection {
     };
   }
 
-  async loadSession(sessionId: string): Promise<LoadSessionResponse> {
+  async loadSession(
+    sessionId: string,
+    cwd?: string,
+  ): Promise<LoadSessionResponse> {
     const agent = await this.resolveAgent(sessionId);
-    this.attached(sessionId, agent, "load");
+    this.attached(sessionId, agent, "load", cwd);
     const record = await this.runtime.sessions().store.load(sessionId);
     // Replayed before the response returns, which is what the SDK's own
     // client documents the reconnect path as expecting.
@@ -577,9 +601,12 @@ export class AcpConnection implements AgentSurfaceConnection {
     return { configOptions: configOptionsFor(state) };
   }
 
-  async resumeSession(sessionId: string): Promise<ResumeSessionResponse> {
+  async resumeSession(
+    sessionId: string,
+    cwd?: string,
+  ): Promise<ResumeSessionResponse> {
     const agent = await this.resolveAgent(sessionId);
-    this.attached(sessionId, agent, "resume");
+    this.attached(sessionId, agent, "resume", cwd);
     const state = await this.stateFor(sessionId, agent);
     return { configOptions: configOptionsFor(state) };
   }
@@ -590,6 +617,7 @@ export class AcpConnection implements AgentSurfaceConnection {
    */
   closeSession(sessionId: string): void {
     this.attachedSessions.delete(sessionId);
+    this.directories.delete(sessionId);
   }
 
   async listSessions(
@@ -807,12 +835,12 @@ export function buildAcpApp(
     )
     .onRequest("session/load", ({ params }) =>
       answer("session/load", params.sessionId, () =>
-        connection.loadSession(params.sessionId),
+        connection.loadSession(params.sessionId, params.cwd),
       ),
     )
     .onRequest("session/resume", ({ params }) =>
       answer("session/resume", params.sessionId, () =>
-        connection.resumeSession(params.sessionId),
+        connection.resumeSession(params.sessionId, params.cwd),
       ),
     )
     .onRequest("session/close", ({ params }) =>

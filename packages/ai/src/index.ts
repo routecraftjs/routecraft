@@ -48,6 +48,7 @@ export type {
   SurfaceRequest,
   SurfaceRequestParams,
   SurfaceRequestResponses,
+  SurfaceSession,
   SurfaceUpdate,
 } from "./surface/index.ts";
 
@@ -333,6 +334,7 @@ export {
   type ToolSelection,
   type ToolsBuilder,
   type ToolsCatalog,
+  type ToolName,
   type ToolsItem,
 } from "./agent/tools/index.ts";
 

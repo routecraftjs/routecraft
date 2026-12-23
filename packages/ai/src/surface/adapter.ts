@@ -57,6 +57,7 @@ import {
   type SurfaceRequest,
   type SurfaceRequestParams,
   type SurfaceRequestResponses,
+  type SurfaceSession,
   type SurfaceUpdate,
 } from "./types.ts";
 
@@ -344,6 +345,28 @@ surface.onCancel = function onCancel(
   for (const request of requests)
     assertSupported(connection, ref, request.method);
   return registerCleanup(exchange, ref, connection, requests);
+};
+
+/**
+ * What the person's surface says about the conversation this turn belongs
+ * to: today the directory their editor has open.
+ *
+ * ```ts
+ * const { cwd } = await surface.session(ex);
+ * ```
+ *
+ * The answer comes from the live connection, resolved from the running
+ * turn as every other call here is. It is never read from a header, so a
+ * route cannot set it and cannot ask about another conversation.
+ *
+ * @throws AI1013 when the turn has no surface
+ * @throws AI1014 when the surface disconnected
+ */
+surface.session = async function session(
+  exchange: Exchange<unknown>,
+): Promise<SurfaceSession> {
+  const { connection, ref } = resolveSurface(exchange, "surface.session()");
+  return (await connection.describe?.(ref.session)) ?? {};
 };
 
 /** @throws AI1015 when the client never advertised what the method needs */

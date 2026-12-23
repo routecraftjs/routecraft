@@ -14,7 +14,12 @@ import {
   standardSchemaFromJsonSchema,
   traceContextFor,
 } from "@routecraft/routecraft";
-import type { FnHandlerContext, FnOptions, ToolGuard } from "../../fn/types.ts";
+import type {
+  FnHandlerContext,
+  FnOptions,
+  RegisteredFnId,
+  ToolGuard,
+} from "../../fn/types.ts";
 import {
   dispatchMcpCall,
   relayedRemoteErrorOf,
@@ -128,6 +133,15 @@ function assertValidDirectToolName(
 export type { ToolGuard } from "../../fn/types.ts";
 
 /**
+ * What a `tools([...])` entry may name: a registered fn, a direct route, or
+ * a tool of an MCP client. Any string while `FnRegistry` is empty; once it
+ * is populated, a name that is neither a registered fn id nor one of the
+ * two reference grammars does not compile.
+ */
+export type ToolName =
+  RegisteredFnId | `Direct(${string})` | `MCP(${string})` | `mcp__${string}`;
+
+/**
  * One entry in the agent's `tools([...])` list.
  *
  * - bare string: name lookup. Plain ids resolve against the fn registry;
@@ -152,8 +166,8 @@ export type { ToolGuard } from "../../fn/types.ts";
  *   that builds the item from an untyped value meets the same rule as an
  *   `RC5003` at the first dispatch.
  */
-export type ToolsItem =
-  | string
+export type ToolsItem<Name extends string = ToolName> =
+  | Name
   | {
       name: `Direct(${string})`;
       guard?: ToolGuard;
@@ -161,7 +175,7 @@ export type ToolsItem =
       background?: boolean;
     }
   | {
-      name: string;
+      name: Name;
       guard?: ToolGuard;
       description?: string;
       background?: never;
@@ -218,8 +232,10 @@ export interface ToolsCatalog {
  * Builder form of `tools()`. Receives a snapshot of the registered
  * tools and returns the list of references to expose. Same return
  * shape as the array form, so the rest of resolution is identical.
+ * Its names are not narrowed by `FnRegistry`: they come from the live
+ * catalog, whose ids are only known at runtime.
  */
-export type ToolsBuilder = (catalog: ToolsCatalog) => ToolsItem[];
+export type ToolsBuilder = (catalog: ToolsCatalog) => ToolsItem<string>[];
 
 /**
  * Brand for {@link ToolSelection}. Lets the agent runtime detect a
@@ -249,6 +265,14 @@ export interface ToolSelection {
    * {@link resolveMcpRefs}.
    */
   readonly resolve: (ctx: AgentHost) => ResolvedTool[];
+  /**
+   * The MCP clients this selection can name, so a dispatch lists no other
+   * client on its caller's credential. `undefined` when only the builder
+   * can tell, which reads the listings of every client.
+   *
+   * @internal
+   */
+  readonly mcpClients?: readonly string[] | undefined;
 }
 
 /**
@@ -372,9 +396,46 @@ export function tools(arg: ToolsItem[] | ToolsBuilder): ToolSelection {
   });
 }
 
-function selection(arg: ToolsItem[] | ToolsBuilder): ToolSelection {
+/**
+ * A builder selection whose references are all taken from `refs`, a list
+ * known before the catalog is (an agent file's `tools`).
+ *
+ * @internal
+ */
+export function toolsAmong(
+  refs: readonly string[],
+  builder: ToolsBuilder,
+): ToolSelection {
+  return identified(
+    { ...selection(builder), mcpClients: mcpClientsNamed(refs) },
+    { kind: "routecraft.ai.tools", options: { items: builder } },
+  );
+}
+
+/**
+ * The clients the MCP references among `items` name. A malformed item is
+ * passed over here: resolution is what refuses it, with its own message.
+ */
+function mcpClientsNamed(
+  items: readonly ToolsItem<string>[],
+): readonly string[] {
+  const clients = new Set<string>();
+  for (const item of items) {
+    const name: unknown = typeof item === "string" ? item : item?.name;
+    if (typeof name !== "string" || !isMcpRefName(name)) continue;
+    try {
+      clients.add(parseMcpRef(name).clientName);
+    } catch {
+      // Refused at resolution.
+    }
+  }
+  return [...clients];
+}
+
+function selection(arg: ToolsItem<string>[] | ToolsBuilder): ToolSelection {
   return {
     [TOOL_SELECTION_BRAND]: true,
+    mcpClients: typeof arg === "function" ? undefined : mcpClientsNamed(arg),
     resolve(ctx) {
       const items =
         typeof arg === "function" ? runBuilder(arg, buildCatalog(ctx)) : arg;
@@ -556,7 +617,10 @@ function buildCatalog(ctx: AgentHost): ToolsCatalog {
  *
  * @internal
  */
-function runBuilder(builder: ToolsBuilder, catalog: ToolsCatalog): ToolsItem[] {
+function runBuilder(
+  builder: ToolsBuilder,
+  catalog: ToolsCatalog,
+): ToolsItem<string>[] {
   let items: unknown;
   try {
     items = builder(catalog);
@@ -570,7 +634,7 @@ function runBuilder(builder: ToolsBuilder, catalog: ToolsCatalog): ToolsItem[] {
       message: `tools(builder): builder must return an array of ToolsItem (got ${typeof items}).`,
     });
   }
-  return items as ToolsItem[];
+  return items as ToolsItem<string>[];
 }
 
 /**

@@ -48,6 +48,7 @@ import type { DetachedKind } from "../../pipeline/chain-policy.ts";
 import { type DeferSite, resolvedSitesOf } from "./sites.ts";
 import {
   admittedBy,
+  raisedHookRefusalOf,
   routeTags,
   type ErrorHook,
   type StepHook,
@@ -516,7 +517,12 @@ export async function reviveDeferral(
     try {
       await runtime.store.recordContinuation(
         id,
-        failedOutcome(expiry, "the deferral expired", resumedAt),
+        failedOutcome(
+          expiry,
+          "the deferral expired",
+          resumedAt,
+          deferral.routeId,
+        ),
       );
     } catch (unrecorded) {
       route.logger.error(
@@ -593,7 +599,7 @@ export async function reviveDeferral(
     try {
       await runtime.store.recordContinuation(
         id,
-        failedOutcome(error, "the revival failed", resumedAt),
+        failedOutcome(error, "the revival failed", resumedAt, deferral.routeId),
       );
     } catch (unrecorded) {
       route.logger.error(
@@ -1035,8 +1041,13 @@ function failedOutcome(
   error: unknown,
   fallback: string,
   at: Date,
+  routeId: string,
 ): SerializedOutcome {
   const rc = rcCodeOf(error);
+  // The rule a door maps by: a refusal a nested `direct()` route raised was
+  // written for this route, not for the party waiting on it.
+  const raised = raisedHookRefusalOf(error);
+  const refused = raised?.routeId === routeId ? raised : undefined;
   const carrier = error as
     { meta?: { message?: unknown }; message?: unknown } | undefined;
   // A thrown value's message is whatever it carries; only a non-empty
@@ -1050,6 +1061,14 @@ function failedOutcome(
     error: {
       ...(rc === undefined ? {} : { rc }),
       message: clipText(message ?? fallback, MAX_STORED_MESSAGE),
+      ...(refused === undefined
+        ? {}
+        : {
+            refusal: {
+              reason: clipText(refused.reason, MAX_STORED_MESSAGE),
+              kind: refused.kind,
+            },
+          }),
     },
     at,
   };
@@ -1084,7 +1103,12 @@ async function runContinuation(
     return { status: "dropped", reason: "dropped by the route", at };
   }
   if (result.failed) {
-    return failedOutcome(result.error, "the continuation failed", at);
+    return failedOutcome(
+      result.error,
+      "the continuation failed",
+      at,
+      route.definition.id,
+    );
   }
   let body: unknown;
   try {

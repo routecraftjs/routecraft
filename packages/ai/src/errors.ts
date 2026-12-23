@@ -350,19 +350,20 @@ declare module "@routecraft/routecraft" {
       deferralId: string;
     };
     /**
-     * A stored continuation was NOT revived on a background settlement,
-     * because the identity the parked exchange carried could not be
-     * re-verified: no `agentPlugin({ reidentify })` hook is registered, the
+     * A background settlement did NOT start a turn, because the identity it
+     * would have run under could not be re-verified: no `agentPlugin({ reidentify })` hook is registered, the
      * hook declined or threw, it did not settle within its bound or before
      * the runtime stopped, or it answered with a principal that is not live
      * or is not the same identity. The settlement is in the inbox;
      * no turn runs until something else wakes the session. Scoped to the
-     * parked exchange, as core's `route:exchange:expired` is.
+     * parked exchange, as core's `route:exchange:expired` is; with no
+     * continuation stored there is no `deferralId`, and it is scoped to the
+     * session's last request.
      */
     "route:agent:session:revival:refused": ExchangeScoped & {
       agentName: string;
       session: string;
-      deferralId: string;
+      deferralId?: string;
       reason: string;
     };
     /** A background tool dispatched its route and returned a handle to the model. */
