@@ -33,7 +33,7 @@ export default defineProject({
 
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
-| `providers` | `LlmPluginProviders` | Yes | Provider credentials (at least one required) |
+| `providers` | `LlmPluginProviders` | Yes | Provider credentials |
 | `defaultOptions` | `Partial<LlmOptions>` | No | Default options applied to all `llm()` calls, including the sampling block (`temperature`, `maxTokens`, `topP`, the penalties, [`reasoning`](/docs/reference/adapters/llm#reasoning-effort) and `providerOptions`). A per-call value wins per key |
 | `beforeModelCall` | `(call) => void \| { stop: string } \| Promise<...>` | No | Runs before every request to a model and can end the run. See [Stop a run before it spends more](#stop-a-run-before-it-spends-more) |
 
@@ -120,7 +120,9 @@ export default craft()
   .to(agent('helper'))
 ```
 
-A hook that throws, or answers with anything else, fails the run with [`AI1022`](/docs/reference/errors#ai-1022): a limit that cannot be checked does not let the call go. Two runs at the same time can both pass the check before either has spent anything, so a limit can be passed by the requests under way when it is reached.
+A run stopped after a resume reports the error where any failed continuation does, in the `continuation` the resuming caller gets.
+
+A hook that throws, or answers with anything else (`null` and `false` included), fails the run with [`AI1022`](/docs/reference/errors#ai-1022): a limit that cannot be checked does not let the call go. Two runs at the same time can both pass the check before either has spent anything, so a limit can be passed by the requests under way when it is reached.
 
 An agent with an inline model configuration is covered too, as long as `llmPlugin()` is installed; `providers: {}` is enough for that. `embedding()` is not.
 
