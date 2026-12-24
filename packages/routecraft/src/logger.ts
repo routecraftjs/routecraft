@@ -344,12 +344,13 @@ class LineLogger implements Logger {
   }
 
   child(bindings: LogBindings): Logger {
-    return new LineLogger(
-      this.#format.bind(bindings),
-      this.#write,
-      this.#levels,
-      this.redact,
-    );
+    let format = this.#format;
+    try {
+      format = format.bind(bindings);
+    } catch {
+      // Bindings that cannot even be listed. The child still logs.
+    }
+    return new LineLogger(format, this.#write, this.#levels, this.redact);
   }
 
   bindings(): LogBindings {

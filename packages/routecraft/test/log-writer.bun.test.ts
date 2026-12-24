@@ -256,6 +256,9 @@ describe("a line", () => {
       value: "[Unreadable]",
       good: 1,
     });
+    expect(written((l) => l.child(refusing).info("child"))).toMatchObject({
+      msg: "child",
+    });
     expect(written((l) => l.info(refusing, "still said"))).toMatchObject({
       level: "info",
       msg: "still said",
