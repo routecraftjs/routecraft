@@ -903,4 +903,38 @@ describe("the event tail's replay ring", () => {
     await reader.return!();
     tail.close();
   });
+
+  /**
+   * @case Sign-in checks on a route the tail leaves out
+   * @preconditions A route tagged "ops"; an auth:success and an auth:rejected that name it
+   * @expectedResult The reader sees the refusal and not the success
+   */
+  test("keeps a refusal on a quiet route", async () => {
+    let handler: ((payload: unknown) => void) | undefined;
+    const tail = createEventTail({
+      observe: ((_event: string, h: (payload: unknown) => void) => {
+        handler = h;
+        return () => {};
+      }) as never,
+      routes: {
+        get: (() => ({
+          definition: { discovery: { tags: ["ops"] } },
+        })) as never,
+      },
+    });
+    const reader = await join(tail);
+    for (const [seq, event] of ["auth:success", "auth:rejected"].entries()) {
+      handler!({
+        ts: "t",
+        contextId: "ctx",
+        seq: seq + 1,
+        details: { routeId: "probe" },
+        _event: event,
+      });
+    }
+    const items = await take(reader, 1);
+    expect((items[0] as { id: string }).id).toBe("ctx:2");
+    await reader.return!();
+    tail.close();
+  });
 });

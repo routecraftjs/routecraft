@@ -44,7 +44,7 @@ A personal settings file, `.routecraft/settings.yaml`, holds named profiles with
 ### Logging
 
 ```text
---log-level <level>   Any pino level (trace, debug, info, warn, error, fatal) or silent (default: warn)
+--log-level <level>   trace, debug, info, warn, error, fatal or silent (default: warn)
 --log-file <path>     Write logs to a file instead of the console
 ```
 

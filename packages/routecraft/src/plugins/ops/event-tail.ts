@@ -222,7 +222,7 @@ export function createEventTail(host: EventTailHost): EventTail {
       routeId,
       quiet:
         routeId !== undefined
-          ? isQuiet(routeId)
+          ? payload._event !== "auth:rejected" && isQuiet(routeId)
           : payload._event === "auth:success" &&
             quietSources.has(
               (payload.details as { source?: string }).source ?? "",

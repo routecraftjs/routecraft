@@ -26,6 +26,14 @@ export interface AuthHint {
    * Omitted: false.
    */
   readonly document?: boolean;
+  /** The matched route, named by the auth events the check raises. */
+  readonly routeId?: string;
+  /**
+   * The request is for a health or readiness endpoint, which serves everyone
+   * and only shows more to a known caller. A monitor asks every few seconds, so a
+   * caller it knows raises no `auth:success`; a refusal is still raised.
+   */
+  readonly probe?: boolean;
 }
 
 /**

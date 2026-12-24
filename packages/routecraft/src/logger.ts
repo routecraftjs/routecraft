@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, isAbsolute, basename } from "node:path";
 import { homedir } from "node:os";
+import { isatty } from "node:tty";
 import { pino, stdSerializers } from "pino";
 import type { Route } from "./route.ts";
 import {
@@ -21,10 +22,8 @@ import { isCraftContext, isRoute, isExchange } from "./brand.ts";
 import { isThenable } from "./shared/thenable.ts";
 import { CREDENTIAL_HEADERS } from "./shared/credential-headers.ts";
 import type { CraftContext } from "./context.ts";
-import {
-  isMissingOptionalPeer,
-  loadOptionalPeerSync,
-} from "./adapters/shared/optional-peer.ts";
+import { prettyLine } from "./shared/pretty-line.ts";
+import { rcError } from "./error.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -98,13 +97,18 @@ export interface DefaultLoggerOptions {
   /** The standard stream written to when no file is named. Default `"stdout"`. */
   stream?: "stdout" | "stderr";
   /**
-   * Paths whose values are replaced before a line is written, in pino's
-   * redaction syntax. Added to {@link DEFAULT_REDACT}, never instead of it.
+   * Paths whose values are replaced with `[Redacted]` before a line is
+   * written. A path names keys from the top of the line, joined with dots:
+   * `"user.email"`. A key that is not a plain name goes in brackets and
+   * quotes, `'headers["x-token"]'`, and `*` stands for every key or item at
+   * one level: `"items[*].secret"`. Added to {@link DEFAULT_REDACT}, never
+   * instead of it.
    */
   redact?: readonly string[];
   /**
-   * Human-readable lines through the optional peer `pino-pretty` instead of
-   * NDJSON. Ignored when `file` is set. Default `false`.
+   * Lines for a person to read instead of NDJSON, in colour on a terminal.
+   * The layout is not a contract: parse the NDJSON. Ignored when `file` is
+   * set. Default `false`.
    */
   pretty?: boolean;
 }
@@ -173,7 +177,7 @@ export function serializeError(error: unknown): unknown {
   const serialized = stdSerializers.err(
     error as Parameters<typeof stdSerializers.err>[0],
   );
-  const cause: unknown = (error as { cause?: unknown }).cause;
+  const cause = (error as { cause?: unknown } | null | undefined)?.cause;
   if (!(cause instanceof Error)) return serialized;
   if (serialized.message === `${cause.message}: ${cause.message}`) {
     serialized.message = cause.message;
@@ -302,23 +306,45 @@ function openDestination(
   }
 }
 
+/** Whether what goes to this stream may carry colour. */
+function wantsColour(fd: 1 | 2): boolean {
+  if (process.env["NO_COLOR"]) return false;
+  return (
+    isatty(fd) || !["", "0", undefined].includes(process.env["FORCE_COLOR"])
+  );
+}
+
+/** A standard stream that gets each line laid out for a person. */
+function prettyDestination(fd: 1 | 2): { write(line: string): void } {
+  const stream = destinationFor(fd);
+  const colour = wantsColour(fd);
+  return {
+    write(line) {
+      stream.write(prettyLine(line, colour));
+    },
+  };
+}
+
 /**
- * The `pino-pretty` stream, or `undefined` when the peer is absent and was
- * only wanted by default. Asked for by name, an absent peer is `RC5017`.
+ * @param option - What the paths were given to, for the message
+ * @throws RC5003 naming the first path that cannot be read
+ *
+ * @internal
  */
-function prettyDestination(fd: 1 | 2, required: boolean): unknown {
-  try {
-    const loaded = loadOptionalPeerSync(
-      () => require("pino-pretty") as unknown,
-      { consumer: "pretty log output", packageName: "pino-pretty" },
-    );
-    const build = ((loaded as { default?: unknown }).default ?? loaded) as (
-      options: Record<string, unknown>,
-    ) => unknown;
-    return build({ colorize: true, destination: fd, sync: true });
-  } catch (error: unknown) {
-    if (required || !isMissingOptionalPeer(error)) throw error;
-    return undefined;
+export function assertRedactPaths(
+  paths: readonly string[],
+  option: string,
+): void {
+  for (const path of paths) {
+    try {
+      pino({ redact: [path] }, { write: () => {} });
+    } catch (error: unknown) {
+      throw rcError("RC5003", error, {
+        message: `${option} holds a path that is not valid: ${JSON.stringify(path)}.`,
+        suggestion:
+          'Name the keys from the top of the line, joined with dots: "user.email". Put a key that is not a plain name in brackets and quotes: headers["x-token"]. Use * for every key at one level.',
+      });
+    }
   }
 }
 
@@ -361,9 +387,10 @@ export function boundFieldsOf(logger: Logger): LogBindings {
  */
 function build(
   options: DefaultLoggerOptions,
-  prettyRequired: boolean,
+  redactOption: string,
   diverted?: (reason: string) => void,
 ): Logger {
+  assertRedactPaths(options.redact ?? [], redactOption);
   const redact = [...new Set([...DEFAULT_REDACT, ...(options.redact ?? [])])];
   const settings = {
     level: options.level ?? "warn",
@@ -378,12 +405,9 @@ function build(
   };
   const fd = options.stream === "stderr" ? 2 : 1;
   if (options.pretty === true && options.file === undefined) {
-    const pretty = prettyDestination(fd, prettyRequired);
-    if (pretty !== undefined) {
-      const logger = pino(settings, pretty as Destination);
-      REDACT_PATHS.set(logger, redact);
-      return logger;
-    }
+    const logger = pino(settings, prettyDestination(fd));
+    REDACT_PATHS.set(logger, redact);
+    return logger;
   }
   let reason: string | undefined;
   const logger = pino(
@@ -409,7 +433,7 @@ function build(
  *
  * @param options - Level, destination, redaction and format
  * @returns A logger to hand to `defineProject({ logger })` or a context
- * @throws RC5017 when `pretty` is set and `pino-pretty` is not installed
+ * @throws RC5003 when `redact` holds a path that is not valid
  *
  * @example
  * ```typescript
@@ -419,7 +443,7 @@ function build(
  * ```
  */
 export function createLogger(options: DefaultLoggerOptions = {}): Logger {
-  return build(options, true);
+  return build(options, "createLogger({ redact })");
 }
 
 function firstSet(...names: string[]): [name: string, value: string] | [] {
@@ -463,6 +487,22 @@ function levelFromEnvironment(): LogThreshold | undefined {
   return undefined;
 }
 
+/**
+ * What `LOG_PRETTY` / `CRAFT_LOG_PRETTY` asks for, or undefined when neither
+ * says. A value that is neither yes nor no is reported and ignored.
+ */
+function prettyFromEnvironment(): boolean | undefined {
+  const [name, raw] = firstSet("LOG_PRETTY", "CRAFT_LOG_PRETTY");
+  if (raw === undefined) return undefined;
+  const value = raw.toLowerCase();
+  if (value === "1" || value === "true") return true;
+  if (value === "0" || value === "false") return false;
+  process.stderr.write(
+    `${String(name)} must be 1, true, 0 or false; received "${raw}". Ignored.\n`,
+  );
+  return undefined;
+}
+
 let root: Logger | undefined;
 
 /**
@@ -470,21 +510,21 @@ let root: Logger | undefined;
  * `CraftConfig.logger`, and code that runs outside any context.
  *
  * Built on the first call, not at import, from the environment
- * (`LOG_LEVEL`, `LOG_FILE`, `LOG_STREAM`, `LOG_REDACT`, each also with a
- * `CRAFT_` prefix) over `craft.log.{cjs,js}` (`level`, `file`, `redact`).
- * Lines are pretty-printed when `pino-pretty` is installed, no file is
- * named and `NODE_ENV` is unset or `development`; `PINO_PRETTY=1` asks for
- * that outright.
+ * (`LOG_LEVEL`, `LOG_FILE`, `LOG_STREAM`, `LOG_REDACT`, `LOG_PRETTY`, each
+ * also with a `CRAFT_` prefix) over `craft.log.{cjs,js}` (`level`, `file`,
+ * `redact`). Lines are laid out for a person when they go to a terminal and
+ * `NODE_ENV` is unset or `development`, and are NDJSON everywhere else;
+ * `LOG_PRETTY` decides it outright.
  *
  * @returns The same logger on every call
- * @throws RC5017 when `PINO_PRETTY` is set and `pino-pretty` is not installed
+ * @throws RC5003 when a redaction path is not valid
  */
 export function defaultLogger(): Logger {
   if (root !== undefined) return root;
   const fromFile = loadConfigFile();
   const [fileSource, envFile] = firstSet("LOG_FILE", "CRAFT_LOG_FILE");
   const file = envFile ?? fromFile.file;
-  const [, envRedact] = firstSet("LOG_REDACT", "CRAFT_LOG_REDACT");
+  const [redactSource, envRedact] = firstSet("LOG_REDACT", "CRAFT_LOG_REDACT");
   const redact =
     envRedact !== undefined
       ? envRedact
@@ -493,24 +533,21 @@ export function defaultLogger(): Logger {
           .filter(Boolean)
       : fromFile.redact;
   const level = levelFromEnvironment() ?? fromFile.level;
-  const asked = ["1", "true"].includes(process.env["PINO_PRETTY"] ?? "");
+  const stream = streamFromEnvironment();
   const nodeEnv = process.env["NODE_ENV"];
   const pretty =
-    file === undefined &&
-    nodeEnv !== "production" &&
-    (asked ||
-      nodeEnv === undefined ||
-      nodeEnv === "" ||
-      nodeEnv === "development");
+    prettyFromEnvironment() ??
+    ((nodeEnv === undefined || nodeEnv === "" || nodeEnv === "development") &&
+      isatty(stream === "stderr" ? 2 : 1));
   root = build(
     {
-      stream: streamFromEnvironment(),
+      stream,
       pretty,
       ...(level !== undefined ? { level } : {}),
       ...(file !== undefined ? { file } : {}),
       ...(redact !== undefined ? { redact } : {}),
     },
-    asked,
+    redactSource ?? "craft.log redact",
     (reason) => {
       if (file === undefined) return;
       diversion = {

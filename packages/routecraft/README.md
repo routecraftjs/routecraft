@@ -195,7 +195,7 @@ Note: the event adapter does not filter its own events. A route that subscribes 
 
 Logs go to stdout at `warn` level by default.
 
-- **Env vars**: `LOG_LEVEL` / `CRAFT_LOG_LEVEL`, `LOG_FILE` / `CRAFT_LOG_FILE`
+- **Env vars**: `LOG_LEVEL` / `CRAFT_LOG_LEVEL`, `LOG_FILE` / `CRAFT_LOG_FILE`, `LOG_PRETTY` / `CRAFT_LOG_PRETTY` (readable lines instead of JSON; the default on a terminal in development)
 - **CLI flags**: `craft --log-level info --log-file craft.log run <file>`
 - **Config file**: `craft.log.js` (or `craft.log.cjs`) in the working directory or `~/.routecraft/` sets `level`, `file` and `redact`; env vars and CLI flags win
 - **Your own logger**: `defineProject({ logger })` takes any `Logger`, a pino instance included; the application's lines go to it, and none of the settings above shape them

@@ -6,9 +6,11 @@ import { randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { testContext, type TestContext } from "@routecraft/testing";
 import {
+  apiKey,
   craft,
   definePlugin,
   direct,
+  http,
   noop,
   openTelemetryReader,
   simple,
@@ -485,6 +487,59 @@ describe("telemetry sink exclusion", () => {
     expect(reader.routes().map((r) => r.id)).toEqual(
       expect.arrayContaining(["kept", "polled", "quiet"]),
     );
+  });
+
+  /**
+   * @case Sign-in checks on excluded and on ordinary HTTP routes
+   * @preconditions A walled HTTP mount with a route tagged "ops" (excluded by default) and a plain one; each called with a good key, and each with a bad one
+   * @expectedResult Only the plain route's success is stored; both refusals are, naming their route
+   */
+  test("leaves out auth:success of an excluded route and keeps every refusal", async () => {
+    let port = 0;
+    t = await testContext()
+      .on("server:listening", ({ details }) => {
+        port = details.port;
+      })
+      .with({
+        servers: { default: { port: 0 } },
+        http: { auth: apiKey({ keys: ["good"], in: "header", name: "x-key" }) },
+        plugins: [
+          telemetryPlugin({ sqlite: { dbPath, eventFlushInterval: 20 } }),
+        ],
+      })
+      .routes(
+        craft()
+          .id("polled")
+          .tag("ops")
+          .from(http({ path: "/polled", method: "GET" }))
+          .to(noop()),
+        craft()
+          .id("plain")
+          .from(http({ path: "/plain", method: "GET" }))
+          .to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+    for (const path of ["polled", "plain"]) {
+      for (const key of ["good", "bad"]) {
+        await fetch(`http://127.0.0.1:${port}/${path}`, {
+          headers: { "x-key": key },
+        });
+      }
+    }
+    await t.stop();
+    t = undefined;
+
+    reader = await openTelemetryReader({ dbPath });
+    const routesOf = (name: string) =>
+      reader!
+        .events({ names: [name] })
+        .items.map(
+          (e) => (JSON.parse(e.details) as { routeId?: string }).routeId,
+        )
+        .sort();
+    expect(routesOf("auth:success")).toEqual(["plain"]);
+    expect(routesOf("auth:rejected")).toEqual(["plain", "polled"]);
   });
 
   /**

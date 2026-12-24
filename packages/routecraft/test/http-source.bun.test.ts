@@ -1546,9 +1546,9 @@ describe("HTTP Source Adapter", () => {
   /**
    * @case auth:success / auth:rejected fire with the framework's documented payload shape
    * @preconditions Global jwt auth; one valid request and one unauthenticated request
-   * @expectedResult auth:success carries { subject, scheme, source }; auth:rejected carries { reason, scheme, source }
+   * @expectedResult auth:success carries { subject, scheme, source, routeId }; auth:rejected carries { reason, scheme, source, routeId }
    */
-  test("auth events use the documented { subject|reason, scheme, source } shape", async () => {
+  test("auth events use the documented { subject|reason, scheme, source, routeId } shape", async () => {
     const success: Array<Record<string, unknown>> = [];
     const rejected: Array<Record<string, unknown>> = [];
     const bound = await bootHttp({
@@ -1581,11 +1581,13 @@ describe("HTTP Source Adapter", () => {
     // emit() is synchronous; both fetches resolve after auth:* events fired.
 
     expect(success[0]).toEqual({
+      routeId: "ev-auth",
       subject: "user-7",
       scheme: "bearer",
       source: "http",
     });
     expect(rejected[0]).toEqual({
+      routeId: "ev-auth",
       reason: "missing_header",
       scheme: "bearer",
       source: "http",
@@ -2701,6 +2703,38 @@ describe("HTTP Source Adapter -- /openapi.json exposure", () => {
   });
 
   /**
+   * @case A monitor polls /ready with a credential
+   * @preconditions http.auth = jwt(...); /ready asked with a good token and then with a bad one
+   * @expectedResult The good token raises no auth event, the bad one raises auth:rejected
+   */
+  test("a recognised probe raises no auth:success", async () => {
+    const events: string[] = [];
+    const bound = await bootHttp({
+      routes: craft()
+        .id("r1")
+        .from(http({ path: "/r1", method: "GET" }))
+        .to(noop()),
+      http: {
+        port: 0,
+        auth: jwt({
+          secret: JWT_SECRET,
+          issuer: JWT_ISSUER,
+          audience: JWT_AUDIENCE,
+        }),
+      },
+    });
+    t = bound.ctx;
+    t.ctx.on("auth:success", () => void events.push("success"));
+    t.ctx.on("auth:rejected", () => void events.push("rejected"));
+    for (const token of [makeJwt({ sub: "monitor" }), "bad"]) {
+      await fetch(`http://127.0.0.1:${bound.port}/ready`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+    }
+    expect(events).toEqual(["rejected"]);
+  });
+
+  /**
    * @case builtins.ready.requireAuth = false serves the full body to anyone
    * @preconditions http.auth = jwt(...); builtins.ready.requireAuth = false
    * @expectedResult Anonymous GET /ready returns 200 { status: "ready", routes: N }
@@ -3482,7 +3516,7 @@ describe("HTTP Source Adapter: raw body and webhook signatures", () => {
   /**
    * @case Signature rejection emits auth:rejected with the documented shape
    * @preconditions signature configured; one invalid delivery
-   * @expectedResult auth:rejected fires with { reason, scheme: "signature", source: "http" }
+   * @expectedResult auth:rejected fires with { routeId, reason, scheme: "signature", source: "http" }
    */
   test("signature rejection emits auth:rejected with scheme signature", async () => {
     const rejected: Array<Record<string, unknown>> = [];
@@ -3518,6 +3552,7 @@ describe("HTTP Source Adapter: raw body and webhook signatures", () => {
     });
 
     expect(rejected[0]).toEqual({
+      routeId: "gh-event",
       reason: "missing signature header",
       scheme: "signature",
       source: "http",

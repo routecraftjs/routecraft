@@ -476,7 +476,7 @@ describe("storing log lines", () => {
 
   /**
    * @case An unusable level or redaction path is refused when the plugin is made
-   * @preconditions A level that is none, a path pino cannot parse, and a path that is not in a list
+   * @preconditions A level that is none, a path that cannot be read, and a path that is not in a list
    * @expectedResult Each throws RC5003 naming the option
    */
   test("refuses options that cannot work", () => {

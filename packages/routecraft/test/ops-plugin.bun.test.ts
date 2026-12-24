@@ -723,7 +723,7 @@ describe("the ops plugin", () => {
   /**
    * @case The details gate admits through the inherited server validator
    * @preconditions when-authenticated exposure on a server with a jwt validator, ops.auth unset
-   * @expectedResult An anonymous caller gets statuses without details and never a 401; a caller the inherited validator admits gets the details too
+   * @expectedResult An anonymous caller gets statuses without details and never a 401; a caller the inherited validator admits gets the details too, and raises no auth:success, while a refused one raises auth:rejected
    */
   test("gates details on the inherited server validator", async () => {
     const port = await start(
@@ -731,6 +731,9 @@ describe("the ops plugin", () => {
       undefined,
       true,
     );
+    const events: string[] = [];
+    t!.ctx.on("auth:success", () => void events.push("success"));
+    t!.ctx.on("auth:rejected", () => void events.push("rejected"));
 
     const anonymous = await get(port, "/health/routes");
     expect(anonymous.status).toBe(200);
@@ -742,6 +745,9 @@ describe("the ops plugin", () => {
     expect(admitted.body.routes["worker"]?.details).toEqual({
       lifecycle: "running",
     });
+    expect(events).toEqual([]);
+    await get(port, "/health/routes", "bad");
+    expect(events).toEqual(["rejected"]);
   });
 
   /**

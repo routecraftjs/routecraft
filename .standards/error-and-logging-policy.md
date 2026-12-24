@@ -28,13 +28,13 @@ For non-error logs, the **message** is a fixed string. Variable context goes onl
 | **info**  | Notable state (context/route start and stop, server started, shutdown)                  |
 | **debug** | Diagnostic / flow detail (e.g., "Starting all routes", "Processing step", drain)        |
 
-Use **info** for context and route lifecycle so start and stop are visible at default level and symmetric.
+Use **info** for the lifecycle of a context and **debug** for that of a single route: an instance with hundreds of routes would otherwise write hundreds of lines per restart that say nothing. The context's own lines count its routes, and a route that fails or waits is named there.
 
 A route author's own line goes through `.log(level, message, bindings?)`, which takes `trace` to `warn` only. `error` and `fatal` are not step levels: a failure is logged once, at the boundary that handles it, and a step that logged it too would log it twice.
 
 ## 5. Lifecycle and consistency
 
-- **Same level for start and stop:** Log context and route start at the same level as their corresponding stop (e.g., both **info**).
+- **Same level for start and stop:** Log context and route start at the same level as their corresponding stop (e.g., both **info** for a context, both **debug** for a route).
 - **Symmetric message wording:** Use matching pairs for lifecycle (e.g., "Starting route" / "Stopping route", "Route stopped", "Routecraft context stopped"). Prefer past tense for completed events and present for in-progress.
 
 ## 6. Structured error in bindings
