@@ -48,7 +48,8 @@ export function prettyLine(line: string, colour: boolean): string {
       : head,
   ];
   for (const [key, value] of Object.entries(fields)) {
-    if (HEAD_FIELDS.has(key)) continue;
+    if (HEAD_FIELDS.has(key) && (key !== "msg" || typeof value === "string"))
+      continue;
     lines.push(
       ...`${paint(printable(key), KEY)}: ${valueText(value)}`
         .split("\n")
@@ -58,9 +59,9 @@ export function prettyLine(line: string, colour: boolean): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Printable, with later rows indented so that none passes for a new line. */
+/** Printable, with later rows so far in that none passes for a line or a field. */
 function oneEntry(text: string): string {
-  return printable(text).replaceAll("\n", `\n${INDENT}`);
+  return printable(text).replaceAll("\n", `\n${INDENT}${INDENT}`);
 }
 
 function clock(time: unknown): string {

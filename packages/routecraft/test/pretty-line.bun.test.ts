@@ -54,25 +54,26 @@ describe("prettyLine", () => {
   /**
    * @case A message with a line break
    * @preconditions A message whose second row looks like a log line of its own
-   * @expectedResult The second row is indented, so only the real line starts at the margin
+   * @expectedResult The second row is further in than a field, so it passes for neither a line nor a field
    */
   test("keeps a message from passing for a second line", () => {
     const out = prettyLine(
       line({ msg: "ok\n[00:00:00.000] FATAL: no" }),
       false,
     );
-    expect(out).toContain(": ok\n    [00:00:00.000] FATAL: no\n");
+    expect(out).toContain(": ok\n        [00:00:00.000] FATAL: no\n");
   });
 
   /**
-   * @case A field named stack that is not the text of a stack
-   * @preconditions An object whose stack is a number
-   * @expectedResult It is printed like any other field
+   * @case A stack or a message that is not text
+   * @preconditions An object whose stack is a number; a msg that is a number
+   * @expectedResult Both are printed like any other field
    */
-  test("prints a stack that is not text as a value", () => {
+  test("prints a stack or message that is not text as a value", () => {
     expect(prettyLine(line({ msg: "x", it: { stack: 5 } }), false)).toContain(
       '"stack": 5',
     );
+    expect(prettyLine(line({ msg: 42 }), false)).toContain("    msg: 42\n");
   });
 
   /**
