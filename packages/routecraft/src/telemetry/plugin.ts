@@ -36,6 +36,7 @@ import {
   THRESHOLDS,
   type Logger,
   type LogThreshold,
+  assertRedactPaths,
 } from "../logger.ts";
 import {
   LogStoreSink,
@@ -200,7 +201,7 @@ function resolveCapture(
   };
 }
 
-/** @throws RC5003 on a level that is none, or a redaction path pino refuses */
+/** @throws RC5003 on a level that is none, or a redaction path that is not valid */
 function resolveLogs(
   options: TelemetryLogOptions = {},
 ): TelemetrySettings["logs"] {
@@ -216,13 +217,7 @@ function resolveLogs(
         message: "telemetry.sqlite.logs.redact must be a list of paths.",
       });
     }
-    try {
-      lineSerializer("info", redact);
-    } catch (error: unknown) {
-      throw rcError("RC5003", error, {
-        message: `telemetry.sqlite.logs.redact holds a path that is not valid: ${error instanceof Error ? error.message : String(error)}`,
-      });
-    }
+    assertRedactPaths(redact, "telemetry.sqlite.logs.redact");
   }
   return { level, redact };
 }
@@ -652,6 +647,13 @@ class TelemetryRun {
               ? d["exchangeId"]
               : undefined;
           if (exchangeId && this.excludesExchange(exchangeId, d)) return;
+          // A refusal is kept whatever the route: it is the security record.
+          if (
+            payload._event === "auth:success" &&
+            this.isExcluded(d?.["routeId"])
+          ) {
+            return;
+          }
           const corrId =
             d && typeof d["correlationId"] === "string"
               ? d["correlationId"]

@@ -83,7 +83,6 @@
     "mailparser": "^3.9.3",
     "nodemailer": "^10.1.4",
     "papaparse": "^5.7.1",
-    "pino-pretty": "^13.2.0",
     "tsdav": "^2.1.0"
   },
   "peerDependenciesMeta": {
@@ -111,9 +110,6 @@
     "nodemailer": {
       "optional": true
     },
-    "pino-pretty": {
-      "optional": true
-    },
     "@opentelemetry/sdk-trace-base": {
       "optional": true
     },
@@ -126,9 +122,6 @@
     "better-sqlite3": {
       "optional": true
     }
-  },
-  "optionalDependencies": {
-    "pino-pretty": "^13.2.0"
   },
   "engines": {
     "node": ">=22.12.0"

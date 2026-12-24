@@ -307,10 +307,15 @@ A log line is now a step in the flow, and the logger is something a project is g
 | `import { logger } from '@routecraft/routecraft'` | `ex.logger`, `context.logger` or a plugin's `c.logger`; `defaultLogger()` where there is no context |
 | `LogOptions`, `LogDestinationAdapter` | `Logger` |
 | a pino options object in `craft.log.js` | `level`, `file` and `redact` only; anything else through `defineProject({ logger })` |
+| `PINO_PRETTY=1` | `LOG_PRETTY=1`; `0` turns it off |
+| the `pino-pretty` package | not used any more; remove it from your project |
 
 - **A `.log()` line is ordered and attributed.** It used to run as a detached tap on a copy of the exchange with an id of its own. It now runs in the flow on the exchange itself, so it carries that exchange's `exchangeId` and lands where it is written. The old default line, `LogAdapter output` with the whole exchange, is gone: a line says what its message says and carries the fields its bindings return.
 - **A line cannot fail or change the exchange.** The level and bindings functions see the exchange read-only, and a throw from either becomes one `warn`, `Log line could not be built`.
 - **The logger is built on first use.** Importing the package no longer opens `LOG_FILE` or reads `craft.log.*`; the first `defaultLogger()` call does, and a context built with `logger` never makes that call.
+- **Readable lines are for a terminal.** Development output is laid out for a person only when it goes to a terminal; a pipe or a container log gets JSON whatever `NODE_ENV` says. `LOG_PRETTY=1` brings it back there.
+- **A redaction path that cannot be read is refused** with [`RC5003`](/docs/reference/errors#rc-5003), naming the option and the path.
+- **Starting and stopping a route is logged at `debug`.** At `info`, `Routes started` counts them and lists the ones that failed or wait, and `Stopping Routecraft context` counts them again.
 - **Credential headers are redacted by default.** A line that logs `headers` shows `[Redacted]` for `authorization`, `cookie`, `set-cookie` and `proxy-authorization`, under `createLogger()` and the default logger alike.
 - **The default logger writes synchronously**, so a line is not lost to a process that exits right after it.
 - **`@routecraft/testing` no longer patches a global.** `testContext()` gives each context its own spy logger, so contexts alive at once never see each other's lines. `t.logger` and `t.contextLogger` read as before; a test that passes its own `logger` in `.with({ logger })` gets that one and leaves the spies empty.

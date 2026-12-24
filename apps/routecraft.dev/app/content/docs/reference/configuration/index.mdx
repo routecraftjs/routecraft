@@ -523,25 +523,59 @@ export default defineProject({
 | `level` | `'trace' \| 'debug' \| 'info' \| 'warn' \| 'error' \| 'fatal' \| 'silent'` | `'warn'` | The lowest level written |
 | `file` | `string` | none | Append NDJSON to this file instead of a standard stream |
 | `stream` | `'stdout' \| 'stderr'` | `'stdout'` | The standard stream written to when no file is named |
-| `redact` | `string[]` | none | Paths to redact, in pino's syntax, added to the defaults below |
-| `pretty` | `boolean` | `false` | Human-readable lines through the optional peer `pino-pretty`; [`RC5017`](/docs/reference/errors#rc-5017) when it is not installed. Ignored with `file` |
+| `redact` | `string[]` | none | [Paths](#redaction) to redact, added to the defaults below |
+| `pretty` | `boolean` | `false` | [Lines for a person to read](#the-line) instead of NDJSON. Ignored with `file` |
 
 Lines are written synchronously, so none is lost when the process exits right after.
 
+### The line
+
+A line is one JSON object:
+
+| Field | Value |
+| --- | --- |
+| `level` | `trace`, `debug`, `info`, `warn`, `error` or `fatal` |
+| `time` | Milliseconds since 1970 |
+| `pid`, `hostname` | The process that wrote it |
+| `msg` | The message; absent when there is none |
+| `err` | A logged error: `type`, `message`, `stack` and the error's own fields, such as `rc` |
+
+Everything else is what the line was logged with, beside what its logger carries: `contextId` and `service.name`, `route`, `exchangeId`, `correlationId`, `auth.subject` and `auth.issuer`.
+
+With `pretty` the same line is laid out for a person, in colour on a terminal. That layout may change in any release; parse the JSON.
+
+```
+[09:05:07.042] WARN: Order refused
+    route: "orders"
+    orderId: 17
+```
+
 ### Redaction
 
-Every logger `createLogger` and the default build redacts the headers that carry a credential (`authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`), in lowercase and in title case (`Authorization`, `Set-Cookie`), where a line logs them under `headers`, `exchange.headers`, `req.headers`, `request.headers` or the HTTP door's `headers["routecraft.http.rawHeaders"]`, and the parsed `headers["routecraft.http.cookies"]`. Redaction is by exact path, so a credential logged under another key or in another letter case is not caught: name it in `redact`. A configured `redact` adds to that list and never replaces it. A logger of your own redacts what you tell it to: `DEFAULT_REDACT` exports the same list, so `pino({ redact: [...DEFAULT_REDACT] })` starts from it. The telemetry store keeps its own copy of the lines and cannot read what a logger of your own redacts: name those paths in [`telemetry.sqlite.logs.redact`](/docs/introduction/monitoring#log-lines) too.
+Every logger `createLogger` and the default build redacts the headers that carry a credential (`authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`), in lowercase and in title case (`Authorization`, `Set-Cookie`), where a line logs them under `headers`, `exchange.headers`, `req.headers`, `request.headers` or the HTTP door's `headers["routecraft.http.rawHeaders"]`, and the parsed `headers["routecraft.http.cookies"]`. Redaction is by exact path, so a credential logged under another key or in another letter case is not caught: name it in `redact`. A configured `redact` adds to that list and never replaces it.
+
+A path names keys from the top of the line, and its value is written as `[Redacted]`:
+
+| Path | Redacts |
+| --- | --- |
+| `user.email` | One key inside another |
+| `headers["x-session-token"]` | A key that is not a plain name, such as a header of your own |
+| `items[*].secret`, `keys.*` | A key of every item, or every key, at one level |
+
+A path that cannot be read is refused with [`RC5003`](/docs/reference/errors#rc-5003), because a logger that skipped it would print the value.
+
+ A logger of your own redacts what you tell it to: `DEFAULT_REDACT` exports the same list, so `pino({ redact: [...DEFAULT_REDACT] })` starts from it. The telemetry store keeps its own copy of the lines and cannot read what a logger of your own redacts: name those paths in [`telemetry.sqlite.logs.redact`](/docs/introduction/monitoring#log-lines) too.
 
 ### The default logger
 
 With no `logger` configured, the context uses `defaultLogger()`, built on its first use, not when the package is imported. Precedence (highest wins):
 
-1. **Environment variables**: `LOG_LEVEL` / `CRAFT_LOG_LEVEL`, `LOG_FILE` / `CRAFT_LOG_FILE`, `LOG_REDACT` / `CRAFT_LOG_REDACT` (comma-separated paths to redact), `LOG_STREAM` / `CRAFT_LOG_STREAM` (`stdout` or `stderr`: the standard stream used when no file is named; `craft run` sets `stderr` unless you set it)
+1. **Environment variables**: `LOG_LEVEL` / `CRAFT_LOG_LEVEL`, `LOG_FILE` / `CRAFT_LOG_FILE`, `LOG_REDACT` / `CRAFT_LOG_REDACT` (comma-separated paths to redact), `LOG_PRETTY` / `CRAFT_LOG_PRETTY` (`1` or `0`), `LOG_STREAM` / `CRAFT_LOG_STREAM` (`stdout` or `stderr`: the standard stream used when no file is named; `craft run` sets `stderr` unless you set it)
 2. **Config file in cwd**: `craft.log.cjs` or `craft.log.js` in the current working directory
 3. **Config file in home**: `craft.log.cjs` or `craft.log.js` in `~/.routecraft/`
 4. **Defaults**: level `"warn"`, stdout (stderr under `craft run`), the credential headers redacted
 
-The config file sets `level`, `file` and `redact`, and nothing else in it is read. For any other pino option, build the logger yourself and pass it as `logger`.
+The config file sets `level`, `file` and `redact`, and nothing else in it is read. For anything else, build the logger yourself and pass it as `logger`.
 
 Example `craft.log.js` (or `craft.log.cjs` in a CommonJS project):
 
@@ -553,7 +587,7 @@ export default {
 };
 ```
 
-A `LOG_LEVEL` that names no level is reported on stderr and ignored. Lines are pretty-printed when `pino-pretty` is installed, no file is named and `NODE_ENV` is unset or `development`; `PINO_PRETTY=1` asks for that outright.
+A `LOG_LEVEL` that names no level is reported on stderr and ignored. Lines are laid out for a person when they go to a terminal and `NODE_ENV` is unset or `development`. A file, a pipe and production get NDJSON. `LOG_PRETTY=1` and `LOG_PRETTY=0` decide it outright, except for a file, which is always NDJSON; `NO_COLOR` and `FORCE_COLOR` decide the colour.
 
 Code that runs outside any context, such as a module-level helper, calls `defaultLogger()` itself. Inside one, use `context.logger`, `exchange.logger` or a plugin's `host.logger`.
 

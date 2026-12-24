@@ -1831,7 +1831,7 @@ export class CraftContext {
           return { routeId: route.definition.id, success: true as const };
         }
         try {
-          this.logger.info({ route: route.definition.id }, "Starting route");
+          this.logger.debug({ route: route.definition.id }, "Starting route");
           this.emit("route:starting", {
             routeId: route.definition.id,
             route,
@@ -2097,7 +2097,10 @@ export class CraftContext {
   }
 
   private async performShutdown(): Promise<ShutdownOutcome> {
-    this.logger.info({}, "Stopping Routecraft context");
+    this.logger.info(
+      { routes: this.routes.length },
+      "Stopping Routecraft context",
+    );
     // First: a refresh firing mid-shutdown would start a route the walk
     // already passed.
     this.enablement.stop();
@@ -2106,7 +2109,7 @@ export class CraftContext {
     // Stage one closes intake, never the execution signal: an exchange
     // already in the pipeline runs to its end or to the shutdown deadline.
     for (const route of this.routes) {
-      this.logger.info({ route: route.definition.id }, "Stopping route");
+      this.logger.debug({ route: route.definition.id }, "Stopping route");
       const controller = this.controllers.get(route.definition.id);
       controller?.abort("context.stop()");
     }

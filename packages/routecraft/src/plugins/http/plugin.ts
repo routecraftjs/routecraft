@@ -202,8 +202,9 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
         // invisible. This hook is the one place that case can still raise
         // the event. Built per mount so every rejection path on one surface
         // reports the same `source` the thunk's events carry.
-        const onAuthAbsent = (scheme: string) => {
+        const onAuthAbsent = (scheme: string, routeId?: string) => {
           c.emit("auth:rejected", {
+            ...(routeId !== undefined && { routeId }),
             reason: missingCredentialReason(scheme),
             scheme,
             source: mountId,
@@ -214,16 +215,21 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
         // as credential failures. Wired unconditionally (unlike onAuthAbsent)
         // because the per-route signature gate is independent of the mount
         // wall; a webhook endpoint typically lives on a public mount.
-        const onSignatureRejected = (reason: HttpWebhookSignatureRejection) => {
+        const onSignatureRejected = (
+          reason: HttpWebhookSignatureRejection,
+          routeId: string,
+        ) => {
           c.emit("auth:rejected", {
+            routeId,
             reason,
             scheme: "signature",
             source: mountId,
           });
         };
 
-        const onScopeRefused = (scheme: string) => {
+        const onScopeRefused = (scheme: string, routeId: string) => {
           c.emit("auth:rejected", {
+            routeId,
             reason: "insufficient_scope",
             scheme,
             source: mountId,

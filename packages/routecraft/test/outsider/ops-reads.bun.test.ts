@@ -217,7 +217,12 @@ describe("outsider: a route scope refusal is counted", () => {
     expect((await post("other")).status).toBe(403);
     expect((await post("orders:write")).status).toBe(200);
     expect(rejections).toEqual([
-      { reason: "insufficient_scope", scheme: "bearer", source: "http" },
+      {
+        routeId: "orders",
+        reason: "insufficient_scope",
+        scheme: "bearer",
+        source: "http",
+      },
     ]);
 
     const detached = await fetch(`${base}/orders/async`, {

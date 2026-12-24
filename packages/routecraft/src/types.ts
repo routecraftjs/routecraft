@@ -675,8 +675,16 @@ export interface EventDetailsMap {
   };
 
   // -- Auth --
-  "auth:success": { subject: string; scheme: string; source: string };
+  "auth:success": {
+    subject: string;
+    scheme: string;
+    source: string;
+    /** The HTTP route that was asked for, when one was matched. */
+    routeId?: string;
+  };
   "auth:rejected": {
+    /** The HTTP route that was asked for, when one was matched. */
+    routeId?: string;
     reason: string;
     scheme: string;
     source: string;

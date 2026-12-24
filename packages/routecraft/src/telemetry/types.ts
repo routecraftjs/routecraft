@@ -88,8 +88,8 @@ export interface TelemetryLogOptions {
    */
   readonly level?: LogThreshold;
   /**
-   * Paths whose values are replaced before a line is stored, in pino's
-   * redaction syntax. Added to `DEFAULT_REDACT` and to the paths of a logger
+   * Paths whose values are replaced before a line is stored, written as
+   * `createLogger({ redact })` takes them. Added to `DEFAULT_REDACT` and to the paths of a logger
    * Routecraft built (`createLogger`, or the default one). The paths an
    * application's own logger redacts cannot be read, so repeat them here:
    * without this option telemetry warns about it at start.

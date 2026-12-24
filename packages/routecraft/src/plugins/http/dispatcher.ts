@@ -155,21 +155,24 @@ export interface DispatcherOptions {
    * an admit or a reject, and `absent` is neither, so this hook is the one
    * place that case can still surface.
    */
-  onAuthAbsent?: (scheme: string) => void;
+  onAuthAbsent?: (scheme: string, routeId?: string) => void;
   /**
    * Called when a route's webhook-signature gate rejects a request (RC5039
    * out of the body parser). The plugin uses this to emit `auth:rejected`
    * with `scheme: "signature"`, keeping signature failures on the same
    * observability surface as credential failures.
    */
-  onSignatureRejected?: (reason: HttpWebhookSignatureRejection) => void;
+  onSignatureRejected?: (
+    reason: HttpWebhookSignatureRejection,
+    routeId: string,
+  ) => void;
   /**
    * Called when a route's `.authorize()` refuses an authenticated caller
    * for a missing scope. The plugin emits `auth:rejected` with reason
    * `insufficient_scope`, the same event the ops tiers raise for the same
    * refusal, so a scope-gated route is counted like a scope-gated tier.
    */
-  onScopeRefused?: (scheme: string) => void;
+  onScopeRefused?: (scheme: string, routeId: string) => void;
   /** Where the dispatcher logs. Default `defaultLogger()`. */
   logger?: Logger;
 }
@@ -343,7 +346,10 @@ export function createDispatcher(
     let clockToleranceSec = 0;
     let revoked: AbortSignal | undefined;
     let sessionHandle: string | undefined;
-    const hint: AuthHint = { document: documentRequest };
+    const hint: AuthHint = {
+      document: documentRequest,
+      routeId: entry.routeId,
+    };
     if (opts.walled || entry.requiresPrincipal) {
       const result = await resolveAuth(hint);
       if (!result) {
@@ -367,7 +373,7 @@ export function createDispatcher(
         });
         return response;
       } else if (result.kind === "absent") {
-        safeNotify(() => opts.onAuthAbsent?.(result.scheme));
+        safeNotify(() => opts.onAuthAbsent?.(result.scheme, entry.routeId));
         const missing = missingCredentialResponse(result.scheme, req.url);
         const response =
           result.signIn !== undefined
@@ -427,7 +433,9 @@ export function createDispatcher(
         // is not an RFC 7235 challenge scheme, matching the apiKey
         // precedent. The bounded reason rides the typed field on the error,
         // never err.message (see .standards/security.md section 10).
-        safeNotify(() => opts.onSignatureRejected?.(err.signatureRejection));
+        safeNotify(() =>
+          opts.onSignatureRejected?.(err.signatureRejection, entry.routeId),
+        );
         const response = jsonResponse(
           { error: errorLabel(err.httpStatus), reason: err.signatureRejection },
           { status: err.httpStatus },
@@ -571,7 +579,9 @@ export function createDispatcher(
               callerRefusalOf(err, { routeId: entry.routeId, principal })
                 ?.kind === "insufficient_scope"
             ) {
-              safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+              safeNotify(() =>
+                opts.onScopeRefused?.(principal.scheme, entry.routeId),
+              );
             }
           });
         };
@@ -744,7 +754,9 @@ export function createDispatcher(
         ),
         onScopeRefused: () => {
           if (principal !== undefined) {
-            safeNotify(() => opts.onScopeRefused?.(principal.scheme));
+            safeNotify(() =>
+              opts.onScopeRefused?.(principal.scheme, entry.routeId),
+            );
           }
         },
         document: documentRequest,

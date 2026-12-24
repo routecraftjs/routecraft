@@ -368,6 +368,124 @@ describe("createLogger", () => {
         exchange: { headers: { "proxy-authorization": "[Redacted]" } },
       });
     }));
+
+  /**
+   * @case The shape of a printed line, which log tooling reads
+   * @preconditions `createLogger({ file })`, one line with a field and one with an error that has a cause
+   * @expectedResult Exactly `level`, `time`, `pid`, `hostname`, the bindings and `msg`; the error under `err` with `type`, `message` and `stack`
+   */
+  test("writes the documented line", () =>
+    inTemp((dir) => {
+      const file = join(dir, "app.log");
+      const logger = createLogger({ level: "info", file });
+      const before = Date.now();
+      logger.child({ route: "orders" }).info({ n: 1 }, "Order taken");
+      logger.error({ err: new TypeError("bad", { cause: "why" }) }, "Failed");
+
+      const [plain, failed] = linesOf(file);
+      expect(Object.keys(plain!)).toEqual([
+        "level",
+        "time",
+        "pid",
+        "hostname",
+        "route",
+        "n",
+        "msg",
+      ]);
+      expect(plain).toMatchObject({ level: "info", pid: process.pid });
+      expect(plain!["time"]).toBeWithin(before, Date.now() + 1);
+      expect(failed!["err"]).toMatchObject({
+        type: "TypeError",
+        message: "bad",
+        stack: expect.stringContaining("TypeError: bad") as string,
+      });
+    }));
+
+  /**
+   * @case The path syntax of `redact`
+   * @preconditions A dotted path, a bracketed key, a wildcard over items and one over keys
+   * @expectedResult Exactly the named values read `[Redacted]`
+   */
+  test("reads dotted, bracketed and wildcard paths", () =>
+    inTemp((dir) => {
+      const file = join(dir, "app.log");
+      createLogger({
+        level: "info",
+        file,
+        redact: ["user.email", 'tags["x-token"]', "items[*].secret", "keys.*"],
+      }).info(
+        {
+          user: { email: "e", id: 1 },
+          tags: { "x-token": "t", y: 2 },
+          items: [{ secret: "s", n: 1 }, { secret: "s" }],
+          keys: { a: "1", b: "2" },
+        },
+        "Seen",
+      );
+
+      const hidden = "[Redacted]";
+      expect(linesOf(file)[0]).toMatchObject({
+        user: { email: hidden, id: 1 },
+        tags: { "x-token": hidden, y: 2 },
+        items: [{ secret: hidden, n: 1 }, { secret: hidden }],
+        keys: { a: hidden, b: hidden },
+      });
+    }));
+
+  /**
+   * @case A redaction path that cannot be read
+   * @preconditions `createLogger({ redact })` with one good path and one with an open bracket
+   * @expectedResult RC5003 naming the option and the path, since a logger that skipped it would print the value
+   */
+  test("refuses a path it cannot read", () => {
+    expect(() => createLogger({ redact: ["ok", "a[b"] })).toThrow(
+      expect.objectContaining({
+        rc: "RC5003",
+        message: expect.stringMatching(/createLogger.*"a\[b"/) as string,
+      }),
+    );
+  });
+
+  /**
+   * @case What a context with many routes writes at info when it starts and stops
+   * @preconditions Three routes and a file logger at info, then the same at debug
+   * @expectedResult At info one line counts the started routes, one the stopping ones, and none names a route; at debug each route has its start and its stop
+   */
+  test("logs one line for all routes at info, and one per route at debug", () =>
+    inTemp(async (dir) => {
+      const boot = async (level: "info" | "debug") => {
+        const file = join(dir, `${level}.log`);
+        const { context } = await new ContextBuilder()
+          .with({ logger: createLogger({ level, file }) })
+          .routes(
+            ["a", "b", "c"].map((id) =>
+              craft().id(id).from(direct()).to(noop()),
+            ),
+          )
+          .build();
+        const running = context.start();
+        await context.whenStarted();
+        await context.stop();
+        await running;
+        return linesOf(file);
+      };
+      const named = (lines: Record<string, unknown>[], msg: string) =>
+        lines.filter((entry) => entry["msg"] === msg);
+
+      const info = await boot("info");
+      expect(named(info, "Routes started")).toMatchObject([
+        { started: 3, total: 3 },
+      ]);
+      expect(named(info, "Stopping Routecraft context")).toMatchObject([
+        { routes: 3 },
+      ]);
+      expect(named(info, "Starting route")).toEqual([]);
+      expect(named(info, "Stopping route")).toEqual([]);
+
+      const debug = await boot("debug");
+      expect(named(debug, "Starting route")).toHaveLength(3);
+      expect(named(debug, "Stopping route")).toHaveLength(3);
+    }));
 });
 
 describe("defaultLogger", () => {
@@ -445,7 +563,7 @@ describe("defaultLogger", () => {
 
   /**
    * @case What craft.log.cjs may set
-   * @preconditions A craft.log.cjs with level, file, redact and two pino options it has no business setting
+   * @preconditions A craft.log.cjs with level, file, redact and two engine options it has no business setting
    * @expectedResult The three settings apply and the rest is ignored: the level label and the message key stay Routecraft's
    */
   test("reads level, file and redact from craft.log and nothing else", () =>
@@ -494,6 +612,46 @@ describe("defaultLogger", () => {
       expect(outcome.stdout).not.toContain('"msg":"quiet"');
       expect(existsSync(join(dir, "app.log"))).toBe(false);
     }));
+
+  /**
+   * @case Which layout a line gets when nothing, yes or nonsense is asked for
+   * @preconditions A fresh process whose stdout is a pipe: NODE_ENV unset; LOG_PRETTY=1 in production; LOG_PRETTY=maybe
+   * @expectedResult A pipe gets NDJSON; LOG_PRETTY=1 gets the readable layout; nonsense is reported and ignored
+   */
+  test("lays lines out for a person on a terminal or when LOG_PRETTY says so", () =>
+    inTemp((dir) => {
+      const script = `const { defaultLogger } = await import(${core});
+         defaultLogger().warn({ n: 1 }, "seen");`;
+
+      const piped = run(script, dir, { NODE_ENV: "" });
+      expect(JSON.parse(piped.stdout)).toMatchObject({ msg: "seen", n: 1 });
+
+      const asked = run(script, dir, { LOG_PRETTY: "1", FORCE_COLOR: "" });
+      expect(asked.stdout).toMatch(/^\[[\d:.]+\] WARN: seen\n {4}n: 1\n$/);
+
+      const nonsense = run(script, dir, { LOG_PRETTY: "maybe" });
+      expect(nonsense.stderr).toContain("LOG_PRETTY must be");
+      expect(JSON.parse(nonsense.stdout)).toMatchObject({ msg: "seen" });
+    }));
+
+  /**
+   * @case LOG_REDACT holds a path that cannot be read
+   * @preconditions A fresh process with LOG_REDACT="a[b" that logs a line
+   * @expectedResult The process fails with an error naming LOG_REDACT and prints no line
+   */
+  test("refuses a LOG_REDACT it cannot read", () =>
+    inTemp((dir) => {
+      const outcome = run(
+        `const { defaultLogger } = await import(${core});
+         defaultLogger().warn("seen");`,
+        dir,
+        { LOG_REDACT: "a[b" },
+      );
+
+      expect(outcome.status).not.toBe(0);
+      expect(outcome.stderr).toContain("LOG_REDACT holds a path");
+      expect(outcome.stdout).toBe("");
+    }));
 });
 
 describe("loadOptionalPeerSync", () => {
@@ -503,25 +661,22 @@ describe("loadOptionalPeerSync", () => {
    * @expectedResult The first becomes RC5017 naming the package and how to install it; the second is rethrown as it is
    */
   test("turns an absent peer into RC5017 and leaves other failures alone", () => {
-    const absent = Object.assign(
-      new Error("Cannot find module 'pino-pretty'"),
-      {
-        code: "MODULE_NOT_FOUND",
-      },
-    );
+    const absent = Object.assign(new Error("Cannot find module 'papaparse'"), {
+      code: "MODULE_NOT_FOUND",
+    });
     const broken = new Error("native binding crashed");
     const load = (cause: Error) => () =>
       loadOptionalPeerSync(
         () => {
           throw cause;
         },
-        { consumer: "pretty log output", packageName: "pino-pretty" },
+        { consumer: "csv adapter", packageName: "papaparse" },
       );
 
     expect(load(absent)).toThrow(
       expect.objectContaining({
         rc: "RC5017",
-        message: expect.stringContaining("bun add pino-pretty") as string,
+        message: expect.stringContaining("bun add papaparse") as string,
       }),
     );
     expect(load(broken)).toThrow(broken);

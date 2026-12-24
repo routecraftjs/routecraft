@@ -9,9 +9,6 @@ import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 
-/** Loaded by name as core's pretty-print transport for the CLI's own output. */
-const LOADED_BY_NAME = new Set(["pino-pretty"]);
-
 const SPECIFIER = /(?:from\s+|import\s*\(\s*)["']([^"'./][^"']*)["']/g;
 
 /**
@@ -34,7 +31,7 @@ describe("@routecraft/cli dependencies", () => {
   /**
    * @case Every entry in the CLI's dependencies against the packages its source imports
    * @preconditions The manifest and packages/cli/src as committed
-   * @expectedResult Each dependency is imported by the CLI or loaded by name (pino-pretty), so no adapter runtime rides along into a project that does not use the adapter
+   * @expectedResult Each dependency is imported by the CLI, so no adapter runtime rides along into a project that does not use the adapter
    */
   test("declare only what the CLI imports", async () => {
     const manifest = JSON.parse(
@@ -52,7 +49,7 @@ describe("@routecraft/cli dependencies", () => {
     }
 
     const unused = Object.keys(manifest.dependencies ?? {}).filter(
-      (dep) => !imported.has(dep) && !LOADED_BY_NAME.has(dep),
+      (dep) => !imported.has(dep),
     );
 
     expect(unused).toEqual([]);

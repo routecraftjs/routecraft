@@ -26,6 +26,8 @@ export interface AuthHint {
    * Omitted: false.
    */
   readonly document?: boolean;
+  /** The matched route, named by the auth events the check raises. */
+  readonly routeId?: string;
 }
 
 /**

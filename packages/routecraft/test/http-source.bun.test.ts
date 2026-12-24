@@ -1546,9 +1546,9 @@ describe("HTTP Source Adapter", () => {
   /**
    * @case auth:success / auth:rejected fire with the framework's documented payload shape
    * @preconditions Global jwt auth; one valid request and one unauthenticated request
-   * @expectedResult auth:success carries { subject, scheme, source }; auth:rejected carries { reason, scheme, source }
+   * @expectedResult auth:success carries { subject, scheme, source, routeId }; auth:rejected carries { reason, scheme, source, routeId }
    */
-  test("auth events use the documented { subject|reason, scheme, source } shape", async () => {
+  test("auth events use the documented { subject|reason, scheme, source, routeId } shape", async () => {
     const success: Array<Record<string, unknown>> = [];
     const rejected: Array<Record<string, unknown>> = [];
     const bound = await bootHttp({
@@ -1581,11 +1581,13 @@ describe("HTTP Source Adapter", () => {
     // emit() is synchronous; both fetches resolve after auth:* events fired.
 
     expect(success[0]).toEqual({
+      routeId: "ev-auth",
       subject: "user-7",
       scheme: "bearer",
       source: "http",
     });
     expect(rejected[0]).toEqual({
+      routeId: "ev-auth",
       reason: "missing_header",
       scheme: "bearer",
       source: "http",
@@ -3482,7 +3484,7 @@ describe("HTTP Source Adapter: raw body and webhook signatures", () => {
   /**
    * @case Signature rejection emits auth:rejected with the documented shape
    * @preconditions signature configured; one invalid delivery
-   * @expectedResult auth:rejected fires with { reason, scheme: "signature", source: "http" }
+   * @expectedResult auth:rejected fires with { routeId, reason, scheme: "signature", source: "http" }
    */
   test("signature rejection emits auth:rejected with scheme signature", async () => {
     const rejected: Array<Record<string, unknown>> = [];
@@ -3518,6 +3520,7 @@ describe("HTTP Source Adapter: raw body and webhook signatures", () => {
     });
 
     expect(rejected[0]).toEqual({
+      routeId: "gh-event",
       reason: "missing signature header",
       scheme: "signature",
       source: "http",

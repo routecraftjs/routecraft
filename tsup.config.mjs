@@ -24,7 +24,6 @@ export default defineConfig({
   external: [
     /^node:/,
     /^@routecraft\/.*/,
-    "pino-pretty",
     // @routecraft/ai optional: install only the providers/MCP/embeddings you use
     "@ai-sdk/anthropic",
     "@ai-sdk/google",
