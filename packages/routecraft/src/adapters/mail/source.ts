@@ -774,6 +774,18 @@ function validateSourceOptions(
     );
   }
 
+  if (
+    (options.verify ?? "headers") === "headers" &&
+    !options.trusted?.servers?.some((name) => name.trim() !== "")
+  ) {
+    logger?.info(
+      { folder: options.folder },
+      "mail source names no `trusted.servers`, so no sender is verified. " +
+        "Name your receiving server, use verify: 'strict', or set verify: " +
+        "'off' when the route does not read the sender.",
+    );
+  }
+
   if (options.reconnect !== undefined && options.reconnect !== false) {
     const { maxAttempts, baseDelay, maxDelay } = options.reconnect;
     if (

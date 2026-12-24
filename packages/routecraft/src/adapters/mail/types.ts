@@ -294,12 +294,13 @@ export interface MailServerOptions {
   verify?: "off" | "headers" | "strict";
 
   /**
-   * The servers whose statements about a message are believed. Without it, a
+   * The servers whose statements about a message are believed. Without it,
+   * no message is verified with `verify: "headers"`; with `"strict"` a
    * forwarded message is verified only when its `From:` address is unchanged
-   * and passes DMARC on arrival.
+   * and passes DMARC.
    *
    * - `servers`: the names your receiving server writes
-   *   `Authentication-Results` under. Needed for ARC with `verify: "headers"`.
+   *   `Authentication-Results` under. Needed with `verify: "headers"`.
    * - `forwarders`: the ARC signing domains believed about the original
    *   sender. Needed for ARC in both modes.
    *
