@@ -24,7 +24,7 @@ A channel identifier is a lookup key, not an identity. An e-mail address can be 
 type DirectoryUser = { id: string; groups: string[] }
 
 craft()
-  .from(mail('INBOX'))
+  .from(mail('INBOX', { trusted: { servers: ['mx.google.com'] } }))
   .filter(verifiedSenders)
   // Look the verified sender up in your directory (Entra ID, Google Workspace, your own table).
   .enrich(resolveDirectoryPrincipal, only((user: DirectoryUser | undefined) => user, 'user'))

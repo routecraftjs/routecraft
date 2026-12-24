@@ -1372,8 +1372,8 @@ describe("Mail Adapter", () => {
 
     /**
      * @case A source that can verify no sender says so when it starts
-     * @preconditions Three polling sources: default options, a named server, and verify "off"
-     * @expectedResult One info line, for the folder of the first
+     * @preconditions Polling sources with default options, a blank server name, a named server, and verify "off"
+     * @expectedResult One info line each for the first two
      */
     test("logs at start that no mail server is named", async () => {
       const source = (folder: string, options: Partial<MailServerOptions>) =>
@@ -1391,6 +1391,7 @@ describe("Mail Adapter", () => {
       t = await testContext()
         .routes([
           source("Unnamed", {}),
+          source("Blank", { trusted: { servers: [" "] } }),
           source("Named", { trusted: { servers: ["mx.receiver.test"] } }),
           source("Off", { verify: "off" }),
         ])
@@ -1399,7 +1400,10 @@ describe("Mail Adapter", () => {
       const lines = t.contextLogger.info.mock.calls.filter((call) =>
         String(call[1]).includes("trusted.servers"),
       );
-      expect(lines.map((call) => call[0])).toEqual([{ folder: "Unnamed" }]);
+      expect(lines.map((call) => call[0])).toEqual([
+        { folder: "Unnamed" },
+        { folder: "Blank" },
+      ]);
     });
 
     /**

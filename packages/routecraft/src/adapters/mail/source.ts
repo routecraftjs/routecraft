@@ -776,7 +776,7 @@ function validateSourceOptions(
 
   if (
     (options.verify ?? "headers") === "headers" &&
-    options.trusted?.servers === undefined
+    !options.trusted?.servers?.some((name) => name.trim() !== "")
   ) {
     logger?.info(
       { folder: options.folder },
