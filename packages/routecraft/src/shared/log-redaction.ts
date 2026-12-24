@@ -33,7 +33,7 @@ export class Redaction {
    * hidden key is copied, the rest is shared.
    */
   apply(key: string, value: unknown): unknown {
-    return child(this.#root, key, value);
+    return child(this.#root, key, value, "");
   }
 }
 
@@ -48,20 +48,21 @@ function step(at: Node, key: string): Node {
   return next;
 }
 
-function child(at: Node, key: string, value: unknown): unknown {
+/** @param own - The key `toJSON` is given: none at the top of a field */
+function child(at: Node, key: string, value: unknown, own = key): unknown {
   const named = at.keys.get(key);
-  const kept = named === undefined ? value : redacted(named, value);
-  return at.every === undefined ? kept : redacted(at.every, kept);
+  const kept = named === undefined ? value : redacted(named, value, own);
+  return at.every === undefined ? kept : redacted(at.every, kept, own);
 }
 
-function redacted(at: Node, value: unknown): unknown {
+function redacted(at: Node, value: unknown, own: string): unknown {
   if (at.hidden) return HIDDEN;
   if (value === null || typeof value !== "object") return value;
   // What is printed is what `toJSON` returns, so that is what is searched.
   // Bun's `Headers` keep a credential nowhere else.
   const { toJSON } = value as { toJSON?: unknown };
   if (typeof toJSON === "function") {
-    const printed: unknown = toJSON.call(value, "");
+    const printed: unknown = toJSON.call(value, own);
     if (printed === null || typeof printed !== "object") return printed;
     value = printed;
   }

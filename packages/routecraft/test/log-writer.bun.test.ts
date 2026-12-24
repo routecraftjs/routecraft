@@ -319,6 +319,25 @@ describe("a line", () => {
     }));
 
   /**
+   * @case An object whose toJSON answers with the key it is asked for
+   * @preconditions Nested under a field, plain, on the way to a redacted path, and beside a bigint
+   * @expectedResult It is given its own key each time, as JSON.stringify does
+   */
+  test("tells toJSON its key", () => {
+    const item = { toJSON: (key: string) => ({ key }) };
+    const payload = { item };
+    for (const line of [
+      ours([], { payload }, "m"),
+      ours(["payload.item.unused"], { payload }, "m"),
+      ours([], { payload: { item, big: 1n } }, "m"),
+    ]) {
+      expect(JSON.parse(line)).toMatchObject({
+        payload: { item: { key: "item" } },
+      });
+    }
+  });
+
+  /**
    * @case A credential inside an object that prints through toJSON
    * @preconditions A `headers` object whose toJSON returns an authorization header, as Bun's Headers do
    * @expectedResult The header is redacted

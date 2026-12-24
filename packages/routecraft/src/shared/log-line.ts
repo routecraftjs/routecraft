@@ -146,7 +146,7 @@ export class LineFormat {
   /** The message of a line that has none: its error's, unless a field says it. */
   #messageOf(fields: LogBindings): unknown {
     try {
-      if (fields[MESSAGE] !== undefined) return undefined;
+      if (fields[this.#shape.messageKey] !== undefined) return undefined;
       return (fields["err"] as { message?: unknown } | undefined)?.message;
     } catch (error) {
       if (this.#shape.strict) throw error;
@@ -194,7 +194,7 @@ function json(value: unknown): string | undefined {
     return JSON.stringify(value);
   } catch {
     try {
-      return lenientJson(value, [], { left: MAX_VALUES });
+      return lenientJson("", value, [], { left: MAX_VALUES });
     } catch {
       return UNREADABLE;
     }
@@ -212,10 +212,12 @@ const MAX_VALUES = 10_000;
  * What `JSON.stringify` writes, for a value it refuses: a cycle, a bigint,
  * or a part that throws when it is read.
  *
+ * @param key - Where the value stands, for its `toJSON`
  * @param within - The objects this value is inside of
  * @param budget - How many more values may be written
  */
 function lenientJson(
+  key: string,
   value: unknown,
   within: readonly unknown[],
   budget: { left: number },
@@ -231,13 +233,13 @@ function lenientJson(
   const inside = [...within, value];
   const { toJSON } = value as { toJSON?: unknown };
   if (typeof toJSON === "function") {
-    const printed: unknown = toJSON.call(value, "");
-    if (printed !== value) return lenientJson(printed, inside, budget);
+    const printed: unknown = toJSON.call(value, key);
+    if (printed !== value) return lenientJson(key, printed, inside, budget);
   }
   const read = (key: string | number): string | undefined => {
     try {
       const part = (value as Record<string | number, unknown>)[key];
-      return lenientJson(part, inside, budget);
+      return lenientJson(String(key), part, inside, budget);
     } catch {
       return UNREADABLE;
     }

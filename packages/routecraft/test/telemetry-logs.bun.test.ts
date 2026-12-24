@@ -364,9 +364,14 @@ describe("storing log lines", () => {
     const err = Object.assign(new TypeError("no such column"), { code: "E1" });
     built.ctx.logger.error({ err }, "Query failed");
     built.ctx.logger.error({ err } as never, undefined as never);
+    built.ctx.logger.error({ err, msg: "field" } as never, undefined as never);
     await built.stop();
 
-    const [bare, line] = await logs({ search: "exception.type:TypeError" });
+    const [named, bare, line] = await logs({
+      search: "exception.type:TypeError",
+    });
+    expect(named?.body).toBe("no such column");
+    expect(named?.attributes).toMatchObject({ msg: "field" });
     expect(line).toMatchObject({ body: "Query failed", severityNumber: 17 });
     expect(line?.attributes).toMatchObject({
       "exception.message": "no such column",
@@ -419,11 +424,23 @@ describe("storing log lines", () => {
       .child({ part: "writer" })
       .warn("About myself");
     built.ctx.logger.warn({ routeId: "quiet" }, "About the route");
+    const broken = {
+      get extra(): string {
+        throw new Error("no");
+      },
+      route: "quiet",
+    };
+    built.ctx.logger.child(broken).warn("From a broken child");
     await built.test();
     await built.stop();
 
     const bodies = (await logs()).map((l) => l.body);
-    for (const text of ["Polled", "About myself", "About the route"]) {
+    for (const text of [
+      "Polled",
+      "About myself",
+      "About the route",
+      "From a broken child",
+    ]) {
       expect(bodies).not.toContain(text);
       expect(own.lines.flat()).toContain(text);
     }

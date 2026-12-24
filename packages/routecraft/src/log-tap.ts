@@ -108,12 +108,7 @@ function tapped(target: Logger, sinkOf: () => Logger | undefined): Logger {
     child: (bindings) => {
       // Copied: the sink's child is made on its first line, after the caller
       // may have changed the object.
-      let bound: LogBindings = {};
-      try {
-        bound = { ...bindings };
-      } catch {
-        // The printed line says which one could not be read.
-      }
+      const bound = copyOf(bindings);
       let sink: Logger | undefined;
       return tapped(
         target.child(bindings),
@@ -130,4 +125,21 @@ function tapped(target: Logger, sinkOf: () => Logger | undefined): Logger {
     fatal: write("fatal"),
     ...(flush !== undefined ? { flush } : {}),
   };
+}
+
+/** The bindings, read one by one: what cannot be read must not hide the rest. */
+function copyOf(bindings: LogBindings): LogBindings {
+  const copy: Record<string, unknown> = {};
+  try {
+    for (const key of Object.keys(bindings)) {
+      try {
+        copy[key] = bindings[key];
+      } catch {
+        copy[key] = "[Unreadable]";
+      }
+    }
+  } catch {
+    // They cannot even be listed, and the printed line has none either.
+  }
+  return copy;
 }
