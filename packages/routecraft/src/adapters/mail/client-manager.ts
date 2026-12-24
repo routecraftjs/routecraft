@@ -343,6 +343,7 @@ export class MailClientManager {
     if (overrides.includeHeaders !== undefined)
       result.includeHeaders = overrides.includeHeaders;
     if (overrides.verify !== undefined) result.verify = overrides.verify;
+    if (overrides.trusted !== undefined) result.trusted = overrides.trusted;
 
     // Pass through search filters
     if (overrides.from !== undefined) result.from = overrides.from;

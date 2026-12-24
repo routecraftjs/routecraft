@@ -21,7 +21,7 @@ import type {
 import type { MailClientManager } from "./client-manager.ts";
 import { loadOptionalPeer } from "../shared/optional-peer.ts";
 import {
-  analyzeHeaders,
+  analyzeSender,
   extractAnalysisHeaders,
   type MailSender,
 } from "./analysis.ts";
@@ -974,11 +974,16 @@ export async function fetchMessages(
           // omitting it, since consumers cannot distinguish "analysis ran"
           // from "analysis found nothing".
           if (analysisHeaders && Object.keys(analysisHeaders).length > 0) {
-            let sender: MailSender = analyzeHeaders(analysisHeaders);
+            const analysis = analyzeSender(analysisHeaders, options.trusted);
+            let sender: MailSender = analysis.sender;
             if (verify === "strict") {
               try {
                 const { verifyStrict } = await import("./strict-verify.ts");
-                sender = await verifyStrict(msg.source, sender);
+                sender = await verifyStrict(
+                  msg.source,
+                  sender,
+                  analysis.evidence,
+                );
               } catch (error) {
                 // Do not let a single verification failure (transient DNS,
                 // malformed signature, missing mailauth install surfacing

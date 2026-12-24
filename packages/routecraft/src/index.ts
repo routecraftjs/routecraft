@@ -1124,6 +1124,7 @@ export {
   type MailAppendAction,
   type MailTargetExtractor,
   type MailSender,
+  type MailTrusted,
   type EmailAddress,
   type ForwardHop,
   type ForwardType,

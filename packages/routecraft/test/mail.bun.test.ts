@@ -355,6 +355,7 @@ describe("Mail Adapter", () => {
         { folder: "INBOX", pollInterval: 1000 },
         { folder: "INBOX", includeHeaders: true },
         { folder: "INBOX", verify: "headers" },
+        { folder: "INBOX", trusted: { servers: ["mx.example.com"] } },
         { folder: "INBOX", onParseError: "drop" },
       ];
       for (const opts of probes) {
@@ -393,6 +394,7 @@ describe("Mail Adapter", () => {
         { pollInterval: 1000 },
         { includeHeaders: true },
         { verify: "headers" },
+        { trusted: { servers: ["mx.example.com"] } },
         { onParseError: "drop" },
       ];
       for (const opts of probes) {
@@ -3710,11 +3712,11 @@ describe("Mail Adapter", () => {
     });
 
     /**
-     * @case Google Groups forward with a verified ARC chain is trusted
-     * @preconditions ARC-Seal with cv=pass, List-Id present, X-Original-From set
-     * @expectedResult trust "verified", reason "list-forward-arc-verified"
+     * @case A seal's own cv=pass is not a verdict
+     * @preconditions ARC-Seal with cv=pass, List-Id present, X-Original-From set, no server or forwarder trusted
+     * @expectedResult trust "unverified", reason "list-forward-arc-unverified", ARC verdict "none"
      */
-    test("mailing-list forward with ARC cv=pass is verified", () => {
+    test("mailing-list forward is not verified by its ARC headers alone", () => {
       const headers = extractAnalysisHeaders(
         headerLines([
           "From: Notifications via Acme <notifications@acme.example>",
@@ -3725,29 +3727,30 @@ describe("Mail Adapter", () => {
         ]),
       );
       const sender = analyzeHeaders(headers);
-      expect(sender.trust).toBe("verified");
-      expect(sender.reason).toBe("list-forward-arc-verified");
-      expect(sender.authentication.arc).toBe("pass");
+      expect(sender.trust).toBe("unverified");
+      expect(sender.reason).toBe("list-forward-arc-unverified");
+      expect(sender.authentication.arc).toBe("none");
     });
 
     /**
      * @case Gmail auto-forward preserves From: and adds ARC
-     * @preconditions ARC-Seal present with cv=pass, no List-Id
-     * @expectedResult forwardType "auto-forward", effective sender = From, trust "verified"
+     * @preconditions ARC-Seal present with cv=pass, no List-Id, dmarc=pass on arrival
+     * @expectedResult forwardType "auto-forward", effective sender = From, trust "verified" through DMARC
      */
-    test("auto-forward with ARC cv=pass is verified", () => {
+    test("auto-forward that still passes DMARC is verified", () => {
       const headers = extractAnalysisHeaders(
         headerLines([
           "From: Stripe Billing <billing@stripe.com>",
           "ARC-Seal: i=1; cv=pass; d=google.com",
           "ARC-Authentication-Results: i=1; mx.google.com; dkim=pass; spf=pass; dmarc=pass header.from=stripe.com",
-          "Authentication-Results: mx.personal.com; arc=pass; dkim=pass; dmarc=pass",
+          "Authentication-Results: mx.personal.com; arc=pass; dkim=pass; dmarc=pass header.from=stripe.com",
         ]),
       );
       const sender = analyzeHeaders(headers);
       expect(sender.forwardType).toBe("auto-forward");
       expect(sender.address).toBe("billing@stripe.com");
       expect(sender.trust).toBe("verified");
+      expect(sender.reason).toBe("auto-forward-dmarc-aligned");
       expect(sender.forwardChain).toHaveLength(1);
       expect(sender.forwardChain[0].type).toBe("auto-forward");
     });
@@ -3804,7 +3807,7 @@ describe("Mail Adapter", () => {
       expect(sender.forwardType).toBe("mailing-list");
       expect(sender.domain).toBe("partner.example");
       expect(sender.address).toBe("unknown@partner.example");
-      expect(sender.trust).toBe("verified");
+      expect(sender.trust).toBe("unverified");
     });
 
     /**

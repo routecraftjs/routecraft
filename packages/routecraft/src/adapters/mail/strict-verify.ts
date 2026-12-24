@@ -9,7 +9,12 @@ import { promises as dns } from "node:dns";
 import { rcError } from "../../error.ts";
 import { loadOptionalPeer } from "../shared/optional-peer.ts";
 import { isBun } from "../../shared/runtime-env.ts";
-import type { MailSender } from "./analysis.ts";
+import {
+  judgeTrust,
+  type ForwardType,
+  type MailSender,
+  type SenderEvidence,
+} from "./analysis.ts";
 
 /**
  * Cached `mailauth.authenticate` so a missing install is surfaced (and a
@@ -30,11 +35,18 @@ let authenticatePromise:
  *
  * The header-derived analysis already resolved the forward chain and effective
  * sender; this pass only overrides the `authentication` verdicts and `trust`
- * based on cryptographic checks (DKIM/SPF/DMARC/ARC).
+ * based on cryptographic checks (DKIM/SPF/DMARC/ARC). A valid ARC chain proves
+ * who signed it, not that the signer is honest, so `evidence` still decides
+ * whether the signers are trusted.
+ *
+ * @param source - The raw message
+ * @param sender - The header-derived sender
+ * @param evidence - What the headers say about that sender
  */
 export async function verifyStrict(
   source: Buffer | undefined,
   sender: MailSender,
+  evidence: SenderEvidence,
 ): Promise<MailSender> {
   if (!source) return sender;
 
@@ -71,33 +83,21 @@ export async function verifyStrict(
   const dmarc = normalizeVerdict(result.dmarc?.status?.result);
   const arc = normalizeArc(result.arc?.status?.result);
 
-  const updated: MailSender = {
+  const { trust, outcome } = judgeTrust(sender, evidence, {
+    dmarc,
+    dmarcHeaderFrom: result.dmarc?.status?.header?.from?.toLowerCase(),
+    arc,
+    // The signers whose keys were checked, not the ones our own parser read.
+    signers: (result.arc?.chain || []).map((set) =>
+      set["arc-seal"]?.parsed?.d?.value?.toString().toLowerCase(),
+    ),
+  });
+  return {
     ...sender,
     authentication: { dkim, spf, dmarc, arc },
+    trust,
+    reason: strictReason(sender.forwardType, outcome),
   };
-
-  if (sender.forwardType === "direct") {
-    updated.trust =
-      dmarc === "pass"
-        ? "verified"
-        : dmarc === "fail"
-          ? "failed"
-          : "unverified";
-    updated.reason =
-      dmarc === "pass"
-        ? "direct-dmarc-crypto-verified"
-        : dmarc === "fail"
-          ? "direct-dmarc-crypto-fail"
-          : "direct-crypto-unverified";
-  } else {
-    updated.trust =
-      arc === "pass" ? "verified" : arc === "fail" ? "failed" : "unverified";
-    updated.reason = `${sender.forwardType}-arc-crypto-${
-      arc === "pass" ? "verified" : arc === "fail" ? "fail" : "unverified"
-    }`;
-  }
-
-  return updated;
 }
 
 /**
@@ -164,11 +164,41 @@ interface MailAuthStatus {
   result?: string;
 }
 
+function strictReason(
+  forwardType: ForwardType,
+  outcome: ReturnType<typeof judgeTrust>["outcome"],
+): string {
+  switch (outcome) {
+    case "arc-verified":
+      return `${forwardType}-arc-crypto-verified`;
+    case "arc-fail":
+      return `${forwardType}-arc-crypto-fail`;
+    case "dmarc-aligned":
+      return `${forwardType}-dmarc-crypto-verified`;
+    case "dmarc-fail":
+      return `${forwardType}-dmarc-crypto-fail`;
+    case "ambiguous-author":
+      return `${forwardType}-ambiguous-author`;
+    case "unverified":
+      return forwardType === "direct"
+        ? "direct-crypto-unverified"
+        : `${forwardType}-arc-crypto-unverified`;
+  }
+}
+
 interface MailAuthResult {
   dkim?: { results?: Array<{ status?: MailAuthStatus }> };
   spf?: { status?: MailAuthStatus };
-  dmarc?: { status?: MailAuthStatus };
-  arc?: { status?: MailAuthStatus };
+  dmarc?: { status?: MailAuthStatus & { header?: { from?: string } } };
+  arc?: {
+    status?: MailAuthStatus;
+    /** `false` for a message without a chain. */
+    chain?:
+      | false
+      | Array<{
+          "arc-seal"?: { parsed?: { d?: { value?: string | number } } };
+        }>;
+  };
 }
 
 function normalizeVerdict(

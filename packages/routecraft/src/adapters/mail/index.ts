@@ -255,6 +255,7 @@ const SERVER_ONLY_KEYS: Record<ServerOnlyKey, true> = {
   pollInterval: true,
   includeHeaders: true,
   verify: true,
+  trusted: true,
   onParseError: true,
   reconnect: true,
 };
@@ -307,6 +308,7 @@ export { MailHeaders } from "./shared.ts";
 // Sender analysis
 export type {
   MailSender,
+  MailTrusted,
   EmailAddress,
   ForwardHop,
   ForwardType,

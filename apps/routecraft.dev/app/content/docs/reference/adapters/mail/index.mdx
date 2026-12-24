@@ -228,7 +228,8 @@ Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP.
 | `header` | `Record<string, string \| string[]>` | | Filter by arbitrary IMAP headers. Array values = OR |
 | `gmailSearch` | `string` | | Gmail search query (`X-GM-RAW`), the syntax of Gmail's search box, ANDed with the other filters. Answered from Gmail's index, so `rfc822msgid:<id>` finds one message at once where a `header` search scans the folder. It searches the selected `folder` only and `unseen` still applies: pass `folder: '[Gmail]/All Mail'` and `unseen: false` to find a read or archived message. Gmail only |
 | `includeHeaders` | `true \| string[]` | | Raw headers to include on fetched messages. `true` = all |
-| `verify` | `'off' \| 'headers' \| 'strict'` | `'headers'` | Sender analysis. `'headers'` reads `Authentication-Results`/`ARC`/`List-Id` the receiving server wrote (no network). `'strict'` additionally runs cryptographic verification via optional `mailauth` `^8.2.1` (DNS lookups); earlier releases pin a vulnerable `joi` or `fast-xml-parser`. `'off'` skips analysis. |
+| `verify` | `'off' \| 'headers' \| 'strict'` | `'headers'` | Sender analysis. `'headers'` reads `Authentication-Results`, `ARC-*` and `List-Id` from the message (no network). `'strict'` additionally runs cryptographic verification via optional `mailauth` `^8.2.1` (DNS lookups); earlier releases pin a vulnerable `joi` or `fast-xml-parser`. `'off'` skips analysis. |
+| `trusted` | `{ servers?: string[]; forwarders?: string[] }` | | The servers whose statements about a message are believed. See [trusted servers](#trusted-servers) |
 | `limit` | `number` | | Maximum messages per fetch |
 | `pollInterval` | `Duration` | | Poll interval (default: IMAP IDLE) |
 | `account` | `string` | | Named account from context config (uses default if omitted) |
@@ -313,10 +314,34 @@ Resolves the *real* sender of mailing-list and auto-forwarded messages, so apps 
 | `domain` | `string` | Domain portion of `address`. |
 | `forwardType` | `'direct' \| 'auto-forward' \| 'mailing-list'` | How the message reached the recipient. |
 | `forwardChain` | `ForwardHop[]` | Hops between original sender and final recipient, nearest hop first. Empty for direct mail. |
-| `trust` | `'verified' \| 'unverified' \| 'failed'` | Trust state. Direct mail is `verified` when `dmarc=pass`; forwarded mail is `verified` when `ARC cv=pass`. |
+| `trust` | `'verified' \| 'unverified' \| 'failed'` | Trust state. `verified` when the `From:` address is the sender and passes DMARC, or when a [trusted forwarder](#trusted-servers) vouches for the original sender. `failed` on a DMARC failure no trusted forwarder outweighs, or a broken ARC chain. `unverified` otherwise. |
 | `reason` | `string` | Machine-readable slug (e.g. `'list-forward-arc-verified'`, `'direct-dmarc-aligned'`). |
-| `authentication` | `{ dkim, spf, dmarc, arc }` | Per-method verdicts (`pass` / `fail` / `neutral` / `none`; ARC is `pass` / `fail` / `none`). |
+| `authentication` | `{ dkim, spf, dmarc, arc }` | Per-method verdicts (`pass` / `fail` / `neutral` / `none`; ARC is `pass` / `fail` / `none`). An ARC `pass` says the chain is intact, not that its signers are honest: gate on `trust`. |
 | `headerFrom` | `EmailAddress?` | Literal `From:` header, only set when it differs from the effective sender. |
+
+**Trusted servers:** \{#trusted-servers}
+
+A header is worth as much as the server that wrote it. `trusted` names the servers to believe:
+
+```ts
+mail('INBOX', {
+  trusted: {
+    // The name your receiving server writes Authentication-Results under
+    servers: ['mx.google.com'],
+    // The ARC signing domains (d=) believed about the original sender
+    forwarders: ['google.com'],
+  },
+})
+```
+
+- **`servers`** is the first word of the `Authentication-Results` header on mail you received. When set, results under any other name are ignored, for direct mail too, and an empty list believes no server. Without it the topmost header is read, which is right only when your server always adds one: set it. The topmost `dmarc` and `arc` results decide. List only a server that removes incoming headers under its own name and keeps the sender's first line apart from its own header; when you cannot tell, or it writes no name there, use `verify: 'strict'`.
+- **`forwarders`** is matched exactly, and every signer in the chain must be listed, your own provider included when it seals what it receives. A provider signs for all its customers with one domain, so listing `google.com` believes Google's own checks on mail that passed through any Google mailbox or group.
+
+Mail through a list or a forwarder is `verified` for its original sender when all of these hold: the chain is intact (reported by a named server, or checked by `verify: 'strict'`, which needs no `servers`), every signer is a listed forwarder, and the first signer saw the original sender's domain pass DMARC, so a sender whose domain publishes no DMARC record stays `unverified`. Like DMARC, this vouches for the domain, not the part before the `@`. A list that rewrote `From:` to an address in the original sender's own domain cannot be told apart from an unchanged one, so its posts stay `unverified`.
+
+Without either list, a message is `verified` when its effective sender is the `From:` address and that domain passes DMARC on arrival. A DMARC result counts for the domain it reports in `header.from` and its subdomains; one that reports no domain verifies nothing.
+
+A message with more than one `From:` address, or one that cannot be read cleanly, is never `verified`.
 
 **Filter on the effective sender:**
 
@@ -361,6 +386,6 @@ A `.to(mail())` send never touches the body. The receipt is surfaced through the
 | `routecraft.mail.accepted` (`MailHeaders.ACCEPTED`) | `string[]` | Accepted recipient addresses |
 | `routecraft.mail.rejected` (`MailHeaders.REJECTED`) | `string[]` | Rejected recipient addresses |
 
-**Exported types:** `MailAuth`, `MailTokenAuth`, `MailCredentials`, `MailServerOptions`, `MailClientOptions`, `MailOptions`, `MailBody`, `MailMessage`, `MailAttachment`, `MailSendPayload`, `MailFetchResult`, `MailContextConfig`, `MailAccountConfig`, `MailAction`, `MailSender`, `EmailAddress`, `ForwardHop`, `ForwardType`, `TrustLevel`, `MailClientManager`, `MAIL_CLIENT_MANAGER`. Header keys: the `MailHeaders` object (`UID`, `FOLDER`, `MESSAGE_ID`, `FROM`, `TO`, `CC`, `BCC`, `SUBJECT`, `DATE`, `REPLY_TO`, `FLAGS`, `SENDER`, `RAW_HEADERS`, `SENT_MESSAGE_ID`, `ACCEPTED`, `REJECTED`, `RESPONSE`). Helpers: `analyzeHeaders`, `parseAuthResults`.
+**Exported types:** `MailAuth`, `MailTokenAuth`, `MailCredentials`, `MailServerOptions`, `MailClientOptions`, `MailOptions`, `MailBody`, `MailMessage`, `MailAttachment`, `MailSendPayload`, `MailFetchResult`, `MailContextConfig`, `MailAccountConfig`, `MailAction`, `MailSender`, `MailTrusted`, `EmailAddress`, `ForwardHop`, `ForwardType`, `TrustLevel`, `MailClientManager`, `MAIL_CLIENT_MANAGER`. Header keys: the `MailHeaders` object (`UID`, `FOLDER`, `MESSAGE_ID`, `FROM`, `TO`, `CC`, `BCC`, `SUBJECT`, `DATE`, `REPLY_TO`, `FLAGS`, `SENDER`, `RAW_HEADERS`, `SENT_MESSAGE_ID`, `ACCEPTED`, `REJECTED`, `RESPONSE`). Helpers: `analyzeHeaders`, `parseAuthResults`.
 
 ---
