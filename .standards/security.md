@@ -202,6 +202,18 @@ Routecraft is a framework, and code that runs in the process is inside the trust
 - **What is shaped is the API.** A capability that fabricates authority (minting a principal, minting a resume token, resuming with no door, rewriting a parked step's state) is reachable only through a narrow, named call, and a lint rule (`restrict-principal-minting`, `restrict-continuation-minting`) makes each call site a visible act in review. That is review hygiene, never a security boundary: laundering forms stay outside lint coverage.
 - **The rest is the developer's choice.** Where a default cannot be both safe and usable for everyone, the framework picks the safe one and documents the switch (section 6a).
 
+## 10b. Statements inside a message
+
+A mail header is a claim, worth as much as the server that wrote it.
+
+- **A verdict comes from a named party.** An `Authentication-Results` counts by the server it names, an ARC chain by its signers. A header that reports its own validity (`cv=pass`) is never a verdict; only its admission of failure is believed.
+- **Valid is not honest.** A chain that verifies cryptographically proves who signed it. Whether that signer is believed is the operator's list (`trusted.forwarders`), in `verify: "strict"` as well, checked against the signers the verifier itself reports.
+- **A verdict covers what it checked.** DMARC vouches for the `header.from` domain it reports, and for a message with one author.
+- **Both modes decide in one place**, `judgeTrust()` in the mail adapter's `analysis.ts`.
+- **Header parsing is linear.** Headers have no length limit worth relying on and are parsed on the event loop, so a parser makes one pass and uses no backtracking pattern over the whole value.
+
+---
+
 ## Boundaries
 
 - **Source boundary** (`mcp()`, future `http()`): runs `verify` / `validator`; emits `auth:success` or `auth:rejected`; attaches `Principal` to the exchange.

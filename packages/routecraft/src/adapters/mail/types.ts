@@ -8,7 +8,7 @@
 import type { Duration } from "../../shared/duration.ts";
 import type { Exchange } from "../../exchange.ts";
 import { MailHeaders } from "./shared.ts";
-import type { MailSender } from "./analysis.ts";
+import type { MailSender, MailTrusted } from "./analysis.ts";
 import type { OnParseError } from "../shared/parse.ts";
 
 /** A password login, an app password included. */
@@ -282,13 +282,36 @@ export interface MailServerOptions {
    * re-parsing headers themselves.
    *
    * - `"off"`: skip analysis, `sender` is omitted.
-   * - `"headers"` (default): parse `Authentication-Results`, `ARC-*`, `List-Id`,
-   *   `X-Original-From` that the receiving server already wrote. No network.
+   * - `"headers"` (default): parse `Authentication-Results`, `ARC-*`, `List-Id` and
+   *   `X-Original-From` as they are on the message. No network.
    * - `"strict"`: additionally run cryptographic verification via `mailauth`.
    *   Does DNS lookups and is slower; only use when the receiving server is
    *   not trusted to have verified the chain for you.
+   *
+   * Neither mode verifies forwarded mail on its ARC headers alone: see
+   * {@link MailServerOptions.trusted}.
    */
   verify?: "off" | "headers" | "strict";
+
+  /**
+   * The servers whose statements about a message are believed. Without it, a
+   * forwarded message is verified only when its `From:` address is unchanged
+   * and passes DMARC on arrival.
+   *
+   * - `servers`: the names your receiving server writes
+   *   `Authentication-Results` under. Needed for ARC with `verify: "headers"`.
+   * - `forwarders`: the ARC signing domains believed about the original
+   *   sender. Needed for ARC in both modes.
+   *
+   * @example
+   * ```ts
+   * // A Google Workspace mailbox that receives Google Groups mail
+   * mail('INBOX', {
+   *   trusted: { servers: ['mx.google.com'], forwarders: ['google.com'] },
+   * })
+   * ```
+   */
+  trusted?: MailTrusted;
 
   /**
    * How to handle a per-message MIME parse failure (`mailparser`'s

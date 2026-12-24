@@ -80,7 +80,12 @@ describe("mail strict verification across runtimes", () => {
       reason: "",
       authentication: { dkim: "none", spf: "none", dmarc: "none", arc: "none" },
     };
-    const verified = await verifyStrict(source, sender);
+    const verified = await verifyStrict(source, sender, {
+      isAuthor: true,
+      ambiguousAuthor: false,
+      attested: false,
+      forwarders: new Set(),
+    });
 
     expect(verified.authentication.dkim).toBe("pass");
   });
