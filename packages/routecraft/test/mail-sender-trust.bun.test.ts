@@ -314,6 +314,34 @@ describe("trust in direct mail", () => {
   });
 
   /**
+   * @case Without a named server a header verifies nothing and can still fail a message
+   * @preconditions Direct mail with dmarc=pass and with dmarc=fail, and a sealed list post that fails DMARC, with no `servers`
+   * @expectedResult The pass is unverified and says why, the failures are failed, and the reported verdict is unchanged
+   */
+  test("verifies nothing until a server is named", () => {
+    const direct = (result: string) =>
+      analyzeHeaders(
+        read([
+          `Authentication-Results: mx.receiver.test; ${result} header.from=partner.test`,
+          "From: jane@partner.test",
+        ]),
+      );
+
+    const passed = direct("dmarc=pass");
+    expect(passed.trust).toBe("unverified");
+    expect(passed.reason).toBe("direct-no-trusted-server");
+    expect(passed.authentication.dmarc).toBe("pass");
+
+    expect(direct("dmarc=fail").trust).toBe("failed");
+    expect(
+      analyzeHeaders(
+        read(listPost({ results: "mx.receiver.test; arc=pass; dmarc=fail" })),
+        { forwarders: ["lists.test"] },
+      ).trust,
+    ).toBe("failed");
+  });
+
+  /**
    * @case An empty list of servers believes no server
    * @preconditions dmarc=pass on direct mail, `servers` empty or blank
    * @expectedResult trust "unverified"
@@ -344,6 +372,7 @@ describe("trust in direct mail", () => {
         `Authentication-Results: mx.receiver.test; ${result}`,
         "From: jane@mail.partner.test",
       ]),
+      { servers: ["mx.receiver.test"] },
     );
 
     expect(sender.trust).toBe(expected);
@@ -358,7 +387,7 @@ describe("trust in direct mail", () => {
     'Acme 5" pipes <jane@partner.test>',
     "Acme (x <jane@partner.test>",
   ])("reads the address of %j without verifying it", (from) => {
-    const sender = analyzeHeaders(read([PASS, `From: ${from}`]));
+    const sender = analyzeHeaders(read([PASS, `From: ${from}`]), TRUSTED);
 
     expect(sender.address).toBe("jane@partner.test");
     expect(sender.trust).toBe("unverified");
@@ -416,7 +445,7 @@ describe("trust in direct mail", () => {
     [["From: ann@[third.test] <jane@partner.test>"]],
     [['From: "ann"@third.test;"jane"@partner.test, jane@partner.test']],
   ])("does not verify %j", (from) => {
-    const sender = analyzeHeaders(read([PASS, ...from]));
+    const sender = analyzeHeaders(read([PASS, ...from]), TRUSTED);
 
     expect(sender.trust).toBe("unverified");
     expect(sender.reason).toBe("direct-ambiguous-author");

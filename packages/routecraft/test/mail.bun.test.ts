@@ -1371,6 +1371,38 @@ describe("Mail Adapter", () => {
     });
 
     /**
+     * @case A source that can verify no sender says so when it starts
+     * @preconditions Three polling sources: default options, a named server, and verify "off"
+     * @expectedResult One info line, for the folder of the first
+     */
+    test("logs at start that no mail server is named", async () => {
+      const source = (folder: string, options: Partial<MailServerOptions>) =>
+        craft()
+          .id(folder)
+          .from(
+            mail(folder, {
+              host: "i.test",
+              auth: { user: "me", pass: "p" },
+              pollInterval: 60_000,
+              ...options,
+            }),
+          )
+          .to(spy());
+      t = await testContext()
+        .routes([
+          source("Unnamed", {}),
+          source("Named", { trusted: { servers: ["mx.receiver.test"] } }),
+          source("Off", { verify: "off" }),
+        ])
+        .build();
+      await t.startAndWaitReady();
+      const lines = t.contextLogger.info.mock.calls.filter((call) =>
+        String(call[1]).includes("trusted.servers"),
+      );
+      expect(lines.map((call) => call[0])).toEqual([{ folder: "Unnamed" }]);
+    });
+
+    /**
      * @case Options a read-only folder cannot honour are refused
      * @preconditions readOnly with markSeen: true; a readOnly source without pollInterval
      * @expectedResult RC5003 for both: at construction for the first, when the source subscribes for the second, naming readOnly
@@ -3597,7 +3629,7 @@ describe("Mail Adapter", () => {
           "Authentication-Results: mx.example.com; dkim=pass header.i=@stripe.com; spf=pass; dmarc=pass header.from=stripe.com",
         ]),
       );
-      const sender = analyzeHeaders(headers);
+      const sender = analyzeHeaders(headers, { servers: ["mx.example.com"] });
       expect(sender.forwardType).toBe("direct");
       expect(sender.trust).toBe("verified");
       expect(sender.address).toBe("billing@stripe.com");
@@ -3624,7 +3656,7 @@ describe("Mail Adapter", () => {
           "Authentication-Results: mx.google.com; dkim=pass header.i=@example.com; spf=pass; dmarc=pass header.from=example.com",
         ]),
       );
-      const sender = analyzeHeaders(headers);
+      const sender = analyzeHeaders(headers, { servers: ["mx.google.com"] });
       expect(sender.forwardType).toBe("direct");
       expect(sender.trust).toBe("verified");
       expect(sender.address).toBe("jane@example.com");
@@ -3649,7 +3681,7 @@ describe("Mail Adapter", () => {
           "Authentication-Results: mx.google.com; dkim=pass header.i=@learn.mail.monday.com; spf=pass; dmarc=pass header.from=monday.com",
         ]),
       );
-      const sender = analyzeHeaders(headers);
+      const sender = analyzeHeaders(headers, { servers: ["mx.google.com"] });
       expect(sender.forwardType).toBe("direct");
       expect(sender.trust).toBe("verified");
       expect(sender.address).toBe("team@learn.mail.monday.com");
@@ -3746,7 +3778,7 @@ describe("Mail Adapter", () => {
           "Authentication-Results: mx.personal.com; arc=pass; dkim=pass; dmarc=pass header.from=stripe.com",
         ]),
       );
-      const sender = analyzeHeaders(headers);
+      const sender = analyzeHeaders(headers, { servers: ["mx.personal.com"] });
       expect(sender.forwardType).toBe("auto-forward");
       expect(sender.address).toBe("billing@stripe.com");
       expect(sender.trust).toBe("verified");

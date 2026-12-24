@@ -71,9 +71,11 @@ export interface MailSender extends EmailAddress {
 export interface MailTrusted {
   /**
    * Names your receiving mail server signs its `Authentication-Results` with,
-   * the first word of that header (`mx.google.com`). When set, results under
-   * any other name are ignored. List only a server that removes incoming
-   * headers carrying its own name (RFC 8601 section 5), as mail providers do.
+   * the first word of that header (`mx.google.com`). Results under any other
+   * name are ignored. With none named, a header can fail a message and never
+   * verify one, since nothing says who wrote it. List only a server that
+   * removes incoming headers carrying its own name (RFC 8601 section 5), as
+   * mail providers do.
    */
   servers?: readonly string[];
   /**
@@ -657,10 +659,10 @@ export function judgeTrust(
  * Derive a {@link MailSender} from the auth-relevant headers of a received
  * message. Pure function, no I/O.
  *
- * The topmost `Authentication-Results`
- * is taken as the receiving server's own, or, once `trusted.servers` is set,
- * only those that carry a listed name. ARC headers verify a forwarded message only
- * together with {@link MailTrusted.forwarders}.
+ * Only an `Authentication-Results` header under a name in `trusted.servers`
+ * can verify a message. With no server named, the topmost one is still read,
+ * and can only fail it. ARC headers verify a forwarded message only together
+ * with {@link MailTrusted.forwarders}.
  *
  * @param headers - Lowercased header map, as returned by {@link extractAnalysisHeaders}.
  * @param trusted - The servers whose statements about a message are believed.
@@ -791,7 +793,7 @@ export function analyzeSender(
     forwarders,
   };
 
-  const { trust, outcome } = judgeTrust(
+  const judged = judgeTrust(
     { forwardType, domain: resolvedAddress.domain },
     evidence,
     {
@@ -802,6 +804,11 @@ export function analyzeSender(
       signers: [...chain.sets.values()].map((set) => set.sealer),
     },
   );
+  // A pass is worth nothing until the server that reports it is named.
+  const { trust, outcome } =
+    judged.trust === "verified" && !servers
+      ? ({ trust: "unverified", outcome: "no-trusted-server" } as const)
+      : judged;
   const prefix =
     forwardType === "mailing-list"
       ? "list-forward"

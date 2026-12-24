@@ -1,7 +1,7 @@
 import type { Logger } from "../../logger.ts";
 
 /** What the mail fetch and poll helpers log through. */
-export type MailLogger = Pick<Logger, "debug" | "warn">;
+export type MailLogger = Pick<Logger, "debug" | "info" | "warn">;
 import type { CraftContext } from "../../context.ts";
 import { port } from "../../kernel/port.ts";
 import type { Exchange, ExchangeHeaders } from "../../exchange.ts";
