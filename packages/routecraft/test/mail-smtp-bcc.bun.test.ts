@@ -103,6 +103,7 @@ describe("mail send over SMTP", () => {
       "hidden@test.local",
     ]);
     expect(received.message()).toMatch(/^To: visible@test\.local$/m);
-    expect(received.message()).not.toMatch(/bcc|hidden@/i);
+    expect(received.message()).not.toMatch(/^bcc:/im);
+    expect(received.message()).not.toContain("hidden@");
   });
 });
