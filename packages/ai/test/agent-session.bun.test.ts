@@ -927,6 +927,54 @@ describe("agent sessions", () => {
   });
 
   /**
+   * @case The events of a run name its conversation, on every kind of turn
+   * @preconditions Session "s": Alice's turn is held in the slow tool, Bob's message queues, and the boundary turn answers it on Alice's exchange. Session "f": one turn whose model call fails. Then a run of the same agent on a route without a session
+   * @expectedResult started, finished and usage carry "s" on both turns, started and error carry "f", the boundary turn reports the exchange of the turn that deferred, and the run without a session has no session key
+   */
+  test("run events carry the session", async () => {
+    t = await contextWith(new MemoryDeferralStore(), spy()).build();
+    const seen: Array<{ name: string; details: Record<string, unknown> }> = [];
+    for (const name of ["started", "finished", "usage", "error"] as const) {
+      t.ctx.on(`route:agent:${name}`, ({ details }) => {
+        seen.push({ name, details: { ...details } });
+      });
+    }
+    await t.startAndWaitReady();
+    llm.script.push({ toolCalls: [{ toolName: "slow" }] }, { text: "done" });
+    const first = send(t, { session: "s", message: "start" }, "alice");
+    await waitForEntry(1);
+    await send(t, { session: "s", message: "bob says hi" }, "bob");
+    llm.script.push({ text: "hello bob" });
+    release!();
+    await first;
+    await until(() => seen.filter((e) => e.name === "usage").length === 2);
+    await t.ctx.getRouteById("chat")!.drain();
+    expect(seen.map((e) => [e.name, e.details["session"]])).toEqual([
+      ["started", "s"],
+      ["finished", "s"],
+      ["usage", "s"],
+      ["started", "s"],
+      ["finished", "s"],
+      ["usage", "s"],
+    ]);
+    expect(seen[3]!.details["exchangeId"]).toBe(seen[0]!.details["exchangeId"]);
+
+    seen.length = 0;
+    llm.script.push({ fail: "provider is down" });
+    await send(t, { session: "f", message: "hi" }).catch(() => undefined);
+    expect(seen.map((e) => [e.name, e.details["session"]])).toEqual([
+      ["started", "f"],
+      ["error", "f"],
+    ]);
+
+    seen.length = 0;
+    llm.script.push({ text: "plain" });
+    await new CraftClient(t.ctx).sendDirect("plain", { message: "hi" });
+    expect(seen.map((e) => e.name)).toEqual(["started", "finished", "usage"]);
+    expect(seen.some((e) => "session" in e.details)).toBe(false);
+  });
+
+  /**
    * @case The session records who started it, and a later caller does not change that
    * @preconditions Alice's message starts the session; Bob's message runs the next turn
    * @expectedResult The summary reports owner "alice" after both turns, and Bob's own message, having started its turn, is delivered as a plain string under his turn

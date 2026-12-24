@@ -129,17 +129,23 @@ export type McpGrantEvent = {
 export type McpToolMount = { mount?: string };
 
 /**
- * What every tool-call event carries.
- *
- * `session` names the conversation the call was made in, when the agent
- * was dispatched with one. A session's boundary turn runs on the exchange
- * that deferred, which may be an earlier caller's, so the exchange identity
- * alone cannot say which conversation a call belongs to; the session can.
+ * Names the conversation an agent event belongs to, when the agent was
+ * dispatched with one. A session's boundary turn runs on the exchange that
+ * deferred, which may be an earlier caller's, so the exchange identity alone
+ * cannot say which conversation it is; the session can.
  */
-type ToolCallScoped = ExchangeScoped & {
+type SessionScoped = ExchangeScoped & { session?: string };
+
+/** What every tool-call event carries. */
+type ToolCallScoped = SessionScoped & {
   toolCallId: string;
   toolName: string;
-  session?: string;
+};
+
+/** What every event about an agent run as a whole carries. */
+type AgentRunScoped = SessionScoped & {
+  agentName?: string;
+  model: string;
 };
 
 /**
@@ -161,9 +167,7 @@ declare module "@routecraft/routecraft" {
      * subscription made with `{ snapshots: true }`; the telemetry sink makes
      * one, and persists them, only when snapshot capture is on.
      */
-    "route:agent:started": ExchangeScoped & {
-      agentName?: string;
-      model: string;
+    "route:agent:started": AgentRunScoped & {
       toolNames: string[];
       maxTurns: number;
     };
@@ -238,9 +242,7 @@ declare module "@routecraft/routecraft" {
       _snapshot?: { error: unknown };
       duration: number;
     };
-    "route:agent:finished": ExchangeScoped & {
-      agentName?: string;
-      model: string;
+    "route:agent:finished": AgentRunScoped & {
       finishReason: string;
       inputTokens?: number;
       outputTokens?: number;
@@ -279,9 +281,7 @@ declare module "@routecraft/routecraft" {
      * Cache fields are present only when the provider reports them (e.g.
      * Anthropic with prompt caching enabled).
      */
-    "route:agent:usage": ExchangeScoped & {
-      agentName?: string;
-      model: string;
+    "route:agent:usage": AgentRunScoped & {
       inputTokens?: number;
       outputTokens?: number;
       totalTokens?: number;
@@ -290,9 +290,7 @@ declare module "@routecraft/routecraft" {
       /** Who the run ran for, when its exchange carries a principal. */
       principal?: PrincipalRef;
     };
-    "route:agent:error": ExchangeScoped & {
-      agentName?: string;
-      model: string;
+    "route:agent:error": AgentRunScoped & {
       error: unknown;
     };
 
