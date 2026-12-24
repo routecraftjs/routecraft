@@ -258,6 +258,14 @@ if (/\bpino\b/.test(types.replace(/\/\*[\s\S]*?\*\//g, ""))) {
   process.exit(1);
 }
 
+// pino is a dev dependency: a bundle that imports it fails for everyone else.
+if (/(?:from|import|import\s*\(|require\s*\()\s*["']pino["']/.test(bundle)) {
+  console.error(
+    `verify-dist: ${entry} imports pino, which consumers do not have installed.`,
+  );
+  process.exit(1);
+}
+
 console.log(
   `verify-dist: ${entry} registers ${expected.length} config appliers (${expected.join(", ")}) and ${found.shipped} shipped plugins.`,
 );

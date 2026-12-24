@@ -135,7 +135,7 @@ The checklists below apply to **packages that ship code**: anything under `packa
 > `packages/ai/src/mcp/` (`oauth.ts`, `userinfo.ts`, `connect.ts`, `consent.ts` and the modules split from it (`pending-sign-ins.ts`, `vendor-return.ts`, `connection-listing.ts`, `grant-support.ts`, `upstream-account.ts`), `browser-identity.ts`).
 
 - [ ] Changes are reviewed against `.standards/security.md`. Any relaxation (algorithm allowlist, `iss` / `aud` requirement, `exp` requirement, `sub` invariant, HTTPS-in-production guard, fail-closed posture) includes the rationale, a bounding test, and a docs update -- see § 9 of the standard
-- [ ] Bearer tokens are not logged anywhere: not in pino bindings, not in event payloads, not in error causes, not as cache keys (hash with SHA-256 if you need a key)
+- [ ] Bearer tokens are not logged anywhere: not in log bindings, not in event payloads, not in error causes, not as cache keys (hash with SHA-256 if you need a key)
 - [ ] New in-memory token-keyed caches have a hard upper bound and in-flight coalescing (mirror `UserinfoCache` in `packages/ai/src/mcp/userinfo.ts`)
 - [ ] New cryptographic dependencies load via `loadOptionalPeer`; missing-peer reports as `RC5017` with an install hint
 - [ ] If a new error code is added in the auth surface, it is distinct enough that clients can react meaningfully (refresh vs deny vs investigate); collapse only when the action is identical

@@ -5,7 +5,7 @@
  * the whole process to auto-install: every bare import, the CLI's own
  * included, resolves into Bun's download cache instead of the CLI's install.
  * A lone file given to `craft run` then loads a second, cached copy of core
- * that can find neither its optional peers nor pino's worker dependencies.
+ * that cannot find its optional peers.
  *
  * So outside a project, meaning anywhere core is not installed, the CLI
  * starts itself again with `--no-install` and a `NODE_PATH` of the working

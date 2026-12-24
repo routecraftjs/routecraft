@@ -39,7 +39,7 @@ function mockExchange<T = unknown>(body: T): Exchange<T> {
       fatal: mock(),
     },
     // Cast via unknown: a minimal literal stands in for a full Exchange
-    // (missing the derived principal accessor and pino logger internals).
+    // (missing the derived principal accessor and logger internals).
   } as unknown as Exchange<T>;
 }
 

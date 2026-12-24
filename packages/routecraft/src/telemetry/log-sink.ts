@@ -1,13 +1,13 @@
 import { isSpanContextValid, type SpanContext } from "@opentelemetry/api";
-import { pino } from "pino";
 import {
   DEFAULT_REDACT,
   LOG_LEVELS,
-  serializeError,
   type LogBindings,
   type Logger,
   type LogLevel,
 } from "../logger.ts";
+import { LineFormat } from "../shared/log-line.ts";
+import { Redaction } from "../shared/log-redaction.ts";
 import type { Counter } from "./meter.ts";
 import type { SqliteLogWriter } from "./sqlite-log-writer.ts";
 
@@ -74,44 +74,34 @@ export interface LogSinkHost {
   spanOf(exchangeId: string): SpanContext | undefined;
 }
 
-type SerializerOutput = { line: string };
-
-/** The ways a redaction path can name the message of a printed line. */
-const MESSAGE_PATHS = new Set(["msg", '["msg"]', "['msg']", "[`msg`]"]);
+/** How a stored line is written, and from which level on. */
+interface LineSerializer {
+  readonly format: LineFormat;
+  readonly level: LogLevel;
+}
 
 /**
- * The serializer behind the sink: a pino logger, so a stored line reads as
- * the printed one does, with the same redaction syntax and error format.
+ * The serializer behind the sink: the printed line's format under other
+ * keys, so a stored line reads as the printed one does, with the same
+ * redaction and error format.
  *
  * @throws When a redaction path is not valid
  */
 export function lineSerializer(
   level: LogLevel,
   redact: readonly string[],
-): { readonly logger: Logger; readonly output: SerializerOutput } {
-  const output: SerializerOutput = { line: "" };
-  const paths = new Set([...DEFAULT_REDACT, ...redact]);
-  // The message has another key here than in the line these paths are for.
-  if (redact.some((path) => MESSAGE_PATHS.has(path))) {
-    paths.add(`["${LINE.body}"]`);
-  }
-  const logger = pino(
-    {
-      level,
-      base: null,
-      timestamp: () => `,"${LINE.timestamp}":"${new Date().toISOString()}"`,
+): LineSerializer {
+  return {
+    level,
+    format: new LineFormat({
+      levelKey: LINE.level,
+      timeKey: LINE.timestamp,
+      now: () => `"${new Date().toISOString()}"`,
       messageKey: LINE.body,
-      formatters: { level: (label) => ({ [LINE.level]: label }) },
-      serializers: { err: serializeError },
-      redact: [...paths],
-    },
-    {
-      write(line: string) {
-        output.line = line;
-      },
-    },
-  );
-  return { logger, output };
+      redaction: new Redaction([...DEFAULT_REDACT, ...redact]),
+      strict: true,
+    }),
+  };
 }
 
 function textOf(value: unknown): string | undefined {
@@ -158,12 +148,12 @@ const NO_SCOPE: Scope = {
  */
 export class LogStoreSink implements Logger {
   readonly #host: LogSinkHost;
-  readonly #serializer: ReturnType<typeof lineSerializer>;
+  readonly #serializer: LineSerializer;
   readonly #scope: Scope;
 
   constructor(
     host: LogSinkHost,
-    serializer: ReturnType<typeof lineSerializer>,
+    serializer: LineSerializer,
     scope: Scope = NO_SCOPE,
   ) {
     this.#host = host;
@@ -175,8 +165,8 @@ export class LogStoreSink implements Logger {
     return new LogStoreSink(
       this.#host,
       {
-        logger: this.#serializer.logger.child(bindings),
-        output: this.#serializer.output,
+        level: this.#serializer.level,
+        format: this.#serializer.format.bind(bindings),
       },
       scopeOf(bindings, this.#scope),
     );
@@ -185,7 +175,7 @@ export class LogStoreSink implements Logger {
   isLevelEnabled(level: LogLevel): boolean {
     return (
       this.#host.writer.open &&
-      this.#serializer.logger.isLevelEnabled(level) &&
+      SEVERITY_NUMBERS[level] >= SEVERITY_NUMBERS[this.#serializer.level] &&
       this.#wants(this.#scope)
     );
   }
@@ -233,11 +223,7 @@ export class LogStoreSink implements Logger {
         scope = scopeOf(first, scope);
         if (!this.#wants(scope)) return;
       }
-      const { logger, output } = this.#serializer;
-      if (typeof first === "string") logger[level](first);
-      else logger[level](first, message as string);
-      const line = output.line;
-      output.line = "";
+      const line = this.#serializer.format.line(level, first, message);
       const span =
         scope.exchangeId === undefined
           ? undefined

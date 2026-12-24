@@ -477,12 +477,11 @@ withEnvironment(
  * asynchronous when it is a pipe, and `process.exit` discards whatever is
  * still queued, so `craft exec --format json | jq` would lose the tail of a
  * large result. Exiting from the write callback is what makes the payload
- * whole; the exit itself stays deferred so pino/sonic-boom can finish
- * initialising.
+ * whole.
  */
 function settle(result: CommandResult): void {
   void report(result).then(() => {
-    setImmediate(() => process.exit(result.code));
+    process.exit(result.code);
   });
 }
 

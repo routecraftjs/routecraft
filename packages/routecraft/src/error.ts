@@ -935,7 +935,7 @@ export class RoutecraftError extends Error {
   }
 
   /**
-   * Used by pino and other serializers so log output includes rc, message, suggestion, docs, causeMessage, causeStack as searchable fields.
+   * What `JSON.stringify` writes, so output includes rc, message, suggestion, docs, causeMessage, causeStack as searchable fields.
    */
   toJSON(): Record<string, unknown> {
     const causeMessage =

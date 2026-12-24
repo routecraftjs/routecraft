@@ -6,11 +6,9 @@ import {
   existsSync,
   rmdirSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join, resolve, isAbsolute, basename } from "node:path";
-import { homedir } from "node:os";
 import { isatty } from "node:tty";
-import { pino, stdSerializers } from "pino";
 import type { Route } from "./route.ts";
 import {
   type Exchange,
@@ -22,6 +20,9 @@ import { isCraftContext, isRoute, isExchange } from "./brand.ts";
 import { isThenable } from "./shared/thenable.ts";
 import { CREDENTIAL_HEADERS } from "./shared/credential-headers.ts";
 import type { CraftContext } from "./context.ts";
+import { destinationFor } from "./shared/log-destination.ts";
+import { LineFormat } from "./shared/log-line.ts";
+import { Redaction } from "./shared/log-redaction.ts";
 import { prettyLine } from "./shared/pretty-line.ts";
 import { rcError } from "./error.ts";
 
@@ -153,38 +154,6 @@ export const DEFAULT_REDACT: readonly string[] = [
   'headers["routecraft.http.cookies"]',
 ];
 
-/**
- * Serialize a logged error, collapsing a cause that only repeats the message.
- *
- * pino appends a cause's message to the error's own, which is what you want
- * when they differ: "Adapter operation failed: the socket closed" says more
- * than either half. The framework routinely makes them identical, because
- * `processError` wraps an arbitrary throw as `RC5001` and takes the thrown
- * message as its own while keeping the original as the cause for its stack.
- * The reader then gets the same sentence twice, joined by a colon, on every
- * adapter failure and on the longest messages worst:
- *
- *     "The socket connection was closed unexpectedly...: The socket
- *      connection was closed unexpectedly..."
- *
- * Only the exact duplicate is collapsed. A cause that says something the
- * error does not is still appended, and nothing here changes any error's own
- * `message`, which is what the rest of the framework reads.
- *
- * @internal Exported for tests.
- */
-export function serializeError(error: unknown): unknown {
-  const serialized = stdSerializers.err(
-    error as Parameters<typeof stdSerializers.err>[0],
-  );
-  const cause = (error as { cause?: unknown } | null | undefined)?.cause;
-  if (!(cause instanceof Error)) return serialized;
-  if (serialized.message === `${cause.message}: ${cause.message}`) {
-    serialized.message = cause.message;
-  }
-  return serialized;
-}
-
 /** @internal */
 export function isThreshold(value: unknown): value is LogThreshold {
   return (THRESHOLDS as readonly unknown[]).includes(value);
@@ -259,16 +228,8 @@ export function logFileDiversion(): LogFileDiversion | undefined {
   return diversion;
 }
 
-type Destination = ReturnType<typeof pino.destination>;
-
-/**
- * Written synchronously, which is pino's standard mode: a line is on its
- * way out when the call returns, so none is lost to a process that exits
- * right after, and `flush` has nothing to wait for.
- */
-function destinationFor(fd: number): Destination {
-  return pino.destination({ dest: fd, sync: true });
-}
+/** Where a logger puts its lines, one call each. */
+type Destination = (line: string) => void;
 
 /**
  * Open where the lines go: the named file, or the standard stream. An
@@ -315,14 +276,10 @@ function wantsColour(fd: 1 | 2): boolean {
 }
 
 /** A standard stream that gets each line laid out for a person. */
-function prettyDestination(fd: 1 | 2): { write(line: string): void } {
-  const stream = destinationFor(fd);
+function prettyDestination(fd: 1 | 2): Destination {
+  const write = destinationFor(fd);
   const colour = wantsColour(fd);
-  return {
-    write(line) {
-      stream.write(prettyLine(line, colour));
-    },
-  };
+  return (line) => write(prettyLine(line, colour));
 }
 
 /**
@@ -337,7 +294,7 @@ export function assertRedactPaths(
 ): void {
   for (const path of paths) {
     try {
-      pino({ redact: [path] }, { write: () => {} });
+      new Redaction([path]);
     } catch (error: unknown) {
       throw rcError("RC5003", error, {
         message: `${option} holds a path that is not valid: ${JSON.stringify(path)}.`,
@@ -348,8 +305,83 @@ export function assertRedactPaths(
   }
 }
 
-/** The redaction paths of every logger built here and of its children, for {@link redactPathsOf}. */
-const REDACT_PATHS = new WeakMap<Logger, readonly string[]>();
+const NOT_WRITTEN: LogFn = () => {};
+
+/**
+ * The logger built here. The levels are properties, not methods, so one can
+ * be passed around without its logger, and a level that is off costs a call
+ * that does nothing.
+ */
+class LineLogger implements Logger {
+  readonly #format: LineFormat;
+  readonly #write: Destination;
+  readonly #levels: ReadonlySet<LogLevel>;
+  readonly redact: readonly string[];
+
+  readonly trace: LogFn;
+  readonly debug: LogFn;
+  readonly info: LogFn;
+  readonly warn: LogFn;
+  readonly error: LogFn;
+  readonly fatal: LogFn;
+
+  constructor(
+    format: LineFormat,
+    write: Destination,
+    levels: ReadonlySet<LogLevel>,
+    redact: readonly string[],
+  ) {
+    this.#format = format;
+    this.#write = write;
+    this.#levels = levels;
+    this.redact = redact;
+    this.trace = this.#at("trace");
+    this.debug = this.#at("debug");
+    this.info = this.#at("info");
+    this.warn = this.#at("warn");
+    this.error = this.#at("error");
+    this.fatal = this.#at("fatal");
+  }
+
+  child(bindings: LogBindings): Logger {
+    let format = this.#format;
+    try {
+      format = format.bind(bindings);
+    } catch {
+      // Bindings that cannot even be listed. The child still logs.
+    }
+    return new LineLogger(format, this.#write, this.#levels, this.redact);
+  }
+
+  bindings(): LogBindings {
+    return this.#format.bindings();
+  }
+
+  isLevelEnabled(level: LogLevel): boolean {
+    return this.#levels.has(level);
+  }
+
+  #at(level: LogLevel): LogFn {
+    if (!this.#levels.has(level)) return NOT_WRITTEN;
+    return (first: LogBindings | string, message?: string) =>
+      this.#log(level, first, message);
+  }
+
+  #log(
+    level: LogLevel,
+    first: LogBindings | string,
+    message: string | undefined,
+  ): void {
+    let line: string;
+    try {
+      line = this.#format.line(level, first, message);
+    } catch {
+      // Fields that cannot even be listed. What was said still goes out.
+      line = this.#format.line(level, message ?? "[Unreadable]");
+    }
+    this.#write(line);
+  }
+}
 
 /**
  * The paths a logger Routecraft built redacts, defaults included; undefined
@@ -358,12 +390,12 @@ const REDACT_PATHS = new WeakMap<Logger, readonly string[]>();
  * @internal
  */
 export function redactPathsOf(logger: Logger): readonly string[] | undefined {
-  return REDACT_PATHS.get(logger);
+  return logger instanceof LineLogger ? logger.redact : undefined;
 }
 
 /**
- * What a logger binds to every line, for a pino logger or one with pino's
- * `bindings()`. The process id and host name are left out: they are the
+ * What a logger binds to every line, for one with a `bindings()` that says
+ * so, as pino's does. The process id and host name are left out: they are the
  * printed line's, not the application's.
  *
  * @internal
@@ -391,30 +423,35 @@ function build(
   diverted?: (reason: string) => void,
 ): Logger {
   assertRedactPaths(options.redact ?? [], redactOption);
-  const redact = [...new Set([...DEFAULT_REDACT, ...(options.redact ?? [])])];
-  const settings = {
-    level: options.level ?? "warn",
-    formatters: {
-      level(label: string) {
-        return { level: label };
-      },
-    },
-    serializers: { err: serializeError },
-    redact,
-    onChild: (child: Logger) => void REDACT_PATHS.set(child, redact),
-  };
-  const fd = options.stream === "stderr" ? 2 : 1;
-  if (options.pretty === true && options.file === undefined) {
-    const logger = pino(settings, prettyDestination(fd));
-    REDACT_PATHS.set(logger, redact);
-    return logger;
+  const level = options.level ?? "warn";
+  if (!isThreshold(level)) {
+    throw rcError("RC5003", undefined, {
+      message: `createLogger({ level }) must be one of ${THRESHOLDS.join(", ")}; received ${JSON.stringify(level)}.`,
+    });
   }
+  const redact = [...new Set([...DEFAULT_REDACT, ...(options.redact ?? [])])];
+  const format = new LineFormat({
+    levelKey: "level",
+    timeKey: "time",
+    now: () => String(Date.now()),
+    messageKey: "msg",
+    redaction: new Redaction(redact),
+    strict: false,
+  }).bind({ pid: process.pid, hostname: hostname() });
+  const fd = options.stream === "stderr" ? 2 : 1;
   let reason: string | undefined;
-  const logger = pino(
-    settings,
-    openDestination(options.file, fd, (why) => (reason = why)),
+  const write =
+    options.pretty === true && options.file === undefined
+      ? prettyDestination(fd)
+      : openDestination(options.file, fd, (why) => (reason = why));
+  const logger = new LineLogger(
+    format,
+    write,
+    new Set(
+      level === "silent" ? [] : LOG_LEVELS.slice(LOG_LEVELS.indexOf(level)),
+    ),
+    redact,
   );
-  REDACT_PATHS.set(logger, redact);
   if (reason !== undefined) {
     logger.warn(
       { file: options.file, reason },
@@ -433,7 +470,7 @@ function build(
  *
  * @param options - Level, destination, redaction and format
  * @returns A logger to hand to `defineProject({ logger })` or a context
- * @throws RC5003 when `redact` holds a path that is not valid
+ * @throws RC5003 when `level` is not a level, or `redact` holds a path that is not valid
  *
  * @example
  * ```typescript

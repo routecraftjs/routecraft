@@ -70,7 +70,7 @@ The codebase distinguishes three views of an exchange. They are intentionally se
 
 1. **External `Exchange<T>` type** (`packages/routecraft/src/exchange.ts`) -- the public API surface. Type-level only, no implementation. What user code (route steps, plugin authors) sees. Stable.
 2. **Internal `DefaultExchange<T>` class** (`packages/routecraft/src/exchange.ts`) -- the implementation. Stored fields are `body` and `headers`. Getters expose `id`/`logger` and the installed plugins' facets. Internal-only state (route binding, parse hook, dropped flag, startedAt) lives in the `EXCHANGE_INTERNALS` WeakMap, hidden from the external type by design.
-3. **Logger projection via `childBindings(ex)`** (`packages/routecraft/src/logger.ts`) -- a flat record (`{ contextId, route, correlationId, causationId?, exchangeId, auth.subject, auth.issuer }`) built for pino bindings. Different shape from the exchange itself; a deliberately denormalized view for log output.
+3. **Logger projection via `childBindings(ex)`** (`packages/routecraft/src/logger.ts`) -- a flat record (`{ contextId, route, correlationId, causationId?, exchangeId, auth.subject, auth.issuer }`) built for log bindings. Different shape from the exchange itself; a deliberately denormalized view for log output.
 
 Halt/continue serializes only the implementation class's stored fields. The log projection is rebuilt on demand on the resuming process.
 
