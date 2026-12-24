@@ -586,7 +586,7 @@ function isUnencryptedRefusal(error: unknown): boolean {
     ? /^(Server does not support STARTTLS|STARTTLS is not possible)/.test(
         error.message,
       )
-    : /^Error upgrading connection with STARTTLS|does not support required STARTTLS/.test(
+    : /^(Error upgrading connection with STARTTLS|EHLO failed but HELO does not support required STARTTLS)/.test(
         error.message,
       );
 }
