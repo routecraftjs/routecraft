@@ -345,11 +345,13 @@ export async function buildImapConfig(options: {
   host?: string;
   port?: number;
   secure?: boolean;
+  requireTLS?: boolean;
   auth?: MailCredentials;
 }): Promise<{
   host: string;
   port: number;
   secure: boolean;
+  doSTARTTLS?: true;
   auth: { user: string; pass: string } | { user: string; accessToken: string };
   logger: false;
 }> {
@@ -365,10 +367,13 @@ export async function buildImapConfig(options: {
         "Mail adapter auth is required. Set auth in account config or adapter options.",
     });
   }
+  const secure = options.secure ?? true;
   return {
     host: options.host,
     port: options.port ?? 993,
-    secure: options.secure ?? true,
+    secure,
+    // imapflow refuses the option together with `secure: true`.
+    ...(!secure && options.requireTLS !== false ? { doSTARTTLS: true } : {}),
     auth: hasAccessToken(options.auth)
       ? {
           user: options.auth.user,
@@ -483,6 +488,7 @@ export async function createSmtpTransport(
     });
   }
   const auth = smtpAuth(options.auth);
+  const secure = options.secure ?? true;
 
   const nodemailer = await loadOptionalPeer(() => import("nodemailer"), {
     consumer: "mail adapter",
@@ -491,13 +497,14 @@ export async function createSmtpTransport(
   return nodemailer.createTransport({
     host: options.host,
     port: options.port ?? 465,
-    secure: options.secure ?? true,
-    ...(options.requireTLS !== undefined
-      ? { requireTLS: options.requireTLS }
-      : {}),
+    secure,
+    ...(secure ? {} : { requireTLS: options.requireTLS ?? true }),
     auth,
   });
 }
+
+const UNENCRYPTED_HINT =
+  ". The connection is not encrypted, so it was closed before the password was sent. Use `secure: true` on the server's TLS port, or `requireTLS: false` for a local test server.";
 
 /** Expiry handed to nodemailer with every token, so it never reuses one. */
 const ALREADY_EXPIRED = 1;
@@ -539,12 +546,25 @@ export function isMailConfigError(error: unknown): boolean {
 }
 
 /**
+ * The IMAP response codes (RFC 5530) that say the credentials are refused.
+ * imapflow words every refused login "Command failed", a server that is only
+ * too busy to log anybody in included, so the code tells the two apart.
+ */
+const REFUSED_LOGIN: ReadonlySet<string> = new Set([
+  "AUTHENTICATIONFAILED",
+  "AUTHORIZATIONFAILED",
+  "EXPIRED",
+]);
+
+/**
  * Check whether an error is an authentication failure.
  */
 export function isMailAuthError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   // Already classed as a connection failure, whatever its text mentions.
   if (isRoutecraftError(error) && error.rc === "RC5010") return false;
+  const { serverResponseCode } = error as { serverResponseCode?: string };
+  if (REFUSED_LOGIN.has(serverResponseCode ?? "")) return true;
   const msg = error.message.toLowerCase();
   return (
     msg.includes("auth") ||
@@ -555,18 +575,43 @@ export function isMailAuthError(error: unknown): boolean {
 }
 
 /**
+ * Whether a connection was given up because it could not be encrypted with
+ * STARTTLS: the server did not offer it, or somebody on the path hid the offer.
+ */
+function isUnencryptedRefusal(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const { tlsFailed } = error as { tlsFailed?: boolean };
+  // imapflow marks every TLS failure the same way, so its text decides.
+  return tlsFailed === true
+    ? /^(Server does not support STARTTLS|STARTTLS is not possible)/.test(
+        error.message,
+      )
+    : /^(Error upgrading connection with STARTTLS|EHLO failed but HELO does not support required STARTTLS)/.test(
+        error.message,
+      );
+}
+
+/**
  * Throw a RoutecraftError for a mail connection or authentication failure.
  */
 export function throwMailConnectionError(
   error: unknown,
   protocol: "IMAP" | "SMTP",
 ): never {
-  const auth = isMailAuthError(error);
+  // The connection pool already named it.
+  if (
+    isRoutecraftError(error) &&
+    (error.rc === "RC5010" || error.rc === "RC5012")
+  ) {
+    throw error;
+  }
+  const unencrypted = isUnencryptedRefusal(error);
+  const auth = !unencrypted && isMailAuthError(error);
   throw rcError(
     auth ? "RC5012" : "RC5010",
     error instanceof Error ? error : undefined,
     {
-      message: `Mail adapter ${protocol} ${auth ? "authentication" : "connection"} failed: ${error instanceof Error ? error.message : String(error)}`,
+      message: `Mail adapter ${protocol} ${auth ? "authentication" : "connection"} failed: ${error instanceof Error ? error.message : String(error)}${unencrypted ? UNENCRYPTED_HINT : ""}`,
     },
   );
 }

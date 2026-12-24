@@ -51,8 +51,16 @@ export interface MailAccountImapConfig {
   host?: string;
   /** IMAP port (default 993) */
   port?: number;
-  /** Use TLS (default true) */
+  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS. */
   secure?: boolean;
+  /**
+   * With `secure: false`, refuse to log in unless the connection was
+   * upgraded with STARTTLS (default true). `false` goes on in clear text when
+   * the server does not offer it, so somebody on the network path can hide the
+   * offer and read the password: set it for a local test server only. No
+   * effect with `secure: true`.
+   */
+  requireTLS?: boolean;
   /** Authentication credentials */
   auth?: MailCredentials;
   /** Max concurrent IMAP connections for this account (default 3) */
@@ -67,12 +75,14 @@ export interface MailAccountSmtpConfig {
   host?: string;
   /** SMTP port (default 465) */
   port?: number;
-  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS when the server offers it. */
+  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS. */
   secure?: boolean;
   /**
    * With `secure: false`, refuse to log in or send unless the connection was
-   * upgraded with STARTTLS. Without it, somebody on the network path can hide
-   * the server's offer and read the password. No effect with `secure: true`.
+   * upgraded with STARTTLS (default true). `false` goes on in clear text when
+   * the server does not offer it, so somebody on the network path can hide the
+   * offer and read the password: set it for a local test server only. No
+   * effect with `secure: true`.
    */
   requireTLS?: boolean;
   /** Authentication credentials */
@@ -177,8 +187,16 @@ export interface MailServerOptions {
   host?: string;
   /** IMAP port (default 993) */
   port?: number;
-  /** Use TLS (default true) */
+  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS. */
   secure?: boolean;
+  /**
+   * With `secure: false`, refuse to log in unless the connection was
+   * upgraded with STARTTLS (default true). `false` goes on in clear text when
+   * the server does not offer it, so somebody on the network path can hide the
+   * offer and read the password: set it for a local test server only. No
+   * effect with `secure: true`.
+   */
+  requireTLS?: boolean;
   /** Authentication credentials */
   auth?: MailCredentials;
   /**
@@ -376,12 +394,14 @@ export interface MailClientOptions {
   host?: string;
   /** SMTP port (default 465) */
   port?: number;
-  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS when the server offers it. */
+  /** Use TLS from the first byte (default true). `false` starts in clear text and upgrades with STARTTLS. */
   secure?: boolean;
   /**
    * With `secure: false`, refuse to log in or send unless the connection was
-   * upgraded with STARTTLS. Without it, somebody on the network path can hide
-   * the server's offer and read the password. No effect with `secure: true`.
+   * upgraded with STARTTLS (default true). `false` goes on in clear text when
+   * the server does not offer it, so somebody on the network path can hide the
+   * offer and read the password: set it for a local test server only. No
+   * effect with `secure: true`.
    */
   requireTLS?: boolean;
   /** Authentication credentials */

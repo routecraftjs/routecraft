@@ -12,7 +12,11 @@ import type {
   MailClientOptions,
   MailCredentials,
 } from "./types.ts";
-import { buildImapConfig, createSmtpTransport } from "./shared.ts";
+import {
+  buildImapConfig,
+  createSmtpTransport,
+  throwMailConnectionError,
+} from "./shared.ts";
 import { loadOptionalPeer } from "../shared/optional-peer.ts";
 
 // ---------------------------------------------------------------------------
@@ -49,6 +53,7 @@ export class ImapPool {
     host?: string;
     port?: number;
     secure?: boolean;
+    requireTLS?: boolean;
     auth?: MailCredentials;
   };
 
@@ -56,6 +61,7 @@ export class ImapPool {
     host?: string;
     port?: number;
     secure?: boolean;
+    requireTLS?: boolean;
     auth?: MailCredentials;
     poolSize?: number;
   }) {
@@ -202,7 +208,11 @@ export class ImapPool {
       packageName: "imapflow",
     });
     const client = new ImapFlow(config);
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (error) {
+      throwMailConnectionError(error, "IMAP");
+    }
     return client;
   }
 }
@@ -334,6 +344,9 @@ export class MailClientManager {
 
     const auth = overrides.auth ?? acct?.imap?.auth;
     if (auth !== undefined) result.auth = auth;
+
+    const requireTLS = overrides.requireTLS ?? acct?.imap?.requireTLS;
+    if (requireTLS !== undefined) result.requireTLS = requireTLS;
 
     if (overrides.readOnly !== undefined) result.readOnly = overrides.readOnly;
     if (overrides.since !== undefined) result.since = overrides.since;
