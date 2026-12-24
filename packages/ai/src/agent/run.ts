@@ -715,6 +715,26 @@ export class AgentRun<T = unknown> {
   }
 
   /**
+   * What every event about this run as a whole carries, or `undefined` when
+   * the run has no exchange to report on. A session's boundary turn runs on
+   * the exchange that deferred, so `session` is what names its conversation.
+   *
+   * @internal
+   */
+  private runScope() {
+    const { dispatchIdentity: id, session, agentName, model } = this.input;
+    if (!id) return undefined;
+    return {
+      routeId: id.routeId,
+      exchangeId: id.exchangeId,
+      correlationId: id.correlationId,
+      ...(session !== undefined && { session: session.id }),
+      ...(agentName !== undefined && { agentName }),
+      model,
+    };
+  }
+
+  /**
    * Emit `route:agent:started` on the context bus at the start of
    * a dispatch. Carries the agent identity, resolved model, tool names,
    * and turn budget so observability consumers (the TUI) can show that
@@ -724,17 +744,10 @@ export class AgentRun<T = unknown> {
    * @internal
    */
   private emitStarted(maxTurns: number): void {
-    const id = this.input.dispatchIdentity;
-    const ctx = this.input.context;
-    if (!id) return;
-    ctx.emit("route:agent:started", {
-      routeId: id.routeId,
-      exchangeId: id.exchangeId,
-      correlationId: id.correlationId,
-      ...(this.input.agentName !== undefined && {
-        agentName: this.input.agentName,
-      }),
-      model: this.input.model,
+    const scope = this.runScope();
+    if (!scope) return;
+    this.input.context.emit("route:agent:started", {
+      ...scope,
       toolNames: this.input.tools.map((t) => t.name),
       maxTurns,
     });
@@ -777,27 +790,16 @@ export class AgentRun<T = unknown> {
    * @internal
    */
   private emitFinished(result: LlmResult, usage: LlmUsage | undefined): void {
-    const id = this.input.dispatchIdentity;
+    const scope = this.runScope();
     const ctx = this.input.context;
-    if (!id) return;
+    if (!scope) return;
     // Both runGenerate (sync) and runStreamGenerate (after awaiting
     // the SDK Promise) populate `result.finishReason` as a normalised
     // string. Falls back to "unknown" only when the provider didn't
     // report one.
     const finishReason = result.finishReason ?? "unknown";
-    const agentName =
-      this.input.agentName !== undefined
-        ? { agentName: this.input.agentName }
-        : {};
-    const identity = {
-      routeId: id.routeId,
-      exchangeId: id.exchangeId,
-      correlationId: id.correlationId,
-      ...agentName,
-      model: this.input.model,
-    };
     ctx.emit("route:agent:finished", {
-      ...identity,
+      ...scope,
       finishReason,
       ...(usage?.inputTokens !== undefined && {
         inputTokens: usage.inputTokens,
@@ -811,7 +813,7 @@ export class AgentRun<T = unknown> {
     });
     const principal = principalOf(this.input.exchange);
     ctx.emit("route:agent:usage", {
-      ...identity,
+      ...scope,
       ...(usage?.inputTokens !== undefined && {
         inputTokens: usage.inputTokens,
       }),
@@ -842,17 +844,10 @@ export class AgentRun<T = unknown> {
    * @internal
    */
   private emitError(err: unknown): void {
-    const id = this.input.dispatchIdentity;
-    const ctx = this.input.context;
-    if (!id) return;
-    ctx.emit("route:agent:error", {
-      routeId: id.routeId,
-      exchangeId: id.exchangeId,
-      correlationId: id.correlationId,
-      ...(this.input.agentName !== undefined && {
-        agentName: this.input.agentName,
-      }),
-      model: this.input.model,
+    const scope = this.runScope();
+    if (!scope) return;
+    this.input.context.emit("route:agent:error", {
+      ...scope,
       error: err,
     });
   }
