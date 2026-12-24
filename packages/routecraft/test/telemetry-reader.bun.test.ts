@@ -251,7 +251,7 @@ describe("telemetry reader never writes", () => {
       "2026-01-01T00:00:00.000Z",
       "c",
       "route:exchange:started",
-      '{"exchangeId":"e1"}',
+      '{"exchangeId":"e1","_snapshot":{"input":1}}',
     );
     const insert = db.prepare(
       "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
@@ -273,6 +273,9 @@ describe("telemetry reader never writes", () => {
     expect(reader.events({ exchangeId: "e1" }).items).toHaveLength(1);
     expect(reader.events({ correlationId: "e1" }).items).toHaveLength(1);
     expect(reader.snapshot("e1")).toBeNull();
+    expect(reader.eventSnapshots({ exchangeId: "e1" }).items).toMatchObject([
+      { snapshot: '{"input":1}' },
+    ]);
     reader.metrics();
     reader.traffic();
     reader.close();

@@ -17,7 +17,7 @@ function buildLines(call: ToolCallRow, maxWidth: number): string[] {
   if (call.hasInput && call.input !== null) {
     lines.push(...formatJson(call.input, maxWidth));
   } else {
-    lines.push("[Not captured - enable snapshots]");
+    lines.push("[Not stored: not captured, left out, or past its age]");
   }
   lines.push("");
   lines.push("OUTPUT");
@@ -28,7 +28,7 @@ function buildLines(call: ToolCallRow, maxWidth: number): string[] {
   } else if (call.status === "error") {
     lines.push("[No output - call errored]");
   } else {
-    lines.push("[Not captured - enable snapshots]");
+    lines.push("[Not stored: not captured, left out, or past its age]");
   }
   if (call.status === "error") {
     lines.push("");
@@ -36,10 +36,10 @@ function buildLines(call: ToolCallRow, maxWidth: number): string[] {
     if (call.error !== null) {
       lines.push(...formatJson(call.error, maxWidth));
     } else {
-      // Only the non-sensitive error class is persisted when snapshot
-      // capture is off (the message can echo the tool input).
+      // The error class stays when the message, which can echo the tool
+      // input, was not captured or is gone.
       lines.push(
-        `[${call.errorName ?? "Error"} - enable snapshots for details]`,
+        `[${call.errorName ?? "Error"} - details not captured, or past their age]`,
       );
     }
   } else if (call.error !== null) {

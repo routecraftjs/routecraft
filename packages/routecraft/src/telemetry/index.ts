@@ -19,6 +19,8 @@ export {
   type TelemetryStep,
   type TelemetryEventRecord,
   type TelemetrySnapshotRecord,
+  type TelemetryEventSnapshot,
+  type TelemetryEventSnapshotQuery,
   type TelemetryMetrics,
   type TelemetryEventQuery,
   type TelemetryTrafficQuery,
@@ -57,6 +59,7 @@ export type {
   TelemetrySqliteOptions,
   TelemetryLogOptions,
   TelemetryRetention,
+  TelemetrySnapshotOptions,
   TelemetryEvent,
 } from "./types.ts";
 export {

@@ -13,6 +13,7 @@ import {
   SETTLE_PARKED,
 } from "./schema.ts";
 import type { Logger } from "../logger.ts";
+import { parseWithoutSnapshots } from "./query-values.ts";
 import { ROLLUP_RESOLUTIONS, type RollupResolution } from "./meter.ts";
 
 /**
@@ -41,6 +42,8 @@ export interface RetentionMs {
   readonly exchanges?: number;
   readonly events?: number;
   readonly snapshots?: number;
+  /** The `_snapshot` part of event rows; absent or `0` keeps it with its event. */
+  readonly eventSnapshots?: number;
   /** Day rollups; minute and hour rollups are kept shorter still (see {@link ROLLUP_RESOLUTIONS}). */
   readonly rollups?: number;
   readonly logs?: number;
@@ -63,6 +66,13 @@ const PRUNE_BATCH = 200;
 
 /** How long a prune holds the thread before it pauses, give or take one batch. */
 const PRUNE_SLICE_MS = 20;
+
+/**
+ * How far ahead of this clock an event may be and still count as fresh.
+ * Further ahead is a clock that jumped, and one such row must not stop the
+ * payload walk for good.
+ */
+const CLOCK_SKEW_MS = 3_600_000;
 
 /** How many rows a batch picked, and the latest time it reached. */
 interface PickedBatch {
@@ -344,6 +354,9 @@ export class SqliteConnection {
           [snapshots],
         );
       }
+      if (retention.eventSnapshots) {
+        yield* this.stripPayloads(cutoff(retention.eventSnapshots)!);
+      }
     } catch (err) {
       try {
         this.db.exec("ROLLBACK");
@@ -468,6 +481,63 @@ export class SqliteConnection {
     }
   }
 
+  /** The last event {@link stripPayloads} is done with. */
+  private stripped = 0;
+
+  /**
+   * Take the `_snapshot` payloads out of the events past their age, leaving
+   * the rows. It walks the events by id and remembers how far it came, so a
+   * later pass reads only the rows that aged since, and the first one after
+   * a start walks them all once. Ids only grow, so an event written late
+   * still has a higher id than everything handled; it waits for the rows
+   * before it to age.
+   *
+   * No row goes, so a parked or running exchange needs no exception.
+   */
+  private *stripPayloads(cutoff: string): Generator<void, void> {
+    const pick = this.db.prepare(
+      `SELECT id, timestamp FROM events
+       WHERE id > ? ORDER BY id LIMIT ${PRUNE_BATCH}`,
+    );
+    // One row at a time, inside the time check: a payload has no size limit.
+    const read = this.db.prepare(
+      `SELECT details FROM events
+       WHERE id = ? AND instr(details, '"_snapshot"') > 0`,
+    );
+    const write = this.db.prepare("UPDATE events SET details = ? WHERE id = ?");
+    for (;;) {
+      const until = performance.now() + PRUNE_SLICE_MS / 2;
+      // Read per batch: a pass runs in slices, and events written meanwhile
+      // are not from the future.
+      const ahead = new Date(Date.now() + CLOCK_SKEW_MS).toISOString();
+      const rows = pick.all(this.stripped) as Array<{
+        id: number;
+        timestamp: string;
+      }>;
+      if (rows.length === 0) return;
+      let reached = this.stripped;
+      let writing = false;
+      let fresh = false;
+      for (const { id, timestamp } of rows) {
+        fresh = timestamp >= cutoff && timestamp <= ahead;
+        if (fresh) break;
+        const row = read.get(id) as { details: string } | null | undefined;
+        if (row) {
+          if (!writing) this.db.exec("BEGIN IMMEDIATE");
+          writing = true;
+          const kept = withoutPayloads(row.details);
+          if (kept !== row.details) write.run(kept, id);
+        }
+        reached = id;
+        if (performance.now() >= until) break;
+      }
+      if (writing) this.db.exec("COMMIT");
+      this.stripped = reached;
+      if (fresh) return;
+      yield;
+    }
+  }
+
   private *deleteBatches(
     sql: string,
     params: ReadonlyArray<string | number>,
@@ -510,6 +580,15 @@ export class SqliteConnection {
     } catch {
       // Ignore close errors during teardown
     }
+  }
+}
+
+/** Stored details without payloads; `{}` when the text cannot be read. */
+function withoutPayloads(details: string): string {
+  try {
+    return JSON.stringify(parseWithoutSnapshots(details));
+  } catch {
+    return "{}";
   }
 }
 

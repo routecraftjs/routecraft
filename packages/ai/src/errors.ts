@@ -6,7 +6,7 @@ import {
   type RCMeta,
   type RefusalKind,
 } from "@routecraft/routecraft";
-import type { ModelCall } from "./llm/model-calls.ts";
+import type { ModelCall, ModelText } from "./llm/model-calls.ts";
 
 /**
  * Error codes owned by `@routecraft/ai` under the `AI` namespace.
@@ -250,7 +250,10 @@ declare module "@routecraft/routecraft" {
      * One request to a language model settled, made by an agent or an
      * `llm()` step. An agent run makes one per turn; a request the SDK
      * retries emits once per attempt, all with the same `turn`. Carries no
-     * prompt, answer or error text.
+     * prompt and no error text. What the model wrote, its reasoning included,
+     * rides in `_snapshot.modelText`: every subscription made with
+     * `{ snapshots: true }` to this event or to `*` receives it, and the
+     * telemetry store keeps it only under `captureSnapshots: { modelText: true }`.
      */
     "route:model:called": ExchangeScoped &
       ModelCall & {
@@ -262,6 +265,8 @@ declare module "@routecraft/routecraft" {
         model: string;
         /** Who the call ran for, when its exchange carries a principal. */
         principal?: PrincipalRef;
+        /** Absent when the model wrote nothing, such as a turn of tool calls. */
+        _snapshot?: { modelText: ModelText };
       };
     /**
      * Emitted after every successful agent dispatch alongside

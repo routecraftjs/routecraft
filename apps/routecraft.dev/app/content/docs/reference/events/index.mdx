@@ -44,6 +44,7 @@ ctx.on(
 | `route:exchange:completed`, `:failed`, `:dropped` | `exchange`: `{ id, headers, body }` as the exchange ended |
 | `context:error`, `route:error`, `route:error:caught`, `route:step:error` | `exchange`, when the error came from one |
 | The [agent tool and block events](#agent-operations), `plugin:mcp:tool:called` | the tool's `input`, `output`, `error` or `args` |
+| [`route:model:called`](#model-calls) | `modelText`: the `text` and `reasoning` of one model request |
 
 The `exchange` is a frozen copy, made once per event and shared by the subscriptions that read it. It is made when a handler first reads `_snapshot.exchange`, so a subscription that asks for snapshots and reads one exchange in a thousand pays for one copy; for an asynchronous handler it is made before the emit returns, so a read after an `await` still sees the exchange as the event found it. `route:exchange:started` carries no snapshot: the body is copied on the event that ends the exchange. `route:exchange:deferred` carries none either: its body is the acknowledgment, which holds the resume token. A `Map`, a `Set` or a typed array inside the copy cannot be frozen and stays writable; a write to it changes the copy the event's subscribers share, never the exchange.
 
@@ -384,7 +385,7 @@ These are the **coarse decision events**: broadcast to every subscriber, no opt-
 | `route:agent:block:error` | Progressive block resolver threw during load | `{ routeId, exchangeId, correlationId, toolCallId, blockName, errorName, _snapshot?: { error }, duration }` |
 | `route:agent:finished` | Agent dispatch returned a consolidated result. Token fields are the whole run: every model call of the tool loop, any `validate` retry, and what a resumed run spent before it deferred | `{ routeId, exchangeId, correlationId, agentName?, model, finishReason, inputTokens?, outputTokens?, totalTokens? }` |
 | `route:agent:usage` | Fires with `route:agent:finished`, carrying the same run-wide token usage with the cache fields the provider reports | `{ routeId, exchangeId, correlationId, agentName?, model, inputTokens?, outputTokens?, totalTokens?, cacheReadTokens?, cacheWriteTokens?, principal? }` |
-| `route:model:called` | One request to a model settled, from an agent or an [`llm()`](/docs/reference/adapters/llm) step. See [model calls](#model-calls) | `{ routeId, exchangeId, correlationId, agentName?, provider, model, turn, usage, duration, outcome, finishReason?, cost?, principal? }` |
+| `route:model:called` | One request to a model settled, from an agent or an [`llm()`](/docs/reference/adapters/llm) step. See [model calls](#model-calls) | `{ routeId, exchangeId, correlationId, agentName?, provider, model, turn, usage, duration, outcome, finishReason?, cost?, principal?, _snapshot?: { modelText: { text?, reasoning? } } }` |
 | `route:agent:error` | The dispatch failed: a provider or transport error, or a turn cut off before it answered ([`AI1020`](/docs/reference/errors#ai-1020)) | `{ routeId, exchangeId, correlationId, agentName?, model, error }` |
 | `route:agent:session:queued` | A message arrived for a [session](/docs/reference/adapters/agent#sessions-an-agent-that-remembers) whose turn is running and was queued for the next turn boundary | `{ routeId, exchangeId, correlationId, agentName, session, depth, interrupt }` |
 | `route:agent:session:interrupted` | A running turn was cancelled by a later message with `interrupt: true` | `{ routeId, exchangeId, correlationId, agentName, session }` |
@@ -398,18 +399,20 @@ These are the **coarse decision events**: broadcast to every subscriber, no opt-
 
 `agentName` is present only for by-name agents (`agent("id")`); inline agents are identified by their `routeId`. `model` is the resolved `providerId:modelName`. On the session events `agentName` is always present and is the session's agent: the registered name, or the route id for an inline agent with `session`.
 
-Tool input/output (and block-load output) ride in a `_snapshot` envelope. So does the thrown error on `:tool:error` / `:block:error`: error messages routinely echo the rejected input (schema validation, guards), so they are gated the same way. A subscription receives the envelope only when made with `{ snapshots: true }` (see [snapshots](#snapshots)), and the SQLite telemetry sink persists it only when `captureSnapshots` is enabled (`telemetry: { sqlite: { captureSnapshots: true } }`), mirroring how exchange bodies are gated. The non-sensitive fields (`toolName`, `toolCallId`, `errorName`, `duration`) are always persisted.
+Tool input/output (and block-load output) ride in a `_snapshot` envelope. So does the thrown error on `:tool:error` / `:block:error`: error messages routinely echo the rejected input (schema validation, guards), so they are gated the same way. A subscription receives the envelope only when made with `{ snapshots: true }` (see [snapshots](#snapshots)), and the SQLite telemetry sink persists it only under [`captureSnapshots`](/docs/introduction/monitoring#payloads), mirroring how exchange bodies are gated. The non-sensitive fields (`toolName`, `toolCallId`, `errorName`, `duration`) are always persisted.
 
 #### Model calls
 
 An agent makes one request to its model per turn, and `route:model:called` fires for each one as it settles. An `llm()` step makes one.
+
+What the model wrote in that request, its reasoning included when the provider returns it, is in `_snapshot.modelText`. A stream that failed or was cancelled carries what had arrived, and a turn that wrote nothing, such as one of tool calls only, carries no `_snapshot`. The prompt is never in the event. Any subscription made with `{ snapshots: true }` to this event or to `*` receives the text; the SQLite telemetry sink stores it only under [`captureSnapshots: { modelText: true }`](/docs/introduction/monitoring#payloads).
 
 - `turn` counts from 1 and continues across `validate` retries and a resumed run. A request the SDK retries fires once per attempt, each with the same `turn`. An `llm()` step is always turn 1, also when `.retry()` runs it again.
 - `outcome` is `completed`, `failed` or `cancelled`, and describes the request, not the step: an answer that then fails its schema is `completed`. Why a step failed is on `route:agent:error` or the step's own failure event. A request the provider refused or an abort cut short still fires, with whatever `usage` was reported.
 - `usage` is `{ inputTokens?, outputTokens?, totalTokens?, cacheReadTokens?, cacheWriteTokens? }`. `inputTokens` includes the cached ones, unlike the field of that name on `/ops/usage`.
 - `duration` is the milliseconds from the request to the end of the answer. The time tools take is not in it.
 - `cost` is `{ amount, currency }` as the provider reported it. Today that is `openrouter` only, and what OpenRouter charged your account: with your own key at the upstream provider, the upstream bill is not in it. It is absent when the provider reports nothing, which does not mean the call was free, and Routecraft ships no price table.
-- There is no prompt, answer or error text.
+- There is no prompt and no error text, and the answer is only in `_snapshot`.
 
 For spend, sum these events or read [`GET /ops/usage`](/docs/reference/plugins/opsplugin#reading-the-telemetry-store). `route:agent:usage` is the total of one finished agent run, so adding it to these counts the same tokens twice.
 
@@ -550,7 +553,7 @@ Listener lifecycle for the MCP HTTP transport is reported by the generic [server
 | `plugin:mcp:tool:failed` | Tool invocation failed | `{ tool, error, proxied?, serverId?, remoteTool?, routeId?, mount? }` |
 | `plugin:mcp:tool:declined` | The route ran and dropped the exchange instead of producing a result | `{ tool, reason, proxied?, serverId?, remoteTool?, routeId?, mount? }` |
 
-The arguments of `called` ride in a `_snapshot` envelope, as an [agent tool's input](#agent-operations) does. A subscription receives it only when made with `{ snapshots: true }` (see [snapshots](#snapshots)); the SQLite telemetry sink persists it only when `captureSnapshots` is enabled (`telemetry: { sqlite: { captureSnapshots: true } }`).
+The arguments of `called` ride in a `_snapshot` envelope, as an [agent tool's input](#agent-operations) does. A subscription receives it only when made with `{ snapshots: true }` (see [snapshots](#snapshots)); the SQLite telemetry sink persists it only under [`captureSnapshots`](/docs/introduction/monitoring#payloads).
 
 `deferred` is deliberately not `completed`. A deferred run is neither finished nor failed: the real result belongs to execution two, which flows to the route's destinations when the answer arrives, so counting the deferral as a completion would publish a false receipt to every dashboard. The wire result is an ordinary `isError: false` answer whose `structuredContent` is the acknowledgment.
 

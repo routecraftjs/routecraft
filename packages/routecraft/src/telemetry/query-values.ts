@@ -52,9 +52,15 @@ export function isoTime(value: string, field: string): string {
  * @throws SyntaxError when the text is not JSON
  */
 export function parseWithoutSnapshots(text: string): unknown {
-  return text.includes('"_snapshot"')
-    ? JSON.parse(text, (key, value: unknown) =>
-        key === "_snapshot" ? undefined : value,
-      )
-    : JSON.parse(text);
+  const parsed: unknown = JSON.parse(text);
+  if (!text.includes('"_snapshot"')) return parsed;
+  // A list, not recursion or a reviver: a payload can nest deeper than the stack.
+  const open: unknown[] = [parsed];
+  while (open.length > 0) {
+    const value = open.pop();
+    if (value === null || typeof value !== "object") continue;
+    delete (value as { _snapshot?: unknown })._snapshot;
+    for (const child of Object.values(value)) open.push(child);
+  }
+  return parsed;
 }

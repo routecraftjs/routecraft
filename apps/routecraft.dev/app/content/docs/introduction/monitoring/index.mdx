@@ -142,6 +142,37 @@ export default defineProject({
 
 `exclude` leaves a route's exchanges out of the store: no exchange row, no event that carries the exchange (its `context:error` included), no snapshot, no log line. A route is left out when any one listed fact holds: its `visibility` level ([route visibility](/docs/reference/operations/visibility)), the plugin that registered it (`plugins: ['acme.helpers']`, or `plugins: true` for every plugin route), or one of its `tags`. The route itself is still listed, and traces sent through a `tracerProvider` are not affected. By default routes tagged `ops` or `site` are left out, which is every [ops route](/docs/reference/plugins/opsplugin#ops-routes) and every [`site()`](/docs/reference/adapters/site) route, so a dashboard polling the instance and the scripts and images of a web app do not fill the store; the default holds until you set `tags` yourself, so `tags: []` stores them again and other exclusions leave it in place.
 
+### Payloads \{#payloads}
+
+Off by default, because a payload can hold private data. `captureSnapshots` stores what a run carried: an exchange's headers and body when it ends, and what its events carried, such as the input and output of an agent's tool calls. `true` stores them for every route. An object chooses:
+
+```ts
+import { defineProject } from '@routecraft/routecraft'
+
+export default defineProject({
+  telemetry: {
+    sqlite: {
+      captureSnapshots: {
+        modelText: true,             // also what the model wrote and reasoned, per request
+        exclude: { plugins: true },  // runs stored, payloads never
+      },
+      retention: { snapshots: '3d', eventSnapshots: '3d' }, // payloads for 3 days, the runs for 30
+    },
+  },
+})
+```
+
+- **`exclude`** takes the same facts as the `exclude` above, for payloads only: the run, its events and its log lines are still stored. Use it for a route that carries codes or tokens, such as a sign-in route. Under the object form a payload is stored only for an event that names a registered route this leaves in, so an event that names no route keeps none. Routes tagged `ops` or `site` are left out until you set `tags`. The route an event names decides, so when a stored route calls one left out, the answer it got back is stored with the caller.
+- **`modelText`** adds the text and the reasoning of every [model call](/docs/reference/events#model-calls), so a stored run shows why an agent acted and not only what it did. `true` alone does not store it. The text is stored as written, with nothing redacted.
+- **`retention.eventSnapshots`** is the age of what events carried. The event stays for its own age, with its timing and token counts. A parked run loses its payloads at this age too. It may not be longer than `events` (`RC5003`). Left unset, `captureSnapshots: true` keeps a payload as long as its event, and the object form removes it at the shorter of the `snapshots` and `events` ages. An agent's answer is also the body of its exchange, which goes by `snapshots`, so set both.
+- **`maxSnapshotBytes`** (64 KB) cuts an exchange body, and a model's text and reasoning each, and flags it. Tool inputs and outputs are not cut.
+
+Both `exclude` and `modelText` decide what is stored from then on; what the store already holds goes by its age. An `eventSnapshots` you set keeps clearing after `captureSnapshots` is off, so leave it in place; unset, stored payloads then stay as long as their events.
+
+An error message or a log line that quotes a payload is not a payload: it is stored for every route `exclude` leaves in at the top level, for its own age. Text past its age can no longer be read through Routecraft, but SQLite overwrites the space it held only when it needs it, and a backup keeps what it copied.
+
+Read payloads with `reader.snapshot()` and `reader.eventSnapshots()`, or over [the ops routes](/docs/reference/plugins/opsplugin#reading-the-telemetry-store) with the scope `ops:snapshots:read`.
+
 ### Log lines \{#log-lines}
 
 The store keeps the application's log lines beside its events: everything written through `context.logger`, a plugin's logger, a route's or step's logger and `.log()`, at `info` and above. The stored level is its own setting, so a logger that prints `warn` still has its `info` lines stored, and `isLevelEnabled('info')` answers `true` while they are. The logger you configured gets the lines its own level allows, as before. `logs: { level: 'silent' }` stores none.
