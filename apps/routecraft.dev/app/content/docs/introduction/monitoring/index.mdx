@@ -183,7 +183,7 @@ Lines are written in the background, up to a second after they are logged. A lin
 
 ### Reading the store
 
-`openTelemetryReader()` opens the store read-only and answers typed queries; it never creates the file, a table or an index, and works on a store an earlier version wrote. Lists come in pages: pass `next` back as `cursor` for the following page, under the same filter; a cursor replayed under another filter, or a garbled one, is refused with `RC5059`, and a missing file is `RC5014`. Inside the application the telemetry plugin provides the same queries through the `TELEMETRY` port, without `close`, since the plugin owns the connection; its `reader` is `undefined` while the SQLite sink is off.
+`openTelemetryReader()` opens the store read-only and answers typed queries; it never creates the file, a table or an index, and works on a store an earlier version wrote. Lists come in pages: pass `next` back as `cursor` for the following page, under the same filter; a cursor replayed under another filter, or a garbled one, is refused with `RC5059`, and a missing file is `RC5014`. The first page of `exchanges()` also counts every match as `total`, which on a large store is nearly all that page costs; `total: false` leaves it out. Inside the application the telemetry plugin provides the same queries through the `TELEMETRY` port, without `close`, since the plugin owns the connection; its `reader` is `undefined` while the SQLite sink is off.
 
 ```ts
 import { openTelemetryReader } from '@routecraft/routecraft'

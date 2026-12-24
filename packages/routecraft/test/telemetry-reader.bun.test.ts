@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -792,6 +792,31 @@ describe("telemetry reads on a large store", () => {
       }
     });
   }
+
+  /**
+   * @case A caller that shows no total does not pay for counting it
+   * @preconditions Two exchanges of one route, read a page of one at a time with and without total: false; and a filter that matches nothing
+   * @expectedResult The same rows and cursor either way; without the total there is no COUNT in the SQL, and the field is absent
+   */
+  test("leaves the total out of a first page on request", async () => {
+    const conn = await seed({ a: { completed: 2 } });
+    const prepared = spyOn(conn.db, "prepare");
+    try {
+      const reads = new SqliteTelemetryReader(conn.db);
+      const { total, ...page } = reads.exchanges({ routeId: "a", limit: 1 });
+      expect(total).toBe(2);
+
+      prepared.mockClear();
+      expect(reads.exchanges({ routeId: "a", limit: 1, total: false })).toEqual(
+        page,
+      );
+      expect(prepared.mock.calls.join("\n")).not.toContain("COUNT(");
+      expect(reads.exchanges({ ids: [], total: false })).toEqual({ items: [] });
+    } finally {
+      prepared.mockRestore();
+      conn.close();
+    }
+  });
 
   for (const analyzed of [false, true]) {
     /**

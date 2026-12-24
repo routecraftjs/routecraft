@@ -166,6 +166,39 @@ describe("SqliteDeferralStore durability", () => {
   });
 
   /**
+   * @case The deadline listing walks an index under every filter
+   * @preconditions An empty store of this version; the plans SQLite makes for the order each filter asks for, with and without a deadline
+   * @expectedResult Each plan searches or scans one of the deadline indexes and none sorts, so a page costs the same however many runs wait
+   */
+  test("the deadline order is read from an index", async () => {
+    const path = join(scratch, "deadline-plan.db");
+    await (await SqliteDeferralStore.open({ path })).close();
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(path);
+    for (const filter of [
+      "",
+      "state = 'waiting' AND ",
+      "route_id = 'r' AND ",
+    ]) {
+      for (const [half, order] of [
+        ["expires_at IS NOT NULL", "expires_at, id"],
+        ["expires_at IS NULL", "id"],
+      ]) {
+        const plan = db
+          .prepare(
+            `EXPLAIN QUERY PLAN SELECT meta FROM deferrals WHERE ${filter}${half} ORDER BY ${order} LIMIT 10`,
+          )
+          .all()
+          .map((row) => (row as { detail: string }).detail)
+          .join("\n");
+        expect(plan).toContain("INDEX deferrals_deadline");
+        expect(plan).not.toContain("TEMP B-TREE");
+      }
+    }
+    db.close();
+  });
+
+  /**
    * @case The listing reads the exchange id and principal from the stored exchange
    * @preconditions One row whose stored exchange has a string id and a principal with subject and issuer, one whose principal subject is not a string, and one whose stored exchange is not valid JSON
    * @expectedResult The listing names the first row's exchange id and principal, leaves the second row's principal out rather than rendering a non-string value, and lists the third without either instead of failing the page

@@ -73,8 +73,9 @@ export interface TelemetryExchangeRecord {
 
 /**
  * A page of exchanges. The first page (no cursor) also says how many rows
- * the whole filter matches; later pages leave it out, so paging through a
- * large store does not count it again on every page.
+ * the whole filter matches, unless the query set `total: false`; later pages
+ * leave it out, so paging through a large store does not count it again on
+ * every page.
  */
 export interface TelemetryExchangePage extends TelemetryPage<TelemetryExchangeRecord> {
   readonly total?: number;
@@ -115,6 +116,13 @@ export interface TelemetryExchangeQuery extends TelemetryExchangeFilter {
   /** Rows per page; defaults to 100, at most 1000. */
   readonly limit?: number;
   readonly cursor?: string;
+  /**
+   * `false` leaves `total` out of the first page. Counting reads every
+   * match, so on a large store it is nearly all a first page costs.
+   *
+   * @default true
+   */
+  readonly total?: boolean;
 }
 
 /** What `reader.exchangeCounts()` can count by. */

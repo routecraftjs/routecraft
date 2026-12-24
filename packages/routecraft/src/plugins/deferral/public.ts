@@ -12,6 +12,8 @@ export type {
   DeferralClaim,
   DeferralClaimId,
   DeferralClaimResult,
+  DeferralDeadlineCursor,
+  DeferralDeadlineQuery,
   DeferralListCursor,
   DeferralListQuery,
   DeferralSummary,

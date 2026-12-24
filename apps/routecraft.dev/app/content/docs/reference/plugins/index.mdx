@@ -124,7 +124,7 @@ The command line reads a project and nothing else: `craft.config.ts` default-exp
 
 ### Continuations
 
-`c.continuations` is the one way a plugin reads or drives a parked exchange. It is two tiers: a read-only view, which an adapter also reaches with `continuationsOf(exchange)`, and the acts, which only a plugin holds.
+`c.continuations` is the one way a plugin reads or drives a parked exchange. It is two tiers: a read-only view, which an adapter also reaches with `continuationsOf(exchange)`, and the acts, which only a plugin holds. The view reads one record with `get()`, counts the waiting ones with `pending()`, and lists them a page at a time: `list()` starts with what has waited longest, `listByDeadline()` with what expires first, and what has no deadline comes last.
 
 | Member | Tier | Meaning |
 | --- | --- | --- |

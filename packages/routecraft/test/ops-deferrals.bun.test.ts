@@ -325,6 +325,8 @@ class StoreWithoutList implements Omit<DeferralStore, "list"> {
   ) => this.#inner.recordContinuation(...args);
   findExpired = (...args: Parameters<DeferralStore["findExpired"]>) =>
     this.#inner.findExpired(...args);
+  listByDeadline = (...args: Parameters<DeferralStore["listByDeadline"]>) =>
+    this.#inner.listByDeadline(...args);
   pending = () => this.#inner.pending();
   resumedWithoutContinuation = (
     ...args: Parameters<DeferralStore["resumedWithoutContinuation"]>

@@ -5,6 +5,7 @@ import { rcError } from "../../error.ts";
 import { isRoutecraftError } from "../../brand.ts";
 import { stepStateFingerprint } from "../../kernel/continuation/hash.ts";
 import {
+  assertDeadlineCursor,
   assertListCursor,
   assertScanCursor,
   assertSweepLimit,
@@ -39,6 +40,7 @@ import type {
   DeferralClaim,
   DeferralClaimId,
   DeferralClaimResult,
+  DeferralDeadlineQuery,
   DeferralListQuery,
   DeferralOutcome,
   DeferralSchema,
@@ -67,7 +69,7 @@ const SQLITE_CONSUMER = "deferral store (sqlite)";
  * Schema version this build writes. Bumped whenever
  * {@link MIGRATIONS} grows an entry.
  */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 /**
  * How long a writer waits for a competing write lock before giving up.
@@ -182,6 +184,10 @@ const MIGRATIONS: ReadonlyArray<string> = [
     WHERE claimed_at IS NOT NULL;`,
   // Version 4: the record format. A row an earlier build wrote reads as 0.
   `ALTER TABLE deferrals ADD COLUMN format INTEGER NOT NULL DEFAULT 0;`,
+  // Version 5: listByDeadline's order, unfiltered and under either filter.
+  `CREATE INDEX IF NOT EXISTS deferrals_deadline ON deferrals (expires_at, id);
+   CREATE INDEX IF NOT EXISTS deferrals_deadline_state ON deferrals (state, expires_at, id);
+   CREATE INDEX IF NOT EXISTS deferrals_deadline_route ON deferrals (route_id, expires_at, id);`,
 ];
 
 /**
@@ -533,20 +539,7 @@ export class SqliteDeferralStore implements DeferralStore {
     assertSweepLimit(query.limit);
     assertListCursor(query.after);
     return guard("list deferrals", () => {
-      // The summary's own columns, plus the exchange id and principal read
-      // from the stored exchange in SQL (ORIGIN_COLUMNS): each row on the
-      // page parses its exchange once there, but the exchange never leaves
-      // the database.
-      const where: string[] = [];
-      const params: Array<string | number> = [];
-      if (query.state !== undefined) {
-        where.push("state = ?");
-        params.push(query.state);
-      }
-      if (query.routeId !== undefined) {
-        where.push("route_id = ?");
-        params.push(query.routeId);
-      }
+      const { where, params } = listFilter(query);
       if (query.after !== undefined) {
         // Expanded rather than row-value syntax, matching findExpired: the
         // latter puts a floor on the SQLite version.
@@ -557,19 +550,82 @@ export class SqliteDeferralStore implements DeferralStore {
           query.after.id,
         );
       }
-      const rows = this.#db
-        .prepare(
-          `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
-                  claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
-                  ${ORIGIN_COLUMNS}
-             FROM deferrals
-             ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-             ORDER BY deferred_at ASC, id ASC
-             LIMIT ?`,
-        )
-        .all(...params, query.limit);
-      return rows.map((row) => toSummary(row as DeferralSummaryRow));
+      return this.#summaries(where, params, "deferred_at, id", query.limit);
     });
+  }
+
+  async listByDeadline(
+    query: DeferralDeadlineQuery,
+  ): Promise<DeferralSummary[]> {
+    assertSweepLimit(query.limit);
+    assertDeadlineCursor(query.after);
+    return guard("list deferrals by deadline", () => {
+      const { where, params } = listFilter(query);
+      const { after, limit } = query;
+      // Two reads, because SQLite sorts NULL first: one ordered over both
+      // halves sorts every match instead of walking the index.
+      const dated =
+        after !== undefined && after.expiresAt === undefined
+          ? []
+          : this.#summaries(
+              [
+                ...where,
+                "expires_at IS NOT NULL",
+                ...(after?.expiresAt !== undefined
+                  ? ["expires_at >= ? AND (expires_at > ? OR id > ?)"]
+                  : []),
+              ],
+              [
+                ...params,
+                ...(after?.expiresAt !== undefined
+                  ? [
+                      after.expiresAt.getTime(),
+                      after.expiresAt.getTime(),
+                      after.id,
+                    ]
+                  : []),
+              ],
+              "expires_at, id",
+              limit,
+            );
+      if (dated.length === limit) return dated;
+      const undated = after !== undefined && after.expiresAt === undefined;
+      return [
+        ...dated,
+        ...this.#summaries(
+          [...where, "expires_at IS NULL", ...(undated ? ["id > ?"] : [])],
+          [...params, ...(undated ? [after.id] : [])],
+          "id",
+          limit - dated.length,
+        ),
+      ];
+    });
+  }
+
+  /**
+   * One ordered page of summaries. It reads the summary's own columns, plus
+   * the exchange id and principal in SQL (`ORIGIN_COLUMNS`): each row on the
+   * page parses its exchange once there, but the exchange never leaves the
+   * database.
+   */
+  #summaries(
+    where: readonly string[],
+    params: ReadonlyArray<string | number>,
+    order: string,
+    limit: number,
+  ): DeferralSummary[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
+                claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
+                ${ORIGIN_COLUMNS}
+           FROM deferrals
+           ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+           ORDER BY ${order}
+           LIMIT ?`,
+      )
+      .all(...params, limit);
+    return rows.map((row) => toSummary(row as DeferralSummaryRow));
   }
 
   async resumedWithoutContinuation(limit?: number): Promise<Deferral[]> {
@@ -672,6 +728,24 @@ export class SqliteDeferralStore implements DeferralStore {
       deferral: row ? toDeferral(row as DeferralRow) : undefined,
     };
   }
+}
+
+/** The filters both listings share, as SQL terms with their parameters. */
+function listFilter(query: Pick<DeferralListQuery, "state" | "routeId">): {
+  where: string[];
+  params: Array<string | number>;
+} {
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (query.state !== undefined) {
+    where.push("state = ?");
+    params.push(query.state);
+  }
+  if (query.routeId !== undefined) {
+    where.push("route_id = ?");
+    params.push(query.routeId);
+  }
+  return { where, params };
 }
 
 /**
