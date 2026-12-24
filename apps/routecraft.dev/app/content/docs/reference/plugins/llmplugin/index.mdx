@@ -53,7 +53,7 @@ export default defineProject({
 
 `beforeModelCall` runs before every request that `llm()` and `agent()` make to a model, on every provider: each turn of an agent, each `validate` retry, each request repeated after a provider error, and the turns after a [deferral](/docs/advanced/durable-agents). Return nothing to let the request go. Return `{ stop: '<reason>' }` to end the run before it.
 
-This holds each agent to a number of tokens a day. The hook reads the count, and [`route:model:called`](/docs/reference/events#model-calls), which reports every request as it settles, adds to it:
+This holds each agent to a number of tokens a day. A model call with no registered agent behind it counts for its route. The hook reads the count, and [`route:model:called`](/docs/reference/events#model-calls), which reports every request as it settles, adds to it:
 
 ```ts
 import { llmPlugin } from '@routecraft/ai'
@@ -64,15 +64,19 @@ const DAILY_TOKENS = 500_000
 // Kept in memory here. Use a store that outlasts the process when a restart
 // must not reset the day.
 const spent = new Map<string, number>()
-const today = (agent = 'none') =>
-  `${new Date().toISOString().slice(0, 10)} ${agent}`
+const today = (call: { agentName?: string; routeId?: string }) => {
+  const who = call.agentName
+    ? `agent ${call.agentName}`
+    : `route ${call.routeId}`
+  return `${new Date().toISOString().slice(0, 10)} ${who}`
+}
 
 export default defineProject({
   plugins: [
     llmPlugin({
       providers: { anthropic: { apiKey: process.env.ANTHROPIC_API_KEY! } },
-      beforeModelCall: ({ agentName }) => {
-        if ((spent.get(today(agentName)) ?? 0) >= DAILY_TOKENS)
+      beforeModelCall: (call) => {
+        if ((spent.get(today(call)) ?? 0) >= DAILY_TOKENS)
           return { stop: 'The limit for today is reached.' }
       },
     }),
@@ -80,7 +84,7 @@ export default defineProject({
       id: 'acme.spend',
       bind(c) {
         c.observe('route:model:called', ({ details }) => {
-          const key = today(details.agentName)
+          const key = today(details)
           const tokens = details.usage.totalTokens ?? 0
           spent.set(key, (spent.get(key) ?? 0) + tokens)
         })

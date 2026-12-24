@@ -267,7 +267,7 @@ describe("llmPlugin({ beforeModelCall })", () => {
 
   /**
    * @case A hook that cannot decide stops the run
-   * @preconditions A hook that throws, one that rejects, and three that answer with something else
+   * @preconditions A hook that throws, one that rejects, and one whose answer cannot be read, and three that answer with something else
    * @expectedResult No request is made and the run fails with AI1022, with what was thrown as the cause
    */
   test("fails closed", async () => {
@@ -280,6 +280,14 @@ describe("llmPlugin({ beforeModelCall })", () => {
         down,
       ],
       [() => Promise.reject(down), down],
+      [
+        () => ({
+          get stop(): string {
+            throw down;
+          },
+        }),
+        down,
+      ],
       [(() => false) as never, undefined],
       [(() => ({ stop: " " })) as never, undefined],
       [(() => ({ stopped: "x" })) as never, undefined],
@@ -355,8 +363,48 @@ describe("llmPlugin({ beforeModelCall })", () => {
    * @expectedResult The hook sees turn 2 of the same exchange with the first turn's usage, and no second request is made
    */
   test("counts on across a resume", async () => {
-    const asked: PendingModelCall[] = [];
     const { model, made } = scripted("ask", "text");
+    const asked = await deferAndResume(model);
+    expect(made()).toBe(1);
+    expect(asked.map(({ turn, usage }) => [turn, usage.inputTokens])).toEqual([
+      [1, undefined],
+      [2, 10],
+    ]);
+    expect(asked[1]!.exchangeId).toBe(asked[0]!.exchangeId);
+  });
+
+  /**
+   * @case The total a provider reported survives the wait
+   * @preconditions A v2 model whose total is more than input plus output, and an agent that defers on its first turn
+   * @expectedResult The hook of the resumed run sees the reported total
+   */
+  test("keeps the reported total across a resume", async () => {
+    const asked = await deferAndResume({
+      specificationVersion: "v2",
+      provider: "old",
+      modelId: "m",
+      supportedUrls: {},
+      doGenerate: async () => ({
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-1",
+            toolName: "ask",
+            input: '{"question":"pay?"}',
+          },
+        ],
+        finishReason: "tool-calls",
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 9 },
+        warnings: [],
+      }),
+      doStream: async () => ({}),
+    });
+    expect(asked[1]!.usage).toMatchObject({ inputTokens: 5, totalTokens: 9 });
+  });
+
+  /** What the hook saw of a run that defers on turn 1 and is stopped at turn 2. */
+  async function deferAndResume(model: unknown): Promise<PendingModelCall[]> {
+    const asked: PendingModelCall[] = [];
     t = await testContext()
       .with({
         deferral: {},
@@ -384,13 +432,8 @@ describe("llmPlugin({ beforeModelCall })", () => {
     await t.client
       .sendDirect("answers", { token, input: { approved: true } })
       .catch(() => undefined);
-    expect(made()).toBe(1);
-    expect(asked.map(({ turn, usage }) => [turn, usage.inputTokens])).toEqual([
-      [1, undefined],
-      [2, 10],
-    ]);
-    expect(asked[1]!.exchangeId).toBe(asked[0]!.exchangeId);
-  });
+    return asked;
+  }
 
   /**
    * @case A hook that is not a function is refused when the plugin is made

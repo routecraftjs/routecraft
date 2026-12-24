@@ -509,7 +509,9 @@ export class AgentRun<T = unknown> {
             result,
             currentUser,
             turnsUsed,
-            accumulatedUsage,
+            // The SDK recounts the total of an older model, and the resumed
+            // run must count on from what was reported.
+            ledger.used ?? accumulatedUsage,
           );
         }
         assertNotCutOffEmpty(result, this.input.model);

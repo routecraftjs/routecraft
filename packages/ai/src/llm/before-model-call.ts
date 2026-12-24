@@ -116,6 +116,11 @@ export class ModelCallLedger {
     this.usage = usedBefore;
   }
 
+  /** What the requests so far used, by the totals their provider reported. */
+  get used(): LlmUsage | undefined {
+    return this.usage;
+  }
+
   /** @param turnsBefore - Turns the run spent before this model call */
   watch(turnsBefore = 0): ModelCallWatch {
     const { hook } = this;
@@ -166,14 +171,15 @@ export class ModelCallLedger {
       usage: { ...this.usage },
     };
     let answer: unknown;
+    let reason: unknown;
     try {
       answer = await unlessAborted(async () => hook(call), signal);
+      reason = isRecord(answer) ? answer["stop"] : undefined;
     } catch (err) {
       if (signal?.aborted === true) throw err;
       throw rcError("AI1022", err);
     }
     if (answer === undefined) return;
-    const reason = isRecord(answer) ? answer["stop"] : undefined;
     if (typeof reason !== "string" || reason.trim() === "") {
       throw rcError("AI1022", undefined, {
         message:
