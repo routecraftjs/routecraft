@@ -45,9 +45,8 @@ export function destinationFor(fd: number): (line: string) => void {
 function write(fd: number, data: Uint8Array | string): number {
   for (;;) {
     try {
-      return typeof data === "string"
-        ? writeSync(fd, data)
-        : writeSync(fd, data);
+      // The cast only picks an overload; either is written as it is.
+      return writeSync(fd, data as Uint8Array);
     } catch (error) {
       if (!FULL.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
       Atomics.wait(PAUSE, 0, 0, RETRY_MS);

@@ -7,10 +7,10 @@ const MESSAGE = "msg";
 
 /** The parts of a line that differ between the printed and the stored one. */
 export interface LineShape {
-  /** The keys {@link head} writes. */
-  readonly headKeys: readonly string[];
-  /** The start of a line, up to its first binding: an open JSON object. */
-  readonly head: (level: LogLevel) => string;
+  readonly levelKey: string;
+  readonly timeKey: string;
+  /** The time of a line logged now, as JSON. */
+  readonly now: () => string;
   readonly messageKey: string;
   readonly redaction: Redaction;
   /**
@@ -20,49 +20,70 @@ export interface LineShape {
   readonly strict: boolean;
 }
 
+/** What is bound to every line, key by key, each part as `,"key":value`. */
+interface Bound {
+  readonly keys: readonly string[];
+  readonly parts: readonly string[];
+  /** The parts, joined. */
+  readonly text: string;
+  /** Whether one of the keys is one that every line has. */
+  readonly clashes: boolean;
+}
+
+const NOTHING: Bound = { keys: [], parts: [], text: "", clashes: false };
+
 /**
- * How a logger writes a line: one JSON object with the head, then what is
- * bound, then the line's own fields, then the message. A key given twice is
- * written once, with the later value. A value JSON has no word for is
- * written as near as it goes: a cycle as `[Circular]`, a bigint as its
+ * How a logger writes a line: one JSON object with its level and time, then
+ * what is bound, then the line's own fields, then the message. A key given
+ * twice is written once, with the later value. A value JSON has no word for
+ * is written as near as it goes: a cycle as `[Circular]`, a bigint as its
  * digits.
  *
  * @internal
  */
 export class LineFormat {
   readonly #shape: LineShape;
-  /** What is bound, already written: a change to it later is not printed. */
-  readonly #bound: string;
-  readonly #boundKeys: readonly string[];
+  /** Written when it is bound: a change to a value later is not printed. */
+  readonly #bound: Bound;
 
-  constructor(shape: LineShape, bound = "", boundKeys: readonly string[] = []) {
+  constructor(shape: LineShape, bound: Bound = NOTHING) {
     this.#shape = shape;
     this.#bound = bound;
-    this.#boundKeys = boundKeys;
   }
 
   /** The same line with `bindings` on it. */
   bind(bindings: LogBindings): LineFormat {
-    let text = this.#bound;
+    const { levelKey, timeKey, messageKey } = this.#shape;
+    const keys = this.#bound.keys.slice();
+    const parts = this.#bound.parts.slice();
+    let { text, clashes } = this.#bound;
     let repeated = false;
-    const keys = [...this.#boundKeys];
     for (const key in bindings) {
-      // A `level` bound here would take the place of every line's own.
-      if (key === "level") continue;
-      if (this.#boundKeys.includes(key)) repeated = true;
-      else keys.push(key);
-      text += this.#field(bindings, key);
+      // Bound, it would take the place of every line's own.
+      if (key === levelKey) continue;
+      const part = this.#part(bindings, key);
+      if (part === "") continue;
+      if (key === timeKey || key === messageKey) clashes = true;
+      const at = keys.indexOf(key);
+      if (at < 0) {
+        keys.push(key);
+        parts.push(part);
+        text += part;
+      } else {
+        parts[at] = part;
+        repeated = true;
+      }
     }
-    return new LineFormat(
-      this.#shape,
-      repeated ? `,${once(`{${text.slice(1)}}`).slice(1, -1)}` : text,
-      keys,
-    );
+    if (repeated) text = parts.join("");
+    return new LineFormat(this.#shape, { keys, parts, text, clashes });
   }
 
   /** What is bound, as a reader of the line finds it. */
   bindings(): Record<string, unknown> {
-    return JSON.parse(`{${this.#bound.slice(1)}}`) as Record<string, unknown>;
+    return JSON.parse(`{${this.#bound.text.slice(1)}}`) as Record<
+      string,
+      unknown
+    >;
   }
 
   /**
@@ -72,29 +93,54 @@ export class LineFormat {
    * @throws When a field cannot be read and the shape is strict
    */
   line(level: LogLevel, first: unknown, second?: unknown): string {
-    const { head, headKeys, messageKey, redaction } = this.#shape;
-    let fields: LogBindings | undefined;
+    let fields: LogBindings = {};
     let message = second;
     if (first instanceof Error) fields = { err: first };
     else if (first !== null && typeof first === "object") {
       fields = first as LogBindings;
     } else message = first ?? second;
+    message ??= this.#messageOf(fields);
 
-    let text = head(level) + this.#bound;
-    let repeated = false;
-    if (fields !== undefined) {
-      for (const key in fields) {
-        repeated ||=
-          this.#boundKeys.includes(key) ||
-          headKeys.includes(key) ||
-          key === messageKey;
-        text += this.#field(fields, key);
-      }
-      if (message === undefined) message = this.#messageOf(fields);
+    if (this.#bound.clashes) return this.#lineOnce(level, fields, message);
+    let own = "";
+    for (const key in fields) {
+      if (this.#has(key)) return this.#lineOnce(level, fields, message);
+      own += this.#part(fields, key);
     }
-    const said = json(redaction.apply(MESSAGE, message));
-    if (said !== undefined) text += `,${JSON.stringify(messageKey)}:${said}`;
-    return `${repeated ? once(`${text}}`) : `${text}}`}\n`;
+    const { levelKey, timeKey, now } = this.#shape;
+    return `{"${levelKey}":"${level}","${timeKey}":${now()}${this.#bound.text}${own}${this.#message(message)}}\n`;
+  }
+
+  #has(key: string): boolean {
+    const { levelKey, timeKey, messageKey } = this.#shape;
+    return (
+      key === levelKey ||
+      key === timeKey ||
+      key === messageKey ||
+      this.#bound.keys.includes(key)
+    );
+  }
+
+  /** The line, when a key is given more than once: the last one stands. */
+  #lineOnce(level: LogLevel, fields: LogBindings, message: unknown): string {
+    const { levelKey, timeKey, now, messageKey } = this.#shape;
+    const parts = new Map([
+      [levelKey, `,"${levelKey}":"${level}"`],
+      [timeKey, `,"${timeKey}":${now()}`],
+    ]);
+    const put = (key: string, part: string): void => {
+      if (part !== "") parts.set(key, part);
+    };
+    this.#bound.keys.forEach((key, at) => put(key, this.#bound.parts[at]!));
+    for (const key in fields) put(key, this.#part(fields, key));
+    put(messageKey, this.#message(message));
+    return `{${[...parts.values()].join("").slice(1)}}\n`;
+  }
+
+  #message(message: unknown): string {
+    const { messageKey, redaction } = this.#shape;
+    const written = json(redaction.apply(MESSAGE, message));
+    return written === undefined ? "" : `,"${messageKey}":${written}`;
   }
 
   /** The message of a line that has none: its error's, unless a field says it. */
@@ -108,7 +154,8 @@ export class LineFormat {
     }
   }
 
-  #field(fields: LogBindings, key: string): string {
+  /** One field as `,"key":value`, or nothing when it has no value. */
+  #part(fields: LogBindings, key: string): string {
     let written: string | undefined;
     try {
       if (!Object.hasOwn(fields, key)) return "";
@@ -124,19 +171,25 @@ export class LineFormat {
       if (this.#shape.strict) throw error;
       written = UNREADABLE;
     }
-    return written === undefined ? "" : `,${JSON.stringify(key)}:${written}`;
+    return written === undefined ? "" : `,${quoted(key)}:${written}`;
   }
 }
 
 const UNREADABLE = '"[Unreadable]"';
 
-/** The JSON object with each key once: the last one given, as a parser reads it. */
-function once(object: string): string {
-  return JSON.stringify(JSON.parse(object));
+// eslint-disable-next-line no-control-regex -- control characters are what it looks for
+const NEEDS_ESCAPE = /["\\\u0000-\u001f\ud800-\udfff]/;
+
+/** A string as JSON. Most need no escape, and then this is the fast way. */
+function quoted(text: string): string {
+  return text.length > 100 || NEEDS_ESCAPE.test(text)
+    ? JSON.stringify(text)
+    : `"${text}"`;
 }
 
 /** JSON for any value; undefined for one that has none, such as a function. */
 function json(value: unknown): string | undefined {
+  if (typeof value === "string") return quoted(value);
   try {
     return JSON.stringify(value);
   } catch {

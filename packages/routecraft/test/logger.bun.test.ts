@@ -33,11 +33,11 @@ describe("logger", () => {
   const logger = defaultLogger();
 
   /**
-   * @case Logger exports a pino-like instance with level methods and child
+   * @case The default logger has the level methods and child
    * @preconditions None
    * @expectedResult logger has info, debug, warn, error, trace, fatal, child as functions
    */
-  test("logger is a pino-like instance with level methods and child", () => {
+  test("has the level methods and child", () => {
     expect(typeof logger.info).toBe("function");
     expect(typeof logger.debug).toBe("function");
     expect(typeof logger.warn).toBe("function");
@@ -144,9 +144,9 @@ describe("logger", () => {
  * What a reader sees in the log when an error carries a cause.
  *
  * `processError` wraps an arbitrary throw as `RC5001` and adopts the thrown
- * message as its own, keeping the original as the cause for its stack. pino
- * then appends the cause's message to a message that already is the cause,
- * so every adapter failure printed the same sentence twice.
+ * message as its own, keeping the original as the cause for its stack. A
+ * serializer that appended every cause's message would print the same
+ * sentence twice on every adapter failure.
  */
 describe("serializeError", () => {
   /**

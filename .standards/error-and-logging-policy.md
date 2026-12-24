@@ -39,7 +39,7 @@ A route author's own line goes through `.log(level, message, bindings?)`, which 
 
 ## 6. Structured error in bindings
 
-When logging a failure, put the error in bindings (e.g., `{ err, operation, adapter }`). `RoutecraftError` implements `toJSON()` so `rc`, `message`, `suggestion`, `docs`, `causeMessage`, `causeStack` appear in serialized logs.
+When logging a failure, put the error in bindings (e.g., `{ err, operation, adapter }`). `serializeError` prints an error under `err` with `type`, `message` and `stack`, both including its causes, and the error's own fields: for a `RoutecraftError`, `rc` and `meta` (`suggestion`, `docs`, `category`). An error under any other key prints as plain JSON, without its message.
 
 ## 7. Redaction
 

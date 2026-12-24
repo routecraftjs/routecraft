@@ -108,7 +108,12 @@ function tapped(target: Logger, sinkOf: () => Logger | undefined): Logger {
     child: (bindings) => {
       // Copied: the sink's child is made on its first line, after the caller
       // may have changed the object.
-      const bound = { ...bindings };
+      let bound: LogBindings = {};
+      try {
+        bound = { ...bindings };
+      } catch {
+        // The printed line says which one could not be read.
+      }
       let sink: Logger | undefined;
       return tapped(
         target.child(bindings),

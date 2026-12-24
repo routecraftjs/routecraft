@@ -305,33 +305,49 @@ export function assertRedactPaths(
   }
 }
 
+const NOT_WRITTEN: LogFn = () => {};
+
 /**
- * The logger built here. Level methods are on the prototype and a child is
- * three references and a string, since every exchange makes one.
+ * The logger built here. The levels are properties, not methods, so one can
+ * be passed around without its logger, and a level that is off costs a call
+ * that does nothing.
  */
 class LineLogger implements Logger {
   readonly #format: LineFormat;
   readonly #write: Destination;
-  readonly #lowest: number;
+  readonly #levels: ReadonlySet<LogLevel>;
   readonly redact: readonly string[];
+
+  readonly trace: LogFn;
+  readonly debug: LogFn;
+  readonly info: LogFn;
+  readonly warn: LogFn;
+  readonly error: LogFn;
+  readonly fatal: LogFn;
 
   constructor(
     format: LineFormat,
     write: Destination,
-    lowest: number,
+    levels: ReadonlySet<LogLevel>,
     redact: readonly string[],
   ) {
     this.#format = format;
     this.#write = write;
-    this.#lowest = lowest;
+    this.#levels = levels;
     this.redact = redact;
+    this.trace = this.#at("trace");
+    this.debug = this.#at("debug");
+    this.info = this.#at("info");
+    this.warn = this.#at("warn");
+    this.error = this.#at("error");
+    this.fatal = this.#at("fatal");
   }
 
   child(bindings: LogBindings): Logger {
     return new LineLogger(
       this.#format.bind(bindings),
       this.#write,
-      this.#lowest,
+      this.#levels,
       this.redact,
     );
   }
@@ -341,26 +357,13 @@ class LineLogger implements Logger {
   }
 
   isLevelEnabled(level: LogLevel): boolean {
-    return LOG_LEVELS.indexOf(level) >= this.#lowest;
+    return this.#levels.has(level);
   }
 
-  trace(first: LogBindings | string, message?: string): void {
-    if (this.#lowest <= 0) this.#log("trace", first, message);
-  }
-  debug(first: LogBindings | string, message?: string): void {
-    if (this.#lowest <= 1) this.#log("debug", first, message);
-  }
-  info(first: LogBindings | string, message?: string): void {
-    if (this.#lowest <= 2) this.#log("info", first, message);
-  }
-  warn(first: LogBindings | string, message?: string): void {
-    if (this.#lowest <= 3) this.#log("warn", first, message);
-  }
-  error(first: LogBindings | string, message?: string): void {
-    if (this.#lowest <= 4) this.#log("error", first, message);
-  }
-  fatal(first: LogBindings | string, message?: string): void {
-    if (this.#lowest <= 5) this.#log("fatal", first, message);
+  #at(level: LogLevel): LogFn {
+    if (!this.#levels.has(level)) return NOT_WRITTEN;
+    return (first: LogBindings | string, message?: string) =>
+      this.#log(level, first, message);
   }
 
   #log(
@@ -427,8 +430,9 @@ function build(
   }
   const redact = [...new Set([...DEFAULT_REDACT, ...(options.redact ?? [])])];
   const format = new LineFormat({
-    headKeys: ["level", "time"],
-    head: (label) => `{"level":"${label}","time":${Date.now()}`,
+    levelKey: "level",
+    timeKey: "time",
+    now: () => String(Date.now()),
     messageKey: "msg",
     redaction: new Redaction(redact),
     strict: false,
@@ -442,7 +446,9 @@ function build(
   const logger = new LineLogger(
     format,
     write,
-    THRESHOLDS.indexOf(level),
+    new Set(
+      level === "silent" ? [] : LOG_LEVELS.slice(LOG_LEVELS.indexOf(level)),
+    ),
     redact,
   );
   if (reason !== undefined) {
@@ -463,7 +469,7 @@ function build(
  *
  * @param options - Level, destination, redaction and format
  * @returns A logger to hand to `defineProject({ logger })` or a context
- * @throws RC5003 when `redact` holds a path that is not valid
+ * @throws RC5003 when `level` is not a level, or `redact` holds a path that is not valid
  *
  * @example
  * ```typescript

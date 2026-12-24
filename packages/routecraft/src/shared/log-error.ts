@@ -24,7 +24,7 @@ function isErrorLike(value: unknown): value is ErrorLike {
  * The error itself is not changed.
  *
  * @returns The fields to print, or the value as it is when it is no error
- * @internal Exported for tests.
+ * @internal
  */
 export function serializeError(error: unknown): unknown {
   return serialize(error, new Set());
@@ -46,9 +46,13 @@ function serialize(error: unknown, within: Set<unknown>): unknown {
   }
   for (const key in error) {
     if (printed[key] !== undefined) continue;
-    const value = error[key];
-    if (key === "cause" && isErrorLike(value)) continue;
-    printed[key] = part(value);
+    try {
+      const value = error[key];
+      if (key === "cause" && isErrorLike(value)) continue;
+      printed[key] = part(value);
+    } catch {
+      printed[key] = "[Unreadable]";
+    }
   }
   within.delete(error);
   return printed;

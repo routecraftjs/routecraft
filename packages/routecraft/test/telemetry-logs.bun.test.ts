@@ -378,17 +378,23 @@ describe("storing log lines", () => {
 
   /**
    * @case A binding named like a part of the record stays a binding
-   * @preconditions A line whose bindings are called level, time and body
+   * @preconditions A line whose bindings are called level, time and body, and one from a child that binds them
    * @expectedResult The record keeps its own level and time, and the bindings are attributes
    */
   test("keeps bindings apart from the record", async () => {
     const built = await build({}, {});
-    built.ctx.logger.warn({ level: "x", time: 1, body: "b" }, "Named");
+    const names = { level: "x", time: 1, body: "b" };
+    built.ctx.logger.warn(names, "Named");
+    built.ctx.logger.child(names).warn("Named by a child");
     await built.stop();
 
-    const [line] = await logs({ search: "named" });
-    expect(line).toMatchObject({ level: "warn", body: "Named" });
-    expect(line?.attributes).toMatchObject({ level: "x", time: 1, body: "b" });
+    const lines = await logs({ search: "named" });
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line.level).toBe("warn");
+      expect(line.body).toStartWith("Named");
+      expect(line.attributes).toMatchObject(names);
+    }
   });
 
   /**

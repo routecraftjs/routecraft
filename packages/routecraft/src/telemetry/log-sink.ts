@@ -94,9 +94,9 @@ export function lineSerializer(
   return {
     level,
     format: new LineFormat({
-      headKeys: [LINE.level, LINE.timestamp],
-      head: (label) =>
-        `{"${LINE.level}":"${label}","${LINE.timestamp}":"${new Date().toISOString()}"`,
+      levelKey: LINE.level,
+      timeKey: LINE.timestamp,
+      now: () => `"${new Date().toISOString()}"`,
       messageKey: LINE.body,
       redaction: new Redaction([...DEFAULT_REDACT, ...redact]),
       strict: true,

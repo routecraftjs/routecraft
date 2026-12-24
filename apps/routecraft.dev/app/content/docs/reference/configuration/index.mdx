@@ -526,7 +526,7 @@ export default defineProject({
 | `redact` | `string[]` | none | [Paths](#redaction) to redact, added to the defaults below |
 | `pretty` | `boolean` | `false` | [Lines for a person to read](#the-line) instead of NDJSON. Ignored with `file` |
 
-Lines are written synchronously, so none is lost when the process exits right after. A call never throws: a value JSON has no word for is written as near as it goes (`[Circular]`, `[Unreadable]`, a bigint as its digits), a full pipe is waited for, and a line that cannot be written is reported on stderr. A cycle, a bigint or a part that throws also bounds the field it is in to five levels deep.
+Lines are written synchronously, so none is lost when the process exits right after. A call never throws: a value JSON has no word for is written as near as it goes (`[Circular]`, `[Unreadable]`, a bigint as its digits), a full pipe holds the process until its reader catches up, and a line that cannot be written is reported on stderr. A cycle, a bigint or a part that throws also bounds the field it is in to five levels deep.
 
 #### Using pino
 

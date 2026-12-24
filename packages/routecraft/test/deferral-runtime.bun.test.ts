@@ -93,7 +93,7 @@ const SECRET = { secret: "runtime-test-secret-padded-to-32b" };
 
 /**
  * Redirect a context's warn channel into an array of message strings. The
- * message is the second pino argument; the first is the bindings object.
+ * message is the second argument; the first is the bindings object.
  */
 function captureWarnings(context: CraftContext): string[] {
   const messages: string[] = [];

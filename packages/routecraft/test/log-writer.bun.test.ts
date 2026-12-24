@@ -21,8 +21,9 @@ type Write = (logger: Logger) => void;
 type Line = Record<string, unknown>;
 
 const shape = (redact: readonly string[]) => ({
-  headKeys: ["level", "time"],
-  head: (level: string) => `{"level":"${level}","time":1`,
+  levelKey: "level",
+  timeKey: "time",
+  now: () => "1",
   messageKey: "msg",
   redaction: new Redaction(redact),
   strict: false,
@@ -280,8 +281,8 @@ describe("a line", () => {
 
   /**
    * @case A key that is bound and then given again
-   * @preconditions A child with a route, a child of it with another, and a line that names a third; a child that binds `level`
-   * @expectedResult Each line has the key once with the latest value, and keeps its own level
+   * @preconditions A child with a route, a child of it with another, and a line that names a third; a child that binds `level`, and one that binds `time` and `msg`; a bigint beside a repeated key
+   * @expectedResult Each line has the key once with the latest value, starts with its own level, and the bigint keeps its digits
    */
   test("writes a repeated key once", () =>
     inTemp((dir) => {
@@ -290,8 +291,23 @@ describe("a line", () => {
       one.child({ route: "b", n: 1 }).info("second");
       one.info({ route: "c", time: 7 }, "third");
       one.child({ level: "none" }).info("fourth");
+      one.child({ time: 5, msg: "bound" }).info({ 7: "seven" }, "fifth");
+      one
+        .child({ id: 9007199254740993n, route: "d" })
+        .info({ route: "e" }, "m");
 
-      const [second, third, fourth] = readFileSync(file, "utf8").split("\n");
+      const [second, third, fourth, fifth, sixth] = readFileSync(
+        file,
+        "utf8",
+      ).split("\n");
+      expect(fifth!.match(/"(time|msg)"/g)).toHaveLength(2);
+      expect(JSON.parse(fifth!)).toMatchObject({
+        time: 5,
+        msg: "fifth",
+        7: "seven",
+      });
+      expect(sixth).toStartWith('{"level":"info","time":');
+      expect(sixth).toContain('"route":"e","id":9007199254740993,"msg":"m"}');
       expect(second!.match(/"route"/g)).toHaveLength(1);
       expect(JSON.parse(second!)).toMatchObject({ route: "b", n: 1 });
       expect(third!.match(/"(route|time)"/g)).toHaveLength(2);
@@ -319,7 +335,7 @@ describe("a line", () => {
 
 describe("serializeError, for errors that hold errors", () => {
   /**
-   * @case An aggregate, a cause that is its own cause, and a frozen error that refers to itself
+   * @case An aggregate, a cause that is its own cause, a frozen error that refers to itself, and one with a property that throws
    * @preconditions Each error serialized
    * @expectedResult It ends, names the parts, and leaves the error as it was
    */
@@ -341,6 +357,17 @@ describe("serializeError, for errors that hold errors", () => {
     own.again = own;
     Object.freeze(own);
     expect(serializeError(own)).toMatchObject({ again: "[Circular]" });
+
+    const partly = Object.defineProperty(new Error("kept"), "request", {
+      enumerable: true,
+      get() {
+        throw new Error("no");
+      },
+    });
+    expect(serializeError(partly)).toMatchObject({
+      message: "kept",
+      request: "[Unreadable]",
+    });
   });
 });
 
@@ -447,6 +474,39 @@ describe("where the lines go", () => {
 });
 
 describe("createLogger({ level })", () => {
+  /**
+   * @case Level methods passed around without their logger
+   * @preconditions Every threshold, each level called detached
+   * @expectedResult No call throws, and exactly the levels `isLevelEnabled` names are written
+   */
+  test("agrees with isLevelEnabled, detached methods included", () =>
+    inTemp((dir) => {
+      const levels = [
+        "trace",
+        "debug",
+        "info",
+        "warn",
+        "error",
+        "fatal",
+      ] as const;
+      for (const threshold of [...levels, "silent"] as const) {
+        const file = join(dir, `${threshold}.log`);
+        const logger = createLogger({ level: threshold, file });
+        for (const level of levels) {
+          const { [level]: write } = logger;
+          write(level);
+        }
+        const seen = readFileSync(file, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => (JSON.parse(line) as Line)["level"]);
+        expect(seen).toEqual(levels.filter((l) => logger.isLevelEnabled(l)));
+        expect(seen).toEqual(
+          threshold === "silent" ? [] : levels.slice(levels.indexOf(threshold)),
+        );
+      }
+    }));
+
   /**
    * @case A level that is no level, from code without types
    * @preconditions `createLogger({ level: "verbose" })`
