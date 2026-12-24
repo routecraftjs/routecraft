@@ -10,6 +10,7 @@ import {
 } from "@routecraft/routecraft";
 import { isBlockLoaderCall, summariseBlockLoads } from "../block/resolve.ts";
 import { callLlm, streamLlm } from "../llm/providers/index.ts";
+import { warnReasoningDropped } from "../llm/providers/reasoning.ts";
 import {
   modelCallEmitter,
   type ModelCallListener,
@@ -876,6 +877,12 @@ export class AgentRun<T = unknown> {
       dispatchIdentity,
       deferral,
     } = this.input;
+    warnReasoningDropped(
+      exchange.logger,
+      modelConfig,
+      this.input.model,
+      options,
+    );
     const bridge: AgentDeferralBridge | undefined = deferral
       ? {
           wiring: {

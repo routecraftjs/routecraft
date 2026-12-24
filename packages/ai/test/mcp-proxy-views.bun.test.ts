@@ -30,6 +30,7 @@ import {
 } from "../src/mcp/pins.ts";
 import { MCP_CLIENT_CAPABILITIES } from "../src/mcp/sdk.ts";
 import { bindConsent } from "../src/mcp/consent.ts";
+import { listedView } from "./helpers/view-uri.ts";
 import { mcp } from "../src/index.ts";
 
 const VENDOR_VIEW = "<!doctype html><p>vendor chart</p>";
@@ -174,17 +175,20 @@ describe("views on proxied tools (#1065)", () => {
     const { tools } = await connected.listTools();
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     expect(byName.get("posthog_run_query")?._meta).toEqual({
-      ui: { resourceUri: "ui://office/posthog_run_query" },
+      ui: { resourceUri: listedView("ui://office/posthog_run_query") },
     });
     expect(byName.get("posthog_refresh")?._meta).toEqual({
-      ui: { resourceUri: "ui://office/posthog_refresh", visibility: ["app"] },
+      ui: {
+        resourceUri: listedView("ui://office/posthog_refresh"),
+        visibility: ["app"],
+      },
     });
     expect(byName.get("posthog_execute_sql")?._meta).toBeUndefined();
 
     const { resources } = await connected.listResources();
     expect(resources.map((resource) => resource.uri).sort()).toEqual([
-      "ui://office/posthog_refresh",
-      "ui://office/posthog_run_query",
+      listedView("ui://office/posthog_refresh"),
+      listedView("ui://office/posthog_run_query"),
     ]);
 
     const read = await connected.readResource({
@@ -214,7 +218,7 @@ describe("views on proxied tools (#1065)", () => {
     expect(sql?.description).toBe("Run HogQL");
     expect(sql?.inputSchema).toMatchObject({ required: ["query"] });
     expect(sql?._meta).toEqual({
-      ui: { resourceUri: "ui://office/posthog_execute_sql" },
+      ui: { resourceUri: listedView("ui://office/posthog_execute_sql") },
     });
 
     const read = await connected.readResource({
@@ -443,7 +447,7 @@ describe("views on a per-caller client's tools", () => {
 
     expect(
       (await connected.listResources()).resources.map((each) => each.uri),
-    ).toEqual(["ui://office/posthog_run_query"]);
+    ).toEqual([listedView("ui://office/posthog_run_query")]);
     await expect(
       connected.readResource({ uri: "ui://office/posthog_run_query" }),
     ).rejects.toThrow(/could not be loaded/);

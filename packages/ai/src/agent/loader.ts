@@ -67,6 +67,7 @@ const REASONING_LEVELS: readonly LlmReasoningEffort[] = [
   "low",
   "medium",
   "high",
+  "xhigh",
 ];
 
 /**

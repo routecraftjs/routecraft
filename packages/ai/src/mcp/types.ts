@@ -986,8 +986,10 @@ export interface McpUiCsp {
 export interface McpUiOptions {
   /**
    * The view's HTML document, or a function that resolves it on every
-   * `resources/read` (`fromFile()` returns one, so edits show without a
-   * restart).
+   * `resources/read` and every listing (`fromFile()` returns one, so edits
+   * show without a restart). The URI the view is listed under changes with
+   * the HTML, so a host does not show an old copy; a listing waits at most a
+   * second for the function and otherwise keeps the last known URI.
    */
   html: string | (() => string | Promise<string>);
   /** Outside origins the view may load from or connect to. */

@@ -248,9 +248,13 @@ export type LlmUserPromptSource<T = unknown> =
  * not portable and portability is the whole point. Where that matters, the
  * mapping table says so: Gemini has no way to turn thinking off, so `"none"`
  * reaches it as its lowest level, and Ollama's control is a boolean, so the
- * three non-zero levels are indistinguishable there.
+ * non-zero levels are indistinguishable there.
+ *
+ * `"xhigh"` is newer than the rest and fewer models take it. It is sent as
+ * written, and the provider refuses it for a model that does not. A level a
+ * provider adds beyond these goes through `providerOptions`.
  */
-export type LlmReasoningEffort = "none" | "low" | "medium" | "high";
+export type LlmReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh";
 
 /**
  * Raw provider settings, forwarded to the SDK verbatim as its
@@ -280,7 +284,7 @@ export interface LlmSamplingOptions {
    * answer alone can be spent before the answer starts.
    *
    * Unset, the framework sends 1024, except when `reasoning` asks the model
-   * to think (`"low"`, `"medium"` or `"high"`): then nothing is sent and the
+   * to think (any level but `"none"`): then nothing is sent and the
    * provider's own maximum applies.
    */
   maxTokens?: number;

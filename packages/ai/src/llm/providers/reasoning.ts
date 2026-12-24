@@ -1,7 +1,10 @@
+import type { Logger } from "@routecraft/routecraft";
 import type {
+  LlmModelConfig,
   LlmRawProviderOptions,
   LlmProviderType,
   LlmReasoningEffort,
+  LlmSamplingOptions,
 } from "../types.ts";
 
 /**
@@ -21,7 +24,7 @@ export const LMSTUDIO_PROVIDER_NAME = "lmstudio";
  * The table, and what each provider actually accepts (read off the installed
  * SDKs' own option schemas):
  *
- * | Provider | Control | `none` | `low` / `medium` / `high` |
+ * | Provider | Control | `none` | `low` / `medium` / `high` / `xhigh` |
  * | --- | --- | --- | --- |
  * | `openai` | `reasoningEffort` | `"none"` | the level verbatim |
  * | `anthropic` | `thinking` / `effort` | `thinking: { type: "disabled" }` | `effort: <level>` |
@@ -35,7 +38,7 @@ export const LMSTUDIO_PROVIDER_NAME = "lmstudio";
  *
  * - Gemini's `thinkingLevel` has no off switch, so `"none"` reaches it as
  *   `"minimal"`, its lowest setting. A Gemini model still thinks a little.
- * - Ollama's control is a boolean, so `low`, `medium` and `high` are one
+ * - Ollama's control is a boolean, so every level but `none` is one
  *   value there and differ only in what the model does with the prompt.
  * - LM Studio forwards the string to whatever server is behind it, so the
  *   level is only meaningful when the loaded model reads it.
@@ -52,7 +55,8 @@ export const LMSTUDIO_PROVIDER_NAME = "lmstudio";
  *
  * `custom` maps nothing: the model handle is supplied by the author, so the
  * framework cannot know which namespace its settings belong under.
- * `providerOptions` is the way to reach it.
+ * `providerOptions` is the way to reach it, and {@link warnReasoningDropped}
+ * says so to an author who set only `reasoning`.
  *
  * @internal
  */
@@ -84,6 +88,36 @@ export function reasoningProviderOptions(
     case "custom":
       return undefined;
   }
+}
+
+const warned = new WeakSet<LlmModelConfig>();
+
+/**
+ * Warn, once per provider config, that a `custom` provider sends no
+ * `reasoning`. Silent when the call has `providerOptions`: its author found
+ * the way to reach the model.
+ *
+ * @internal
+ */
+export function warnReasoningDropped(
+  logger: Pick<Logger, "warn">,
+  config: LlmModelConfig,
+  model: string,
+  options: LlmSamplingOptions,
+): void {
+  if (
+    config.provider !== "custom" ||
+    options.reasoning === undefined ||
+    options.providerOptions !== undefined ||
+    warned.has(config)
+  ) {
+    return;
+  }
+  warned.add(config);
+  logger.warn(
+    { model, reasoning: options.reasoning },
+    "A custom provider cannot map `reasoning`, so the model runs at its own default. Set the level in `providerOptions`, under the namespace of the SDK provider that made the model.",
+  );
 }
 
 /**

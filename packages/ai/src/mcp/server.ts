@@ -89,6 +89,9 @@ import {
   relayedView,
   uiReadResult,
   uiResourceUri,
+  unversionedUri,
+  viewVersion,
+  ViewVersions,
 } from "./ui-resource.ts";
 import { buildEnrichedVerifier } from "./userinfo.ts";
 import { CONNECTIONS_TOOL } from "./connections-route.ts";
@@ -406,6 +409,7 @@ export class McpServer {
 
   /** The exposed tool names last advertised, to tell a change from a refresh. */
   private advertisedNames: string | undefined;
+  private readonly viewVersions = new ViewVersions();
 
   /** Unsubscribes from the client listing events `start` observed. */
   private readonly stopObservingClients: Array<() => void> = [];
@@ -1186,7 +1190,8 @@ export class McpServer {
     // surrounding result envelope stays structurally checked, so a future
     // required field on either result is a compile error rather than a
     // protocol error at a client.
-    server.setRequestHandler("tools/list", () => {
+    server.setRequestHandler("tools/list", async () => {
+      await this.refreshViews(mount);
       const tools = this.toolsFor(mount, { principal, grantable });
       if (mount.kind === "root") this.logExposedToolsOnce();
       return { tools: tools as unknown as ListToolsResult["tools"] };
@@ -1240,14 +1245,17 @@ export class McpServer {
       );
     });
 
-    server.setRequestHandler("resources/list", () => ({
-      resources: this.viewsFor(mount, principal).map((view) => ({
-        uri: view.uri,
-        name: view.tool,
-        ...(view.title !== undefined ? { title: view.title } : {}),
-        mimeType: MCP_APP_MIME_TYPE,
-      })),
-    }));
+    server.setRequestHandler("resources/list", async () => {
+      await this.refreshViews(mount);
+      return {
+        resources: this.viewsFor(mount, principal).map((view) => ({
+          uri: view.uri,
+          name: view.tool,
+          ...(view.title !== undefined ? { title: view.title } : {}),
+          mimeType: MCP_APP_MIME_TYPE,
+        })),
+      };
+    });
 
     server.setRequestHandler("resources/templates/list", () => ({
       resourceTemplates: [],
@@ -1269,7 +1277,9 @@ export class McpServer {
   /**
    * Serve one MCP Apps view for `resources/read`. Only views of tools that
    * pass the `tools` filter, and whose route admits the caller, resolve, so
-   * a hidden tool's view is as invisible as the tool.
+   * a hidden tool's view is as invisible as the tool. The version in the URI
+   * does not select anything: a host that kept an earlier one gets the
+   * current view.
    *
    * A proxied tool's view is read from its client on the credential a call
    * by the same caller would use, and served as the client wrote it under
@@ -1285,7 +1295,10 @@ export class McpServer {
     principal: Principal | undefined,
     notFound: typeof ResourceNotFoundError,
   ): Promise<ReadResourceResult> {
-    const view = views.find((candidate) => candidate.uri === uri);
+    const wanted = unversionedUri(uri);
+    const view = views.find(
+      (candidate) => unversionedUri(candidate.uri) === wanted,
+    );
     if (view === undefined) throw new notFound(uri);
 
     const caller: McpCaller = {
@@ -1682,6 +1695,19 @@ export class McpServer {
   }
 
   /**
+   * Bring the versions of a mount's own views up to date before it is
+   * listed. A proxied view needs none of this: its client's listing carries
+   * what changed.
+   */
+  private refreshViews(mount: McpMount): Promise<void> {
+    return this.viewVersions.refresh(
+      [...this.servedOn(mount).values()].flatMap(({ entry }) =>
+        entry.ui === undefined ? [] : [entry.ui],
+      ),
+    );
+  }
+
+  /**
    * The one view a served tool lists, which `tools/list`, `resources/list`
    * and `resources/read` all go by: the route's own `ui` over the view the
    * proxied tool's client lists.
@@ -1690,16 +1716,23 @@ export class McpServer {
     entry,
     proxied,
   }: McpServedTool): McpServedView | undefined {
-    const base = {
-      tool: entry.endpoint,
-      title: entry.title,
-      uri: uiResourceUri(this.options.name, entry.endpoint),
-    };
-    if (entry.ui !== undefined) return { ...base, local: entry.ui };
+    const base = { tool: entry.endpoint, title: entry.title };
+    const uri = (version: string | undefined): string =>
+      uiResourceUri(this.options.name, entry.endpoint, version);
+    if (entry.ui !== undefined) {
+      return {
+        ...base,
+        uri: uri(this.viewVersions.of(entry.ui)),
+        local: entry.ui,
+      };
+    }
     const resourceUri = proxied?.remote.ui?.resourceUri;
     if (proxied === undefined || resourceUri === undefined) return undefined;
     return {
       ...base,
+      // The vendor's HTML is not read for a listing; its URI is what says
+      // the view changed.
+      uri: uri(viewVersion(resourceUri)),
       remote: { serverId: proxied.registration.serverId, resourceUri },
     };
   }
