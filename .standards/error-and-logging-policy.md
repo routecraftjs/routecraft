@@ -10,9 +10,9 @@ Authoritative rules for error handling, logging, and eventing in Routecraft.
 - **Boundary:** The catch that **handles** the error (does not re-throw) is the boundary. Only the boundary logs.
 - **Never catch-log-throw:** If a catch block re-throws, it must NOT log. Logging and re-throwing creates duplicate log lines.
 
-## 2. Use the error's own message as the pino log string
+## 2. Use the error's own message as the log message
 
-At a boundary, use `err.meta.message` (`RoutecraftError`) or `err.message` (plain `Error`) as the pino message string. Variable context (route, operation, adapter, tool) goes in the first-arg bindings object. Do not use generic strings like "Step failed" as the log message; the error already says what went wrong.
+At a boundary, use `err.meta.message` (`RoutecraftError`) or `err.message` (plain `Error`) as the message. Variable context (route, operation, adapter, tool) goes in the first-arg bindings object. Do not use generic strings like "Step failed" as the log message; the error already says what went wrong.
 
 ## 3. Stable message for non-error logs; context in bindings
 
@@ -193,7 +193,7 @@ A refusal of one kind must never be reported under another code: the bridge's dr
 
 - Use `rcError(rc, cause?, { message?, suggestion?, docs?, retryable? })` from `packages/routecraft/src/error.ts` for framework and adapter errors.
 - Use normal `throw new Error` only when you do not need an RC code or docs link.
-- Log with `context.logger` in sources and `exchange.logger` in steps/destinations. Both are children of the one root (`CraftConfig.logger`, else `defaultLogger()`); framework code never builds a logger of its own and never imports `pino` outside `logger.ts`, it types against `Logger`. `defaultLogger()` is called directly only where no context and no project configuration exists to take a logger from: the CLI before the configuration is loaded, and a library entry point that runs without a context (the agent file loader, a streaming callback). A host that has loaded the configuration logs through `config.logger ?? defaultLogger()`.
+- Log with `context.logger` in sources and `exchange.logger` in steps/destinations. Both are children of the one root (`CraftConfig.logger`, else `defaultLogger()`); framework code never builds a logger of its own and never imports a logging library, it types against `Logger`. `defaultLogger()` is called directly only where no context and no project configuration exists to take a logger from: the CLI before the configuration is loaded, and a library entry point that runs without a context (the agent file loader, a streaming callback). A host that has loaded the configuration logs through `config.logger ?? defaultLogger()`.
 - At boundaries: `logger.error({ err, operation, adapter }, err.meta.message)`.
 - Emit and observe context events for lifecycle and errors.
 

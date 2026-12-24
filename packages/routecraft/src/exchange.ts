@@ -322,7 +322,7 @@ export type Exchange<T = unknown> = {
   readonly body: T;
 
   /**
-   * Logger for this exchange (pino child logger).
+   * Logger for this exchange: a child of the context's.
    *
    * Built lazily from the framework's base logger and the exchange's id /
    * route / correlation. Not stored as serializable state; rehydrated
@@ -1153,7 +1153,7 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
   readonly body: T;
 
   /**
-   * Lazily-built pino child logger. Filled on first access by the `logger`
+   * Lazily-built child logger. Filled on first access by the `logger`
    * getter, or pre-populated by `rewrap` so a long pipeline reuses the
    * parent exchange's child instead of rebuilding it on every step.
    *

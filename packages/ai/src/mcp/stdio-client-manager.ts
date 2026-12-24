@@ -19,7 +19,7 @@ export interface StdioClientManagerOptions {
   restartBackoffMultiplier: number;
 }
 
-/** Logger interface matching pino child logger shape used in Routecraft. */
+/** The part of Routecraft's `Logger` used here. */
 interface Logger {
   info(obj: Record<string, unknown>, msg: string): void;
   warn(obj: Record<string, unknown>, msg: string): void;
@@ -60,7 +60,7 @@ export class StdioClientManager {
 
   /**
    * @param options - Subprocess command, restart policy, and server identity
-   * @param logger - Logger matching the pino child logger shape
+   * @param logger - Where lifecycle events are logged
    * @param onEvent - Callback invoked for every lifecycle event
    * @param onToolsUpdated - Callback invoked whenever the tool list changes
    */

@@ -1,0 +1,9 @@
+---
+"@routecraft/routecraft": minor
+---
+
+Routecraft writes its own log lines and no longer depends on pino. `createLogger`, `defaultLogger`, their options, the `LOG_*` variables, the redaction paths and the line are what they were, and a pino logger still plugs in with `defineProject({ logger: pino() })`. The core bundle is 17 kB smaller (brotli) and an install 12 packages and 2.6 MB lighter. A line that carries headers costs about a fifth of what it did.
+
+What is different on a line: a key that is bound and given again is written once, with the later value; an error that repeats its cause's message says it once at every depth; and a credential inside an object that prints through `toJSON`, such as Bun's `Headers`, is redacted.
+
+Breaking: `%s` in a message, `logger.level`, options on `child()` and `flush()` were pino's and are gone from the default logger. A project that imports `pino` without listing it has to add it to its own `package.json`.

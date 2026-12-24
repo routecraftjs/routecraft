@@ -72,6 +72,7 @@
     "fast-glob": "^3.3.3",
     "globals": "^17.15.0",
     "js-yaml": "^4.3.3",
+    "pino": "^10.4.0",
     "playwright": "^1.65.2",
     "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",

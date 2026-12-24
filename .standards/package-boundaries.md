@@ -183,7 +183,8 @@ The two things this route needs that composition genuinely cannot supply, `http(
 
 Zero third-party runtime dependencies in core is the **ambition, not a hard rule**. Exceptions are allowed when the library is popular, well maintained, and makes the effort significantly easier than inlining. Adding a hard dependency to core is a reviewed decision.
 
-- **Accepted core dependencies:** `pino`, `lru-cache`, `@opentelemetry/api`, `@standard-schema/spec`. The latter two are interface standards with no meaningful runtime. `pino` is the engine behind `createLogger` and nothing a user writes names it: the options, the variables, the redaction paths and the line are documented and tested as Routecraft's own, so the engine can be replaced.
+- **Accepted core dependencies:** `lru-cache`, `@opentelemetry/api`, `@standard-schema/spec`. The latter two are interface standards with no meaningful runtime.
+- **Logging is our own.** `createLogger` writes its lines with `src/shared/log-*.ts` and covers what the framework needs: levels, bindings, redaction, errors, a file or a standard stream. Rotation, transports and shipping are a logging library's, which plugs in through `Logger`. `pino` is a dev dependency, so tests hold our line and our redaction paths to its own and prove that a pino logger still fits.
 - **Bun-native APIs** (`Bun.redis`, `Bun.s3`, `bun:sqlite`) do not count against the budget, but core targets Node 22.12+ as well as Bun, so any Bun-native usage needs a Node-equivalent path (a `node:` builtin or an optional peer such as `@aws-sdk/client-s3`), proven by cross-runtime tests per [`ci-cd.md` section 2](./ci-cd.md#2-the-pr-gates).
 - **Vendor and protocol SDKs for adapters are never hard dependencies.** They are optional peers loaded through `loadOptionalPeer` with an `RC5017` install hint, per [`ci-cd.md` section 6](./ci-cd.md#6-optional-peer-dependencies-provider-sdks). Installing core must never pull a vendor SDK transitively.
 

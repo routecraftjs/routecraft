@@ -23,9 +23,9 @@ import {
   createLogger,
   flushLogger,
   logFileDiversion,
-  serializeError,
   type Logger,
 } from "../src/logger.ts";
+import { serializeError } from "../src/shared/log-error.ts";
 import { loadOptionalPeerSync } from "../src/adapters/shared/optional-peer.ts";
 import { ContextBuilder, direct, noop } from "../src/index.ts";
 
