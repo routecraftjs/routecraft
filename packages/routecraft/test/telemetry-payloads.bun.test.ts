@@ -76,7 +76,7 @@ function detailsOf(id: number): string {
 describe("the age of what events carried", () => {
   /**
    * @case Payloads past their age, beside ones that are not
-   * @preconditions Events 5 and 1 days old with a payload; an old one with a nested payload, one whose text does not parse, one that only mentions the name in a value, and one dated in 2099; payload age 3 days
+   * @preconditions Events 5 and 1 days old with a payload; an old one with a nested payload, one whose text does not parse, one that only mentions the name in a value, one nested 20,000 levels deep, and one dated in 2099; payload age 3 days
    * @expectedResult Every row stays. The old payloads are gone at every level, the unreadable text is `{}`, the mention is untouched, the row from the future does not stop the walk, and the 1 day old payload is kept
    */
   test("takes the payload and leaves the event", async () => {
@@ -86,6 +86,11 @@ describe("the age of what events carried", () => {
     const unreadable = write(daysAgo(5), '{"_snapshot": {"input"');
     const mention = { names: ["_snapshot"], text: 'say "_snapshot"' };
     const mentioned = write(daysAgo(5), mention);
+    const depth = 20_000;
+    const deep = write(
+      daysAgo(5),
+      `{"tool":"d","_snapshot":${"[".repeat(depth)}${"]".repeat(depth)}}`,
+    );
     const future = write("2099-01-01T00:00:00.000Z", { _snapshot: { a: 1 } });
     const later = write(daysAgo(4), { _snapshot: { input: 2 } });
     const fresh = write(daysAgo(1), { _snapshot: { input: 3 } });
@@ -96,6 +101,7 @@ describe("the age of what events carried", () => {
     expect(detailsOf(nested)).toBe('{"cause":{"b":2}}');
     expect(detailsOf(unreadable)).toBe("{}");
     expect(detailsOf(mentioned)).toBe(JSON.stringify(mention));
+    expect(detailsOf(deep)).toBe('{"tool":"d"}');
     expect(detailsOf(future)).toBe("{}");
     expect(detailsOf(later)).toBe("{}");
     expect(detailsOf(fresh)).toContain('"input":3');

@@ -17,9 +17,7 @@ function buildLines(call: ToolCallRow, maxWidth: number): string[] {
   if (call.hasInput && call.input !== null) {
     lines.push(...formatJson(call.input, maxWidth));
   } else {
-    lines.push(
-      "[Not stored: not captured, left out for this route, or past its age]",
-    );
+    lines.push("[Not stored: not captured, left out, or past its age]");
   }
   lines.push("");
   lines.push("OUTPUT");
@@ -30,9 +28,7 @@ function buildLines(call: ToolCallRow, maxWidth: number): string[] {
   } else if (call.status === "error") {
     lines.push("[No output - call errored]");
   } else {
-    lines.push(
-      "[Not stored: not captured, left out for this route, or past its age]",
-    );
+    lines.push("[Not stored: not captured, left out, or past its age]");
   }
   if (call.status === "error") {
     lines.push("");

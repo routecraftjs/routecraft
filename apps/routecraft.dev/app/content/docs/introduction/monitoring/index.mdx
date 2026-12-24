@@ -167,7 +167,7 @@ export default defineProject({
 - **`retention.eventSnapshots`** is the age of what events carried. The event stays for its own age, with its timing and token counts. A parked run loses its payloads at this age too. It may not be longer than `events` (`RC5003`). Left unset, `captureSnapshots: true` keeps a payload as long as its event, and the object form removes it at the shorter of the `snapshots` and `events` ages. An agent's answer is also the body of its exchange, which goes by `snapshots`, so set both.
 - **`maxSnapshotBytes`** (64 KB) cuts an exchange body, and a model's text and reasoning each, and flags it. Tool inputs and outputs are not cut.
 
-Both `exclude` and `modelText` decide what is stored from then on; what the store already holds goes by its age.
+Both `exclude` and `modelText` decide what is stored from then on; what the store already holds goes by its age. An `eventSnapshots` you set keeps clearing after `captureSnapshots` is off, so leave it in place; unset, stored payloads then stay as long as their events.
 
 An error message or a log line that quotes a payload is not a payload: it is stored for every route `exclude` leaves in at the top level, for its own age. Text past its age can no longer be read through Routecraft, but SQLite overwrites the space it held only when it needs it, and a backup keeps what it copied.
 
