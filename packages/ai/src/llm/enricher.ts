@@ -10,6 +10,7 @@ import {
 import { correlationOf } from "../shared/correlation.ts";
 import { llmHosts, modelCallEmitter } from "./model-calls.ts";
 import { callLlm } from "./providers/index.ts";
+import { warnReasoningDropped } from "./providers/reasoning.ts";
 import { assertNotCutOffEmpty } from "./cut-off.ts";
 import {
   buildUserPrompt,
@@ -85,6 +86,7 @@ export class LlmEnricherAdapter<
       lookupOf(exchange, LLM),
     );
     const merged = this.merged(exchange);
+    warnReasoningDropped(exchange.logger, config, this.modelId, merged);
 
     const system = resolvePrompt(merged.system, exchange);
     const user = buildUserPrompt(merged, exchange);

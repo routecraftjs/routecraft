@@ -18,6 +18,7 @@ import {
 } from "@modelcontextprotocol/client";
 import type { McpServer } from "../src/mcp/server.ts";
 import { mcpPort, mcpServerFor } from "./helpers/mcp-port.ts";
+import { listedView } from "./helpers/view-uri.ts";
 import type { McpPluginOptions, McpServerOptions } from "../src/mcp/types.ts";
 import { fromFile, mcp, mcpPlugin } from "../src/index.ts";
 
@@ -47,6 +48,10 @@ function listTasks(): AnyRouteBuilder {
     .description("List open tasks")
     .from(mcp())
     .transform(() => "none") as AnyRouteBuilder;
+}
+
+function resourceUriOf(tool: { _meta?: unknown } | undefined): string {
+  return (tool?._meta as { ui: { resourceUri: string } }).ui.resourceUri;
 }
 
 describe("MCP Apps views (#857)", () => {
@@ -91,7 +96,7 @@ describe("MCP Apps views (#857)", () => {
   /**
    * @case A tool with a view round-trips list, resource read, and call the way a host drives it
    * @preconditions send-mail route with .output() and mcp({ ui: { html, csp, prefersBorder } }) on a server named "eywa"; the real SDK client over HTTP
-   * @expectedResult tools/list carries _meta.ui.resourceUri ui://eywa/send-mail; resources/list names it with the MCP App MIME type; resources/read returns the HTML with csp and prefersBorder under _meta.ui and emits plugin:mcp:ui:served once; tools/call returns structuredContent beside the text fallback
+   * @expectedResult tools/list carries _meta.ui.resourceUri ui://eywa/send-mail with a version; resources/list names it by the same URI with the MCP App MIME type; resources/read returns the HTML with csp and prefersBorder under _meta.ui and emits plugin:mcp:ui:served once; tools/call returns structuredContent beside the text fallback
    */
   test("list, read resource, and call round-trip over HTTP", async () => {
     const csp = { resourceDomains: ["https://cdn.example.com"] };
@@ -102,14 +107,14 @@ describe("MCP Apps views (#857)", () => {
 
     const { tools } = await connected.listTools();
     const tool = tools.find((candidate) => candidate.name === "send-mail");
-    expect(tool?._meta).toEqual({
-      ui: { resourceUri: "ui://eywa/send-mail" },
-    });
+    const uri = resourceUriOf(tool);
+    expect(uri).toEqual(listedView("ui://eywa/send-mail"));
+    expect(tool?._meta).toEqual({ ui: { resourceUri: uri } });
 
     const { resources } = await connected.listResources();
     expect(resources).toEqual([
       {
-        uri: "ui://eywa/send-mail",
+        uri,
         name: "send-mail",
         title: "Send mail",
         mimeType: "text/html;profile=mcp-app",
@@ -120,16 +125,16 @@ describe("MCP Apps views (#857)", () => {
     t!.ctx.on("plugin:mcp:ui:served", (event) => {
       served.push(event.details);
     });
-    const read = await connected.readResource({ uri: "ui://eywa/send-mail" });
+    const read = await connected.readResource({ uri });
     expect(read.contents).toEqual([
       {
-        uri: "ui://eywa/send-mail",
+        uri,
         mimeType: "text/html;profile=mcp-app",
         text: MAIL_CARD,
         _meta: { ui: { csp, prefersBorder: true } },
       },
     ]);
-    expect(served).toEqual([{ tool: "send-mail", uri: "ui://eywa/send-mail" }]);
+    expect(served).toEqual([{ tool: "send-mail", uri }]);
 
     const result = await connected.callTool({
       name: "send-mail",
@@ -232,6 +237,67 @@ describe("MCP Apps views (#857)", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  /**
+   * @case A changed view is listed under a new URI, so a host that caches by URI loads it (#1070)
+   * @preconditions ui.html is fromFile() over a temp file that is rewritten between listings
+   * @expectedResult An unchanged file keeps its URI; a changed one gets another on tools/list and resources/list alike; the earlier URI, and the URI without a version, answer the current HTML under the URI asked for
+   */
+  test("a changed view gets a new URI and the old one still answers", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mcp-apps-"));
+    try {
+      const path = join(dir, "card.html");
+      await writeFile(path, "<p>one</p>");
+      const connected = await connect([
+        sendMail({ ui: { html: fromFile(path) } }),
+      ]);
+      const listed = async (): Promise<string> =>
+        resourceUriOf((await connected.listTools()).tools[0]);
+
+      const before = await listed();
+      expect(await listed()).toBe(before);
+
+      await writeFile(path, "<p>two</p>");
+      const { resources } = await connected.listResources();
+      const after = await listed();
+      expect(after).toEqual(listedView("ui://routecraft/send-mail"));
+      expect(after).not.toBe(before);
+      expect(resources.map((each) => each.uri)).toEqual([after]);
+
+      for (const uri of [before, after, "ui://routecraft/send-mail"]) {
+        const { contents } = await connected.readResource({ uri });
+        expect(contents[0]).toMatchObject({ uri, text: "<p>two</p>" });
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * @case A loader that fails does not take the tools down with it
+   * @preconditions ui.html is a function that throws, beside a tool without a view
+   * @expectedResult tools/list answers both tools, the view under its URI without a version
+   */
+  test("a failing loader still lists the tool", async () => {
+    const connected = await connect([
+      sendMail({
+        ui: {
+          html: () => {
+            throw new Error("no build yet");
+          },
+        },
+      }),
+      listTasks(),
+    ]);
+    const { tools } = await connected.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "list-tasks",
+      "send-mail",
+    ]);
+    expect(resourceUriOf(tools.find((tool) => tool.name === "send-mail"))).toBe(
+      "ui://routecraft/send-mail",
+    );
   });
 
   /**
@@ -371,7 +437,9 @@ describe("mcpPlugin name and the view URI", () => {
       const tool = server
         .getAvailableTools()
         .find((candidate) => candidate.name === "send-mail");
-      expect(tool?._meta?.ui?.resourceUri).toBe("ui://routecraft/send-mail");
+      expect(tool?._meta?.ui?.resourceUri).toEqual(
+        listedView("ui://routecraft/send-mail"),
+      );
       await server.stop();
     } finally {
       await t.stop();

@@ -119,7 +119,7 @@ Do it.
    * @preconditions Frontmatter carrying reasoning: maximum, which is not one of the four levels
    * @expectedResult Loading rejects with RC5003 naming the accepted levels
    */
-  test("rejects a reasoning level outside the four", async () => {
+  test("rejects a reasoning level outside the list", async () => {
     const dir = makeDir({
       "bad.md": `---
 name: bad
@@ -131,7 +131,7 @@ Do it.
 `,
     });
     await expect(loadAgentFiles(dir)).rejects.toThrow(
-      /"reasoning" must be one of: none, low, medium, high/i,
+      /"reasoning" must be one of: none, low, medium, high, xhigh/i,
     );
   });
 

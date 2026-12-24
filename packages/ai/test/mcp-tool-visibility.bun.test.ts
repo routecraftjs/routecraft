@@ -29,6 +29,7 @@ import type { McpServer } from "../src/mcp/server.ts";
 import { McpToolRegistry } from "../src/mcp/tool-registry.ts";
 import type { McpTool } from "../src/mcp/types.ts";
 import { agentHostOf } from "./helpers/hosts.ts";
+import { listedView } from "./helpers/view-uri.ts";
 import { mcpPort, mcpServerFor } from "./helpers/mcp-port.ts";
 
 const VIEW = "<!doctype html><p>board</p>";
@@ -147,16 +148,19 @@ describe("a route's own tool", () => {
     );
     expect(await listed(connected)).toEqual({
       plain: undefined,
-      board: { ui: { resourceUri: "ui://office/board" } },
+      board: { ui: { resourceUri: listedView("ui://office/board") } },
       decide: { ui: { visibility: ["app"] } },
       report: {
-        ui: { resourceUri: "ui://office/report", visibility: ["model"] },
+        ui: {
+          resourceUri: listedView("ui://office/report"),
+          visibility: ["model"],
+        },
       },
     });
     const { resources } = await connected.listResources();
     expect(resources.map((each) => each.uri).sort()).toEqual([
-      "ui://office/board",
-      "ui://office/report",
+      listedView("ui://office/board"),
+      listedView("ui://office/report"),
     ]);
   });
 
@@ -216,7 +220,7 @@ describe("a proxied tool", () => {
       vendor_query: undefined,
       vendor_refresh: {
         ui: {
-          resourceUri: "ui://office/vendor_refresh",
+          resourceUri: listedView("ui://office/vendor_refresh"),
           visibility: ["app"],
         },
       },
@@ -226,7 +230,7 @@ describe("a proxied tool", () => {
     });
     const { resources } = await connected.listResources();
     expect(resources.map((each) => each.uri)).toEqual([
-      "ui://office/vendor_refresh",
+      listedView("ui://office/vendor_refresh"),
     ]);
     await expect(
       connected.readResource({ uri: "ui://office/vendor_save_layout" }),
@@ -247,7 +251,7 @@ describe("a proxied tool", () => {
     expect(await listed(connected)).toEqual({
       vendor_refresh: {
         ui: {
-          resourceUri: "ui://office/vendor_refresh",
+          resourceUri: listedView("ui://office/vendor_refresh"),
           visibility: ["app"],
         },
       },

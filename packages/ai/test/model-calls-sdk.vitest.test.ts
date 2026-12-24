@@ -550,7 +550,7 @@ describe("route:model:called", () => {
   }
 
   /**
-   * @case An \`llm()\` step calls a model
+   * @case An `llm()` step calls a model
    * @preconditions A model that is refused once and then answers with a cost, in an application with the agent plugin too
    * @expectedResult Two events naming the route, exchange, provider and model; the counters equal their sum, with each call counted once and no agent run; the answer's text reaches only the subscription that asked for snapshots
    */
@@ -583,7 +583,32 @@ describe("route:model:called", () => {
   });
 
   /**
-   * @case A named agent's answer is refused by \`validate\` once
+   * @case A `reasoning` level set on a custom provider is dropped out loud
+   * @preconditions An `llm()` step and an `agent()` step, each asking a custom provider for "high"
+   * @expectedResult Each run answers and logs one warning that names the model and the level
+   */
+  test.each([
+    ["llm()", () => llm("custom:mock", { reasoning: "high" })],
+    [
+      "agent()",
+      () => agent({ model: "custom:mock", system: "Help", reasoning: "high" }),
+    ],
+  ])(
+    "warns that a custom provider drops reasoning, from %s",
+    async (_, step) => {
+      const { received } = await run(scripted("text"), step() as never);
+      expect(received).toHaveLength(1);
+      const dropped = t!.logger.warn.mock.calls.filter(([, message]) =>
+        String(message).includes("cannot map `reasoning`"),
+      );
+      expect(dropped.map(([fields]) => fields)).toEqual([
+        { model: "custom:mock", reasoning: "high" },
+      ]);
+    },
+  );
+
+  /**
+   * @case A named agent's answer is refused by `validate` once
    * @preconditions Two model calls in one run
    * @expectedResult The turns count on across the retry, the events name the agent, and the counters hold one run and each token once
    */
@@ -709,7 +734,7 @@ describe("route:model:called", () => {
   });
 
   /**
-   * @case A \`.timeout()\` gives up on an \`llm()\` step
+   * @case A `.timeout()` gives up on an `llm()` step
    * @preconditions A model that answers only when aborted
    * @expectedResult The request is aborted and reported as cancelled
    */

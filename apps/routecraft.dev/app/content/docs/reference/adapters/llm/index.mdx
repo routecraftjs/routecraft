@@ -65,7 +65,7 @@ Model ID format: `"provider:model-name"` (e.g., `"ollama:llama3.2"`, `"anthropic
 | `topP` | `number` | -- | Top-p sampling |
 | `frequencyPenalty` | `number` | -- | Frequency penalty |
 | `presencePenalty` | `number` | -- | Presence penalty |
-| `reasoning` | `'none' \| 'low' \| 'medium' \| 'high'` | -- | How much the model should reason about this call, mapped to each provider's own control. See [Reasoning effort](#reasoning-effort) |
+| `reasoning` | `'none' \| 'low' \| 'medium' \| 'high' \| 'xhigh'` | -- | How much the model should reason about this call, mapped to each provider's own control. See [Reasoning effort](#reasoning-effort) |
 | `providerOptions` | `Record<string, Record<string, unknown>>` | -- | Raw provider settings forwarded to the SDK. The escape hatch for what `reasoning` cannot express. See [Reaching a provider directly](#reaching-a-provider-directly) |
 
 **Result shape (replaces the body in bare `.enrich()` / `.to()`; pass an aggregator such as `only()` to merge):**
@@ -118,7 +118,7 @@ An explicit `user` that resolves to nothing sends nothing; the body is used only
 | `reasoning` | `maxTokens` unset | 
 |-------------|-------------------|
 | not set, or `'none'` | `1024` is sent |
-| `'low'`, `'medium'`, `'high'` | nothing is sent; the provider's own maximum applies |
+| any other level | nothing is sent; the provider's own maximum applies |
 
 An authored `maxTokens` is always sent as written. A model that thinks by default, or whose thinking is switched on through `providerOptions` alone, still gets `1024`: set `maxTokens` or a `reasoning` level for it. The rule reads `reasoning` and nothing else, so it also applies on `custom`, where `reasoning` maps to nothing.
 
@@ -154,8 +154,8 @@ craft()
 
 `reasoning` is normalised, so the same route survives a provider swap. Each level maps to the provider's own control:
 
-| Provider | Control it maps to | `none` | `low` / `medium` / `high` |
-|----------|--------------------|--------|---------------------------|
+| Provider | Control it maps to | `none` | `low` / `medium` / `high` / `xhigh` |
+|----------|--------------------|--------|-------------------------------------|
 | `openai` | `reasoningEffort` | `'none'` | the level verbatim |
 | `anthropic` | `thinking`, `effort` | `thinking: { type: 'disabled' }` | `effort: <level>` |
 | `gemini` | `thinkingConfig.thinkingLevel` | `'minimal'` | the level verbatim |
@@ -167,11 +167,11 @@ craft()
 A level a provider cannot express maps to the nearest one it supports rather than throwing, because an option that refuses on some providers is not portable and portability is the point. Three rows are lossy, and one maps nothing at all:
 
 - **Gemini's `thinkingLevel` has no off position.** `none` reaches it as `minimal`, its lowest level. A Gemini model still thinks a little.
-- **Ollama's control is a boolean.** `low`, `medium` and `high` are one value there.
+- **Ollama's control is a boolean.** Every level but `none` is one value there.
 - **LM Studio forwards the string to whatever server is behind it**, so the level only means something when the loaded model reads it.
-- **`custom` maps nothing.** The model handle is yours, so the framework cannot know which namespace its settings belong under. Use `providerOptions`.
+- **`custom` maps nothing.** The model handle is yours, so the framework cannot know which namespace its settings belong under, and logs a warning, once per provider, that the level is not sent. Use `providerOptions`; a call that has it gets no warning.
 
-Mapping is where the framework's part ends. Each level is forwarded as the provider's own reasoning-effort setting, and which values a given model accepts is the provider's contract rather than ours: a model that will not take the value it is sent refuses at the API rather than at the call site. Anthropic's `effort` is the clearest case, sent as an `output_config` field that needs a model new enough to accept one. The same holds for `none` where it is forwarded verbatim. The table says what is sent, not what every model behind a provider id does with it.
+Mapping is where the framework's part ends. Each level is forwarded as the provider's own reasoning-effort setting, and which values a given model accepts is the provider's contract rather than ours: a model that will not take the value it is sent refuses at the API rather than at the call site. Anthropic's `effort` is the clearest case, sent as an `output_config` field that needs a model new enough to accept one. The same holds for `none` where it is forwarded verbatim, and for `xhigh`, which fewer models take than the levels below it. The table says what is sent, not what every model behind a provider id does with it.
 
 Leave `reasoning` unset and nothing is sent, so the provider's own default applies.
 

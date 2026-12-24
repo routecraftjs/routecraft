@@ -1,10 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { buildSdkParams } from "../src/llm/providers/llm-utils.ts";
 import {
   mergeProviderOptions,
   reasoningProviderOptions,
+  warnReasoningDropped,
 } from "../src/llm/providers/reasoning.ts";
 import type {
+  LlmModelConfig,
   LlmProviderType,
   LlmRawProviderOptions,
   LlmReasoningEffort,
@@ -99,12 +101,40 @@ describe("reasoning effort maps to each provider's own control", () => {
   });
 
   /**
+   * @case The newest level is sent as each provider's own (#687)
+   * @preconditions reasoning "xhigh" on every provider with a mapping
+   * @expectedResult Forwarded as written, and true for Ollama's switch
+   */
+  test("xhigh is forwarded as written", () => {
+    const sent = (provider: LlmProviderType) =>
+      reasoningProviderOptions(provider, "xhigh");
+    expect(sent("openai")).toEqual({ openai: { reasoningEffort: "xhigh" } });
+    expect(sent("anthropic")).toEqual({ anthropic: { effort: "xhigh" } });
+    expect(sent("gemini")).toEqual({
+      google: { thinkingConfig: { thinkingLevel: "xhigh" } },
+    });
+    expect(sent("openrouter")).toEqual({
+      openrouter: { reasoning: { effort: "xhigh" } },
+    });
+    expect(sent("lmstudio")).toEqual({
+      lmstudio: { reasoningEffort: "xhigh" },
+    });
+    expect(sent("ollama")).toEqual({ ollama: { think: true } });
+  });
+
+  /**
    * @case An unmappable level is degraded rather than refused
    * @preconditions Every level asked of every provider
    * @expectedResult No call throws, and only the custom provider maps to nothing
    */
   test("no level throws on any provider", () => {
-    const levels: LlmReasoningEffort[] = ["none", "low", "medium", "high"];
+    const levels: LlmReasoningEffort[] = [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ];
     const providers: LlmProviderType[] = [
       "openai",
       "anthropic",
@@ -140,6 +170,36 @@ describe("reasoning effort maps to each provider's own control", () => {
    */
   test("no reasoning and no passthrough sends no providerOptions", () => {
     expect(paramsFor("openai", {})).not.toHaveProperty("providerOptions");
+  });
+});
+
+describe("warnReasoningDropped", () => {
+  /**
+   * @case A custom provider says once that it drops the level
+   * @preconditions One custom config called three times with reasoning; another called with none, and with providerOptions beside it; an openai config with reasoning
+   * @expectedResult One warning, naming the model and the level
+   */
+  test("warns once per custom provider, and only when the level is lost", () => {
+    const warn = mock();
+    const logger = { warn };
+    const custom = (): LlmModelConfig => ({ provider: "custom", model: {} });
+    const config = custom();
+    for (const model of ["mine:a", "mine:a", "mine:b"]) {
+      warnReasoningDropped(logger, config, model, { reasoning: "high" });
+    }
+    warnReasoningDropped(logger, custom(), "mine:a", {});
+    warnReasoningDropped(logger, custom(), "mine:a", {
+      reasoning: "high",
+      providerOptions: { anthropic: { effort: "high" } },
+    });
+    warnReasoningDropped(logger, { provider: "openai", apiKey: "k" }, "o:a", {
+      reasoning: "high",
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]).toEqual([
+      { model: "mine:a", reasoning: "high" },
+      expect.stringContaining("providerOptions"),
+    ]);
   });
 });
 
