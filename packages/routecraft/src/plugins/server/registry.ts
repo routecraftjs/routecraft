@@ -593,12 +593,14 @@ export class HttpMountRegistry implements WebIngress {
         const auth = await authMiddleware(request, hint);
         const route = hint?.routeId !== undefined && { routeId: hint.routeId };
         if (auth.kind === "admit") {
-          this.host.emit("auth:success", {
-            ...route,
-            subject: auth.principal.subject,
-            scheme: auth.principal.scheme,
-            source: mount.id,
-          });
+          if (hint?.probe !== true) {
+            this.host.emit("auth:success", {
+              ...route,
+              subject: auth.principal.subject,
+              scheme: auth.principal.scheme,
+              source: mount.id,
+            });
+          }
         } else if (auth.kind === "reject") {
           const { fields, err } = diagnoseRejection(auth.cause);
           const detail = {

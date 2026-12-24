@@ -177,7 +177,7 @@ export function serializeError(error: unknown): unknown {
   const serialized = stdSerializers.err(
     error as Parameters<typeof stdSerializers.err>[0],
   );
-  const cause: unknown = (error as { cause?: unknown }).cause;
+  const cause = (error as { cause?: unknown } | null | undefined)?.cause;
   if (!(cause instanceof Error)) return serialized;
   if (serialized.message === `${cause.message}: ${cause.message}`) {
     serialized.message = cause.message;
@@ -524,7 +524,7 @@ export function defaultLogger(): Logger {
   const fromFile = loadConfigFile();
   const [fileSource, envFile] = firstSet("LOG_FILE", "CRAFT_LOG_FILE");
   const file = envFile ?? fromFile.file;
-  const [, envRedact] = firstSet("LOG_REDACT", "CRAFT_LOG_REDACT");
+  const [redactSource, envRedact] = firstSet("LOG_REDACT", "CRAFT_LOG_REDACT");
   const redact =
     envRedact !== undefined
       ? envRedact
@@ -547,7 +547,7 @@ export function defaultLogger(): Logger {
       ...(file !== undefined ? { file } : {}),
       ...(redact !== undefined ? { redact } : {}),
     },
-    envRedact !== undefined ? "LOG_REDACT" : "craft.log redact",
+    redactSource ?? "craft.log redact",
     (reason) => {
       if (file === undefined) return;
       diversion = {

@@ -2098,7 +2098,7 @@ export class CraftContext {
 
   private async performShutdown(): Promise<ShutdownOutcome> {
     this.logger.info(
-      { routes: this.routes.length },
+      { routeCount: this.routes.length },
       "Stopping Routecraft context",
     );
     // First: a refresh firing mid-shutdown would start a route the walk

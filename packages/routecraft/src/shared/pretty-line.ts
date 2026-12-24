@@ -1,14 +1,14 @@
 const INDENT = "    ";
 const RESET = "\u001b[39m";
-const COLOURS: Readonly<Record<string, string>> = {
-  trace: "\u001b[90m",
-  debug: "\u001b[34m",
-  info: "\u001b[32m",
-  warn: "\u001b[33m",
-  error: "\u001b[31m",
-  fatal: "\u001b[35m",
-};
-const KEY = COLOURS["fatal"]!;
+const COLOURS: ReadonlyMap<string, string> = new Map([
+  ["trace", "\u001b[90m"],
+  ["debug", "\u001b[34m"],
+  ["info", "\u001b[32m"],
+  ["warn", "\u001b[33m"],
+  ["error", "\u001b[31m"],
+  ["fatal", "\u001b[35m"],
+]);
+const KEY = "\u001b[35m";
 const MESSAGE = "\u001b[36m";
 
 /** Said by the head of the line, or of no use to someone reading a terminal. */
@@ -41,10 +41,10 @@ export function prettyLine(line: string, colour: boolean): string {
 
   const level = String(fields["level"]);
   const message = fields["msg"];
-  const head = `[${clock(fields["time"])}] ${paint(level.toUpperCase(), COLOURS[level])}`;
+  const head = `[${clock(fields["time"])}] ${paint(oneEntry(level.toUpperCase()), COLOURS.get(level))}`;
   const lines = [
     typeof message === "string" && message !== ""
-      ? `${head}: ${paint(printable(message), MESSAGE)}`
+      ? `${head}: ${paint(oneEntry(message), MESSAGE)}`
       : head,
   ];
   for (const [key, value] of Object.entries(fields)) {
@@ -58,6 +58,11 @@ export function prettyLine(line: string, colour: boolean): string {
   return `${lines.join("\n")}\n`;
 }
 
+/** Printable, with later rows indented so that none passes for a new line. */
+function oneEntry(text: string): string {
+  return printable(text).replaceAll("\n", `\n${INDENT}`);
+}
+
 function clock(time: unknown): string {
   const at = new Date(typeof time === "number" ? time : Number.NaN);
   if (Number.isNaN(at.getTime())) return "--:--:--.---";
@@ -68,12 +73,11 @@ function clock(time: unknown): string {
 
 /** JSON, with the stack of an error taken out and printed as a stack. */
 function valueText(value: unknown): string {
-  if (value === null || typeof value !== "object" || !("stack" in value)) {
+  const { stack, ...rest } = (value ?? {}) as { stack?: unknown };
+  if (typeof stack !== "string") {
     return escapeControls(JSON.stringify(value, null, 2));
   }
-  const { stack, ...rest } = value as { stack: unknown };
-  const facts = escapeControls(JSON.stringify(rest, null, 2));
-  return typeof stack === "string" ? `${facts}\n${printable(stack)}` : facts;
+  return `${escapeControls(JSON.stringify(rest, null, 2))}\n${printable(stack)}`;
 }
 
 /**

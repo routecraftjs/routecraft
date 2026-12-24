@@ -540,7 +540,7 @@ A line is one JSON object:
 | `msg` | The message; absent when there is none |
 | `err` | A logged error: `type`, `message`, `stack` and the error's own fields, such as `rc` |
 
-Everything else is what the line was logged with, beside what its logger carries: `contextId` and `service.name`, `route`, `exchangeId`, `correlationId`, `auth.subject` and `auth.issuer`.
+Everything else is what the line was logged with, beside what its logger carries: `contextId` and `service.name`, `route`, `exchangeId`, `correlationId`, `auth.subject` and `auth.issuer`. Do not give a field of your own a name from the table: the line would carry it twice, and most JSON parsers keep the last.
 
 With `pretty` the same line is laid out for a person, in colour on a terminal. That layout may change in any release; parse the JSON.
 

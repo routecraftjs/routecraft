@@ -2703,6 +2703,38 @@ describe("HTTP Source Adapter -- /openapi.json exposure", () => {
   });
 
   /**
+   * @case A monitor polls /ready with a credential
+   * @preconditions http.auth = jwt(...); /ready asked with a good token and then with a bad one
+   * @expectedResult The good token raises no auth event, the bad one raises auth:rejected
+   */
+  test("a recognised probe raises no auth:success", async () => {
+    const events: string[] = [];
+    const bound = await bootHttp({
+      routes: craft()
+        .id("r1")
+        .from(http({ path: "/r1", method: "GET" }))
+        .to(noop()),
+      http: {
+        port: 0,
+        auth: jwt({
+          secret: JWT_SECRET,
+          issuer: JWT_ISSUER,
+          audience: JWT_AUDIENCE,
+        }),
+      },
+    });
+    t = bound.ctx;
+    t.ctx.on("auth:success", () => void events.push("success"));
+    t.ctx.on("auth:rejected", () => void events.push("rejected"));
+    for (const token of [makeJwt({ sub: "monitor" }), "bad"]) {
+      await fetch(`http://127.0.0.1:${bound.port}/ready`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+    }
+    expect(events).toEqual(["rejected"]);
+  });
+
+  /**
    * @case builtins.ready.requireAuth = false serves the full body to anyone
    * @preconditions http.auth = jwt(...); builtins.ready.requireAuth = false
    * @expectedResult Anonymous GET /ready returns 200 { status: "ready", routes: N }

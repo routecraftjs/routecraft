@@ -37,18 +37,42 @@ describe("prettyLine", () => {
 
   /**
    * @case Values that carry terminal control sequences
-   * @preconditions An escape sequence in the message, in a field name, in a value and in a stack
+   * @preconditions An escape sequence in the level, in the message, in a field name, in a value and in a stack
    * @expectedResult None of them reaches the output as a control character
    */
   test("lets no value drive the terminal", () => {
     const evil = "\u001b[2J\u009b1m\u0007";
     const out = prettyLine(
-      line({ msg: evil, [evil]: evil, err: { stack: evil } }),
+      line({ level: evil, msg: evil, [evil]: evil, err: { stack: evil } }),
       false,
     );
     // eslint-disable-next-line no-control-regex -- it checks for control characters
     expect(out).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
     expect(out).toContain("\\u001b[2J");
+  });
+
+  /**
+   * @case A message with a line break
+   * @preconditions A message whose second row looks like a log line of its own
+   * @expectedResult The second row is indented, so only the real line starts at the margin
+   */
+  test("keeps a message from passing for a second line", () => {
+    const out = prettyLine(
+      line({ msg: "ok\n[00:00:00.000] FATAL: no" }),
+      false,
+    );
+    expect(out).toContain(": ok\n    [00:00:00.000] FATAL: no\n");
+  });
+
+  /**
+   * @case A field named stack that is not the text of a stack
+   * @preconditions An object whose stack is a number
+   * @expectedResult It is printed like any other field
+   */
+  test("prints a stack that is not text as a value", () => {
+    expect(prettyLine(line({ msg: "x", it: { stack: 5 } }), false)).toContain(
+      '"stack": 5',
+    );
   });
 
   /**

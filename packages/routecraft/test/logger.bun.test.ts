@@ -150,6 +150,16 @@ describe("logger", () => {
  */
 describe("serializeError", () => {
   /**
+   * @case A line logged with an empty err
+   * @preconditions `err` is null, then undefined
+   * @expectedResult The value comes back as it is and logging does not throw
+   */
+  test("takes an err that is not there", () => {
+    expect(serializeError(null)).toBeNull();
+    expect(serializeError(undefined)).toBeUndefined();
+  });
+
+  /**
    * @case An error whose cause repeats its own message
    * @preconditions An Error whose message equals its cause's message, the
    *   shape `processError` produces when it wraps an arbitrary throw
@@ -477,7 +487,7 @@ describe("createLogger", () => {
         { started: 3, total: 3 },
       ]);
       expect(named(info, "Stopping Routecraft context")).toMatchObject([
-        { routes: 3 },
+        { routeCount: 3 },
       ]);
       expect(named(info, "Starting route")).toEqual([]);
       expect(named(info, "Stopping route")).toEqual([]);

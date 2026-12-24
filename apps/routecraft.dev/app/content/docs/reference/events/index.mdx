@@ -495,7 +495,7 @@ A failing `start` emits `context:error` and no `plugin:started`, and the context
 
 ## Authentication events
 
-Emitted on every auth attempt by every auth-enabled surface: HTTP routes, the MCP HTTP transport, and any custom mount that resolves credentials through a named server's validator. The `source` field identifies which surface emitted the event: `"http"` for the default HTTP mount, `"http:<name>"` for a named HTTP mount, `"mcp"` for the MCP transport, or a custom mount id. Every rejection path on one surface reports the same source. `routeId` names the HTTP route the request asked for; it is absent where no route was matched, on the MCP transport and on a custom mount.
+Emitted on every auth attempt by every auth-enabled surface: HTTP routes, the MCP HTTP transport, and any custom mount that resolves credentials through a named server's validator. The `source` field identifies which surface emitted the event: `"http"` for the default HTTP mount, `"http:<name>"` for a named HTTP mount, `"mcp"` for the MCP transport, or a custom mount id. Every rejection path on one surface reports the same source. `routeId` names the HTTP route the request asked for; it is absent where no route was matched, on the MCP transport and on a custom mount. A caller recognised on a health or readiness endpoint raises no `auth:success`, because monitors poll them; a refused credential there raises `auth:rejected`.
 
 | Event | When it fires | Details |
 | --- | --- | --- |

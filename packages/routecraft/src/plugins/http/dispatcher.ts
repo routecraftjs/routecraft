@@ -751,6 +751,7 @@ export function createDispatcher(
           principal,
           resolveAuth,
           req.url,
+          entry.routeId,
         ),
         onScopeRefused: () => {
           if (principal !== undefined) {
@@ -848,13 +849,14 @@ async function unauthenticatedAnswer(
   principal: Principal | undefined,
   resolveAuth: () => Promise<AuthResult | undefined>,
   requestUrl: string,
+  routeId: string,
 ): Promise<(() => Response) | undefined> {
   if (opts.identifyOptionally !== true || principal !== undefined) {
     return undefined;
   }
   const result = await resolveAuth();
   if (result === undefined || result.kind === "admit") return undefined;
-  return () => credentialRefusal(opts, result, requestUrl);
+  return () => credentialRefusal(opts, result, requestUrl, routeId);
 }
 
 /**
@@ -865,9 +867,10 @@ function credentialRefusal(
   opts: DispatcherOptions,
   result: Exclude<AuthResult, { kind: "admit" }>,
   requestUrl: string,
+  routeId?: string,
 ): Response {
   if (result.kind === "reject") return result.response.clone();
-  safeNotify(() => opts.onAuthAbsent?.(result.scheme));
+  safeNotify(() => opts.onAuthAbsent?.(result.scheme, routeId));
   return missingCredentialResponse(result.scheme, requestUrl);
 }
 
@@ -880,7 +883,7 @@ async function answerBuiltin(
   opts: DispatcherOptions,
   req: Request,
   pathname: string,
-  resolveAuth: () => Promise<AuthResult | undefined>,
+  resolveAuth: (hint?: AuthHint) => Promise<AuthResult | undefined>,
 ): Promise<Response | null> {
   const builtinRes = await opts.builtins(req, pathname);
   if (builtinRes) return builtinRes;
@@ -892,7 +895,7 @@ async function answerBuiltin(
         headers: { Allow: "GET" },
       });
     }
-    const result = await resolveAuth();
+    const result = await resolveAuth({ probe: true });
     const authAwareRes = await opts.authAwareBuiltins.handler(
       req,
       pathname,

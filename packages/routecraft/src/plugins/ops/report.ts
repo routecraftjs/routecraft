@@ -47,7 +47,7 @@ async function servesDetails(
   if (exposure === "never") return false;
   if (exposure === "always") return true;
   if (!context.auth.configured) return false;
-  const result = await context.authenticate();
+  const result = await context.authenticate({ probe: true });
   return result?.kind === "admit";
 }
 
