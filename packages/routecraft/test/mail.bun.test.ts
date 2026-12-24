@@ -1156,25 +1156,31 @@ describe("Mail Adapter", () => {
     });
 
     /**
-     * @case requireTLS reaches the transport from an account and from inline options
-     * @preconditions An account with secure: false and requireTLS: true; the same as mail() options; an account that sets neither
-     * @expectedResult nodemailer gets requireTLS: true in the first two, and no requireTLS key in the third, so nothing changes for whoever does not ask
+     * @case An SMTP connection without TLS must be upgraded unless requireTLS is false, from an account and from inline options
+     * @preconditions An account with secure: false alone; the same as mail() options; an account with secure: false and requireTLS: false; an account that sets neither
+     * @expectedResult nodemailer gets requireTLS: true in the first two, false in the third, and no requireTLS key in the fourth, which uses TLS from the first byte
      */
-    test("passes requireTLS to nodemailer on both paths", async () => {
+    test("requires an encrypted SMTP connection by default on both paths", async () => {
       const nodemailer = await import("nodemailer");
       const auth = { user: "me@co.com", pass: "p" };
       await sendOnce({
         accounts: {
           default: {
-            smtp: { host: "a.test", secure: false, requireTLS: true, auth },
+            smtp: { host: "a.test", secure: false, auth },
           },
         },
       });
       await sendOnce(undefined, {
         host: "b.test",
         secure: false,
-        requireTLS: true,
         auth,
+      });
+      await sendOnce({
+        accounts: {
+          default: {
+            smtp: { host: "d.test", secure: false, requireTLS: false, auth },
+          },
+        },
       });
       await sendOnce({
         accounts: { default: { smtp: { host: "c.test", auth } } },
@@ -1183,10 +1189,11 @@ describe("Mail Adapter", () => {
       const calls = (
         nodemailer.createTransport as unknown as ReturnType<typeof mock>
       ).mock.calls.map(([options]) => options as Record<string, unknown>);
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(4);
       expect(calls[0]).toMatchObject({ host: "a.test", requireTLS: true });
       expect(calls[1]).toMatchObject({ host: "b.test", requireTLS: true });
-      expect(calls[2]).not.toHaveProperty("requireTLS");
+      expect(calls[2]).toMatchObject({ host: "d.test", requireTLS: false });
+      expect(calls[3]).not.toHaveProperty("requireTLS");
     });
 
     /**

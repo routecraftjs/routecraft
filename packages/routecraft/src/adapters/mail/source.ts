@@ -187,6 +187,7 @@ export class MailSourceAdapter implements Source<MailBody> {
       this.adapterOptions.host !== undefined ||
       this.adapterOptions.port !== undefined ||
       this.adapterOptions.secure !== undefined ||
+      this.adapterOptions.requireTLS !== undefined ||
       this.adapterOptions.auth !== undefined;
     const usePool = !!manager && !hasConnectionOverride;
 

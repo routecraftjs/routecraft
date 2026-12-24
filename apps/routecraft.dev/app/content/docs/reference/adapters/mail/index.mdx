@@ -208,13 +208,24 @@ imap: {
 
 Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP. The narrower scopes (`gmail.readonly`, `gmail.send`) work with Google's REST API alone, so a read-only mail credential does not exist here.
 
+### Encrypted connections
+
+Every mail connection is encrypted before the password is sent. `secure: true`, the default, uses TLS from the first byte (IMAP port 993, SMTP port 465). A server on port 587 or 143 starts in clear text and upgrades with STARTTLS, so set `secure: false`:
+
+```ts
+smtp: { host: 'smtp.example.com', port: 587, secure: false, auth }
+```
+
+When the server does not offer the upgrade, the connection fails with `RC5010` and nothing is sent: somebody on the network path can hide the offer to read the password. A mail server for local tests, such as Mailpit, often has no TLS at all. For that one, set `requireTLS: false` on the account or on the call. The connection is then still upgraded when the server offers it.
+
 **Server options (`MailServerOptions`):**
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `host` | `string` | | IMAP host (e.g. `'imap.gmail.com'`) |
 | `port` | `number` | `993` | IMAP port |
-| `secure` | `boolean` | `true` | Use TLS |
+| `secure` | `boolean` | `true` | Use TLS from the first byte. `false` starts in clear text and upgrades with STARTTLS |
+| `requireTLS` | `boolean` | `true` | With `secure: false`, refuse to log in unless the connection was upgraded. See [encrypted connections](#encrypted-connections) |
 | `auth` | `MailCredentials` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
 | `folder` | `string` | | IMAP mailbox folder. Required in the object-form fetch destination, where it is the fetch/send discriminator; passed positionally in the source form |
 | `markSeen` | `boolean` | `true` | Mark fetched messages as seen |
@@ -242,8 +253,8 @@ Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP.
 |--------|------|---------|-------------|
 | `host` | `string` | | SMTP host (e.g. `'smtp.gmail.com'`) |
 | `port` | `number` | `465` | SMTP port |
-| `secure` | `boolean` | `true` | Use TLS from the first byte. `false` starts in clear text and upgrades with STARTTLS when the server offers it |
-| `requireTLS` | `boolean` | `false` | With `secure: false`, refuse to log in or send unless the connection was upgraded. Set it on port 587: without it, somebody on the network path can hide the server's offer and read the password |
+| `secure` | `boolean` | `true` | Use TLS from the first byte. `false` starts in clear text and upgrades with STARTTLS |
+| `requireTLS` | `boolean` | `true` | With `secure: false`, refuse to log in or send unless the connection was upgraded. See [encrypted connections](#encrypted-connections) |
 | `auth` | `MailCredentials` | | `{ user, pass }`, or `{ user, accessToken }` for [OAuth](#sign-in-with-an-access-token) |
 | `from` | `string` | | Default sender address |
 | `replyTo` | `string` | | Default reply-to address |

@@ -50,6 +50,7 @@ export class MailEnricherAdapter implements Enricher<unknown, MailFetchResult> {
       this.adapterOptions.host !== undefined ||
       this.adapterOptions.port !== undefined ||
       this.adapterOptions.secure !== undefined ||
+      this.adapterOptions.requireTLS !== undefined ||
       this.adapterOptions.auth !== undefined;
     const usePool = !!manager && !hasConnectionOverride;
 

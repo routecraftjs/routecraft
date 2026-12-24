@@ -740,7 +740,17 @@ Also different, in both modes unless noted:
 - `reason` gains `*-ambiguous-author` in both modes. For forwarded mail it gains `*-dmarc-aligned`, `*-dmarc-fail` and `*-arc-fail` with `verify: 'headers'`, and `*-dmarc-crypto-verified` and `*-dmarc-crypto-fail` with `verify: 'strict'`.
 - An address header folded over several lines gives the address alone, and text that is not one address gives none.
 
-## 33. What is new in 0.8.0 \{#33-what-is-new-in-080}
+## 33. Mail connections are encrypted \{#33-mail-tls}
+
+With `secure: false`, `mail()` no longer logs in over a connection that was not upgraded with STARTTLS, for reading and for sending. Before, it went on in clear text when the server did not offer the upgrade. A server that offers it needs no change. For a local test server without TLS, set `requireTLS: false` on its `imap` and `smtp` settings:
+
+```ts
+smtp: { host: 'localhost', port: 1025, secure: false, requireTLS: false, auth }
+```
+
+See [encrypted connections](/docs/reference/adapters/mail#encrypted-connections).
+
+## 34. What is new in 0.8.0 \{#34-what-is-new-in-080}
 
 - **Ports.** Plugins share anything through `port<T>()`, with `requires`, `optional`, `provides` and `replaces`.
 - **Replaceable positions.** `.authorize()` and the resilience operations are unchanged on the builder, and the default plugins fill them through `ENFORCEMENT` and `RESILIENCE`. A plugin may replace one, and the replacement fills the same methods placed after `.from()` too. Both ports are provisional in 0.8: they are due to be reshaped, so a replacement pins the minor it was written against.

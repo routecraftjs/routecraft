@@ -89,6 +89,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **A missing file is `RC5014`** -- `file()`, `jsonl()`, `csv()` and `directory()` threw a bare error for a path that does not exist or cannot be read or written; they throw `RC5014` and `RC5015` with the errno error as `cause`, on a read, a write and a delete alike. See [coded errors](/docs/next/migrating/0.7-to-0.8#25-coded-errors).
 - **`http({ signature })` takes `"ed25519"`** -- a public-key signature over the timestamp and the raw body, as Telnyx and Discord sign their webhooks.
 - **`http()` cookies** -- `routecraft.http.cookies` reads request cookies by name, and a response header takes an array to send several `Set-Cookie` fields.
+- **Mail connections are encrypted** <Badge color="red">Breaking</Badge> -- with `secure: false`, `mail()` refuses to log in unless the connection was upgraded with STARTTLS, for IMAP and SMTP. `requireTLS: false` is the way out for a local test server. See [encrypted mail](/docs/next/migrating/0.7-to-0.8#33-mail-tls).
 - **`mail({ gmailSearch })`** -- a Gmail search query sent as `X-GM-RAW` and ANDed with the other filters.
 - **An unparseable `Date` header** -- `MailMessage.date` falls back to the time the message was read instead of carrying the raw header string.
 - **`html()` reads malformed Unicode** -- an unpaired surrogate reads as U+FFFD; before, a page holding two in a row could fail the exchange.

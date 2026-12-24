@@ -76,6 +76,7 @@ describe("mail send over SMTP", () => {
                 host: "127.0.0.1",
                 port: received.port,
                 secure: false,
+                requireTLS: false,
                 auth: { user: "sender@test.local", pass: "not-a-secret" },
               },
             },
