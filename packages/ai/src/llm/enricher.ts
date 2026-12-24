@@ -7,8 +7,8 @@ import {
   type Exchange,
   type StepSignalContext,
 } from "@routecraft/routecraft";
-import { correlationOf } from "../shared/correlation.ts";
-import { llmHosts, modelCallEmitter } from "./model-calls.ts";
+import { ModelCallLedger } from "./before-model-call.ts";
+import { llmHosts } from "./model-calls.ts";
 import { callLlm } from "./providers/index.ts";
 import { warnReasoningDropped } from "./providers/reasoning.ts";
 import { assertNotCutOffEmpty } from "./cut-off.ts";
@@ -81,10 +81,8 @@ export class LlmEnricherAdapter<
     exchange: Exchange<T>,
     ctx?: StepSignalContext,
   ): Promise<LlmResultWithOutput<S>> {
-    const { config, modelName } = resolveModel(
-      this.modelId,
-      lookupOf(exchange, LLM),
-    );
+    const service = lookupOf(exchange, LLM);
+    const { config, modelName } = resolveModel(this.modelId, service);
     const merged = this.merged(exchange);
     warnReasoningDropped(exchange.logger, config, this.modelId, merged);
 
@@ -94,8 +92,17 @@ export class LlmEnricherAdapter<
     const output =
       merged.output !== undefined ? toAiOutputSpec(merged.output) : undefined;
 
-    const host = llmHosts.of(exchange);
     const routeId = ctx?.route.id;
+    const ledger = new ModelCallLedger(
+      exchange,
+      {
+        ...(routeId && { routeId }),
+        provider: config.provider,
+        model: this.modelId,
+      },
+      service?.beforeModelCall,
+      llmHosts.of(exchange),
+    );
 
     const result = await callLlm({
       config,
@@ -105,20 +112,7 @@ export class LlmEnricherAdapter<
       user: toPromptInput(user),
       output,
       ...(ctx?.signal !== undefined && { abortSignal: ctx.signal }),
-      ...(host !== undefined &&
-        routeId && {
-          onModelCall: modelCallEmitter(
-            host,
-            {
-              routeId,
-              exchangeId: exchange.id,
-              correlationId: correlationOf(exchange),
-              provider: config.provider,
-              model: this.modelId,
-            },
-            exchange,
-          ),
-        }),
+      ...ledger.watch(),
     });
     assertNotCutOffEmpty(result, this.modelId);
 

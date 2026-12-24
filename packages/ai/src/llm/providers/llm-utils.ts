@@ -5,7 +5,7 @@ import type {
   LlmToolCallSummary,
   LlmUsage,
 } from "../types.ts";
-import type { ModelCallListener } from "../model-calls.ts";
+import type { ModelCallGate, ModelCallListener } from "../model-calls.ts";
 import { mergeProviderOptions, reasoningProviderOptions } from "./reasoning.ts";
 
 export interface CallLlmParams {
@@ -52,6 +52,8 @@ export interface CallLlmParams {
   onStep?: (step: LlmStep) => void | Promise<void>;
   /** Called once for every request made to the model, as it settles. */
   onModelCall?: ModelCallListener;
+  /** Asked before every request made to the model; a rejection fails the call. */
+  beforeModelCall?: ModelCallGate;
 }
 
 /** What one finished step of the tool loop hands to `CallLlmParams.onStep`. */

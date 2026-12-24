@@ -40,3 +40,9 @@ export type {
   LlmUserPromptSource,
 } from "./types.ts";
 export type { ModelCall, ModelCallCost, ModelText } from "./model-calls.ts";
+export { ModelCallStopCause } from "./before-model-call.ts";
+export type {
+  BeforeModelCall,
+  ModelCallStop,
+  PendingModelCall,
+} from "./before-model-call.ts";

@@ -12,9 +12,10 @@ import { isBlockLoaderCall, summariseBlockLoads } from "../block/resolve.ts";
 import { callLlm, streamLlm } from "../llm/providers/index.ts";
 import { warnReasoningDropped } from "../llm/providers/reasoning.ts";
 import {
-  modelCallEmitter,
-  type ModelCallListener,
-} from "../llm/model-calls.ts";
+  ModelCallLedger,
+  type BeforeModelCall,
+  type ModelCallWatch,
+} from "../llm/before-model-call.ts";
 import type { CallLlmParams } from "../llm/providers/llm-utils.ts";
 import { assertNotCutOffEmpty } from "../llm/cut-off.ts";
 import { toPromptInput, resolveSampling } from "../llm/shared.ts";
@@ -139,6 +140,8 @@ export interface AgentRunInput<T = unknown> {
    * raised (nothing is ever written).
    */
   readonly dispatchIdentity: AgentDispatchIdentity | undefined;
+  /** The LLM plugin's hook, asked before every request of this run. */
+  readonly beforeModelCall?: BeforeModelCall | undefined;
   /**
    * Durable-deferral wiring for this dispatch, present only when the
    * exchange is route-bound (so it can actually defers). Carries the
@@ -229,7 +232,7 @@ export interface AgentRunResume {
  * Consumers read it off the error's `cause`:
  *
  * ```ts
- * if (isRcError(err, "AI1005") && err.cause instanceof AgentCancellationCause) {
+ * if (isRoutecraftError(err) && err.cause instanceof AgentCancellationCause) {
  *   report(err.cause.turnsUsed, err.cause.usage);
  * }
  * ```
@@ -424,6 +427,7 @@ export class AgentRun<T = unknown> {
       // would be orphaned and observability would show the run as
       // running forever.
       const prepared = await this.prepare(abortSignal, signals);
+      const ledger = this.modelCalls(prepared);
       while (true) {
         // Between-turn checkpoint: the cheap, always-correct place to
         // observe cancellation. The signal also rides into the model call
@@ -478,7 +482,7 @@ export class AgentRun<T = unknown> {
                   this.inFlight.clear();
                   await onStep(this.thread);
                 },
-            this.modelCallListener(prepared, turnsUsed),
+            ledger.watch(turnsUsed),
           );
         } catch (err) {
           // The dispatch signal is the one definition of cancellation:
@@ -755,28 +759,25 @@ export class AgentRun<T = unknown> {
   }
 
   /**
-   * Reports each request of one model call as `route:model:called`, its turn
-   * counted on from the ones this run already spent.
+   * The ledger of this run's model requests, which outlasts its model calls:
+   * a `validate` retry and a resumed run count on.
    *
    * @internal
    */
-  private modelCallListener(
-    prepared: PreparedSession,
-    turnsBefore: number,
-  ): ModelCallListener | undefined {
-    const { dispatchIdentity, context, agentName, model, exchange } =
-      this.input;
-    if (!dispatchIdentity) return undefined;
-    return modelCallEmitter(
-      context,
+  private modelCalls(prepared: PreparedSession): ModelCallLedger {
+    const { dispatchIdentity, context, agentName, model, session } = this.input;
+    return new ModelCallLedger(
+      this.input.exchange,
       {
-        ...dispatchIdentity,
+        ...(dispatchIdentity && { routeId: dispatchIdentity.routeId }),
         ...(agentName !== undefined && { agentName }),
+        ...(session !== undefined && { session: session.id }),
         provider: prepared.modelConfig.provider,
         model,
       },
-      exchange,
-      turnsBefore,
+      this.input.beforeModelCall,
+      context,
+      this.input.resume?.usage,
     );
   }
 
@@ -944,7 +945,7 @@ async function callOnce(
   onDelta: AgentDeltaListener | undefined,
   signals: readonly AgentDeferSignalRecord[],
   onStep: CallLlmParams["onStep"],
-  onModelCall: ModelCallListener | undefined,
+  watch: ModelCallWatch,
 ): Promise<LlmResult> {
   const toolExtras =
     Object.keys(prepared.vercelTools).length > 0
@@ -962,7 +963,7 @@ async function callOnce(
     abortSignal,
     ...(prepared.output !== undefined ? { output: prepared.output } : {}),
     ...(onStep !== undefined ? { onStep } : {}),
-    ...(onModelCall !== undefined ? { onModelCall } : {}),
+    ...watch,
     ...toolExtras,
   };
   return onDelta ? streamLlm({ ...base, onDelta }) : callLlm(base);

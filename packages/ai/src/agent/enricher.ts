@@ -386,6 +386,7 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
       context,
       exchange,
       dispatchIdentity,
+      beforeModelCall: llm?.beforeModelCall,
       // Withheld on a session turn: its continuation is the session record,
       // revived by the runtime, and a tool that defers would strand the
       // caller on a deferral nothing resumes into (AI1011 at the tool).

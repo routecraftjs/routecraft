@@ -50,7 +50,8 @@ export interface ModelText {
  */
 export type ModelCallListener = (call: ModelCall, said?: ModelText) => void;
 
-interface EventSink {
+/** The bus `route:model:called` goes out on. @internal */
+export interface EventSink {
   emit<K extends EventName>(event: K, details: EventDetailsMap[K]): void;
 }
 
@@ -92,6 +93,12 @@ export function modelCallEmitter(
 type ModelMethod = (options: {
   readonly abortSignal?: AbortSignal;
 }) => PromiseLike<unknown>;
+
+/** Asked before each request; a rejection keeps it from being made. @internal */
+export type ModelCallGate = (
+  turn: number,
+  signal: AbortSignal | undefined,
+) => Promise<void>;
 
 type Settle = (outcome: ModelCall["outcome"], ending?: Ending) => void;
 
@@ -147,11 +154,12 @@ function joined(blocks: Map<string, string[]>, between: string): string {
 }
 
 /**
- * A language model that reports every request made to it.
+ * A language model that asks `before` each request made to it and reports it
+ * once made. A request held back is not reported: nothing was spent.
  *
  * The SDK runs a whole tool loop, retries included, inside one
  * `generateText`, so the model is the only place each request can be seen on
- * its own, and timed without the tools between them. The SDK's
+ * its own or held back, and timed without the tools between them. The SDK's
  * `wrapLanguageModel` relabels a v2 model as v3 and so loses its tokens.
  *
  * @internal
@@ -159,8 +167,13 @@ function joined(blocks: Map<string, string[]>, between: string): string {
 export function reportModelCalls(
   model: unknown,
   onCall: ModelCallListener | undefined,
+  before?: ModelCallGate,
 ): unknown {
-  if (onCall === undefined || model === null || typeof model !== "object") {
+  if (
+    (onCall === undefined && before === undefined) ||
+    model === null ||
+    typeof model !== "object"
+  ) {
     return model;
   }
   const { doGenerate, doStream } = model as {
@@ -192,13 +205,14 @@ export function reportModelCalls(
         ...(finishReason !== undefined && { finishReason }),
         ...(cost !== undefined && { cost }),
       };
-      onCall(call, heard.said());
+      onCall?.(call, heard.said());
     };
     return settle;
   };
 
   const wrapped: Record<string, ModelMethod> = {
     doGenerate: async (options) => {
+      await before?.(completed + 1, options.abortSignal);
       const heard = new Heard();
       const settle = begin(options.abortSignal, heard);
       try {
@@ -216,6 +230,7 @@ export function reportModelCalls(
     },
     doStream: async (options) => {
       const signal = options.abortSignal;
+      await before?.(completed + 1, signal);
       const heard = new Heard();
       const report = begin(signal, heard);
       // The SDK may stop reading a stream on abort without cancelling it.
@@ -248,6 +263,40 @@ export function reportModelCalls(
       has: (_, key) => Reflect.has(model, key),
     },
   );
+}
+
+/**
+ * Runs one model call with its requests watched. A request `before` held back
+ * fails the call with that refusal as it was thrown, where the SDK wraps it
+ * when an earlier request of the turn had failed.
+ *
+ * @internal
+ */
+export async function withModelCalls<T>(
+  model: unknown,
+  watch: {
+    readonly onModelCall?: ModelCallListener;
+    readonly beforeModelCall?: ModelCallGate;
+  },
+  run: (model: unknown) => Promise<T>,
+): Promise<T> {
+  const { beforeModelCall } = watch;
+  let refusal: { readonly error: unknown } | undefined;
+  const before: ModelCallGate | undefined =
+    beforeModelCall &&
+    (async (turn, signal) => {
+      try {
+        await beforeModelCall(turn, signal);
+      } catch (error) {
+        refusal = { error };
+        throw error;
+      }
+    });
+  try {
+    return await run(reportModelCalls(model, watch.onModelCall, before));
+  } catch (err) {
+    throw refusal === undefined ? err : refusal.error;
+  }
 }
 
 /** The stream, reporting its end: the `finish` part, an error, or a cancel. */
