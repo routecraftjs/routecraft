@@ -660,9 +660,9 @@ export function judgeTrust(
  * message. Pure function, no I/O.
  *
  * Only an `Authentication-Results` header under a name in `trusted.servers`
- * can verify a message. With no server named, the topmost one is still read,
- * and can only fail it. ARC headers verify a forwarded message only together
- * with {@link MailTrusted.forwarders}.
+ * can verify a message. With `servers` left out, the topmost one is still
+ * read, and can only fail it; an empty list reads none. ARC headers verify a
+ * forwarded message only together with {@link MailTrusted.forwarders}.
  *
  * @param headers - Lowercased header map, as returned by {@link extractAnalysisHeaders}.
  * @param trusted - The servers whose statements about a message are believed.
