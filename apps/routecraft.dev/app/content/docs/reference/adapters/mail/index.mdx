@@ -212,11 +212,11 @@ Gmail accepts only the full `https://mail.google.com/` scope over IMAP and SMTP.
 
 Every mail connection is encrypted before the password is sent. `secure: true`, the default, uses TLS from the first byte (IMAP port 993, SMTP port 465). A server on port 587 or 143 starts in clear text and upgrades with STARTTLS, so set `secure: false`:
 
-```ts
+```ts skip="fragment: auth is illustrative"
 smtp: { host: 'smtp.example.com', port: 587, secure: false, auth }
 ```
 
-When the server does not offer the upgrade, the connection fails with `RC5010` and nothing is sent: somebody on the network path can hide the offer to read the password. A mail server for local tests, such as Mailpit, often has no TLS at all. For that one, set `requireTLS: false` on the account or on the call. The connection is then still upgraded when the server offers it.
+When the server does not offer the upgrade, the connection fails with `RC5010` and nothing is sent, and a source tries again as it does for a dropped connection: somebody on the network path can hide the offer to read the password. A mail server for local tests, such as Mailpit, often has no TLS at all. For that one, set `requireTLS: false` on the account or on the call. The connection is then still upgraded when the server offers it.
 
 **Server options (`MailServerOptions`):**
 

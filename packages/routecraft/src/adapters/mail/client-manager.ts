@@ -15,7 +15,6 @@ import type {
 import {
   buildImapConfig,
   createSmtpTransport,
-  isUnencryptedRefusal,
   throwMailConnectionError,
 } from "./shared.ts";
 import { loadOptionalPeer } from "../shared/optional-peer.ts";
@@ -212,8 +211,7 @@ export class ImapPool {
     try {
       await client.connect();
     } catch (error) {
-      if (isUnencryptedRefusal(error)) throwMailConnectionError(error, "IMAP");
-      throw error;
+      throwMailConnectionError(error, "IMAP");
     }
     return client;
   }

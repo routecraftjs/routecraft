@@ -578,16 +578,17 @@ export function isMailAuthError(error: unknown): boolean {
  * Whether a connection was given up because it could not be encrypted with
  * STARTTLS: the server did not offer it, or somebody on the path hid the offer.
  */
-export function isUnencryptedRefusal(error: unknown): boolean {
+function isUnencryptedRefusal(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  const { code, tlsFailed } = error as { code?: string; tlsFailed?: boolean };
+  const { tlsFailed } = error as { tlsFailed?: boolean };
   // imapflow marks every TLS failure the same way, so its text decides.
   return tlsFailed === true
     ? /^(Server does not support STARTTLS|STARTTLS is not possible)/.test(
         error.message,
       )
-    : code === "ETLS" &&
-        error.message.startsWith("Error upgrading connection with STARTTLS");
+    : /^Error upgrading connection with STARTTLS|does not support required STARTTLS/.test(
+        error.message,
+      );
 }
 
 /**
@@ -597,6 +598,13 @@ export function throwMailConnectionError(
   error: unknown,
   protocol: "IMAP" | "SMTP",
 ): never {
+  // The connection pool already named it.
+  if (
+    isRoutecraftError(error) &&
+    (error.rc === "RC5010" || error.rc === "RC5012")
+  ) {
+    throw error;
+  }
   const unencrypted = isUnencryptedRefusal(error);
   const auth = !unencrypted && isMailAuthError(error);
   throw rcError(

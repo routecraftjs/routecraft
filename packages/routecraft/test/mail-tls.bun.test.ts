@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type AddressInfo, type Server } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { testContext, type TestContext } from "@routecraft/testing";
 import {
   craft,
@@ -72,7 +73,7 @@ describe("mail over a connection without TLS", () => {
 
   /** Run one mail step against the server and return the error it failed with. */
   async function failure(
-    step: ReturnType<typeof readStep> | ReturnType<typeof sendStep>,
+    step: Parameters<ReturnType<typeof testContext>["routes"]>[0],
     config?: MailContextConfig,
   ): Promise<{ rc?: string; message: string }> {
     const builder = testContext();
@@ -254,5 +255,83 @@ describe("mail over a connection without TLS", () => {
     );
 
     expect(error.rc).toBe("RC5010");
+  });
+
+  /**
+   * @case An operation on an account reports a refused password the way a read does
+   * @preconditions An account whose IMAP server refuses the login; a move on it
+   * @expectedResult RC5012, not an uncoded failure from the connection pool
+   */
+  test("codes a refused password on a pooled operation", async () => {
+    const imap = await imapServer();
+    server = imap.server;
+
+    const error = await failure(
+      craft()
+        .id("move")
+        .from(simple("go"))
+        .to(
+          mail({
+            action: "move",
+            folder: "Done",
+            target: () => ({ uids: [1], folder: "INBOX" }),
+          }),
+        ),
+      {
+        accounts: {
+          default: {
+            imap: {
+              host: "127.0.0.1",
+              port: imap.port,
+              secure: false,
+              requireTLS: false,
+              auth: AUTH,
+            },
+          },
+        },
+      },
+    );
+
+    expect(error.rc).toBe("RC5012");
+  });
+
+  /**
+   * @case A source gives up on a password the server refused instead of trying it again
+   * @preconditions A source with fast reconnects; one server refuses with [AUTHENTICATIONFAILED], one with [UNAVAILABLE]
+   * @expectedResult One login on the first server; more than one on the busy one
+   */
+  test("stops a source on a refused password and retries a busy server", async () => {
+    const logins = async (refusal: string, enough: number) => {
+      const imap = await imapServer(refusal);
+      const count = () =>
+        imap.lines.filter((line) => / (LOGIN|AUTHENTICATE) /.test(line)).length;
+      const context = await testContext()
+        .routes(
+          craft()
+            .id("inbox")
+            .from(
+              mail("INBOX", {
+                host: "127.0.0.1",
+                port: imap.port,
+                secure: false,
+                requireTLS: false,
+                auth: AUTH,
+                reconnect: { maxAttempts: 3, baseDelay: 1, maxDelay: 1 },
+              }),
+            )
+            .to(noop()),
+        )
+        .build();
+      const running = context.ctx.start().catch(() => undefined);
+      const until = Date.now() + 1_500;
+      while (count() < enough && Date.now() < until) await sleep(5);
+      await context.stop();
+      await running;
+      imap.server.close();
+      return count();
+    };
+
+    expect(await logins("AUTHENTICATIONFAILED", 2)).toBe(1);
+    expect(await logins("UNAVAILABLE", 2)).toBeGreaterThan(1);
   });
 });

@@ -34,7 +34,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 ### Core
 
 - **Ports, hooks and facets** -- plugins share values through versioned ports, add hooks to the slots of the fixed chain, declare typed builder steps, and expose a facet on the exchange. A plugin can replace what fills `.authorize()`, the resilience operations and the cache store. See [plugins](/docs/next/advanced/plugins).
-- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#33-what-is-new-in-080).
+- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#34-what-is-new-in-080).
 - **`auth:rejected` says why** -- the event carries a bounded `code` and `claim` for a refused JWT, never the token or the verifier's message. See [events](/docs/next/reference/events).
 - **An error can become a deferral** -- `recovery.defer()` in an `.error()` handler, or a plugin's `error` hook, parks the failing exchange instead of ending it, and `route:exchange:denied` announces a deferral settled as denied.
 - **Bytes survive a deferral** -- a `Buffer` or `Uint8Array` in the body or headers is stored and revived, so a mail message with attachments and an agent prompted with a file can defer.
