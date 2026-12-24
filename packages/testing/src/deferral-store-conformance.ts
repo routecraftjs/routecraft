@@ -1,6 +1,7 @@
 import {
   stepStateFingerprint,
   type DeferralClaimId,
+  type DeferralDeadlineCursor,
   type DeferralListCursor,
   type DeferralStore,
   type NewDeferral,
@@ -1083,6 +1084,116 @@ export function deferralStoreConformance(
       expect(again!.deferredAt.getUTCFullYear()).toBe(2026);
       expect(again!.expiresAt!.getUTCFullYear()).toBe(2026);
       expect(again!.outcome!.at.getUTCFullYear()).not.toBe(1999);
+    });
+
+    /** Three deadlines, two of them equal, and two records without one. */
+    async function seedDeadlines(target: DeferralStore): Promise<void> {
+      const early = new Date("2026-09-01T09:00:00.000Z");
+      const late = new Date("2026-09-02T09:00:00.000Z");
+      for (const [id, routeId, expiresAt] of [
+        ["e-none", "payout", undefined],
+        ["d-late", "payout", late],
+        ["c-early", "refund", early],
+        ["b-none", "refund", undefined],
+        ["a-early", "payout", early],
+      ] as const) {
+        const dated = record({ id, routeId, ...(expiresAt && { expiresAt }) });
+        if (!expiresAt) delete (dated as { expiresAt?: Date }).expiresAt;
+        await target.create(dated);
+      }
+    }
+
+    /**
+     * @case Reading waiting work by what expires first, a page at a time
+     * @preconditions Five records with two equal deadlines, one later one and two without a deadline; pages of every size, so some end before, on and after the boundary to the records without a deadline
+     * @expectedResult Every page size yields the same order, equal deadlines by id and records without a deadline last, with nothing repeated or skipped
+     */
+    test("listByDeadline pages by deadline, those without one last", async () => {
+      store = await open();
+      await seedDeadlines(store);
+
+      for (const limit of [1, 2, 3, 4, 5, 6]) {
+        const ids: string[] = [];
+        let after: DeferralDeadlineCursor | undefined;
+        for (;;) {
+          const page = await store.listByDeadline({
+            limit,
+            ...(after ? { after } : {}),
+          });
+          ids.push(...page.map((row) => row.id));
+          const last = page.at(-1);
+          if (page.length < limit || last === undefined) break;
+          after = {
+            id: last.id,
+            ...(last.expiresAt ? { expiresAt: last.expiresAt } : {}),
+          };
+        }
+        expect(ids).toEqual([
+          "a-early",
+          "c-early",
+          "d-late",
+          "b-none",
+          "e-none",
+        ]);
+      }
+    });
+
+    /**
+     * @case The deadline order under the filters of the plain listing
+     * @preconditions The same five records, with the earliest one settled
+     * @expectedResult The state filter, the route filter and both together keep the order and leave out what they exclude
+     */
+    test("listByDeadline filters by state and route", async () => {
+      store = await open();
+      await seedDeadlines(store);
+      await store.markDenied("a-early", await claimOn(store, "a-early"));
+      const ids = async (filter: {
+        state?: "waiting" | "settled";
+        routeId?: string;
+      }) =>
+        (await store!.listByDeadline({ limit: 10, ...filter })).map(
+          (row) => row.id,
+        );
+
+      expect(await ids({ state: "waiting" })).toEqual([
+        "c-early",
+        "d-late",
+        "b-none",
+        "e-none",
+      ]);
+      expect(await ids({ state: "settled" })).toEqual(["a-early"]);
+      expect(await ids({ routeId: "payout" })).toEqual([
+        "a-early",
+        "d-late",
+        "e-none",
+      ]);
+      expect(await ids({ state: "waiting", routeId: "refund" })).toEqual([
+        "c-early",
+        "b-none",
+      ]);
+    });
+
+    /**
+     * @case A deadline listing refuses what it would have to guess at
+     * @preconditions A limit of zero, and cursors with an invalid date, an empty id, and `null` from an unchecked caller
+     * @expectedResult Each rejects with RC5044, so a bad cursor never restarts the listing
+     */
+    test("listByDeadline refuses a bad limit or cursor", async () => {
+      store = await open();
+      const bad = [
+        { expiresAt: new Date("nonsense"), id: "d-1" },
+        { id: "" },
+        // Cast: the case under test is a caller who is not type-checked.
+        null as unknown as DeferralDeadlineCursor,
+      ];
+      await expect(store.listByDeadline({ limit: 0 })).rejects.toThrow(
+        expect.objectContaining({ rc: "RC5044" }),
+      );
+      for (const after of bad) {
+        await expect(
+          store.listByDeadline({ limit: 10, after }),
+        ).rejects.toThrow(expect.objectContaining({ rc: "RC5044" }));
+      }
     });
 
     /**

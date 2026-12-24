@@ -166,6 +166,73 @@ describe("SqliteDeferralStore durability", () => {
   });
 
   /**
+   * @case Both listings read an index at the page's place, whatever they filter on
+   * @preconditions A store whose driver keeps the SQL it is given; a first page, a page after a deadline and one after a record without a deadline, under no filter, either one and both
+   * @expectedResult Every plan searches an index and none sorts more than the page, so a page costs the same however many records the store holds
+   */
+  test("the listings are read from an index", async () => {
+    const { Database } = await import("bun:sqlite");
+    let ran: Array<{ sql: string; args: unknown[] }> = [];
+    class Recording extends Database {
+      override prepare(sql: string): never {
+        const statement = super.prepare(sql);
+        const all = statement.all.bind(statement);
+        statement.all = (...args) => {
+          ran.push({ sql, args });
+          return all(...args);
+        };
+        return statement as never;
+      }
+    }
+    const path = join(scratch, "listing-plan.db");
+    const store = await SqliteDeferralStore.open({
+      path,
+      loaders: {
+        bun: async () => Recording as never,
+        node: () => Promise.reject(new Error("not used under Bun")),
+      },
+    });
+    const at = new Date("2026-09-01T09:00:00.000Z");
+    ran = [];
+    for (const state of [undefined, "waiting"] as const) {
+      for (const routeId of [undefined, "payout"]) {
+        const filter = {
+          limit: 10,
+          ...(state && { state }),
+          ...(routeId && { routeId }),
+        };
+        await store.list({ ...filter, after: { deferredAt: at, id: "x" } });
+        await store.listByDeadline(filter);
+        await store.listByDeadline({
+          ...filter,
+          after: { expiresAt: at, id: "x" },
+        });
+        await store.listByDeadline({ ...filter, after: { id: "x" } });
+      }
+    }
+    await store.close();
+
+    const db = new Database(path);
+    expect(ran).toHaveLength(24);
+    for (const { sql, args } of ran) {
+      const plan = db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(args as string[]))
+        .map((row) => (row as { detail: string }).detail);
+      expect(plan.filter((line) => line.startsWith("SCAN deferrals"))).toEqual(
+        [],
+      );
+      // The outer read may sort the page it picked; a walk may not sort.
+      const walks = plan.slice(
+        0,
+        plan.findLastIndex((line) => line.includes("INDEX deferrals_")) + 2,
+      );
+      expect(walks.slice(0, -1).join("\n")).not.toContain("TEMP B-TREE");
+    }
+    db.close();
+  });
+
+  /**
    * @case The listing reads the exchange id and principal from the stored exchange
    * @preconditions One row whose stored exchange has a string id and a principal with subject and issuer, one whose principal subject is not a string, and one whose stored exchange is not valid JSON
    * @expectedResult The listing names the first row's exchange id and principal, leaves the second row's principal out rather than rendering a non-string value, and lists the third without either instead of failing the page

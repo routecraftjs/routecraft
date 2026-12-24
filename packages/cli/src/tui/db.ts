@@ -412,6 +412,7 @@ export class TelemetryDb {
       const page = this.reader.exchanges({
         ids,
         limit: ids.length,
+        total: false,
         ...cursorOf(cursor),
       });
       for (const row of page.items) {
@@ -587,7 +588,12 @@ export class TelemetryDb {
   ): TelemetryExchangeRecord[] {
     return collect(
       (cursor) =>
-        this.reader.exchanges({ ...query, ...cursorOf(cursor), limit }),
+        this.reader.exchanges({
+          ...query,
+          ...cursorOf(cursor),
+          limit,
+          total: false,
+        }),
       limit,
     );
   }

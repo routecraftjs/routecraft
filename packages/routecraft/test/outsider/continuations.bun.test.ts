@@ -276,6 +276,7 @@ function acmeStore(): DeferralStore {
     resumedWithoutContinuation: (...args) =>
       rows.resumedWithoutContinuation(...args),
     list: (...args) => rows.list(...args),
+    listByDeadline: (...args) => rows.listByDeadline(...args),
     pending: () => rows.pending(),
     purgeSettled: (...args) => rows.purgeSettled(...args),
     replaceStepState: (...args) => rows.replaceStepState(...args),

@@ -79,6 +79,7 @@ function storeWrittenFor07(): DeferralStore {
     findExpired: (now, limit, after) => backing.findExpired(now, limit, after),
     pending: () => backing.pending(),
     list: (query) => backing.list(query),
+    listByDeadline: (query) => backing.listByDeadline(query),
     resumedWithoutContinuation: (limit) =>
       backing.resumedWithoutContinuation(limit),
     purgeSettled: (before) => backing.purgeSettled(before),

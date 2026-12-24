@@ -18,6 +18,8 @@ import type {
   DeferralCasResult,
   DeferralClaimId,
   DeferralClaimResult,
+  DeferralDeadlineCursor,
+  DeferralDeadlineQuery,
   DeferralListCursor,
   DeferralListQuery,
   DeferralResumption,
@@ -310,6 +312,24 @@ export class MemoryDeferralStore implements DeferralStore {
     );
   }
 
+  async listByDeadline(
+    query: DeferralDeadlineQuery,
+  ): Promise<DeferralSummary[]> {
+    assertSweepLimit(query.limit);
+    assertDeadlineCursor(query.after);
+    const after = query.after;
+    return [...this.#records.values()]
+      .filter(
+        (record) =>
+          (query.state === undefined || record.state === query.state) &&
+          (query.routeId === undefined || record.routeId === query.routeId) &&
+          (after === undefined || compareDeadline(record, after) > 0),
+      )
+      .sort(compareDeadline)
+      .slice(0, query.limit)
+      .map((record) => summariseDeferral(clone(record)));
+  }
+
   async purgeSettled(before: Date): Promise<number> {
     let purged = 0;
     for (const [id, record] of this.#records) {
@@ -437,6 +457,46 @@ export function assertListCursor(after: DeferralListCursor | undefined): void {
     throw rcError("RC5044", undefined, {
       message:
         "list() cursor must carry a valid deferredAt Date and a non-empty id.",
+    });
+  }
+}
+
+/** Deadline order: earliest first, no deadline last, then by id. */
+function compareDeadline(
+  a: DeferralDeadlineCursor,
+  b: DeferralDeadlineCursor,
+): number {
+  if (a.expiresAt === undefined || b.expiresAt === undefined) {
+    if (a.expiresAt !== undefined) return -1;
+    if (b.expiresAt !== undefined) return 1;
+    return compareCodeUnits(a.id, b.id);
+  }
+  return (
+    a.expiresAt.getTime() - b.expiresAt.getTime() ||
+    compareCodeUnits(a.id, b.id)
+  );
+}
+
+/**
+ * Reject a deadline cursor a backend would have to guess at.
+ *
+ * @internal
+ */
+export function assertDeadlineCursor(
+  after: DeferralDeadlineCursor | undefined,
+): void {
+  if (after === undefined) return;
+  if (
+    after === null ||
+    (after.expiresAt !== undefined &&
+      (!(after.expiresAt instanceof Date) ||
+        Number.isNaN(after.expiresAt.getTime()))) ||
+    typeof after.id !== "string" ||
+    after.id.length === 0
+  ) {
+    throw rcError("RC5044", undefined, {
+      message:
+        "listByDeadline() cursor must carry a non-empty id and, for a record with a deadline, a valid expiresAt Date.",
     });
   }
 }

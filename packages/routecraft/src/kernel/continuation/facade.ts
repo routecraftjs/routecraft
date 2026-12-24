@@ -1,4 +1,5 @@
 import type { CraftContext } from "../../context.ts";
+import { rcError } from "../../error.ts";
 import { type Exchange, getExchangeContext } from "../../exchange.ts";
 import type { Principal } from "../../principal.ts";
 import type { ExchangeScoped } from "../../types.ts";
@@ -21,8 +22,10 @@ import {
 import {
   type Deferral,
   type DeferralCasResult,
+  type DeferralDeadlineQuery,
   type DeferralListQuery,
   type DeferralSummary,
+  type PendingDeferralSummary,
   resumable,
 } from "./types.ts";
 
@@ -39,7 +42,16 @@ export interface ContinuationsView {
    * in the form the step handed them over: a `Date` is a `Date`.
    */
   get(id: string): Promise<Deferral | undefined>;
+  /** One page, longest waiting first. */
   list(query: DeferralListQuery): Promise<DeferralSummary[]>;
+  /**
+   * One page, next to expire first; those without a deadline come last.
+   *
+   * @throws RC5066 when the configured store does not implement it
+   */
+  listByDeadline(query: DeferralDeadlineQuery): Promise<DeferralSummary[]>;
+  /** How many exchanges are waiting, and since when the oldest one is. */
+  pending(): Promise<PendingDeferralSummary>;
   /**
    * The deferral id a resume token names, or `undefined` for a token this
    * application did not sign. It never says which check failed, and a
@@ -143,6 +155,17 @@ function continuationsView(
     },
     list: async (query: DeferralListQuery) =>
       runtime("Listing deferrals").store.list(query),
+    async listByDeadline(query: DeferralDeadlineQuery) {
+      const { store } = runtime("Listing deferrals");
+      if (typeof store.listByDeadline !== "function") {
+        throw rcError("RC5066", undefined, {
+          message:
+            'The configured deferral store does not implement "listByDeadline". Implement DeferralStore.listByDeadline, or use one of the shipped backends (sqlite or memory).',
+        });
+      }
+      return store.listByDeadline(query);
+    },
+    pending: async () => runtime("Counting deferrals").store.pending(),
     verifyToken(token: string) {
       try {
         return context?.lookup(CONTINUATIONS)?.signer.verify(token).id;
@@ -182,6 +205,8 @@ export function continuationsFacade(
     },
     get: view.get,
     list: view.list,
+    listByDeadline: view.listByDeadline,
+    pending: view.pending,
     verifyToken: view.verifyToken,
     deferredPrincipal: view.deferredPrincipal,
     reidentificationDeviation: view.reidentificationDeviation,

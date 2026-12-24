@@ -5,6 +5,7 @@ import { rcError } from "../../error.ts";
 import { isRoutecraftError } from "../../brand.ts";
 import { stepStateFingerprint } from "../../kernel/continuation/hash.ts";
 import {
+  assertDeadlineCursor,
   assertListCursor,
   assertScanCursor,
   assertSweepLimit,
@@ -39,6 +40,7 @@ import type {
   DeferralClaim,
   DeferralClaimId,
   DeferralClaimResult,
+  DeferralDeadlineQuery,
   DeferralListQuery,
   DeferralOutcome,
   DeferralSchema,
@@ -67,7 +69,7 @@ const SQLITE_CONSUMER = "deferral store (sqlite)";
  * Schema version this build writes. Bumped whenever
  * {@link MIGRATIONS} grows an entry.
  */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 /**
  * How long a writer waits for a competing write lock before giving up.
@@ -182,6 +184,9 @@ const MIGRATIONS: ReadonlyArray<string> = [
     WHERE claimed_at IS NOT NULL;`,
   // Version 4: the record format. A row an earlier build wrote reads as 0.
   `ALTER TABLE deferrals ADD COLUMN format INTEGER NOT NULL DEFAULT 0;`,
+  // Version 5: listByDeadline's order, with and without a route filter.
+  `CREATE INDEX IF NOT EXISTS deferrals_deadline ON deferrals (state, expires_at, id);
+   CREATE INDEX IF NOT EXISTS deferrals_deadline_route ON deferrals (route_id, state, expires_at, id);`,
 ];
 
 /**
@@ -533,43 +538,127 @@ export class SqliteDeferralStore implements DeferralStore {
     assertSweepLimit(query.limit);
     assertListCursor(query.after);
     return guard("list deferrals", () => {
-      // The summary's own columns, plus the exchange id and principal read
-      // from the stored exchange in SQL (ORIGIN_COLUMNS): each row on the
-      // page parses its exchange once there, but the exchange never leaves
-      // the database.
-      const where: string[] = [];
-      const params: Array<string | number> = [];
-      if (query.state !== undefined) {
-        where.push("state = ?");
-        params.push(query.state);
-      }
-      if (query.routeId !== undefined) {
-        where.push("route_id = ?");
-        params.push(query.routeId);
-      }
+      const { where, params } = listFilter(query);
       if (query.after !== undefined) {
         // Expanded rather than row-value syntax, matching findExpired: the
         // latter puts a floor on the SQLite version.
-        where.push("(deferred_at > ? OR (deferred_at = ? AND id > ?))");
+        where.push("deferred_at >= ? AND (deferred_at > ? OR id > ?)");
         params.push(
           query.after.deferredAt.getTime(),
           query.after.deferredAt.getTime(),
           query.after.id,
         );
       }
-      const rows = this.#db
-        .prepare(
-          `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
-                  claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
-                  ${ORIGIN_COLUMNS}
-             FROM deferrals
-             ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
-             ORDER BY deferred_at ASC, id ASC
-             LIMIT ?`,
-        )
-        .all(...params, query.limit);
-      return rows.map((row) => toSummary(row as DeferralSummaryRow));
+      return this.#summaries(where, params, "deferred_at, id", query.limit);
     });
+  }
+
+  async listByDeadline(
+    query: DeferralDeadlineQuery,
+  ): Promise<DeferralSummary[]> {
+    assertSweepLimit(query.limit);
+    assertDeadlineCursor(query.after);
+    return guard("list deferrals by deadline", () => {
+      const { after, limit } = query;
+      // Two reads, because SQLite sorts NULL first: one ordered over both
+      // halves sorts every match instead of walking the index.
+      if (after !== undefined && after.expiresAt === undefined) {
+        return this.#deadlineHalf(
+          query,
+          "expires_at IS NULL AND id > ?",
+          [after.id],
+          "id",
+          limit,
+        );
+      }
+      const at = after?.expiresAt?.getTime();
+      const dated =
+        after === undefined || at === undefined
+          ? this.#deadlineHalf(
+              query,
+              "expires_at IS NOT NULL",
+              [],
+              "expires_at, id",
+              limit,
+            )
+          : this.#deadlineHalf(
+              query,
+              "expires_at >= ? AND (expires_at > ? OR id > ?)",
+              [at, at, after.id],
+              "expires_at, id",
+              limit,
+            );
+      return dated.length === limit
+        ? dated
+        : [
+            ...dated,
+            ...this.#deadlineHalf(
+              query,
+              "expires_at IS NULL",
+              [],
+              "id",
+              limit - dated.length,
+            ),
+          ];
+    });
+  }
+
+  /**
+   * The dated or the undated part of a deadline page. One index walk per
+   * state: over both at once the rows are not in deadline order, and SQLite
+   * sorts every match.
+   */
+  #deadlineHalf(
+    query: DeferralDeadlineQuery,
+    position: string,
+    params: ReadonlyArray<string | number>,
+    order: string,
+    limit: number,
+  ): DeferralSummary[] {
+    const states: readonly DeferralState[] =
+      query.state === undefined ? ["waiting", "settled"] : [query.state];
+    const branches = states.map((state) => listFilter({ ...query, state }));
+    return this.#summaries(
+      [
+        `rowid IN (${branches
+          .map(
+            ({ where }) =>
+              `SELECT * FROM (SELECT rowid FROM deferrals
+                WHERE ${where.join(" AND ")} AND ${position}
+                ORDER BY ${order} LIMIT ?)`,
+          )
+          .join(" UNION ALL ")})`,
+      ],
+      branches.flatMap((branch) => [...branch.params, ...params, limit]),
+      order,
+      limit,
+    );
+  }
+
+  /**
+   * One ordered page of summaries. It reads the summary's own columns, plus
+   * the exchange id and principal in SQL (`ORIGIN_COLUMNS`): each row on the
+   * page parses its exchange once there, but the exchange never leaves the
+   * database.
+   */
+  #summaries(
+    where: readonly string[],
+    params: ReadonlyArray<string | number>,
+    order: string,
+    limit: number,
+  ): DeferralSummary[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT id, route_id, state, waiting_for, deferred_at, expires_at,
+                claimed_at, outcome_kind, outcome_at, outcome_reason, outcome_by,
+                ${ORIGIN_COLUMNS}
+           FROM deferrals
+           ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+           ORDER BY ${order}
+           LIMIT ?`,
+      )
+      .all(...params, limit);
+    return rows.map((row) => toSummary(row as DeferralSummaryRow));
   }
 
   async resumedWithoutContinuation(limit?: number): Promise<Deferral[]> {
@@ -672,6 +761,24 @@ export class SqliteDeferralStore implements DeferralStore {
       deferral: row ? toDeferral(row as DeferralRow) : undefined,
     };
   }
+}
+
+/** The filters both listings share, as SQL terms with their parameters. */
+function listFilter(query: Pick<DeferralListQuery, "state" | "routeId">): {
+  where: string[];
+  params: Array<string | number>;
+} {
+  const where: string[] = [];
+  const params: Array<string | number> = [];
+  if (query.state !== undefined) {
+    where.push("state = ?");
+    params.push(query.state);
+  }
+  if (query.routeId !== undefined) {
+    where.push("route_id = ?");
+    params.push(query.routeId);
+  }
+  return { where, params };
 }
 
 /**

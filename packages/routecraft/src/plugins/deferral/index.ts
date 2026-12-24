@@ -355,9 +355,9 @@ const MAX_EXPIRY_LEASE_MS = RENEWALS_PER_LEASE * MAX_SWEEP_INTERVAL_MS;
 
 /**
  * The `DeferralStore` members the kernel calls without checking for them.
- * `list` is absent on purpose: only the ops listing reads it, and that
- * surface refuses a store without it with `RC5066` when asked, so a store
- * written before the listing existed still runs everything else.
+ * `list` and `listByDeadline` are absent on purpose: only a listing reads
+ * them, and it refuses a store without them with `RC5066` when asked, so a
+ * store written before they existed still runs everything else.
  */
 const REQUIRED_STORE_MEMBERS = [
   "create",

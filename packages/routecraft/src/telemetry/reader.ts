@@ -284,7 +284,7 @@ export interface TelemetryReader {
    * screen, {@link rollups} counts `routecraft.exchanges` by route and status.
    */
   routes(windowSeconds?: number): TelemetryRouteSummary[];
-  /** Exchanges, newest first; the first page carries the filter's total. */
+  /** Exchanges, newest first; the first page carries the filter's total unless `total` is false. */
   exchanges(query?: TelemetryExchangeQuery): TelemetryExchangePage;
   /**
    * How many of the exchanges a filter matches share each value, largest
@@ -556,10 +556,12 @@ export class SqliteTelemetryReader implements TelemetryReader {
   }
 
   exchanges(query: TelemetryExchangeQuery = {}): TelemetryExchangePage {
-    if (!this.shape.exchanges) return { items: [], total: 0 };
+    const none =
+      query.total === false ? { items: [] } : { items: [], total: 0 };
+    if (!this.shape.exchanges) return none;
     const limit = pageLimit(query.limit);
     const matched = exchangeWhere(query, this.shape);
-    if (matched === undefined) return { items: [], total: 0 };
+    if (matched === undefined) return none;
     const filter =
       matched.where.length > 0 ? `WHERE ${matched.where.join(" AND ")}` : "";
     const scope = exchangeScope(query);
@@ -604,7 +606,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
       ]),
       limit + 1,
     ];
-    if (query.cursor !== undefined) {
+    if (query.cursor !== undefined || query.total === false) {
       return this.pageOf(
         page.all(...pageParams) as ExchangeRow[],
         limit,

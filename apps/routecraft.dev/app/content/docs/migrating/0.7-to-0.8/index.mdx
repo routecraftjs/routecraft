@@ -13,7 +13,7 @@ What changed between Routecraft 0.7 and 0.8, and how to update.
 3. **`craft.config.ts` default-exports `defineProject(...)`.** A plain config is refused; see [section 19](#19-project-export). [Section 3](#3-define-project).
 4. **`registerDsl` is removed.** Route methods come from a plugin's `steps`. [Section 4](#4-steps).
 5. **Store keys that crossed plugins are ports.** [Section 5](#5-ports).
-6. **A custom `DeferralStore` fences its claims.** `renewClaim` is new, and `markExpired` and `markDenied` take the claim id. The shipped SQLite and memory stores migrate themselves. [Section 6](#6-deferral-store).
+6. **A custom `DeferralStore` fences its claims.** `renewClaim` and `listByDeadline` are new, and `markExpired` and `markDenied` take the claim id. The shipped SQLite and memory stores migrate themselves. [Section 6](#6-deferral-store).
 7. **An editor turn's body is the prompt text.** An agent's own `user` that read `ex.body.message` on an ACP turn reads `ex.body`. [Section 7](#7-acp-turn-body).
 8. **A route proxies a remote MCP server.** `mcpPlugin({ proxy })` and its `guard` are removed; a route with `.from(mcp({ proxy: 'server:*' }))` re-exposes a client's tools. [Section 8](#8-mcp-proxy-route).
 9. **A mail message's flags are an array.** `MailMessage.flags` is `string[]` and the `routecraft.mail.flags` header is `readonly string[]`, so a mail exchange can be deferred. [Section 9](#9-mail-flags).
@@ -166,7 +166,7 @@ The internal `RouteDefinition` fields `preParseFilters`, `postParseFilters` and 
 
 ## 6. A custom `DeferralStore` fences its claims \{#6-deferral-store}
 
-A store supplied through `deferral: { store }` implements a claim with an identity, so a claimant that outlived its lease cannot renew or finalize the claim that replaced it. The shipped backends migrate themselves (the SQLite file moves to schema version 4 on open); a store of your own changes five members:
+A store supplied through `deferral: { store }` implements a claim with an identity, so a claimant that outlived its lease cannot renew or finalize the claim that replaced it. The shipped backends migrate themselves (the SQLite file moves to schema version 5 on open); a store of your own changes six members:
 
 | 0.7 | 0.8 |
 |-----|-----|
@@ -174,11 +174,12 @@ A store supplied through `deferral: { store }` implements a claim with an identi
 | `claimExpiry(id, at): DeferralCasResult` | `claimExpiry(id, at): DeferralClaimResult`, which carries the `claim` the caller now holds when it won; `claimResultOf(result)` builds it from the compare-and-swap result |
 | (absent) | `Deferral.format: number`, the record format the kernel wrote: persist it as given and return it unchanged. A record your store wrote before it kept one reads back as `0` |
 | (absent) | `renewClaim(id, claimId, at)`: moves `renewedAt` to `at`, and wins only while `claimId` names the live claim on a waiting record |
+| (absent) | `listByDeadline(query)`: `list()` in `(expiresAt, id)` order, records without a deadline last. Its cursor is `{ expiresAt?, id }`, with `expiresAt` absent once the page before ended on a record without a deadline |
 | `markExpired(id)` and `markDenied(id, reason?)` | `markExpired(id, claimId)` and `markDenied(id, claimId, reason?)`: settle only while `claimId` names the live claim, so a stale holder loses |
 
 The fenced methods compare the claim's identity and nothing else. Compare `renewedAt` too and the holder's own second renewal loses, because its copy of the claim went stale at the first. The exported `claimedBy(record, claimId)` predicate is that compare; `resumable` and `claimed` read `claim` in place of `claimedAt`. The kernel renews a claim three times per `expiryLease` while a re-ask runs, so a slow `.error()` handler no longer needs a lease longer than itself.
 
-A configured store missing any of these members is refused when the application starts, with [`RC5066`](/docs/reference/errors#rc-5066) naming the first one, rather than starting clean and losing its first delivery claim to a renewal that throws.
+A configured store missing any of these members but `listByDeadline` is refused when the application starts, with [`RC5066`](/docs/reference/errors#rc-5066) naming the first one, rather than starting clean and losing its first delivery claim to a renewal that throws.
 
 Do not run 0.7 and 0.8 against one SQLite file, including for the length of a rolling deploy: 0.7 does not honour the fence, so it can settle a delivery a 0.8 process is still making. Stop every 0.7 process before the first 0.8 one opens the file. A claim a 0.7 process writes after the migration anyway carries no identity; 0.8 reads it back as claimed under one no holder can present, and the lease releases it from its claim time, so the record is redelivered rather than stranded.
 
@@ -340,7 +341,7 @@ A caller that posts to a resume door sends `input` too, so update whatever build
 | `peekResumeStepState(exchange)` | `ctx.defer.revived`, which is `{ deferralId, stepState, input }` on a revival |
 | `deferAside(...)` | `ctx.defer.aside({ stepState, announce })` |
 | `reviveDeferral(context, request)` from a door | `ctx.resume({ token, input })` on a step that declares `resumes` |
-| `reviveDeferral(...)` outside a request | `c.continuations` in a plugin (`resume`, `sweep`, `mintToken`, `get`, `list`, `eventScope`), which hands back decoded records |
+| `reviveDeferral(...)` outside a request | `c.continuations` in a plugin (`resume`, `sweep`, `mintToken`, `get`, `list`, `listByDeadline`, `pending`, `eventScope`), which hands back decoded records |
 
 A step result that names a deferral the kernel did not issue is refused with [`RC5032`](/docs/reference/errors#rc-5032). See [steps that defer or resume](/docs/advanced/plugins#steps-that-defer-or-resume). A plugin written against an 0.8 canary moves `c.execution.resume()` and `c.execution.sweep()` to `c.continuations`, and reads records through it in place of `deferralScope`, `decodePersistable` and `decodeOutcome`.
 

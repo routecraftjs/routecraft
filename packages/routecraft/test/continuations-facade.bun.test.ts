@@ -102,7 +102,7 @@ describe("continuations: the read view and the acts", () => {
   /**
    * @case Route code reads any record of its application and holds no act
    * @preconditions continuationsOf(ex) taken inside a route, then a deferral parked by that route
-   * @expectedResult The view lists and reads the record and verifies its token to the deferral id, a token nobody signed verifies to undefined, and the view has no resume, sweep, mintToken or rewriteStepState member
+   * @expectedResult The view lists the record in either order, counts it as waiting, reads it and verifies its token to the deferral id, a token nobody signed verifies to undefined, and the view has no resume, sweep, mintToken or rewriteStepState member
    */
   test("continuationsOf(ex) reads every record and carries no act", async () => {
     const { views, park } = await build();
@@ -114,11 +114,34 @@ describe("continuations: the read view and the acts", () => {
     expect((await view.list({ limit: 10 })).map((d) => d.id)).toContain(
       deferred.deferralId,
     );
+    expect(
+      (await view.listByDeadline({ limit: 10 })).map((d) => d.id),
+    ).toContain(deferred.deferralId);
+    expect(await view.pending()).toMatchObject({ count: 1 });
     expect(view.verifyToken(deferred.token)).toBe(deferred.deferralId);
     expect(view.verifyToken("not-a-token")).toBeUndefined();
     for (const act of ["resume", "sweep", "mintToken", "rewriteStepState"]) {
       expect(act in view).toBe(false);
     }
+  });
+
+  /**
+   * @case A store written before the deadline listing existed is named, not taken for an empty one
+   * @preconditions A configured store whose listByDeadline is missing, as a JavaScript store's can be
+   * @expectedResult listByDeadline() rejects with RC5066 naming the method; list() still answers
+   */
+  test("listByDeadline() refuses a store without it", async () => {
+    const { store, park } = await build();
+    await park();
+    Object.defineProperty(store, "listByDeadline", { value: undefined });
+
+    await expect(
+      t!.ctx.continuations.listByDeadline({ limit: 10 }),
+    ).rejects.toMatchObject({
+      rc: "RC5066",
+      message: expect.stringContaining("listByDeadline"),
+    });
+    expect(await t!.ctx.continuations.list({ limit: 10 })).toHaveLength(1);
   });
 
   /**

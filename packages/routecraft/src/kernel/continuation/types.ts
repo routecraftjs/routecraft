@@ -80,6 +80,25 @@ export interface DeferralListQuery {
 }
 
 /**
+ * Keyset cursor for {@link DeferralStore.listByDeadline}: the last record
+ * of the page before. `expiresAt` is absent when that record had no
+ * deadline, which places the cursor among the records listed last.
+ */
+export interface DeferralDeadlineCursor {
+  readonly expiresAt?: Date;
+  readonly id: string;
+}
+
+/** What {@link DeferralStore.listByDeadline} is being asked for. */
+export interface DeferralDeadlineQuery extends Omit<
+  DeferralListQuery,
+  "after"
+> {
+  /** Resume strictly past this position in deadline order. */
+  readonly after?: DeferralDeadlineCursor;
+}
+
+/**
  * One deferral as a management surface presents it.
  *
  * A projection rather than the record, and deliberately so: the record
@@ -964,6 +983,17 @@ export interface DeferralStore {
    * rather than being interpreted.
    */
   list(query: DeferralListQuery): Promise<DeferralSummary[]>;
+
+  /**
+   * One page of deferrals by deadline: `(expiresAt ASC, id ASC)`, then
+   * those without a deadline in `id` order. The filters, the projection
+   * and the errors are those of {@link DeferralStore.list}.
+   *
+   * A method of its own rather than an order on the query, so a store that
+   * does not support it fails to compile instead of answering in the wrong
+   * order.
+   */
+  listByDeadline(query: DeferralDeadlineQuery): Promise<DeferralSummary[]>;
 
   /**
    * Records settled as `resumed` whose continuation never landed, oldest
