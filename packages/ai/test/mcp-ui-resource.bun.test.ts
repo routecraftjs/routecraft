@@ -87,6 +87,31 @@ describe("MCP Apps view helpers", () => {
   });
 
   /**
+   * @case A loader that never answers does not freeze its view's version
+   * @preconditions A loader whose first run never settles and whose later runs answer, a 5 ms wait, refreshed again after ten waits
+   * @expectedResult The later refresh starts a second run and the version is known; the first run answering after that changes nothing
+   */
+  test("a hung loader is started again", async () => {
+    const hung = Promise.withResolvers<string>();
+    let calls = 0;
+    const ui: McpUiOptions = {
+      html: () => (++calls === 1 ? hung.promise : "<p>now</p>"),
+    };
+    const versions = new ViewVersions(5);
+    await versions.refresh([ui]);
+    expect(versions.of(ui)).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await versions.refresh([ui]);
+    expect(calls).toBe(2);
+    const now = viewVersion("<p>now</p>", null, null);
+    expect(versions.of(ui)).toBe(now);
+
+    hung.resolve("<p>old</p>");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(versions.of(ui)).toBe(now);
+  });
+
+  /**
    * @case A loader that breaks keeps the version its view last had
    * @preconditions A loader that answers once and throws after that
    * @expectedResult The version after the failure is the one before it

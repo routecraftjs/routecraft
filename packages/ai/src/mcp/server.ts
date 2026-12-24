@@ -1567,6 +1567,9 @@ export class McpServer {
    * Reads the MCP local tool registry lazily so routes have time to
    * subscribe before the first `tools/list` request.
    *
+   * A view's URI carries the version last seen here; only a client's listing
+   * runs a view's loader.
+   *
    * @param mount The mount's segment: the server `name` for the own mount,
    * a client id for that client's mount; omit it for the root.
    * @param caller The caller to list for, as `tools/list` does: tools whose
@@ -1696,7 +1699,8 @@ export class McpServer {
 
   /**
    * Bring the versions of a mount's own views up to date before it is
-   * listed. A proxied view needs none of this: its client's listing carries
+   * listed, whoever asks: the caller is told of a view only by the listing
+   * itself. A proxied view needs none of this: its client's listing carries
    * what changed.
    */
   private refreshViews(mount: McpMount): Promise<void> {

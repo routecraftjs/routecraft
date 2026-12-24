@@ -54,6 +54,15 @@ export async function loadUiHtml(ui: McpUiOptions): Promise<string> {
 /** How long a listing waits for a view's loader before it goes out without it. */
 const LISTING_WAIT_MS = 1_000;
 
+/** Waits after which a loader that has not answered is started again. */
+const ABANDON_AFTER_WAITS = 10;
+
+/** One run of a view's loader. */
+interface LoaderRun {
+  readonly startedAt: number;
+  done?: Promise<void>;
+}
+
 /**
  * The versions a server lists its own routes' views under.
  *
@@ -62,10 +71,7 @@ const LISTING_WAIT_MS = 1_000;
  */
 export class ViewVersions {
   private readonly known = new WeakMap<McpUiOptions, string>();
-  private readonly loading = new WeakMap<
-    McpUiOptions,
-    { readonly done: Promise<void>; readonly until: number }
-  >();
+  private readonly loading = new WeakMap<McpUiOptions, LoaderRun>();
 
   constructor(private readonly waitMs: number = LISTING_WAIT_MS) {}
 
@@ -85,21 +91,20 @@ export class ViewVersions {
     );
   }
 
-  /** Listings that arrive while a loader runs share that one run. */
+  /**
+   * Listings that arrive while a loader runs share that one run. A run that
+   * never answers is given up in time, or its view would keep one URI until
+   * a restart.
+   */
   private async reload(ui: McpUiOptions): Promise<void> {
     let run = this.loading.get(ui);
-    if (run === undefined) {
-      const done = loadUiHtml(ui)
-        .then(
-          (html) => void this.remember(ui, html),
-          // The read reports a failing loader; a listing keeps what it knew.
-          () => undefined,
-        )
-        .finally(() => this.loading.delete(ui));
-      run = { done, until: Date.now() + this.waitMs };
-      this.loading.set(ui, run);
+    if (
+      run === undefined ||
+      Date.now() - run.startedAt >= this.waitMs * ABANDON_AFTER_WAITS
+    ) {
+      run = this.start(ui);
     }
-    const left = run.until - Date.now();
+    const left = run.startedAt + this.waitMs - Date.now();
     if (left <= 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -109,6 +114,24 @@ export class ViewVersions {
       }),
     ]);
     clearTimeout(timer);
+  }
+
+  private start(ui: McpUiOptions): LoaderRun {
+    const run: LoaderRun = { startedAt: Date.now() };
+    this.loading.set(ui, run);
+    const current = (): boolean => this.loading.get(ui) === run;
+    run.done = loadUiHtml(ui)
+      .then(
+        (html) => {
+          if (current()) this.remember(ui, html);
+        },
+        // The read reports a failing loader; a listing keeps what it knew.
+        () => undefined,
+      )
+      .finally(() => {
+        if (current()) this.loading.delete(ui);
+      });
+    return run;
   }
 
   private remember(ui: McpUiOptions, html: string): string {
