@@ -126,7 +126,7 @@ export default craft()
 
 A run stopped after a resume reports the error where any failed continuation does, in the `continuation` the resuming caller gets.
 
-A hook that throws, or answers with anything else (`null` and `false` included), fails the run with [`AI1022`](/docs/reference/errors#ai-1022): a limit that cannot be checked does not let the call go. Two runs at the same time can both pass the check before either has spent anything, so a limit can be passed by the requests under way when it is reached.
+A hook that throws, or answers with anything else (`null` and `false` included), fails the run with [`AI1022`](/docs/reference/errors#ai-1022): a limit that cannot be checked does not let the call go. Two runs at the same time can both pass the check before either has spent anything, so a limit can be passed by the requests under way when it is reached. A request that settles without `usage`, such as a cancelled stream, adds nothing to the example's count although it may have cost something.
 
 An agent with an inline model configuration is covered too, as long as `llmPlugin()` is installed; `providers: {}` is enough for that. `embedding()` is not.
 
