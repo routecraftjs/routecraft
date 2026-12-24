@@ -60,6 +60,9 @@ export function llmPlugin(
       const service: LlmService = {
         providers: map,
         ...(defaults !== undefined ? { defaults } : {}),
+        ...(options.beforeModelCall !== undefined && {
+          beforeModelCall: options.beforeModelCall,
+        }),
       };
       c.provide(LLM, service);
     },

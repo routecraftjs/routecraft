@@ -1352,6 +1352,26 @@ A call that was cut off after writing something is not refused: a partial answer
 - For `content-filter`: the provider refused the content. Change the prompt or the model.
 - Do not retry the same input. It is cut off the same way.
 
+## AI1021
+Model call stopped by the application
+
+**Why it happens**  
+The application's own [`beforeModelCall`](/docs/reference/plugins/llmplugin#stop-a-run-before-it-spends-more) hook answered `{ stop }`, so the request was not made and the run of `llm()` or `agent()` ended. Tools an agent called in earlier turns have already run, and the code is not retryable, so `.retry()` does not run them again.
+
+**Suggestion**  
+- Answer the caller in `.error()`: the error's `cause` is a `ModelCallStopCause` with the `reason` the hook gave and the `call` that was not made, which carries the usage of the run so far.
+- When the run should have gone on, change the limit the hook enforces.
+
+## AI1022
+The check before a model call failed
+
+**Why it happens**  
+The [`beforeModelCall`](/docs/reference/plugins/llmplugin#stop-a-run-before-it-spends-more) hook threw, or returned something other than nothing or `{ stop: '<reason>' }`. The request was not made: a limit that cannot be checked must not let the call go.
+
+**Suggestion**  
+- Read the error's `cause`, which is what the hook threw, and fix the hook or the store it reads.
+- To let calls go while that store is down, catch the failure inside the hook and return nothing.
+
 ## AI2001
 MCP tool output violated its declared schema
 

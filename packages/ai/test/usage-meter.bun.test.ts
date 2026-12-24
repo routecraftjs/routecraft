@@ -62,11 +62,13 @@ describe("model call meter", () => {
     subject: "ada",
     issuer: "https://idp",
   };
+  /** The labels of the instruments that count by client application (#1116). */
+  const app = { client: "app", model: "openrouter:claude" };
 
   /**
    * @case A model call reports its tokens and cost
    * @preconditions A call with input, output and cache-read tokens and a cost, made for a principal with a client; two plugins of one application both set it up
-   * @expectedResult Everything counted once: the call, one add per kind with tokens, input without the cached ones, and the cost with its currency; no label holds the client
+   * @expectedResult Everything counted once: the call, one add per kind with tokens, input without the cached ones, and the cost with its currency; then the same by client and model on instruments of their own, and no other label holds the client
    */
   test("counts a call once with its caller", () => {
     const taken: Taken = [];
@@ -81,7 +83,28 @@ describe("model call meter", () => {
       ["routecraft.model.tokens.output", 30, base],
       ["routecraft.model.tokens.cache_read", 5, base],
       ["routecraft.model.cost", 0.25, { ...base, currency: "USD" }],
+      ["routecraft.model.client.calls", 1, app],
+      ["routecraft.model.client.tokens.input", 115, app],
+      ["routecraft.model.client.tokens.output", 30, app],
+      ["routecraft.model.client.tokens.cache_read", 5, app],
+      ["routecraft.model.client.cost", 0.25, { ...app, currency: "USD" }],
     ]);
+  });
+
+  /**
+   * @case A caller came in without a client application
+   * @preconditions One call for a principal without a clientId, one without a principal
+   * @expectedResult Nothing is counted by client
+   */
+  test("counts nothing by client when there is none", () => {
+    const taken: Taken = [];
+    const bus = fakeBus(fakeMeter(taken));
+    bindModelCalls(bus as never);
+    const anonymous = { ...call, principal: undefined };
+    bus.emit("route:model:called", { ...call, principal: { subject: "ada" } });
+    bus.emit("route:model:called", anonymous);
+    expect(taken.length).toBeGreaterThan(0);
+    expect(taken.filter(([name]) => name.includes("client"))).toEqual([]);
   });
 
   /**
@@ -98,7 +121,9 @@ describe("model call meter", () => {
     }
     expect(taken).toEqual([
       ["routecraft.model.calls", 1, base],
+      ["routecraft.model.client.calls", 1, app],
       ["routecraft.model.calls", 1, base],
+      ["routecraft.model.client.calls", 1, app],
     ]);
   });
 
@@ -119,8 +144,11 @@ describe("model call meter", () => {
     });
     expect(taken).toEqual([
       ["routecraft.model.calls", 1, base],
+      ["routecraft.model.client.calls", 1, app],
       ["routecraft.model.calls", 1, base],
       ["routecraft.model.cost", 0, { ...base, currency: "USD" }],
+      ["routecraft.model.client.calls", 1, app],
+      ["routecraft.model.client.cost", 0, { ...app, currency: "USD" }],
     ]);
   });
 

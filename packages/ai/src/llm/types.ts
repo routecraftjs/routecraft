@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { port, type Exchange } from "@routecraft/routecraft";
+import type { BeforeModelCall } from "./before-model-call.ts";
 
 /**
  * A model object the active LLM engine can drive (today an AI SDK
@@ -17,6 +18,8 @@ export type CustomLanguageModel = unknown;
 export interface LlmService {
   readonly providers: ReadonlyMap<string, LlmModelConfig>;
   readonly defaults?: Partial<LlmOptionsMerged>;
+  /** Asked before every request to a model, on inline model configs too. */
+  readonly beforeModelCall?: BeforeModelCall;
 }
 
 /** The LLM providers and defaults the `llm` plugin provides. */
@@ -521,4 +524,14 @@ export interface LlmPluginOptions {
   providers: LlmPluginProviders;
   /** Optional context-level default options (system, temperature, etc.). */
   defaultOptions?: Partial<LlmOptionsMerged>;
+  /**
+   * Runs before every request `llm()` and `agent()` make to a model, each turn
+   * and each retry on its own, and can end the run: return
+   * `{ stop: "<reason>" }` and it fails with `AI1021`. It sees who asks and
+   * what the run used so far, never a prompt or an answer.
+   *
+   * The run waits for it. When it throws, the run fails with `AI1022`: a
+   * limit that cannot be checked does not let the call go.
+   */
+  beforeModelCall?: BeforeModelCall;
 }

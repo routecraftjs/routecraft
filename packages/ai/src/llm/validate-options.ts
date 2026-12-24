@@ -34,6 +34,15 @@ export function validateLlmPluginOptions(options: LlmPluginOptions): void {
       "Set `providers` to an object keyed by provider id, for example { anthropic: { apiKey } }.",
     );
   }
+  if (
+    options.beforeModelCall !== undefined &&
+    typeof options.beforeModelCall !== "function"
+  ) {
+    throw invalidOption(
+      `llmPlugin: options.beforeModelCall must be a function; got ${typeof options.beforeModelCall}`,
+      'Pass a function that returns nothing, or { stop: "<reason>" }, or remove the option.',
+    );
+  }
   for (const [providerId, opts] of Object.entries(options.providers)) {
     if (opts === undefined) continue;
     if (!opts || typeof opts !== "object") {

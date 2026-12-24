@@ -1,5 +1,6 @@
 import {
   METER,
+  type Meter,
   type MeterLabels,
   type PluginContext,
   type PrincipalRef,
@@ -9,12 +10,13 @@ import {
   MODEL_COST_INSTRUMENT,
   MODEL_TOKEN_INSTRUMENTS,
 } from "@routecraft/routecraft/internal";
-import { llmHosts } from "./model-calls.ts";
+import { llmHosts, type ModelCall } from "./model-calls.ts";
 
 /**
  * The labels spend is kept apart by. The caller is `subject` with its
- * `issuer`; the client is left out, since an OAuth client that registers
- * itself gets a new id each time and would use up the meter's series.
+ * `issuer`. The client is counted on instruments of its own, since an OAuth
+ * client that registers itself gets a new id each time and would use up the
+ * series these numbers are kept in.
  *
  * @internal
  */
@@ -34,6 +36,50 @@ export function callLabels(details: {
       ...(principal.issuer !== undefined && { issuer: principal.issuer }),
     }),
   };
+}
+
+/** The six counters one set of labels is counted on. */
+function modelCounters(
+  meter: Meter,
+  named: (instrument: string) => string = (instrument) => instrument,
+) {
+  const counter = (instrument: string) => meter.counter(named(instrument));
+  return {
+    calls: counter(MODEL_CALLS_INSTRUMENT),
+    input: counter(MODEL_TOKEN_INSTRUMENTS.inputTokens),
+    output: counter(MODEL_TOKEN_INSTRUMENTS.outputTokens),
+    cacheRead: counter(MODEL_TOKEN_INSTRUMENTS.cacheReadTokens),
+    cacheWrite: counter(MODEL_TOKEN_INSTRUMENTS.cacheWriteTokens),
+    cost: counter(MODEL_COST_INSTRUMENT),
+  };
+}
+
+/** `routecraft.model.calls` as `routecraft.model.client.calls`. */
+function perClient(instrument: string): string {
+  return instrument.replace(/^routecraft\.model\./, "$&client.");
+}
+
+function countCall(
+  counters: ReturnType<typeof modelCounters>,
+  { usage, cost }: Pick<ModelCall, "usage" | "cost">,
+  labels: MeterLabels,
+): void {
+  const read = usage.cacheReadTokens ?? 0;
+  const written = usage.cacheWriteTokens ?? 0;
+  counters.calls.add(1, labels);
+  const spent = [
+    [counters.input, Math.max(0, (usage.inputTokens ?? 0) - read - written)],
+    [counters.output, usage.outputTokens ?? 0],
+    [counters.cacheRead, read],
+    [counters.cacheWrite, written],
+  ] as const;
+  for (const [counter, tokens] of spent) {
+    if (tokens > 0) counter.add(tokens, labels);
+  }
+  // A reported zero is counted: a free call is not a call of unknown cost.
+  if (cost !== undefined) {
+    counters.cost.add(cost.amount, { ...labels, currency: cost.currency });
+  }
 }
 
 /**
@@ -58,31 +104,13 @@ export function bindModelCalls(
   });
   const meter = c.lookup(METER);
   if (meter === undefined) return;
-  const calls = meter.counter(MODEL_CALLS_INSTRUMENT);
-  const input = meter.counter(MODEL_TOKEN_INSTRUMENTS.inputTokens);
-  const output = meter.counter(MODEL_TOKEN_INSTRUMENTS.outputTokens);
-  const cacheRead = meter.counter(MODEL_TOKEN_INSTRUMENTS.cacheReadTokens);
-  const cacheWrite = meter.counter(MODEL_TOKEN_INSTRUMENTS.cacheWriteTokens);
-  const cost = meter.counter(MODEL_COST_INSTRUMENT);
+  const all = modelCounters(meter);
+  const byClient = modelCounters(meter, perClient);
   c.observe("route:model:called", ({ details }) => {
-    const labels = callLabels(details);
-    const { usage } = details;
-    const read = usage.cacheReadTokens ?? 0;
-    const written = usage.cacheWriteTokens ?? 0;
-    calls.add(1, labels);
-    const spent = [
-      [input, Math.max(0, (usage.inputTokens ?? 0) - read - written)],
-      [output, usage.outputTokens ?? 0],
-      [cacheRead, read],
-      [cacheWrite, written],
-    ] as const;
-    for (const [counter, tokens] of spent) {
-      if (tokens > 0) counter.add(tokens, labels);
-    }
-    // A reported zero is counted: a free call is not a call of unknown cost.
-    if (details.cost !== undefined) {
-      const { amount, currency } = details.cost;
-      cost.add(amount, { ...labels, currency });
+    countCall(all, details, callLabels(details));
+    const client = details.principal?.clientId;
+    if (client !== undefined) {
+      countCall(byClient, details, { client, model: details.model });
     }
   });
 }

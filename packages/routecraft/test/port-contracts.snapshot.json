@@ -27,7 +27,8 @@
     "value": "LlmService",
     "members": {
       "providers": "ReadonlyMap<string, LlmModelConfig>",
-      "defaults?": "Partial<LlmOptionsMerged<unknown>>"
+      "defaults?": "Partial<LlmOptionsMerged<unknown>>",
+      "beforeModelCall?": "BeforeModelCall"
     }
   },
   "routecraft.ai.mcp.browser-identity@1": {

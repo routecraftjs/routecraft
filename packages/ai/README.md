@@ -177,7 +177,7 @@ To run inside a Node application instead of through the CLI, embed `@routecraft/
 - **`acpPlugin()`** and **`surface()`**: the Agent Client Protocol seam for editors
 - **`embedding(modelId, options?)`**: generate embeddings from a pipeline
 - **Schema validation**: Zod or any Standard Schema library validates MCP tool input before your code runs, and the advertised output schema is enforced on the way out
-- **Error codes**: `AI1001` to `AI1020` (blocks, skills, agent runs, deferral, context window, sessions, editor surface, cut-off model calls) and `AI2001` to `AI2006` (MCP output contract, declined tool call, remote tool error, a tool withheld by pinning, a caller with no credential, a caller needing more access). See the [errors reference](https://routecraft.dev/docs/reference/errors).
+- **Error codes**: `AI1001` to `AI1022` (blocks, skills, agent runs, deferral, context window, sessions, editor surface, cut-off model calls, model calls stopped by the application) and `AI2001` to `AI2006` (MCP output contract, declined tool call, remote tool error, a tool withheld by pinning, a caller with no credential, a caller needing more access). See the [errors reference](https://routecraft.dev/docs/reference/errors).
 
 ## Documentation
 

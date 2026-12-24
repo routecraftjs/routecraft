@@ -12,7 +12,7 @@ import {
   type SdkParamsInput,
 } from "./llm-utils.ts";
 import { rethrowContextOverflow } from "../context-overflow.ts";
-import { reportModelCalls } from "../model-calls.ts";
+import { withModelCalls } from "../model-calls.ts";
 import { resolveLanguageModel } from "./resolve.ts";
 
 type SdkUsage = Parameters<typeof toLlmUsage>[0];
@@ -36,20 +36,21 @@ export async function streamLlm(
   params: CallLlmParams & { onDelta: AgentDeltaListener },
 ): Promise<LlmResult> {
   const { config, modelId, options, system, user, onDelta } = params;
-  const model = reportModelCalls(
+  return withModelCalls(
     await resolveLanguageModel(config, modelId),
-    params.onModelCall,
-  );
-  return runStreamGenerate(
-    {
-      model,
-      provider: config.provider,
-      options,
-      system,
-      user,
-      extras: buildExtras(params),
-    },
-    onDelta,
+    params,
+    (model) =>
+      runStreamGenerate(
+        {
+          model,
+          provider: config.provider,
+          options,
+          system,
+          user,
+          extras: buildExtras(params),
+        },
+        onDelta,
+      ),
   );
 }
 

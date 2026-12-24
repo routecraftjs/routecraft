@@ -67,6 +67,7 @@ export {
   llm,
   LlmEnricherAdapter,
   llmPlugin,
+  ModelCallStopCause,
   LLM,
   type LlmService,
 } from "./llm/index.ts";
@@ -104,9 +105,12 @@ export type {
   LlmToolCallSummary,
   LlmUsage,
   LlmUserPromptSource,
+  BeforeModelCall,
   ModelCall,
+  ModelCallStop,
   ModelText,
   ModelCallCost,
+  PendingModelCall,
 } from "./llm/index.ts";
 
 // Auth primitives re-exported from core for convenience.

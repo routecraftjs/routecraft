@@ -33,8 +33,9 @@ export default defineProject({
 
 | Option | Type | Required | Description |
 |--------|------|----------|-------------|
-| `providers` | `LlmPluginProviders` | Yes | Provider credentials (at least one required) |
+| `providers` | `LlmPluginProviders` | Yes | Provider credentials |
 | `defaultOptions` | `Partial<LlmOptions>` | No | Default options applied to all `llm()` calls, including the sampling block (`temperature`, `maxTokens`, `topP`, the penalties, [`reasoning`](/docs/reference/adapters/llm#reasoning-effort) and `providerOptions`). A per-call value wins per key |
+| `beforeModelCall` | `(call) => void \| { stop: string } \| Promise<...>` | No | Runs before every request to a model and can end the run. See [Stop a run before it spends more](#stop-a-run-before-it-spends-more) |
 
 **Providers:**
 
@@ -47,6 +48,87 @@ export default defineProject({
 | `gemini` | `{ apiKey: string, baseURL?: string }` | Google Gemini API |
 | `lmstudio` | `{ baseURL?: string, apiKey?: string, modelId?: string }` | Local [LM Studio](https://lmstudio.ai) server (OpenAI-compatible; defaults to `http://localhost:1234/v1`) |
 | `custom` | `{ model: model \| (modelId) => model, modelId?: string }` | Any AI SDK model object you supply, or a factory (in-process, no key, no network). Typed as `unknown` and validated at runtime so no engine type leaks into your code. |
+
+## Stop a run before it spends more
+
+`beforeModelCall` runs before every request that `llm()` and `agent()` make to a model, on every provider: each turn of an agent, each `validate` retry, each request repeated after a provider error, and the turns after a [deferral](/docs/advanced/durable-agents). Return nothing to let the request go. Return `{ stop: '<reason>' }` to end the run before it.
+
+This holds each agent to a number of tokens a day. A model call with no registered agent behind it counts for its route. The hook reads the count, and [`route:model:called`](/docs/reference/events#model-calls), which reports every request as it settles, adds to it:
+
+```ts
+import { llmPlugin } from '@routecraft/ai'
+import { definePlugin, defineProject } from '@routecraft/routecraft'
+
+const DAILY_TOKENS = 500_000
+
+// Kept in memory here. Use a store that outlasts the process when a restart
+// must not reset the day.
+const spent = new Map<string, number>()
+const today = (call: { agentName?: string; routeId?: string }) => {
+  const who = call.agentName
+    ? `agent ${call.agentName}`
+    : `route ${call.routeId}`
+  return `${new Date().toISOString().slice(0, 10)} ${who}`
+}
+
+export default defineProject({
+  plugins: [
+    llmPlugin({
+      providers: { anthropic: { apiKey: process.env.ANTHROPIC_API_KEY! } },
+      beforeModelCall: (call) => {
+        if ((spent.get(today(call)) ?? 0) >= DAILY_TOKENS)
+          return { stop: 'The limit for today is reached.' }
+      },
+    }),
+    definePlugin({
+      id: 'acme.spend',
+      bind(c) {
+        c.observe('route:model:called', ({ details }) => {
+          const key = today(details)
+          const tokens = details.usage.totalTokens ?? 0
+          spent.set(key, (spent.get(key) ?? 0) + tokens)
+        })
+      },
+    }),
+  ],
+})
+```
+
+The hook is given a `PendingModelCall`:
+
+| Field | Description |
+|-------|-------------|
+| `agentName`, `session` | The registered agent and the agent session; absent when there is none |
+| `provider`, `model` | The model as authored, `provider:model` |
+| `principal` | Who the run acts for: `subject`, `issuer`, `clientId` |
+| `routeId`, `exchangeId`, `correlationId` | The exchange behind the run |
+| `turn` | The turn the request is for, from 1 |
+| `usage` | Tokens the earlier requests of this run used, cache reads and writes included. Empty for the first |
+
+It never sees a prompt or an answer. The run waits for the hook, so keep it quick; a `.timeout()` or a cancelled run does not wait for it.
+
+A stopped run fails with [`AI1021`](/docs/reference/errors#ai-1021), which tells it apart from a run that broke. The reason is on the error's cause:
+
+```ts
+import { agent, ModelCallStopCause } from '@routecraft/ai'
+import { craft, direct } from '@routecraft/routecraft'
+
+export default craft()
+  .id('ask')
+  .error((error) => {
+    const cause = error instanceof Error ? error.cause : undefined
+    if (cause instanceof ModelCallStopCause) return cause.reason
+    throw error
+  })
+  .from(direct())
+  .to(agent('helper'))
+```
+
+A run stopped after a resume reports the error where any failed continuation does, in the `continuation` the resuming caller gets.
+
+A hook that throws, or answers with anything else (`null` and `false` included), fails the run with [`AI1022`](/docs/reference/errors#ai-1022): a limit that cannot be checked does not let the call go. Two runs at the same time can both pass the check before either has spent anything, so a limit can be passed by the requests under way when it is reached.
+
+An agent with an inline model configuration is covered too, as long as `llmPlugin()` is installed; `providers: {}` is enough for that. `embedding()` is not.
 
 ## LM Studio
 

@@ -61,6 +61,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **`tools/list` follows `.authorize()`** -- a caller is shown only the tools whose route admits them; `tools/call` is gated as before.
 - **MCP mounts** -- the server answers below its path with nothing to configure: `/mcp/<client>` serves the tools a route proxies from that client under the remote's own names, `/mcp/<name>` the application's own.
 - **Proxy routes shape what they expose** -- a proxy route's `.input()` and `.output()` are advertised in place of the remote's, a star route derives schemas with `schemas` and leaves tools out with `exclude`, an untouched result reaches the caller as the remote published it, and an exact route whose tool the remote no longer lists goes on standby with a warning.
+- **Stop a run before it spends more** -- `llmPlugin({ beforeModelCall })` runs before every request to a model, sees what the run used so far, and can end it with a reason. See [llmPlugin](/docs/next/reference/plugins/llmplugin#stop-a-run-before-it-spends-more).
 - **MCP Apps views** -- `mcp({ ui: { html } })` on a route with `.output()` ships a view a host such as Claude renders in place of JSON.
 - **One connection per HTTP MCP client** -- the tool listing and every call share it, so a call pays for no handshake and a stateful remote sees one session.
 - **Disabled is not down** -- an agent's reference to a route held back by `.enabled()`, or to a client with `enabled: false`, is left out with one warning instead of failing the start.

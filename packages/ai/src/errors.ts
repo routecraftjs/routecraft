@@ -629,6 +629,10 @@ declare module "@routecraft/routecraft" {
     AI1019: RCMeta;
     /** The provider cut a model call off before it produced anything */
     AI1020: RCMeta;
+    /** The application's `beforeModelCall` hook stopped the run */
+    AI1021: RCMeta;
+    /** The application's `beforeModelCall` hook failed, so the run stopped */
+    AI1022: RCMeta;
     /** MCP tool result violated the tool's advertised output schema */
     AI2001: RCMeta;
     /** MCP tool declined the request: the route dropped the exchange */
@@ -807,6 +811,22 @@ registerErrorCodes(
       suggestion:
         "The provider ended the call with finish reason length or content-filter, and the last step of the call had produced no text, no tool call and no structured output. Tool calls made in earlier steps of an agent turn have already run. For length, the output cap was spent first: thinking tokens count against maxTokens, so raise maxTokens, lower reasoning, or leave maxTokens unset next to a reasoning level so the provider's own maximum applies. For content-filter, the provider refused the content; change the prompt or the model. The same input will be cut off the same way, so a retry does not help.",
       docs: `${DOCS_BASE}#ai-1020`,
+      retryable: false,
+    },
+    AI1021: {
+      category: "Adapter",
+      message: "Model call stopped by the application",
+      suggestion:
+        "The beforeModelCall hook of llmPlugin() answered { stop }, so the model was not called and the run ended. The error's cause is a ModelCallStopCause with the reason and what the run had used. Tool calls made in earlier turns have already run. This is the application's own limit: handle the code in .error() to answer the caller, or change the limit.",
+      docs: `${DOCS_BASE}#ai-1021`,
+      retryable: false,
+    },
+    AI1022: {
+      category: "Adapter",
+      message: "The check before a model call failed",
+      suggestion:
+        'The beforeModelCall hook of llmPlugin() threw, or returned something other than nothing or { stop: "<reason>" }. The model was not called, because a limit that cannot be checked must not let the call go. What the hook threw is on the error\'s cause. Fix the hook or the store it reads.',
+      docs: `${DOCS_BASE}#ai-1022`,
       retryable: false,
     },
     AI2001: {
