@@ -184,10 +184,9 @@ const MIGRATIONS: ReadonlyArray<string> = [
     WHERE claimed_at IS NOT NULL;`,
   // Version 4: the record format. A row an earlier build wrote reads as 0.
   `ALTER TABLE deferrals ADD COLUMN format INTEGER NOT NULL DEFAULT 0;`,
-  // Version 5: listByDeadline's order, unfiltered and under either filter.
-  `CREATE INDEX IF NOT EXISTS deferrals_deadline ON deferrals (expires_at, id);
-   CREATE INDEX IF NOT EXISTS deferrals_deadline_state ON deferrals (state, expires_at, id);
-   CREATE INDEX IF NOT EXISTS deferrals_deadline_route ON deferrals (route_id, expires_at, id);`,
+  // Version 5: listByDeadline's order, with and without a route filter.
+  `CREATE INDEX IF NOT EXISTS deferrals_deadline ON deferrals (state, expires_at, id);
+   CREATE INDEX IF NOT EXISTS deferrals_deadline_route ON deferrals (route_id, state, expires_at, id);`,
 ];
 
 /**
@@ -543,7 +542,7 @@ export class SqliteDeferralStore implements DeferralStore {
       if (query.after !== undefined) {
         // Expanded rather than row-value syntax, matching findExpired: the
         // latter puts a floor on the SQLite version.
-        where.push("(deferred_at > ? OR (deferred_at = ? AND id > ?))");
+        where.push("deferred_at >= ? AND (deferred_at > ? OR id > ?)");
         params.push(
           query.after.deferredAt.getTime(),
           query.after.deferredAt.getTime(),
@@ -560,46 +559,80 @@ export class SqliteDeferralStore implements DeferralStore {
     assertSweepLimit(query.limit);
     assertDeadlineCursor(query.after);
     return guard("list deferrals by deadline", () => {
-      const { where, params } = listFilter(query);
       const { after, limit } = query;
       // Two reads, because SQLite sorts NULL first: one ordered over both
       // halves sorts every match instead of walking the index.
+      if (after !== undefined && after.expiresAt === undefined) {
+        return this.#deadlineHalf(
+          query,
+          "expires_at IS NULL AND id > ?",
+          [after.id],
+          "id",
+          limit,
+        );
+      }
+      const at = after?.expiresAt?.getTime();
       const dated =
-        after !== undefined && after.expiresAt === undefined
-          ? []
-          : this.#summaries(
-              [
-                ...where,
-                "expires_at IS NOT NULL",
-                ...(after?.expiresAt !== undefined
-                  ? ["expires_at >= ? AND (expires_at > ? OR id > ?)"]
-                  : []),
-              ],
-              [
-                ...params,
-                ...(after?.expiresAt !== undefined
-                  ? [
-                      after.expiresAt.getTime(),
-                      after.expiresAt.getTime(),
-                      after.id,
-                    ]
-                  : []),
-              ],
+        after === undefined || at === undefined
+          ? this.#deadlineHalf(
+              query,
+              "expires_at IS NOT NULL",
+              [],
+              "expires_at, id",
+              limit,
+            )
+          : this.#deadlineHalf(
+              query,
+              "expires_at >= ? AND (expires_at > ? OR id > ?)",
+              [at, at, after.id],
               "expires_at, id",
               limit,
             );
-      if (dated.length === limit) return dated;
-      const undated = after !== undefined && after.expiresAt === undefined;
-      return [
-        ...dated,
-        ...this.#summaries(
-          [...where, "expires_at IS NULL", ...(undated ? ["id > ?"] : [])],
-          [...params, ...(undated ? [after.id] : [])],
-          "id",
-          limit - dated.length,
-        ),
-      ];
+      return dated.length === limit
+        ? dated
+        : [
+            ...dated,
+            ...this.#deadlineHalf(
+              query,
+              "expires_at IS NULL",
+              [],
+              "id",
+              limit - dated.length,
+            ),
+          ];
     });
+  }
+
+  /**
+   * The dated or the undated part of a deadline page. One index walk per
+   * state: over both at once the rows are not in deadline order, and SQLite
+   * sorts every match.
+   */
+  #deadlineHalf(
+    query: DeferralDeadlineQuery,
+    position: string,
+    params: ReadonlyArray<string | number>,
+    order: string,
+    limit: number,
+  ): DeferralSummary[] {
+    const states: readonly DeferralState[] =
+      query.state === undefined ? ["waiting", "settled"] : [query.state];
+    const branches = states.map((state) => listFilter({ ...query, state }));
+    return this.#summaries(
+      [
+        `rowid IN (${branches
+          .map(
+            ({ where }) =>
+              `SELECT * FROM (SELECT rowid FROM deferrals
+                WHERE ${where.join(" AND ")} AND ${position}
+                ORDER BY ${order} LIMIT ?)`,
+          )
+          .join(" UNION ALL ")})`,
+      ],
+      branches.flatMap((branch) => [...branch.params, ...params, limit]),
+      order,
+      limit,
+    );
   }
 
   /**

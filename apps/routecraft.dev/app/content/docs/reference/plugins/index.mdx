@@ -124,13 +124,15 @@ The command line reads a project and nothing else: `craft.config.ts` default-exp
 
 ### Continuations
 
-`c.continuations` is the one way a plugin reads or drives a parked exchange. It is two tiers: a read-only view, which an adapter also reaches with `continuationsOf(exchange)`, and the acts, which only a plugin holds. The view reads one record with `get()`, counts the waiting ones with `pending()`, and lists them a page at a time: `list()` starts with what has waited longest, `listByDeadline()` with what expires first, and what has no deadline comes last.
+`c.continuations` is the one way a plugin reads or drives a parked exchange. It is two tiers: a read-only view, which an adapter also reaches with `continuationsOf(exchange)`, and the acts, which only a plugin holds.
 
 | Member | Tier | Meaning |
 | --- | --- | --- |
 | `available` | view | Whether the application has a `CONTINUATIONS` provider. Every other member is [`RC5052`](/docs/reference/errors#rc-5052) without one, except `verifyToken`, which answers `undefined`. |
 | `get(id)` | view | The record, with `stepState`, `meta` and the settled outcome decoded to the values the route held. |
-| `list(query)` | view | Record summaries, newest first. |
+| `list(query)` | view | A page of record summaries, longest waiting first. |
+| `listByDeadline(query)` | view | A page of record summaries, next to expire first and those without a deadline last. [`RC5066`](/docs/reference/errors#rc-5066) when a store of your own does not implement it. |
+| `pending()` | view | `{ count, oldest? }` of the waiting records. |
 | `verifyToken(token)` | view | The deferral id a token names, or `undefined` when this application did not mint it. Never throws. |
 | `deferredPrincipal(record)` | view | The principal the exchange parked with, restored and marked as restored. |
 | `reidentificationDeviation(parked, live)` | view | Why a live principal is not the parked identity, or `undefined` when it is. |

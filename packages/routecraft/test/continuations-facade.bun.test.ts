@@ -126,6 +126,25 @@ describe("continuations: the read view and the acts", () => {
   });
 
   /**
+   * @case A store written before the deadline listing existed is named, not taken for an empty one
+   * @preconditions A configured store whose listByDeadline is missing, as a JavaScript store's can be
+   * @expectedResult listByDeadline() rejects with RC5066 naming the method; list() still answers
+   */
+  test("listByDeadline() refuses a store without it", async () => {
+    const { store, park } = await build();
+    await park();
+    Object.defineProperty(store, "listByDeadline", { value: undefined });
+
+    await expect(
+      t!.ctx.continuations.listByDeadline({ limit: 10 }),
+    ).rejects.toMatchObject({
+      rc: "RC5066",
+      message: expect.stringContaining("listByDeadline"),
+    });
+    expect(await t!.ctx.continuations.list({ limit: 10 })).toHaveLength(1);
+  });
+
+  /**
    * @case Both acts on a parked exchange are announced for an audit trail
    * @preconditions A parked exchange; one plain and one call-bound mint, a rewrite that wins, and one after the exchange was resumed
    * @expectedResult One event per mint with the deferral id and the binding, one for the rewrite that won with the parked exchange's ids, none for the one that lost, and never a token
