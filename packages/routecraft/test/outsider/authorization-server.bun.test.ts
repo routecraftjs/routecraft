@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  bearerChallenge,
   craft,
   definePlugin,
   http,
@@ -52,8 +53,14 @@ const authorizationServer = definePlugin({
             methods: ["GET"],
           },
         ],
-        handler: (request) => {
+        handler: (request, { resourceUrl }) => {
           const { pathname } = new URL(request.url);
+          if (pathname === "/oauth/userinfo") {
+            return new Response(null, {
+              status: 401,
+              headers: { "www-authenticate": bearerChallenge({ resourceUrl }) },
+            });
+          }
           if (pathname === "/.well-known/oauth-authorization-server") {
             return Response.json({ issuer: ISSUER });
           }
@@ -73,7 +80,7 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
     t = undefined;
   });
 
-  async function boot(): Promise<void> {
+  async function boot(publicOrigin?: string): Promise<void> {
     const booted = await bootServer((builder) =>
       builder
         .with({
@@ -82,6 +89,7 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
               host: "127.0.0.1",
               port: 0,
               auth: gatewayAuth,
+              ...(publicOrigin === undefined ? {} : { publicOrigin }),
             },
           },
           http: { mounts: { a: { path: "/a" } } },
@@ -119,6 +127,21 @@ describe("outsider: an authorization-server plugin on the public contracts", () 
     expect(walled.status).toBe(401);
     expect(walled.headers.get("www-authenticate")).toContain(
       `resource_metadata="${base}/.well-known/oauth-protected-resource/a/ping"`,
+    );
+  });
+
+  /**
+   * @case The plugin's own mount refuses a caller behind a proxy
+   * @preconditions The server declares a publicOrigin; the mount builds its 401 from its context's resourceUrl
+   * @expectedResult The hint names the declared origin
+   */
+  test("a refusal of the plugin's own names the public origin", async () => {
+    await boot("https://gateway.example");
+
+    const refused = await fetch(`${base}/oauth/userinfo`);
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("www-authenticate")).toContain(
+      'resource_metadata="https://gateway.example/.well-known/oauth-protected-resource/oauth/userinfo"',
     );
   });
 

@@ -462,7 +462,7 @@ export default defineProject({
     default: {
       host: '127.0.0.1',
       port: 8080,
-      allowedHostnames: ['agents.example.com'],
+      publicOrigin: 'https://agents.example.com',
       auth: jwt({ secret: process.env.JWT_SECRET!, issuer: 'https://idp.example.com', audience: 'https://agents.example.com' }),
     },
   },

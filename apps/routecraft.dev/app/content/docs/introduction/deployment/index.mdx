@@ -60,9 +60,10 @@ CMD ["node_modules/.bin/craft", "start", "--log-level", "info"]
 
 The runtime has no shell, so the image calls `craft` directly rather than through `bun run start`. Every change to Routecraft builds this image from a freshly scaffolded project and scans it with Trivy; a fixable HIGH or CRITICAL finding fails the change, and each build publishes the image's SBOM.
 
-Three things change once the project runs in a container:
+Four things change once the project runs in a container:
 
 - **Listen on every interface.** A server binds `127.0.0.1` unless its `host` says otherwise, which nothing outside the container can reach. Set `host: '0.0.0.0'` on the servers you publish (see [servers and http](/docs/reference/configuration#servers-and-http)).
+- **Say the public address.** Behind a proxy that ends TLS, set `publicOrigin: 'https://app.example'` on the server, or OAuth clients are told an `http` address and refuse to sign in (see [who may connect](/docs/introduction/servers-and-ports#who-may-connect)).
 - **Keep state on a volume.** Deferred exchanges, agent sessions and telemetry are stored under `.routecraft/`, which a redeploy replaces. Mount a named volume there (`docker run -v my-app-state:/app/.routecraft my-app`) so pending work survives; a named volume keeps the `nonroot` ownership.
 - **No host binaries.** `shell()` from `@routecraft/os` runs programs the distroless runtime does not contain. A project that uses it needs a runtime stage that ships those programs, and is scanned as such.
 

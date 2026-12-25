@@ -535,7 +535,7 @@ export class HttpMountRegistry implements WebIngress {
     this.warnedPublicOrigin = true;
     this.host.logger.warn(
       { server: this.serverName },
-      `A proxy in front of servers.${this.serverName} serves https, but OAuth clients are told http addresses. Set servers.${this.serverName}.publicOrigin to the origin clients use.`,
+      "A proxy serves https, but OAuth clients are told http addresses. Set publicOrigin on this server to the origin clients use.",
     );
   }
 

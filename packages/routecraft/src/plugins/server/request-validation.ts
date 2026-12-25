@@ -79,6 +79,8 @@ export function declaredOriginFault(
     return "malformed";
   }
   const url = new URL(origin);
+  // The URL parser takes a wildcard host, which no request can name.
+  if (hostnameOf(url.hostname) === undefined) return "malformed";
   return url.protocol === "https:" ||
     isDevelopmentRuntime() ||
     isLoopbackHostname(url.hostname)

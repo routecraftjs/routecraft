@@ -473,11 +473,25 @@ describe("MCP mounts over HTTP", () => {
 
   /**
    * @case The server's publicOrigin names the resource until resource.url does
-   * @preconditions HTTP server with publicOrigin, first without resource.url, then with one on another host
-   * @expectedResult Without it every document names publicOrigin with the mount path; with it the MCP mount's own documents name resource.url
+   * @preconditions Walled HTTP server with publicOrigin, first without resource.url, then with one on another host
+   * @expectedResult Without it every document and the 401 name publicOrigin with the mount path; with it the MCP mount's own documents name resource.url
    */
   test("publicOrigin comes before the bound address and after resource.url", async () => {
-    await start({}, ROUTES, "https://app.example");
+    await start(
+      { auth: { validator: () => principal } },
+      ROUTES,
+      "https://app.example",
+    );
+    const refused = await postRpc(port, "/mcp", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: MCP_INIT_PARAMS,
+    });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("WWW-Authenticate")).toContain(
+      'resource_metadata="https://app.example/.well-known/oauth-protected-resource/mcp"',
+    );
     expect((await metadata("")).resource).toBe("https://app.example/mcp");
     expect((await metadata("/docs")).resource).toBe(
       "https://app.example/mcp/docs",

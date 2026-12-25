@@ -371,8 +371,8 @@ export enum McpHeadersKeys {
  * is being protected, not HOW it authenticates.
  *
  * When omitted entirely, the framework still advertises a baseline metadata
- * document built from the bound URL and the IdP issuer surfaced by
- * `jwks()` / `jwt()` / `oauth()`.
+ * document built from the server's `publicOrigin`, or the bound URL without
+ * one, and the IdP issuer surfaced by `jwks()` / `jwt()` / `oauth()`.
  */
 export interface McpResourceOptions {
   /**
@@ -384,7 +384,8 @@ export interface McpResourceOptions {
    * `development` or `test`; an unset `NODE_ENV` counts as production. The
    * server refuses to start otherwise (RC5003), because the URL clients
    * reach through a proxy cannot be inferred from the local bind address.
-   * In development and test, an unset value is derived from the bound URL.
+   * In development and test, an unset value is derived from the server's
+   * `publicOrigin`, or from the bound URL without one.
    */
   url?: string | URL;
   /**
@@ -535,7 +536,7 @@ export interface McpPluginOptions {
    * Outside `development` and `test`, `resource.url` is required for the HTTP
    * transport; see {@link McpResourceOptions.url}. In development and test,
    * omitting it still serves baseline metadata, deriving `resource` from the
-   * bound URL and `authorization_servers` from the validator's IdP issuer
+   * server's `publicOrigin`, or the bound URL without one, and `authorization_servers` from the validator's IdP issuer
    * when present.
    */
   resource?: McpResourceOptions;

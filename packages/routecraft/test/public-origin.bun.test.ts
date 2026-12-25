@@ -209,11 +209,11 @@ describe("publicOrigin", () => {
   test("warns once when a proxy serves https and no origin is declared", async () => {
     const context = (await testContext().build()).ctx;
     const host = ingressHostOf(context);
-    const warningsFor = async (publicOrigin?: string): Promise<string[]> => {
-      const warnings: string[] = [];
+    const warningsFor = async (publicOrigin?: string): Promise<unknown[]> => {
+      const warnings: unknown[] = [];
       const logger = Object.create(host.logger) as typeof host.logger;
-      logger.warn = ((_bindings: unknown, message: string) => {
-        warnings.push(message);
+      logger.warn = ((bindings: unknown, message: string) => {
+        warnings.push([bindings, message]);
       }) as typeof host.logger.warn;
       const ingress = new HttpMountRegistry(
         "public",
@@ -236,16 +236,16 @@ describe("publicOrigin", () => {
       return warnings;
     };
 
-    const warnings = await warningsFor();
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("servers.public.publicOrigin");
+    expect(await warningsFor()).toEqual([
+      [{ server: "public" }, expect.stringContaining("Set publicOrigin")],
+    ]);
     expect(await warningsFor(ORIGIN)).toEqual([]);
   });
 
   /**
    * @case Only an exact origin that clients can use safely is accepted
    * @preconditions Malformed values, an http origin, and valid ones, with NODE_ENV production and development
-   * @expectedResult Malformed values are refused with RC5003 everywhere; http is refused in production unless the host is loopback
+   * @expectedResult Malformed values are refused with RC5003; http is refused in production unless the host is loopback
    */
   test("validates the value at construction", () => {
     const build = (publicOrigin: string) =>
@@ -261,12 +261,23 @@ describe("publicOrigin", () => {
         "https://app.example?x=1",
         "https://user:pw@app.example",
         "ftp://app.example",
+        "https://*.example.com",
       ]) {
         expect(() => build(value)).toThrow(
-          /servers\.default\.publicOrigin must be an http or https origin/,
+          expect.objectContaining({
+            rc: "RC5003",
+            message: expect.stringContaining(
+              "servers.default.publicOrigin must be an http or https origin",
+            ),
+          }),
         );
       }
-      expect(() => build("http://app.example")).toThrow(/is http/);
+      expect(() => build("http://app.example")).toThrow(
+        expect.objectContaining({
+          rc: "RC5003",
+          message: expect.stringContaining("is http"),
+        }),
+      );
       expect(() => build("https://app.example:8443")).not.toThrow();
       expect(() => build("http://127.0.0.1:8080")).not.toThrow();
       process.env["NODE_ENV"] = "development";

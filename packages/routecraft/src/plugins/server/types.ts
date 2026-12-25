@@ -23,8 +23,9 @@ export interface HttpServerDefinition {
    * cannot tell the address the client used.
    *
    * Every RFC 9728 metadata document and bearer challenge the server answers
-   * names this origin, whatever the request says. Unset, they name the
-   * request's own origin. Never inferred from a forwarding header, because
+   * names this origin, whatever the request says, except on an MCP mount with
+   * `resource.url`, which names that URL. Unset, they name the request's own
+   * origin. Never inferred from a forwarding header, because
    * the value has to equal the one tokens are issued for.
    *
    * Its hostname joins `allowedHostnames`; it admits no browser `Origin`. It
