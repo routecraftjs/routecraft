@@ -687,14 +687,17 @@ async function fetchDiscovery(
   if (url === undefined) return undefined;
   let target: URL;
   try {
-    const { pathname } = new URL(url);
+    target = new URL(base);
+    target.search = "";
+    // Checked after the assignment: a hint with a scheme of its own keeps
+    // backslashes that an http URL turns into "/".
+    target.pathname = new URL(url).pathname;
     if (
-      pathname !== PROTECTED_RESOURCE_METADATA_PATH &&
-      !pathname.startsWith(`${PROTECTED_RESOURCE_METADATA_PATH}/`)
+      target.pathname !== PROTECTED_RESOURCE_METADATA_PATH &&
+      !target.pathname.startsWith(`${PROTECTED_RESOURCE_METADATA_PATH}/`)
     ) {
       return undefined;
     }
-    target = new URL(pathname, base);
   } catch {
     return undefined;
   }

@@ -46,8 +46,8 @@ describe("ops client caller refusals", () => {
 
   /**
    * @case A challenge cannot send the client anywhere but a metadata path on the address it called
-   * @preconditions A stand-in refusing with hints at another origin, once with a path outside the well-known prefix and once with a metadata path; a second server stands at that origin
-   * @expectedResult The other origin is never contacted; the first hint is dropped, and the second is read from the stand-in itself without its query or the bearer
+   * @preconditions A stand-in refusing with hints at another origin, first with paths outside the well-known prefix, some of which only an http URL normalizes out of it, then with a metadata path; a second server stands at that origin
+   * @expectedResult The other origin is never contacted; the first hints are dropped, and the last is read from the stand-in itself without its query or the bearer
    */
   test("follows only the metadata path, on the called origin", async () => {
     const seen: Array<{ url: string; authorization: string | undefined }> = [];
@@ -89,8 +89,14 @@ describe("ops client caller refusals", () => {
         (error: unknown) => (error as Error).message,
       );
     try {
-      hint = `${foreign}/.well-known/oauth-protected-resource-not/x`;
-      expect(await refusal()).not.toContain("https://idp.test");
+      for (const outside of [
+        `${foreign}/.well-known/oauth-protected-resource-not/x`,
+        "custom:/.well-known/oauth-protected-resource/..\\..\\admin",
+        "custom:////127.0.0.1/.well-known/oauth-protected-resource",
+      ]) {
+        hint = outside;
+        expect(await refusal()).not.toContain("https://idp.test");
+      }
       expect(seen).toEqual([]);
 
       hint = `${foreign}/.well-known/oauth-protected-resource/ops?x=1`;
