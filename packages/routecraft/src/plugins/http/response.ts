@@ -1,6 +1,9 @@
 import type { HttpResponseHeaders } from "../../adapters/http/types.ts";
 import { missingCredentialReason } from "./auth.ts";
-import { bearerChallenge } from "../server/protected-resource.ts";
+import {
+  bearerChallenge,
+  type ResourceSite,
+} from "../server/protected-resource.ts";
 
 /**
  * The JSON response every routecraft-owned HTTP surface answers with.
@@ -35,11 +38,11 @@ export function jsonResponse(
  */
 export function missingCredentialResponse(
   scheme: string,
-  requestUrl: string,
+  site: ResourceSite,
 ): Response {
   return jsonResponse(
     { error: errorLabel(401), reason: missingCredentialReason(scheme) },
-    { status: 401, headers: bearerChallengeHeaders(scheme, requestUrl) },
+    { status: 401, headers: bearerChallengeHeaders(scheme, site) },
   );
 }
 
@@ -54,13 +57,13 @@ export function missingCredentialResponse(
  */
 export function bearerChallengeHeaders(
   scheme: string | undefined,
-  requestUrl: string,
+  site: ResourceSite,
   params?: Record<string, string>,
 ): Record<string, string> {
   if (scheme !== "bearer") return {};
   return {
     "www-authenticate": bearerChallenge({
-      requestUrl,
+      resourceUrl: site.resourceUrl,
       ...(params !== undefined ? { params } : {}),
     }),
   };
@@ -78,7 +81,7 @@ export function bearerChallengeHeaders(
  */
 export function insufficientScopeResponse(
   scheme: string | undefined,
-  requestUrl: string,
+  site: ResourceSite,
   refusal: { scope: string; anyOf?: boolean },
 ): Response {
   const { scope, anyOf = false } = refusal;
@@ -91,7 +94,7 @@ export function insufficientScopeResponse(
     },
     {
       status: 403,
-      headers: bearerChallengeHeaders(scheme, requestUrl, {
+      headers: bearerChallengeHeaders(scheme, site, {
         error: "insufficient_scope",
         ...(anyOf || scope.length === 0 ? {} : { scope }),
       }),

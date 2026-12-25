@@ -211,6 +211,7 @@ export {
   resourceMetadataUrlFor,
   type ProtectedResourceMetadata,
   type ProtectedResourceMetadataInput,
+  type ResourceSite,
 } from "./plugins/server/protected-resource.ts";
 export {
   buildCorsHeaders,
@@ -297,7 +298,6 @@ export {
 // place.
 export {
   createOpsHttpClient,
-  isLoopbackHostname,
   OpsClientError,
   type OpsBearerToken,
   type OpsDeferralFilter,
@@ -306,6 +306,7 @@ export {
   type OpsHttpClient,
   type OpsHttpClientOptions,
 } from "./plugins/ops/client.ts";
+export { isLoopbackHostname } from "./shared/loopback.ts";
 export type {
   OpsExchangeDetail,
   OpsExchangePage,

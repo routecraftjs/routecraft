@@ -3,6 +3,7 @@ import type { HttpAuth, HttpMethod } from "../../adapters/http/types.ts";
 import type { ValidatorAuthOptions } from "../../principal.ts";
 import type { AuthHint, AuthResult } from "../http/auth.ts";
 import type { PathMatcher } from "../http/path-matcher.ts";
+import type { ResourceSite } from "./protected-resource.ts";
 
 export interface HttpServerDefinition {
   kind?: "http";
@@ -15,6 +16,24 @@ export interface HttpServerDefinition {
    * from Host, Forwarded or X-Forwarded-Host request headers.
    */
   allowedHostnames?: readonly string[];
+  /**
+   * The origin clients reach this server at, such as `https://app.example`:
+   * scheme, host and any port, without a path or trailing slash. Set it when
+   * a proxy in front terminates TLS or rewrites Host, since the listener then
+   * cannot tell the address the client used.
+   *
+   * Every RFC 9728 metadata document and bearer challenge the server answers
+   * names this origin, whatever the request says, except on an MCP mount with
+   * `resource.url`, which names that URL. Unset, they name the request's own
+   * origin. Never inferred from a forwarding header, because
+   * the value has to equal the one tokens are issued for.
+   *
+   * Its hostname joins `allowedHostnames`; it admits no browser `Origin`. It
+   * does not change `routecraft.http.url`, which describes the request as
+   * received. `https` is required unless the host is loopback or `NODE_ENV`
+   * is `development` or `test`.
+   */
+  publicOrigin?: string;
   /**
    * Server-level credential validator inherited by every mount that does not
    * set its own `auth`. Verification config only: each mount still owns its
@@ -189,7 +208,7 @@ export interface HttpMountAuthPolicy {
   readonly issuer?: string | string[];
 }
 
-export interface HttpMountContext {
+export interface HttpMountContext extends ResourceSite {
   readonly serverName: string;
   /**
    * Resolve this request's credential through the mount's effective auth.
@@ -233,6 +252,8 @@ export interface HttpMountContext {
 
 export interface WebIngress {
   readonly serverName: string;
+  /** The server's declared {@link HttpServerDefinition.publicOrigin}. */
+  readonly publicOrigin: string | undefined;
   /**
    * Resolve the auth facts a mount option would get on this server. Pure in
    * the option and the server's own validator, so a surface can consult it

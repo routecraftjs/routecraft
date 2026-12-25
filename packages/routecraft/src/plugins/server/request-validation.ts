@@ -1,3 +1,5 @@
+import { isLoopbackHostname } from "../../shared/loopback.ts";
+import { isDevelopmentRuntime } from "../../shared/runtime-env.ts";
 import type { HttpMount } from "./types.ts";
 
 /** Parse an HTTP authority without accepting URL paths, userinfo or escapes. */
@@ -61,6 +63,29 @@ export function isBrowserOrigin(origin: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * What is wrong with an origin an operator declares as the public one, or
+ * `undefined` when it may be used. `http` is accepted on a loopback host, and
+ * elsewhere only in a named development environment.
+ *
+ * @internal
+ */
+export function declaredOriginFault(
+  origin: unknown,
+): "malformed" | "insecure" | undefined {
+  if (typeof origin !== "string" || !isBrowserOrigin(origin)) {
+    return "malformed";
+  }
+  const url = new URL(origin);
+  // The URL parser takes a wildcard host, which no request can name.
+  if (hostnameOf(url.hostname) === undefined) return "malformed";
+  return url.protocol === "https:" ||
+    isDevelopmentRuntime() ||
+    isLoopbackHostname(url.hostname)
+    ? undefined
+    : "insecure";
 }
 
 export interface ResolvedRequestValidation {

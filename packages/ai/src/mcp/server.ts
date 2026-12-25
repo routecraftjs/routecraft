@@ -934,7 +934,9 @@ export class McpServer {
    * The public URL of the resource a mount serves. A configured
    * `resource.url` names the root; a mount below it is that URL with the
    * mount's segment appended, so each mount's metadata document identifies
-   * the resource the client actually addressed.
+   * the resource the client actually addressed. Without one, which only
+   * development and test allow, the server's `publicOrigin` names the origin,
+   * then the bound address.
    */
   private resourceUrlFor(ingress: WebIngress, mount: McpMount): string {
     const explicit = this.options.resource?.url;
@@ -943,6 +945,10 @@ export class McpServer {
       const url = new URL(explicit.toString());
       url.pathname = `${url.pathname.replace(/\/+$/, "")}/${mount.segment}`;
       return url.toString();
+    }
+    const path = this.mountPath(normalizeMcpPath(this.options.path), mount);
+    if (ingress.publicOrigin !== undefined) {
+      return `${ingress.publicOrigin}${path}`;
     }
     const bound = ingress.boundAddress;
     if (bound === undefined) {
@@ -953,10 +959,7 @@ export class McpServer {
       : bound.host.includes(":")
         ? `[${bound.host}]`
         : bound.host;
-    return new URL(
-      this.mountPath(normalizeMcpPath(this.options.path), mount),
-      `http://${hostname}:${bound.port}`,
-    ).toString();
+    return new URL(path, `http://${hostname}:${bound.port}`).toString();
   }
 
   private buildWebWwwAuthenticateHeader(

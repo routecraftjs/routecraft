@@ -45,6 +45,75 @@ describe("ops client caller refusals", () => {
   }
 
   /**
+   * @case A challenge cannot send the client anywhere but a metadata path on the address it called
+   * @preconditions A stand-in refusing with hints at another origin, first with paths outside the well-known prefix, some of which only an http URL normalizes out of it, then with a metadata path; a second server stands at that origin
+   * @expectedResult The other origin is never contacted; the first hints are dropped, and the last is read from the stand-in itself without its query or the bearer
+   */
+  test("follows only the metadata path, on the called origin", async () => {
+    const seen: Array<{ url: string; authorization: string | undefined }> = [];
+    let elsewhere = 0;
+    const other = createServer((_req, res) => {
+      elsewhere += 1;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const foreign = `http://127.0.0.1:${String((other.address() as AddressInfo).port)}`;
+    let hint = "";
+    const stand = createServer((req, res) => {
+      if (req.method === "GET") {
+        seen.push({
+          url: req.url ?? "",
+          authorization: req.headers.authorization,
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ authorization_servers: ["https://idp.test"] }),
+        );
+        return;
+      }
+      res.writeHead(401, {
+        "content-type": "application/json",
+        "www-authenticate": `Bearer realm="routecraft", resource_metadata="${hint}"`,
+      });
+      res.end(JSON.stringify({ error: "unauthorized", reason: "expired" }));
+    });
+    server = stand;
+    await new Promise<void>((resolve) => stand.listen(0, "127.0.0.1", resolve));
+    const client = createOpsHttpClient({
+      url: `http://127.0.0.1:${String((stand.address() as AddressInfo).port)}`,
+      token: "a-token",
+    });
+    const refusal = () =>
+      client.dispatch("greet", {}).then(
+        () => "",
+        (error: unknown) => (error as Error).message,
+      );
+    try {
+      for (const outside of [
+        `${foreign}/.well-known/oauth-protected-resource-not/x`,
+        "custom:/.well-known/oauth-protected-resource/..\\..\\admin",
+        "custom:////127.0.0.1/.well-known/oauth-protected-resource",
+      ]) {
+        hint = outside;
+        expect(await refusal()).not.toContain("https://idp.test");
+      }
+      expect(seen).toEqual([]);
+
+      hint = `${foreign}/.well-known/oauth-protected-resource/ops?x=1`;
+      expect(await refusal()).toContain("https://idp.test");
+      expect(seen).toEqual([
+        {
+          url: "/.well-known/oauth-protected-resource/ops",
+          authorization: undefined,
+        },
+      ]);
+      expect(elsewhere).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => other.close(() => resolve()));
+    }
+  });
+
+  /**
    * @case A 400 with more issues than the message renders says how many were left out
    * @preconditions The door answers 400 RC5065 with seven issues and truncated: 3, meaning ten more existed than it sent
    * @expectedResult An "error" failure whose message names the first five issues as path: message and ends "and 5 more", counting the two the client did not render plus the three the door did not send; the detail keeps the issues as a structured array

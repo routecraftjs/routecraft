@@ -156,6 +156,8 @@ export interface AcpHarnessOptions {
   readonly acp?: AcpPluginOptions;
   /** A bearer validator on the server, for the walled cases. */
   readonly validator?: (token: string) => Principal;
+  /** The origin the server says clients reach it at. */
+  readonly publicOrigin?: string;
   /** Extra plugins, applied before the ACP mount. */
   readonly plugins?: Plugin[];
   /** The session store, for a test that needs one that fails or stalls. */
@@ -183,6 +185,9 @@ export async function acpHarness(
           port: 0,
           ...(options.validator !== undefined
             ? { auth: { validator: options.validator } }
+            : {}),
+          ...(options.publicOrigin !== undefined
+            ? { publicOrigin: options.publicOrigin }
             : {}),
         },
       },

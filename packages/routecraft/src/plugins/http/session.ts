@@ -3,9 +3,7 @@ import { isPrincipalExpired } from "../../auth/expiry";
 import type { Authority } from "../../kernel/authority.ts";
 import type { Logger } from "../../logger";
 import type { Principal } from "../../principal";
-import { isBrowserOrigin } from "../server/request-validation.ts";
-import { isDevelopmentRuntime } from "../../shared/runtime-env.ts";
-import { isLoopbackHostname } from "../ops/client.ts";
+import { declaredOriginFault } from "../server/request-validation.ts";
 import type { AuthHint, AuthResult, CredentialMember } from "./auth.ts";
 import { parseCookies } from "./cookies.ts";
 import { reject } from "./credentials.ts";
@@ -114,13 +112,14 @@ function validateSession(options: SessionAuthOptions): void {
         "session() `cookie` must be a cookie name (an HTTP token, RFC 6265 section 4.1.1).",
     });
   }
-  if (typeof origin !== "string" || !isBrowserOrigin(origin)) {
+  const fault = declaredOriginFault(origin);
+  if (fault === "malformed") {
     throw rcError("RC5003", undefined, {
       message: `session() \`origin\` must be an origin exactly as browsers send it in the Origin header (scheme, host and port, no path, query, fragment or trailing slash); got ${JSON.stringify(origin)}.`,
     });
   }
   const secure = origin.startsWith("https:");
-  if (!secure && !isDevelopmentRuntime() && !isLoopbackOrigin(origin)) {
+  if (fault === "insecure") {
     throw rcError("RC5003", undefined, {
       message: `session() origin ${origin} is http: the cookie would cross the network in clear text. Use https, or a loopback origin; http is accepted elsewhere only when NODE_ENV is "development" or "test".`,
     });
@@ -142,10 +141,6 @@ function validateSession(options: SessionAuthOptions): void {
       message: "session() `signIn` must be a function when given.",
     });
   }
-}
-
-function isLoopbackOrigin(origin: string): boolean {
-  return isLoopbackHostname(new URL(origin).hostname);
 }
 
 /** Which row of the cross-site rule admitted or refused a cookie. */
@@ -255,7 +250,7 @@ export function sessionMember(
     scheme: "session",
     present: (request) => cookieOf(request) !== undefined,
     signInFor,
-    async run(request, hint) {
+    async run(request, hint, site) {
       const value = cookieOf(request);
       if (value === undefined) {
         const signIn = signInFor(request, hint);
@@ -277,7 +272,7 @@ export function sessionMember(
         return reject(
           "invalid_session",
           "session",
-          request.url,
+          site,
           undefined,
           signIn !== undefined ? { signIn, clearCookie } : undefined,
         );
@@ -294,7 +289,7 @@ export function sessionMember(
           { err: error, cookie: options.cookie },
           "session(): resolve threw; answering 500",
         );
-        return reject("infrastructure", "session", request.url, error);
+        return reject("infrastructure", "session", site, error);
       }
       if (resolution === null || resolution === undefined) return invalid();
       const principal = resolution.principal;

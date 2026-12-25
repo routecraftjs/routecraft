@@ -68,16 +68,20 @@ describe("protected resource metadata", () => {
 
   /**
    * @case The hint URL inserts the well-known prefix between origin and path
-   * @preconditions A request URL with a path, and one at the root
+   * @preconditions A resource URL with a path, and one at the root
    * @expectedResult RFC 9728 section 3.1 path insertion; the root collapses to the bare well-known path rather than one with a trailing slash
    */
   test("derives the resource_metadata URL per RFC 9728 path insertion", () => {
-    expect(resourceMetadataUrlFor("http://127.0.0.1:8080/ops/routes?x=1")).toBe(
+    expect(
+      resourceMetadataUrlFor({
+        resourceUrl: "http://127.0.0.1:8080/ops/routes",
+      }),
+    ).toBe(
       "http://127.0.0.1:8080/.well-known/oauth-protected-resource/ops/routes",
     );
-    expect(resourceMetadataUrlFor("http://127.0.0.1:8080/")).toBe(
-      "http://127.0.0.1:8080/.well-known/oauth-protected-resource",
-    );
+    expect(
+      resourceMetadataUrlFor({ resourceUrl: "http://127.0.0.1:8080/" }),
+    ).toBe("http://127.0.0.1:8080/.well-known/oauth-protected-resource");
   });
 
   /**

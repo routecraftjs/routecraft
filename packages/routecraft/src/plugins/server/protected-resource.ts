@@ -85,17 +85,30 @@ export function buildProtectedResourceMetadata(
 }
 
 /**
- * The RFC 9728 metadata URL a challenge on `requestUrl` should hint at.
+ * Where clients reach the resource one request addressed.
+ *
+ * An object rather than a bare string, so a refusal helper cannot be handed
+ * `request.url`: behind a proxy that terminates TLS or rewrites Host, that is
+ * not an address the client can use. {@link HttpMountContext} is one.
+ */
+export interface ResourceSite {
+  /**
+   * The server's declared `publicOrigin`, or the request's own origin when
+   * none is declared, plus the request path. Never a query, which can hold an
+   * API key, and never a fragment.
+   */
+  readonly resourceUrl: string;
+}
+
+/**
+ * The RFC 9728 metadata URL a challenge for this resource should hint at.
  *
  * Path insertion per RFC 9728 section 3.1: the well-known prefix goes
  * between the origin and the resource path, so `/ops/routes` hints at
- * `/.well-known/oauth-protected-resource/ops/routes`. The origin comes
- * from the request URL, which reflects the Host header the caller used,
- * so the hint survives port forwards and reverse proxies that preserve
- * Host.
+ * `/.well-known/oauth-protected-resource/ops/routes`.
  */
-export function resourceMetadataUrlFor(requestUrl: string): string {
-  const url = new URL(requestUrl);
+export function resourceMetadataUrlFor(site: ResourceSite): string {
+  const url = new URL(site.resourceUrl);
   const suffix = url.pathname === "/" ? "" : url.pathname;
   return `${url.origin}${PROTECTED_RESOURCE_METADATA_PATH}${suffix}`;
 }
@@ -111,20 +124,19 @@ export function resourceMetadataUrlFor(requestUrl: string): string {
  * trails, matching what the MCP mount already emits, so parsers keyed on
  * either order hold.
  *
- * `requestUrl` is required, not optional: every bearer refusal hints
+ * `resourceUrl` is required, not optional: every bearer refusal hints
  * (`.standards/security.md` section 6), and an optional parameter would let
  * the next refusal path compile while quietly dropping the hint.
  */
-export function bearerChallenge(options: {
-  requestUrl: string;
-  params?: Record<string, string>;
-}): string {
+export function bearerChallenge(
+  options: ResourceSite & { readonly params?: Record<string, string> },
+): string {
   const attributes = [
     `realm="routecraft"`,
     ...Object.entries(options.params ?? {}).map(
       ([key, value]) => `${key}="${value}"`,
     ),
-    `resource_metadata="${resourceMetadataUrlFor(options.requestUrl)}"`,
+    `resource_metadata="${resourceMetadataUrlFor(options)}"`,
   ];
   return `Bearer ${attributes.join(", ")}`;
 }

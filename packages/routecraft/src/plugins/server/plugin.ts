@@ -6,7 +6,10 @@ import { rejectStaleOptions } from "../../shared/stale-options.ts";
 import { startServer, type HttpServerHandle } from "../http/server/index.ts";
 import { refuseBrowserCredential } from "../http/credentials.ts";
 import { HttpMountRegistry, WEB_INGRESS } from "./registry.ts";
-import { resolveAllowedHostnames } from "./request-validation.ts";
+import {
+  declaredOriginFault,
+  resolveAllowedHostnames,
+} from "./request-validation.ts";
 import type { ServerDefinitions } from "./types.ts";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -84,6 +87,19 @@ function resolveTrustedProxies(name: string, hops: number | undefined): number {
   return hops;
 }
 
+/** Refuse an origin clients could not use, or that is not exactly an origin. */
+function assertPublicOrigin(name: string, origin: string | undefined): void {
+  if (origin === undefined) return;
+  const fault = declaredOriginFault(origin);
+  if (fault === undefined) return;
+  throw rcError("RC5003", undefined, {
+    message:
+      fault === "malformed"
+        ? `servers.${name}.publicOrigin must be an http or https origin with no path, query, credentials or trailing slash, such as "https://app.example"; received ${JSON.stringify(origin)}.`
+        : `servers.${name}.publicOrigin ${origin} is http. Use the https origin clients reach, or a loopback origin; http is accepted elsewhere only when NODE_ENV is "development" or "test".`,
+  });
+}
+
 async function closeServer(
   handle: HttpServerHandle,
   graceMs: number,
@@ -150,6 +166,7 @@ export function serversPlugin(definitions: ServerDefinitions): Plugin {
             ),
             definitions[name]?.allowedHostnames,
             resolveTrustedProxies(name, definitions[name]?.trustedProxies),
+            definitions[name]?.publicOrigin,
           ),
         );
       }
@@ -315,6 +332,7 @@ function validateDefinitions(definitions: ServerDefinitions): void {
     resolveIdleTimeout(name, definition.idleTimeout);
     resolveMaxStreamingRequests(name, definition.maxStreamingRequests);
     resolveTrustedProxies(name, definition.trustedProxies);
+    assertPublicOrigin(name, definition.publicOrigin);
     const host = (definition.host ?? DEFAULT_HOST).toLowerCase();
     const key = `${host}:${definition.port}`;
     const existing = binds.get(key);

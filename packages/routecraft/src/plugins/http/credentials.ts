@@ -1,5 +1,8 @@
 import { rcError } from "../../error";
-import { bearerChallenge } from "../server/protected-resource.ts";
+import {
+  bearerChallenge,
+  type ResourceSite,
+} from "../server/protected-resource.ts";
 import type { TokenVerifier } from "../../principal";
 import type {
   ApiKeyAuthOptions,
@@ -94,7 +97,7 @@ export function apiKeyLocationOf(key: ApiKeyAuthOptions): {
 export function reject(
   reason: string,
   scheme: string,
-  requestUrl: string,
+  site: ResourceSite,
   cause?: unknown,
   redirect?: { readonly signIn: string; readonly clearCookie?: string },
 ): AuthResult {
@@ -103,7 +106,7 @@ export function reject(
     "content-type": "application/json",
   };
   if (scheme === "bearer" && !infrastructure) {
-    headers["www-authenticate"] = bearerChallenge({ requestUrl });
+    headers["www-authenticate"] = bearerChallenge(site);
   }
   const response = new Response(
     JSON.stringify(

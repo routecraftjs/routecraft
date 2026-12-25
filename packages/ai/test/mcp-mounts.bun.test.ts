@@ -354,10 +354,17 @@ describe("MCP mounts over HTTP", () => {
   async function start(
     options: Partial<McpPluginOptions> = {},
     routes: AnyRouteBuilder[] = ROUTES,
+    publicOrigin?: string,
   ): Promise<void> {
     ({ ctx: t, port } = await bootServer((b) =>
       b.routes(routes).with({
-        servers: { default: { host: "127.0.0.1", port: 0 } },
+        servers: {
+          default: {
+            host: "127.0.0.1",
+            port: 0,
+            ...(publicOrigin !== undefined ? { publicOrigin } : {}),
+          },
+        },
         plugins: [
           mcpServerPlugin(seed(), {
             transport: "http",
@@ -461,6 +468,43 @@ describe("MCP mounts over HTTP", () => {
     );
     expect((await metadata("/docs")).resource).toBe(
       "http://mcp.example.com/api/docs",
+    );
+  });
+
+  /**
+   * @case The server's publicOrigin names the resource until resource.url does
+   * @preconditions Walled HTTP server with publicOrigin, first without resource.url, then with one on another host
+   * @expectedResult Without it every document and the 401 name publicOrigin with the mount path; with it the MCP mount's own documents name resource.url
+   */
+  test("publicOrigin comes before the bound address and after resource.url", async () => {
+    await start(
+      { auth: { validator: () => principal } },
+      ROUTES,
+      "https://app.example",
+    );
+    const refused = await postRpc(port, "/mcp", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: MCP_INIT_PARAMS,
+    });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("WWW-Authenticate")).toContain(
+      'resource_metadata="https://app.example/.well-known/oauth-protected-resource/mcp"',
+    );
+    expect((await metadata("")).resource).toBe("https://app.example/mcp");
+    expect((await metadata("/docs")).resource).toBe(
+      "https://app.example/mcp/docs",
+    );
+    await t!.stop();
+    await start(
+      { resource: { url: "https://mcp.example/mcp" } },
+      ROUTES,
+      "https://app.example",
+    );
+    expect((await metadata("")).resource).toBe("https://mcp.example/mcp");
+    expect((await metadata("/docs")).resource).toBe(
+      "https://mcp.example/mcp/docs",
     );
   });
 
