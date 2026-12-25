@@ -126,6 +126,12 @@ export interface HttpMountContribution {
   readonly identify?: "optional";
   /** This mount's inbound trace-context rule; unset takes the http plugin's `traceContext`. */
   readonly traceContext?: TraceContextMode;
+  /**
+   * This mount's request body cap in bytes; unset takes the http plugin's
+   * `maxBodySize`. For a plugin that takes large bodies on one path (uploads),
+   * so no other mount has to accept them.
+   */
+  readonly maxBodySize?: number;
   /** The scopes the mount's RFC 9728 metadata advertises. */
   readonly scopesSupported?: readonly string[];
 }
