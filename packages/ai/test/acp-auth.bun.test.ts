@@ -388,6 +388,32 @@ describe("the ACP mount's door", () => {
   });
 
   /**
+   * @case Behind a proxy, the challenge names the address clients use
+   * @preconditions A walled mount on a server with publicOrigin, called with no credential through a Host the server was never told about and through its public one
+   * @expectedResult The public Host passes the gate and its 401 hints at the declared origin; the unknown Host is refused before authentication
+   */
+  test("a 401 names the server's publicOrigin", async () => {
+    h = await acpHarness({
+      agents: AGENT,
+      validator,
+      publicOrigin: "https://app.example",
+      plugins: [agentPlugin({ functions: { whoami: whoamiFn } })],
+    });
+    const post = (host: string): Promise<Response> =>
+      fetch(h!.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", host },
+        body: "{}",
+      });
+    const refused = await post("app.example");
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("WWW-Authenticate")).toContain(
+      'resource_metadata="https://app.example/.well-known/oauth-protected-resource/acp"',
+    );
+    expect((await post("evil.example")).status).toBe(403);
+  });
+
+  /**
    * @case A stale token is handshake noise, a bad one is worth a look
    * @preconditions A walled mount whose validator refuses one token as expired and another as invalid
    * @expectedResult The expired token is logged at debug and the invalid one at warn, so a fleet of editors refreshing stale tokens does not bury the refusals that mean something

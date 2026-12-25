@@ -4,6 +4,7 @@ import {
   callerRefusalOf,
   type CallerRefusal,
 } from "../../pipeline/caller-refusal.ts";
+import type { ResourceSite } from "../server/protected-resource.ts";
 import {
   bearerChallengeHeaders,
   errorLabel,
@@ -18,7 +19,7 @@ import {
  *
  * @internal
  */
-export interface CallerRefusalContext {
+export interface CallerRefusalContext extends ResourceSite {
   /**
    * The route the door dispatched. A failure raised by any other route
    * reached this one through a `direct()` call, and what that route refused
@@ -28,8 +29,6 @@ export interface CallerRefusalContext {
    * that route.
    */
   routeId: string;
-  /** The request URL, for the RFC 9728 hint on a bearer challenge. */
-  requestUrl: string;
   /**
    * The principal the door admitted, if any. Its scheme picks the
    * challenge, and a refusal maps only when it is this exact principal
@@ -127,7 +126,7 @@ function refusalResponse(
         { error: errorLabel(401), reason: "expired" },
         {
           status: 401,
-          headers: bearerChallengeHeaders(scheme, context.requestUrl, {
+          headers: bearerChallengeHeaders(scheme, context, {
             error: "invalid_token",
           }),
         },
@@ -139,7 +138,7 @@ function refusalResponse(
       );
     case "insufficient_scope":
       context.onScopeRefused?.();
-      return insufficientScopeResponse(scheme, context.requestUrl, {
+      return insufficientScopeResponse(scheme, context, {
         scope: refusal.scopes.join(" "),
         anyOf: refusal.anyOf,
       });

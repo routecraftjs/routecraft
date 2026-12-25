@@ -29,6 +29,7 @@ import type {
   HttpResponseHeaders,
   HttpResponseHint,
 } from "../../adapters/http/types";
+import type { ResourceSite } from "../server/protected-resource.ts";
 import type { AuthHint, AuthResult } from "./auth.ts";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
 import { compareSpecificity, tokenisePath } from "./path-matcher";
@@ -178,7 +179,7 @@ export interface DispatcherOptions {
 }
 
 /** What the ingress knows about one request beyond the `Request` itself. */
-export interface DispatchRequest {
+export interface DispatchRequest extends ResourceSite {
   /**
    * Resolves the request's credential through the mount's auth, memoized on
    * the first call, hint included.
@@ -205,12 +206,12 @@ export interface DispatchRequest {
  */
 export function createDispatcher(
   opts: DispatcherOptions,
-): (req: Request, request?: DispatchRequest) => Promise<Response> {
+): (req: Request, request: DispatchRequest) => Promise<Response> {
   const log = opts.logger ?? defaultLogger();
 
   return async function dispatch(
     req: Request,
-    request: DispatchRequest = {},
+    request: DispatchRequest,
   ): Promise<Response> {
     const { authenticate, claimStreamingSlot, peerAddress } = request;
     const started = performance.now();
@@ -279,7 +280,13 @@ export function createDispatcher(
     //      c) Gated: require admission, 401 otherwise. Used by
     //         /openapi.json under `requireAuth: true`.
     if (pathMatchMethods.length === 0 || onlyRest) {
-      const builtin = await answerBuiltin(opts, req, pathname, resolveAuth);
+      const builtin = await answerBuiltin(
+        opts,
+        req,
+        pathname,
+        request,
+        resolveAuth,
+      );
       if (builtin !== null) return builtin;
     }
 
@@ -374,7 +381,7 @@ export function createDispatcher(
         return response;
       } else if (result.kind === "absent") {
         safeNotify(() => opts.onAuthAbsent?.(result.scheme, entry.routeId));
-        const missing = missingCredentialResponse(result.scheme, req.url);
+        const missing = missingCredentialResponse(result.scheme, request);
         const response =
           result.signIn !== undefined
             ? signInRedirect(result.signIn)
@@ -744,13 +751,13 @@ export function createDispatcher(
       return response;
     } catch (err) {
       const refusalContext = {
-        requestUrl: req.url,
+        resourceUrl: request.resourceUrl,
         principal,
         unauthenticated: await unauthenticatedAnswer(
           opts,
           principal,
           resolveAuth,
-          req.url,
+          request,
           entry.routeId,
         ),
         onScopeRefused: () => {
@@ -848,7 +855,7 @@ async function unauthenticatedAnswer(
   opts: DispatcherOptions,
   principal: Principal | undefined,
   resolveAuth: () => Promise<AuthResult | undefined>,
-  requestUrl: string,
+  site: ResourceSite,
   routeId: string,
 ): Promise<(() => Response) | undefined> {
   if (opts.identifyOptionally !== true || principal !== undefined) {
@@ -856,7 +863,7 @@ async function unauthenticatedAnswer(
   }
   const result = await resolveAuth();
   if (result === undefined || result.kind === "admit") return undefined;
-  return () => credentialRefusal(opts, result, requestUrl, routeId);
+  return () => credentialRefusal(opts, result, site, routeId);
 }
 
 /**
@@ -866,12 +873,12 @@ async function unauthenticatedAnswer(
 function credentialRefusal(
   opts: DispatcherOptions,
   result: Exclude<AuthResult, { kind: "admit" }>,
-  requestUrl: string,
+  site: ResourceSite,
   routeId?: string,
 ): Response {
   if (result.kind === "reject") return result.response.clone();
   safeNotify(() => opts.onAuthAbsent?.(result.scheme, routeId));
-  return missingCredentialResponse(result.scheme, requestUrl);
+  return missingCredentialResponse(result.scheme, site);
 }
 
 /**
@@ -883,6 +890,7 @@ async function answerBuiltin(
   opts: DispatcherOptions,
   req: Request,
   pathname: string,
+  site: ResourceSite,
   resolveAuth: (hint?: AuthHint) => Promise<AuthResult | undefined>,
 ): Promise<Response | null> {
   const builtinRes = await opts.builtins(req, pathname);
@@ -912,7 +920,7 @@ async function answerBuiltin(
     // is a 401 just like a bad one. The ingress emits `auth:rejected` for
     // `reject` at resolution; `absent` surfaces through `onAuthAbsent`.
     if (result !== undefined && result.kind !== "admit") {
-      return credentialRefusal(opts, result, req.url);
+      return credentialRefusal(opts, result, site);
     }
     const gatedRes = await opts.gatedBuiltins.handler(req, pathname);
     if (gatedRes) return gatedRes;

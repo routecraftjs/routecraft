@@ -38,6 +38,7 @@ import {
   MAX_WIRE_ISSUES,
   type WireIssue,
 } from "../../pipeline/caller-refusal.ts";
+import { PROTECTED_RESOURCE_METADATA_PATH } from "../server/protected-resource.ts";
 import type {
   HealthComponent,
   HealthReport,
@@ -287,20 +288,6 @@ export interface OpsDeferralFilter {
   limit?: number;
   /** The previous page's `nextCursor`, passed back unchanged. */
   after?: string;
-}
-
-/**
- * localhost, 127.0.0.0/8 and ::1, as `URL.hostname` renders them.
- *
- * The one place a bearer may travel over plain `http:`: the bytes never
- * leave the machine. Every caller that refuses clear-text bearers decides
- * with this predicate so the exception cannot drift between them.
- */
-export function isLoopbackHostname(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return (
-    host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host)
-  );
 }
 
 /** The URL without its trailing slashes, in one pass: the input is the caller's. */
@@ -686,34 +673,33 @@ interface Discovery {
  * refusal degrades to what the status line already proves, never to a
  * second error about the enrichment.
  *
- * The hint is followed only to the origin the caller addressed
- * (RFC 9728 section 3.3): a `WWW-Authenticate` header is unvalidated
- * input, and a refusing server that could point this process anywhere
- * would hold an SSRF primitive aimed from the caller's network.
- * Redirects are refused for the same reason: a 302 on the first hop
- * would carry the fetch past the origin check.
+ * Only the hint's path is used, and it is fetched from the address the caller
+ * typed: an instance behind a proxy names its public origin, which a caller
+ * on a port forward did not address. A `WWW-Authenticate` header is
+ * unvalidated input, so a refusing server that could point this process
+ * anywhere would hold an SSRF primitive aimed from the caller's network; the
+ * path must therefore be a metadata path, and redirects are refused.
  */
 async function fetchDiscovery(
   url: string | undefined,
   base: string,
 ): Promise<Discovery | undefined> {
   if (url === undefined) return undefined;
-  let parsed: URL;
+  let target: URL;
   try {
-    parsed = new URL(url);
+    const { pathname } = new URL(url);
+    if (
+      pathname !== PROTECTED_RESOURCE_METADATA_PATH &&
+      !pathname.startsWith(`${PROTECTED_RESOURCE_METADATA_PATH}/`)
+    ) {
+      return undefined;
+    }
+    target = new URL(pathname, base);
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return undefined;
-  }
   try {
-    if (parsed.origin !== new URL(base).origin) return undefined;
-  } catch {
-    return undefined;
-  }
-  try {
-    const response = await fetch(url, {
+    const response = await fetch(target, {
       redirect: "error",
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
     });

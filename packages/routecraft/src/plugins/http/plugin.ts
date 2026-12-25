@@ -379,6 +379,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
           },
           handler: (request, mountContext) =>
             dispatcher(request, {
+              resourceUrl: mountContext.resourceUrl,
               authenticate: mountContext.authenticate,
               claimStreamingSlot: mountContext.claimStreamingSlot,
               peerAddress: mountContext.peerAddress,

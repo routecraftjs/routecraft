@@ -16,6 +16,7 @@ import {
   isValidatorAuth,
   reject,
 } from "./credentials.ts";
+import type { ResourceSite } from "../server/protected-resource.ts";
 import { sessionMember } from "./session.ts";
 import { assertAnyOfMembers } from "./any-of.ts";
 
@@ -99,7 +100,8 @@ export type AuthResult =
 /** Request-level middleware produced by {@link createAuthMiddleware}. */
 export type HttpAuthMiddleware = (
   req: Request,
-  hint?: AuthHint,
+  hint: AuthHint | undefined,
+  site: ResourceSite,
 ) => Promise<AuthResult>;
 
 /**
@@ -112,7 +114,11 @@ export interface CredentialMember {
   readonly scheme: string;
   /** Whether the request carries this member's credential at all. */
   present(req: Request): boolean;
-  run(req: Request, hint: AuthHint | undefined): Promise<AuthResult>;
+  run(
+    req: Request,
+    hint: AuthHint | undefined,
+    site: ResourceSite,
+  ): Promise<AuthResult>;
   /** The sign-in redirect for a page load, from a session member. */
   signInFor?(req: Request, hint: AuthHint | undefined): string | undefined;
 }
@@ -283,7 +289,7 @@ export function createAuthMiddleware(
   if (auth === undefined) return undefined;
   if (!isAnyOfAuth(auth)) {
     const member = memberFor(auth, authority, logger);
-    return (req, hint) => admitThrough(member, req, hint);
+    return (req, hint, site) => admitThrough(member, req, hint, site);
   }
   assertAnyOfMembers(auth.members);
   const members = auth.members.map((m) => memberFor(m, authority, logger));
@@ -291,9 +297,9 @@ export function createAuthMiddleware(
   // still get the RFC 9728 challenge; a browser still gets its redirect.
   const challenger = members.find((m) => m.scheme === "bearer") ?? members[0]!;
   const session = members.find((m) => m.signInFor !== undefined);
-  return async (req, hint) => {
+  return async (req, hint, site) => {
     for (const member of members) {
-      if (member.present(req)) return admitThrough(member, req, hint);
+      if (member.present(req)) return admitThrough(member, req, hint, site);
     }
     const signIn = session?.signInFor?.(req, hint);
     return {
@@ -313,8 +319,9 @@ async function admitThrough(
   member: CredentialMember,
   req: Request,
   hint: AuthHint | undefined,
+  site: ResourceSite,
 ): Promise<AuthResult> {
-  const result = await member.run(req, hint);
+  const result = await member.run(req, hint, site);
   if (result.kind === "admit")
     admitWithin(result.principal, result.clockToleranceSec);
   return result;
@@ -371,7 +378,7 @@ function apiKeyMember(
   return {
     scheme: "apiKey",
     present: (req) => read(req) !== null,
-    async run(req) {
+    async run(req, _hint, site) {
       const raw = read(req);
       // `absent` is reserved for "no credential was presented at all" (the
       // header / query parameter is missing). An empty string or whitespace
@@ -382,11 +389,11 @@ function apiKeyMember(
         return { kind: "absent", scheme: "apiKey" };
       }
       if (raw.trim() === "") {
-        return reject("invalid api key", "apiKey", req.url);
+        return reject("invalid api key", "apiKey", site);
       }
       if (allowedSet) {
         if (!allowedSet.has(raw)) {
-          return reject("invalid api key", "apiKey", req.url);
+          return reject("invalid api key", "apiKey", site);
         }
         return {
           kind: "admit",
@@ -402,7 +409,7 @@ function apiKeyMember(
       try {
         const principal = await verify!(raw);
         if (!principal) {
-          return reject("invalid api key", "apiKey", req.url);
+          return reject("invalid api key", "apiKey", site);
         }
         return {
           kind: "admit",
@@ -411,7 +418,7 @@ function apiKeyMember(
           clockToleranceSec: 0,
         };
       } catch {
-        return reject("invalid api key", "apiKey", req.url);
+        return reject("invalid api key", "apiKey", site);
       }
     },
   };
@@ -427,7 +434,7 @@ function validatorMember(
   return {
     scheme: "bearer",
     present: (req) => req.headers.get("authorization") !== null,
-    async run(req) {
+    async run(req, _hint, site) {
       // `absent` is reserved for "no Authorization header at all". A header
       // with a different scheme (Basic, Digest, etc.) or a Bearer scheme
       // with an empty token is a *presented* credential that fails
@@ -438,22 +445,22 @@ function validatorMember(
         return { kind: "absent", scheme: "bearer" };
       }
       if (!header.toLowerCase().startsWith("bearer ")) {
-        return reject("unsupported_scheme", "bearer", req.url);
+        return reject("unsupported_scheme", "bearer", site);
       }
       const token = header.slice(7).trim();
       if (!token) {
-        return reject("invalid_token", "bearer", req.url);
+        return reject("invalid_token", "bearer", site);
       }
       try {
         const principal = await validator(token);
         if (!principal) {
-          return reject("invalid_token", "bearer", req.url);
+          return reject("invalid_token", "bearer", site);
         }
         // Defense in depth for custom validators that return an already
         // elapsed `expiresAt` instead of throwing: the built-in verifiers
         // enforce `exp` themselves, but a hand-rolled one may not.
         if (isPrincipalExpired(principal, clockToleranceSec)) {
-          return reject("expired", "bearer", req.url);
+          return reject("expired", "bearer", site);
         }
         return {
           kind: "admit",
@@ -462,7 +469,7 @@ function validatorMember(
           clockToleranceSec,
         };
       } catch (error) {
-        return reject(classifyRejectionReason(error), "bearer", req.url, error);
+        return reject(classifyRejectionReason(error), "bearer", site, error);
       }
     },
   };

@@ -200,6 +200,7 @@ function peerAddressFor(
 
 export class HttpMountRegistry implements WebIngress {
   readonly serverName: string;
+  readonly publicOrigin: string | undefined;
   boundAddress: { readonly host: string; readonly port: number } | undefined;
   private readonly mounts = new Map<string, HttpMount>();
   private readonly requestPolicies = new Map<
@@ -224,6 +225,8 @@ export class HttpMountRegistry implements WebIngress {
   }> = [];
   private validated = false;
 
+  private warnedPublicOrigin = false;
+
   /** Streaming responses currently open on this listener. */
   private streaming = 0;
   private readonly maxStreamingRequests: number;
@@ -236,9 +239,14 @@ export class HttpMountRegistry implements WebIngress {
     maxStreamingRequests = DEFAULT_MAX_STREAMING_REQUESTS,
     allowedHostnames?: readonly string[],
     trustedProxies = 0,
+    publicOrigin?: string,
   ) {
     this.trustedProxies = trustedProxies;
-    this.allowedHostnames = resolveAllowedHostnames(allowedHostnames);
+    this.publicOrigin = publicOrigin;
+    this.allowedHostnames = resolveAllowedHostnames([
+      ...(allowedHostnames ?? []),
+      ...(publicOrigin !== undefined ? [new URL(publicOrigin).hostname] : []),
+    ]);
     this.serverName = serverName;
     this.host = host;
     this.serverAuth = serverAuth;
@@ -454,7 +462,8 @@ export class HttpMountRegistry implements WebIngress {
    * Identical for every credential state and served before any
    * verification, so a caller with a stale or malformed token can still
    * learn where to re-authenticate. `no-cache` because the body derives
-   * from live configuration and from the caller's own Host: an hour-stale
+   * from live configuration and, without a declared `publicOrigin`, from
+   * the caller's own Host: an hour-stale
    * copy misdirects the one caller who reads it to find the current way
    * in, and a shared cache with a normalised key could hand one host's
    * identity to another. No CORS headers: this fallback serves surfaces
@@ -485,10 +494,10 @@ export class HttpMountRegistry implements WebIngress {
       mount !== undefined
         ? this.authPolicyByMount.get(mount.id)?.issuer
         : issuerOfAuth(this.serverAuth);
-    const origin = new URL(request.url).origin;
+    this.warnUndeclaredOrigin(request);
     const body = JSON.stringify(
       buildProtectedResourceMetadata({
-        resource: `${origin}${suffix}`,
+        resource: `${this.originOf(request)}${suffix}`,
         ...(issuer !== undefined ? { issuer } : {}),
         ...(mount?.resourceMetadata?.scopesSupported !== undefined
           ? { scopesSupported: mount.resourceMetadata.scopesSupported }
@@ -502,6 +511,32 @@ export class HttpMountRegistry implements WebIngress {
         "cache-control": "no-cache",
       },
     });
+  }
+
+  /** The origin clients reach this server at, as far as the server can tell. */
+  private originOf(request: Request): string {
+    return this.publicOrigin ?? new URL(request.url).origin;
+  }
+
+  /**
+   * Say once that a document just named an address the client did not use. The
+   * forwarded scheme decides only whether to log, never what is answered: any
+   * client can send it.
+   */
+  private warnUndeclaredOrigin(request: Request): void {
+    if (
+      this.warnedPublicOrigin ||
+      this.publicOrigin !== undefined ||
+      new URL(request.url).protocol !== "http:" ||
+      request.headers.get("x-forwarded-proto") !== "https"
+    ) {
+      return;
+    }
+    this.warnedPublicOrigin = true;
+    this.host.logger.warn(
+      { server: this.serverName },
+      `A proxy in front of servers.${this.serverName} serves https, but OAuth clients are told http addresses. Set servers.${this.serverName}.publicOrigin to the origin clients use.`,
+    );
   }
 
   /** Reject before preflight, auth, SDK work or stream allocation. */
@@ -569,6 +604,9 @@ export class HttpMountRegistry implements WebIngress {
     if (refusal) return refusal;
     if (mount.longLived) runtime?.exemptFromIdleTimeout(request);
     const authMiddleware = this.authByMount.get(mount.id);
+    // Joined as strings: resolving a path such as `//host` against the origin
+    // would let the caller replace it.
+    const resourceUrl = `${this.originOf(request)}${path}`;
 
     // Verification is pulled by the mount, never pushed by the ingress: a
     // public path (discovery, health, a route with auth: "skip") must not
@@ -590,7 +628,7 @@ export class HttpMountRegistry implements WebIngress {
       firstDocument ??= document;
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
-        const auth = await authMiddleware(request, hint);
+        const auth = await authMiddleware(request, hint, { resourceUrl });
         const route = hint?.routeId !== undefined && { routeId: hint.routeId };
         if (auth.kind === "admit") {
           if (hint?.probe !== true) {
@@ -625,6 +663,7 @@ export class HttpMountRegistry implements WebIngress {
 
     return mount.handler(request, {
       serverName: this.serverName,
+      resourceUrl,
       authenticate,
       claimStreamingSlot: () => this.takeStreamingSlot(request, runtime),
       peerAddress: peerAddressFor(request, runtime, this.trustedProxies),

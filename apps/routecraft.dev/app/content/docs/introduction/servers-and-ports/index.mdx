@@ -76,6 +76,8 @@ export default defineProject({
 
 **Hostnames.** MCP and the editor protocol check the `Host` header against the names the server is bound to, which defeats DNS rebinding from a browser. Behind a public hostname, list it in `allowedHostnames`, or those requests are refused: `{ port: 8080, allowedHostnames: ["mcp.example.com"] }`.
 
+**Public address.** Behind a proxy that ends TLS, a server only sees `http`, so it would send OAuth clients to an `http` address. Say where clients reach it with `publicOrigin: "https://mcp.example.com"`, which also puts that hostname on the list above. MCP over HTTP still needs its own `resource.url`.
+
 **Credentials.** A server can carry an `auth` validator, and every mount on it inherits that validator unless it sets its own. `auth: false` on a mount removes its wall while keeping the server's validator available to routes that check identity with `.authorize()`. [Credentials and identity](/docs/introduction/credentials-and-identity) explains whose credential a call carries, and [Securing capabilities](/docs/advanced/securing-capabilities) has every validator.
 
 ## Starting and stopping
