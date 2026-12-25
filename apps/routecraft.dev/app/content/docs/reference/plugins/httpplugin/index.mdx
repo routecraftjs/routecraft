@@ -88,7 +88,7 @@ export const consolePlugin = definePlugin({
 })
 ```
 
-Routes select it with `http({ mount: 'console', path })`. `auth` and `traceContext` mean what they mean on a configured mount; `identify: 'optional'` names every caller the validator admits without walling the mount, so a route that needs identity refuses through `.authorize()`. A path no route on the mount serves answers 404; a mount that should answer every path under it serves a route with a `*rest` segment, the way [`site()`](/docs/reference/adapters/site) does; it answers every path under it for its method (a GET route also answers HEAD), a more specific route of the same method still wins, and a method no route on the path serves answers 405. A name, or a server and path, that is already taken, an unknown server, or a contribution after the server has validated its mounts fails with [`RC5003`](/docs/reference/errors#rc-5003).
+Routes select it with `http({ mount: 'console', path })`. `auth`, `traceContext` and `maxBodySize` mean what they mean on a configured mount; `identify: 'optional'` names every caller the validator admits without walling the mount, so a route that needs identity refuses through `.authorize()`. A path no route on the mount serves answers 404; a mount that should answer every path under it serves a route with a `*rest` segment, the way [`site()`](/docs/reference/adapters/site) does; it answers every path under it for its method (a GET route also answers HEAD), a more specific route of the same method still wins, and a method no route on the path serves answers 405. A name, or a server and path, that is already taken, an unknown server, or a contribution after the server has validated its mounts fails with [`RC5003`](/docs/reference/errors#rc-5003).
 
 ## Lifecycle
 

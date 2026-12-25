@@ -634,7 +634,10 @@ function resolveContribution(
       contribution.traceContext === undefined
         ? defaultTraceContext
         : traceContextModeOf(contribution.traceContext, site),
-    maxBodySize,
+    maxBodySize:
+      contribution.maxBodySize === undefined
+        ? maxBodySize
+        : resolveMaxBodySize(contribution.maxBodySize, site),
     ...(contribution.identify === "optional"
       ? { identifyOptionally: true }
       : {}),

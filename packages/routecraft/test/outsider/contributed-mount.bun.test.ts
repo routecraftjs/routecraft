@@ -78,7 +78,13 @@ describe("outsider: a plugin contributes its own http mount", () => {
   });
 
   async function boot(...plugins: Plugin[]): Promise<void> {
-    if (plugins.length === 0) plugins.push(acmePortal());
+    await bootWith({}, plugins.length === 0 ? [acmePortal()] : plugins);
+  }
+
+  async function bootWith(
+    http: { maxBodySize?: number },
+    plugins: Plugin[],
+  ): Promise<void> {
     started = new Set<string>();
     const booted = await bootServer((builder) =>
       builder
@@ -93,7 +99,7 @@ describe("outsider: a plugin contributes its own http mount", () => {
               auth: serverAuth,
             },
           },
-          http: { mounts: {} },
+          http: { mounts: {}, ...http },
           plugins,
         })
         .routes([]),
@@ -211,5 +217,57 @@ describe("outsider: a plugin contributes its own http mount", () => {
       /registered after the server validated/,
     );
     t = undefined;
+  });
+
+  /**
+   * @case A plugin contributes one mount for uploads beside its ordinary one
+   * @preconditions `http` caps bodies at 1,000 bytes; `/portal` sets no cap, `/uploads` sets 5,000, and each has a POST route that answers the body's length; a third plugin contributes a cap of 0
+   * @expectedResult 4,000 bytes are refused with 413 on `/portal` and read whole on `/uploads`, 6,000 are refused there too, and the cap of 0 fails the start with RC5003
+   */
+  test("a contributed mount sets its own body cap", async () => {
+    const receiver = (name: string, maxBodySize?: number) =>
+      definePlugin({
+        id: `acme.${name}`,
+        requires: [HTTP],
+        bind(c) {
+          c.require(HTTP).contribute({
+            name,
+            path: `/${name}`,
+            auth: false,
+            ...(maxBodySize === undefined ? {} : { maxBodySize }),
+          });
+          c.routes.register(
+            craft()
+              .id(`${name}-receive`)
+              .visibility("public")
+              .from(http({ mount: name, path: "/", method: "POST" }))
+              .transform((body) => ({ bytes: (body as Uint8Array).length }))
+              .build()[0]!,
+          );
+        },
+      });
+    const send = async (path: string, bytes: number) => {
+      const response = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new Uint8Array(bytes),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+
+    await bootWith({ maxBodySize: 1000 }, [
+      receiver("portal"),
+      receiver("uploads", 5000),
+    ]);
+    expect((await send("/portal", 4000)).status).toBe(413);
+    const taken = await send("/uploads", 4000);
+    expect(taken.body).toEqual({ bytes: 4000 });
+    expect((await send("/uploads", 6000)).status).toBe(413);
+
+    await t?.stop();
+    t = undefined;
+    await expect(boot(receiver("uploads", 0))).rejects.toMatchObject({
+      rc: "RC5003",
+    });
   });
 });
