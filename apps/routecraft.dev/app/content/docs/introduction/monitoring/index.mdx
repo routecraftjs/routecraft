@@ -169,7 +169,7 @@ export default defineProject({
 
 Both `exclude` and `modelText` decide what is stored from then on; what the store already holds goes by its age. An `eventSnapshots` you set keeps clearing after `captureSnapshots` is off, so leave it in place; unset, stored payloads then stay as long as their events.
 
-An error message or a log line that quotes a payload is not a payload: it is stored for every route `exclude` leaves in at the top level, for its own age. Text past its age can no longer be read through Routecraft, but SQLite overwrites the space it held only when it needs it, and a backup keeps what it copied.
+An error message or a log line that quotes a payload is not a payload: it is stored for every route `exclude` leaves in at the top level, for its own age. Text past its age is overwritten in the files as well; a backup keeps what it copied.
 
 Read payloads with `reader.snapshot()` and `reader.eventSnapshots()`, or over [the ops routes](/docs/reference/plugins/opsplugin#reading-the-telemetry-store) with the scope `ops:snapshots:read`. Give that scope to named people only, not to agents or a shared dashboard: it opens what callers sent and, with `modelText`, what an agent said.
 

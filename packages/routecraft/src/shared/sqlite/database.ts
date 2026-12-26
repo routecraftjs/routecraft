@@ -138,7 +138,7 @@ export interface SqliteMigrationFailure {
 
 /** What an operator does about a file that could not be rewritten. */
 export const REWRITE_ADVICE =
-  "It needs free disk space of up to twice the file, and no other process that holds the file locked. The file is unchanged; start again once there is room.";
+  "It needs free space of the size of the file beside it, and as much again in the temporary directory (SQLITE_TMPDIR names another one), and no other process that holds the file locked. The file is unchanged; start again once that is so.";
 
 /** The versioned schema of one store. */
 export interface SqliteSchema {
@@ -256,6 +256,8 @@ export function needsRewrite(
  *
  * Before any of that, the file is checked to be this store's own; one that
  * is not, or that a newer build wrote, is refused.
+ *
+ * A lock is thrown as the driver reports it, so the caller can try again.
  */
 export function migrateSqlite(db: SqliteDatabase, schema: SqliteSchema): void {
   const { schemaVersion, migrations, applicationId, onFailure } = schema;
@@ -294,6 +296,7 @@ export function migrateSqlite(db: SqliteDatabase, schema: SqliteSchema): void {
       // BEGIN itself failed; there is no transaction to roll back.
     }
     if (refusal !== undefined && cause === refusal) throw refusal;
+    if (isSqliteBusy(cause)) throw cause;
     throw onFailure({
       kind: "migrate",
       cause,

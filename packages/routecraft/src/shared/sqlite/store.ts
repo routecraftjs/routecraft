@@ -10,7 +10,7 @@ import {
 } from "./database.ts";
 import type { SqliteDatabase } from "./types.ts";
 
-/** How long a write waits on another connection's lock. */
+/** How long a write, or an open, waits on another connection's lock. */
 const BUSY_TIMEOUT_MS = 5_000;
 
 /** How long an open waits for its turn to rewrite an older file. */
@@ -18,7 +18,7 @@ const REWRITE_WAIT_MS = 120_000;
 
 /** The pauses between two tries at a lock another connection holds. */
 const FIRST_PAUSE_MS = 50;
-const LONGEST_REWRITE_PAUSE_MS = 2_000;
+const LONGEST_OPEN_PAUSE_MS = 2_000;
 const LONGEST_ERASE_PAUSE_MS = 60_000;
 
 /** What {@link openSqliteStore} opens. */
@@ -67,9 +67,9 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
 
   /**
    * Remove what was deleted so far from the write-ahead log too. Call it
-   * after a delete and await it before saying the data is gone.
+   * after a delete and await it.
    *
-   * Calls made together share one run. While another connection still reads
+   * Calls made together share one run, since each waits for the disk. While another connection still reads
    * the log it cannot be emptied: this resolves all the same, logs one
    * warning, and goes on trying in the background, at close, and at the
    * next open.
@@ -77,12 +77,11 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
   erase(): Promise<void> {
     return (this.#erasing ??= Promise.resolve().then(() => {
       this.#erasing = undefined;
-      this.eraseNow();
+      this.#eraseNow();
     }));
   }
 
-  /** {@link erase} without waiting for calls to share it. */
-  eraseNow(): void {
+  #eraseNow(): void {
     if (this.#closed || !this.#logged) return;
     if (this.#emptyLog()) {
       clearTimeout(this.#retry);
@@ -100,7 +99,7 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
     this.#retry = setTimeout(() => {
       this.#retry = undefined;
       this.#pause = Math.min(this.#pause * 2, LONGEST_ERASE_PAUSE_MS);
-      this.eraseNow();
+      this.#eraseNow();
     }, this.#pause);
     this.#retry.unref?.();
   }
@@ -142,22 +141,16 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
 export async function openSqliteStore<
   D extends SqliteDatabase = SqliteDatabase,
 >(options: SqliteStoreOptions): Promise<SqliteStore<D>> {
-  const { driver, path, schema, journal = "wal" } = options;
-  if (options.prepareFile) options.prepareFile();
-  else if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  const { driver, path } = options;
+  if (path !== ":memory:") {
+    if (options.prepareFile) options.prepareFile();
+    else mkdirSync(dirname(path), { recursive: true });
+  }
   const db = new driver.Database(path) as D;
   try {
-    // Set because the drivers disagree: 5 s in better-sqlite3, 0 in bun:sqlite.
-    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    db.exec(`PRAGMA journal_mode = ${journal}`);
-    db.exec("PRAGMA secure_delete = ON");
-    if (typeof schema === "function") schema(db);
-    else {
-      if (path !== ":memory:") await rewriteOlder(db, schema, options);
-      migrateSqlite(db, schema);
-    }
+    await prepareDatabase(db, options);
     const store = new SqliteStore(db, options);
-    store.eraseNow();
+    await store.erase();
     return store;
   } catch (cause) {
     // No store owns the handle yet, and an unclosed one leaves the file locked.
@@ -170,21 +163,46 @@ export async function openSqliteStore<
   }
 }
 
-async function rewriteOlder(
+/**
+ * Set the pragmas, rewrite an older file, and bring the schema up to date.
+ *
+ * Every step is tried again while another connection holds a lock. The
+ * rewrite is not repeated by the instance that did it: its lock is free
+ * before the file says it is rewritten, so two instances could otherwise go
+ * on rewriting in turn.
+ */
+async function prepareDatabase(
   db: SqliteDatabase,
-  schema: SqliteSchema,
-  { path, logger }: SqliteStoreOptions,
+  { path, schema, journal = "wal", logger }: SqliteStoreOptions,
 ): Promise<void> {
-  const until = performance.now() + REWRITE_WAIT_MS;
+  const started = performance.now();
+  let limit = BUSY_TIMEOUT_MS;
+  let rewriting = false;
+  let rewritten = false;
   let waited = false;
   for (let pause = FIRST_PAUSE_MS; ; pause *= 2) {
     try {
-      // Asked again before every try: another instance may have done it.
-      if (!needsRewrite(db, schema)) return;
-      withoutWaiting(db, () => db.exec("VACUUM"));
+      withoutWaiting(db, () => {
+        db.exec(`PRAGMA journal_mode = ${journal}`);
+        db.exec("PRAGMA secure_delete = ON");
+        if (typeof schema === "function") {
+          schema(db);
+          return;
+        }
+        rewriting =
+          !rewritten && path !== ":memory:" && needsRewrite(db, schema);
+        if (rewriting) {
+          limit = REWRITE_WAIT_MS;
+          db.exec("VACUUM");
+          rewriting = false;
+          rewritten = true;
+        }
+        migrateSqlite(db, schema);
+      });
       return;
     } catch (cause) {
-      if (!isSqliteBusy(cause) || performance.now() >= until) {
+      if (!isSqliteBusy(cause) || performance.now() - started >= limit) {
+        if (!rewriting || typeof schema === "function") throw cause;
         throw schema.onFailure({
           kind: "rewrite",
           cause,
@@ -194,7 +212,7 @@ async function rewriteOlder(
         });
       }
     }
-    if (!waited) {
+    if (rewriting && !waited) {
       waited = true;
       (logger ?? defaultLogger()).warn(
         { path },
@@ -202,7 +220,7 @@ async function rewriteOlder(
       );
     }
     await new Promise((resolve) =>
-      setTimeout(resolve, Math.min(pause, LONGEST_REWRITE_PAUSE_MS)),
+      setTimeout(resolve, Math.min(pause, LONGEST_OPEN_PAUSE_MS)),
     );
   }
 }

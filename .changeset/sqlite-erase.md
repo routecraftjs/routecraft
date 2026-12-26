@@ -3,9 +3,10 @@
 "@routecraft/ai": minor
 ---
 
-The SQLite stores overwrite what they delete. A deleted row stayed readable in the freed pages of the file and in its write-ahead log; the session, deferral and telemetry stores now remove it from both, as the credential store did. While another connection reads the file the log cannot be emptied: the store warns once and removes the text as soon as that reader lets go.
+The SQLite stores overwrite what they delete. A deleted row stayed readable in the freed pages of the file and in its write-ahead log; the session, deferral and telemetry stores now remove it from both, as the credential store did. While another connection reads the file the log cannot be emptied: the store warns once and removes the text as soon as that reader lets go. `openSqliteStore()` opens a store of your own the same way, with its pragmas, its schema and the erase.
 
 Breaking:
 
-- The first start rewrites `sessions.db` and `deferrals.db` once, since they can hold text an earlier version deleted. It takes free disk of up to twice each file and waits up to two minutes for another process that holds it. A rewrite that fails stops the start with `AI1012` or `RC5044` and leaves the file as it was. An earlier build refuses the file afterwards.
+- `sessions.db` and `deferrals.db` are rewritten once, the first time this version opens them, since they can hold text an earlier version deleted. It takes free space of the size of the file beside it and as much again in the temporary directory, and waits up to two minutes for another process that is writing. A rewrite that fails leaves the file as it was and fails the open with `AI1012` or `RC5044`: at the start, or on first use for the default session file. An earlier build refuses the file afterwards.
 - Without `deferral.store`, a default deferral file that cannot be used fails the start with `RC5044`. Falling back to memory is for a missing SQLite driver only.
+- `migrateSqlite` is no longer exported. Use `openSqliteStore()`, which runs it.

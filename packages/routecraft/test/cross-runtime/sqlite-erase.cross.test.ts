@@ -4,8 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteCredentialStore } from "../../src/plugins/credentials/sqlite-store.ts";
 import { SqliteDeferralStore } from "../../src/plugins/deferral/sqlite-store.ts";
-import { resolveSqliteDriver } from "../../src/shared/sqlite/driver.ts";
-import type { SqliteDatabase } from "../../src/shared/sqlite/types.ts";
+import {
+  resolveSqliteDriver,
+  type SqliteDriverLoaders,
+} from "../../src/shared/sqlite/driver.ts";
+import type {
+  SqliteDatabase,
+  SqliteDatabaseConstructor,
+} from "../../src/shared/sqlite/types.ts";
 import { SqliteConnection } from "../../src/telemetry/sqlite-connection.ts";
 
 /**
@@ -42,6 +48,30 @@ function hits(path: string): number {
 async function openRaw(path: string): Promise<SqliteDatabase> {
   const { Database } = await resolveSqliteDriver("test");
   return new Database(path);
+}
+
+/** The real driver, with its VACUUM in the hands of the test. */
+async function onVacuum(
+  vacuum: (run: () => void) => void,
+): Promise<SqliteDriverLoaders> {
+  const { Database } = await resolveSqliteDriver("test");
+  const load = async (): Promise<SqliteDatabaseConstructor> =>
+    class {
+      constructor(path: string) {
+        const db = new Database(path);
+        const exec = db.exec.bind(db);
+        db.exec = (sql: string) =>
+          sql === "VACUUM" ? vacuum(() => exec(sql)) : exec(sql);
+        return db;
+      }
+    } as unknown as SqliteDatabaseConstructor;
+  return { bun: load, node: load };
+}
+
+function fullDisk(): Promise<SqliteDriverLoaders> {
+  return onVacuum(() => {
+    throw new Error("database or disk is full");
+  });
 }
 
 async function settledDeferral(store: SqliteDeferralStore): Promise<void> {
@@ -162,6 +192,64 @@ describe("deleted text (cross-runtime)", () => {
       user_version: 6,
     });
     db.close();
+  });
+
+  /**
+   * @case There is no room to rewrite an older file
+   * @preconditions A deferral file at schema version 5 whose freed pages hold a known word, opened with a driver whose VACUUM reports a full disk
+   * @expectedResult The open fails with RC5044 and leaves the file at version 5, so the next open rewrites it
+   */
+  test("fails the open when the file cannot be rewritten", async () => {
+    const path = join(scratch, "older-full.db");
+    const first = await SqliteDeferralStore.open({ path });
+    await settledDeferral(first);
+    await first.close();
+    await age(path, 5);
+
+    await expect(
+      SqliteDeferralStore.open({ path, loaders: await fullDisk() }),
+    ).rejects.toMatchObject({
+      rc: "RC5044",
+      message: expect.stringMatching(/temporary directory/),
+    });
+    const db = await openRaw(path);
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: 5,
+    });
+    db.close();
+    const store = await SqliteDeferralStore.open({ path });
+    expect(hits(path)).toBe(0);
+    await store.close();
+  });
+
+  /**
+   * @case Another instance takes the lock between the rewrite and its mark
+   * @preconditions A deferral file at schema version 5, and a driver that lets a second connection take the write lock right after the VACUUM
+   * @expectedResult The open waits for the lock, rewrites the file once, and succeeds
+   */
+  test("does not repeat its own rewrite", async () => {
+    const path = join(scratch, "older-two.db");
+    const first = await SqliteDeferralStore.open({ path });
+    await settledDeferral(first);
+    await first.close();
+    await age(path, 5);
+    const other = await openRaw(path);
+    const rewrites = vi.fn(() => {
+      other.exec("BEGIN IMMEDIATE");
+      setTimeout(() => other.exec("ROLLBACK"), 100);
+    });
+
+    const store = await SqliteDeferralStore.open({
+      path,
+      loaders: await onVacuum((run) => {
+        run();
+        rewrites();
+      }),
+    });
+    expect(rewrites).toHaveBeenCalledTimes(1);
+    expect(hits(path)).toBe(0);
+    other.close();
+    await store.close();
   });
 
   /**

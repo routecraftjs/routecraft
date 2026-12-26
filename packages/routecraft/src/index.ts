@@ -958,7 +958,6 @@ export {
 export {
   describeSqliteFile,
   isSqliteBusy,
-  migrateSqlite,
   resolveDatabasePath,
   REWRITE_ADVICE,
   SQLITE_APPLICATION_IDS,

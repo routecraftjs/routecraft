@@ -115,11 +115,7 @@ export class SqliteCredentialStore implements CredentialStore {
         driver,
         path,
         journal: "delete",
-        prepareFile: () => {
-          if (path !== ":memory:") {
-            prepareFile(path, options.sealer !== undefined);
-          }
-        },
+        prepareFile: () => prepareFile(path, options.sealer !== undefined),
         schema: {
           schemaVersion: SCHEMA_VERSION,
           migrations: MIGRATIONS,
@@ -137,9 +133,7 @@ export class SqliteCredentialStore implements CredentialStore {
               });
             }
             return rcError("RC5070", failure.cause, {
-              message: isSqliteBusy(failure.cause)
-                ? `The credential store at ${path} is locked by another process.`
-                : "Failed to migrate the credential store schema.",
+              message: "Failed to migrate the credential store schema.",
             });
           },
         },

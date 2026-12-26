@@ -67,7 +67,7 @@ export const DEFAULT_DEFERRAL_DB_PATH = ".routecraft/deferrals.db";
  * Names this subsystem in the absent-peer error, so a Node deployment
  * missing `better-sqlite3` reads which feature asked for it.
  */
-const SQLITE_CONSUMER = "deferral store (sqlite)";
+export const DEFERRAL_SQLITE_CONSUMER = "deferral store (sqlite)";
 
 /**
  * Schema version this build writes. Bumped whenever
@@ -241,7 +241,10 @@ export class SqliteDeferralStore implements DeferralStore {
     loaders?: SqliteDriverLoaders;
     logger?: Pick<Logger, "warn">;
   }): Promise<SqliteDeferralStore> {
-    const driver = await resolveSqliteDriver(SQLITE_CONSUMER, options.loaders);
+    const driver = await resolveSqliteDriver(
+      DEFERRAL_SQLITE_CONSUMER,
+      options.loaders,
+    );
     const path = resolveDatabasePath(options.path);
     try {
       const store = await openSqliteStore({
