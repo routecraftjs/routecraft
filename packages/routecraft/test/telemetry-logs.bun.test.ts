@@ -24,6 +24,7 @@ import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
 import { MeterRecorder } from "../src/telemetry/meter.ts";
 import { SqliteLogWriter } from "../src/telemetry/sqlite-log-writer.ts";
 import { LogStoreSink, lineSerializer } from "../src/telemetry/log-sink.ts";
+import { ContextOrder } from "../src/order.ts";
 import { readRecords } from "../src/telemetry/records.ts";
 
 let dir: string;
@@ -542,7 +543,7 @@ describe("a store that cannot keep up", () => {
         isExchangeExcluded: () => false,
         spanOf: () => undefined,
       },
-      lineSerializer("info", []),
+      lineSerializer("info", [], () => new ContextOrder().log()),
     );
     return { sink, writer, connection, warnings, dropped: () => counts };
   }
@@ -694,7 +695,10 @@ describe("a store that cannot keep up", () => {
       60_000,
     );
     connection.db.exec("DROP TABLE logs");
-    writer.write({ line: '{"@@level":"info","@@timestamp":"x"}' });
+    writer.write({
+      line: '{"@@level":"info","@@timestamp":"x"}',
+      sortKey: "x",
+    });
     writer.close();
     connection.close();
     expect(meter.drain()).toMatchObject([
@@ -765,7 +769,7 @@ describe("reading log lines and events", () => {
   /**
    * @case Log lines and events come back as one list, newest first, paged without gaps or repeats
    * @preconditions Lines and events interleaved, several in one millisecond, read three at a time
-   * @expectedResult The pages joined equal the one-page read; within a millisecond log lines come first; the last page has no cursor
+   * @expectedResult The pages joined equal the one-page read; rows without a sort key stand level within a millisecond, log lines first; the last page has no cursor
    */
   test("merges both kinds and pages them", async () => {
     const rows = (prefix: string): Row[] =>
@@ -993,6 +997,7 @@ describe("reading log lines and events", () => {
       db: db as never,
       kinds: ["log"] as const,
       eventIdColumn: () => "exchange_id",
+      sortKeys: { events: true, logs: true, exchanges: true },
       closed: () => false,
     };
     let turns = 0;

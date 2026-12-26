@@ -14,6 +14,7 @@ import {
   countExchanges,
   exchangeColumns,
   exchangeWhere,
+  startedWithin,
   toExchangeRecord,
   type ExchangeRow,
   type ExchangeShape,
@@ -31,11 +32,17 @@ import type {
   TelemetryJourneyDetail,
   TelemetryJourneyQuery,
 } from "./journey-types.ts";
-import { readJourney, readJourneys, type JourneyStore } from "./journeys.ts";
+import {
+  isLaterRun,
+  readJourney,
+  readJourneys,
+  type JourneyStore,
+} from "./journeys.ts";
 import type { TelemetryPage } from "./page.ts";
 import { isoTime, pageLimit, positiveInt, zonedMs } from "./query-values.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 import { readRecords } from "./records.ts";
+import { sortKeyOf, type SortKeyShape } from "./sort-key.ts";
 import { DEFAULT_TELEMETRY_DB_PATH } from "./sqlite-connection.ts";
 import {
   mergeInto,
@@ -560,10 +567,12 @@ export class SqliteTelemetryReader implements TelemetryReader {
       query.total === false ? { items: [] } : { items: [], total: 0 };
     if (!this.shape.exchanges) return none;
     const limit = pageLimit(query.limit);
+    const within = startedWithin(this.journeyStore(), query);
     const matched = exchangeWhere(query, this.shape);
     if (matched === undefined) return none;
+    const conditions = [...matched.where, ...within.where];
     const filter =
-      matched.where.length > 0 ? `WHERE ${matched.where.join(" AND ")}` : "";
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     const scope = exchangeScope(query);
     // (id, context_id) is the row key: one exchange id can recur in a second
     // context after a restart, at the same instant.
@@ -572,7 +581,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
         ? undefined
         : decodeExchangeCursor(query.cursor, scope);
     // One walk of the index per status: over several at once it is not in
-    // time order, and SQLite sorts every match.
+    // list order, and SQLite sorts every match.
     const branches =
       matched.lead === "status"
         ? [...new Set([query.status!].flat())].map((status) =>
@@ -581,16 +590,23 @@ export class SqliteTelemetryReader implements TelemetryReader {
         : [matched];
     // The page is picked before its columns are read: SQLite computes every
     // selected column of every match when it has to sort them.
-    const newestFirst = "ORDER BY started_at DESC, id DESC, context_id DESC";
+    const sortKey = sortKeyOf("exchanges", this.shape.sortKeys.exchanges);
+    const newestFirst = `ORDER BY ${sortKey} DESC, id DESC, context_id DESC`;
     const page = this.db.prepare(
-      `SELECT ${exchangeColumns(this.shape)} FROM exchanges
+      `SELECT ${sortKey} AS sortKey, ${exchangeColumns(this.shape)} FROM exchanges
        WHERE rowid IN (${branches
          .map(({ where }) => {
            const terms = [
              // Always true: with no term to search on, SQLite sorts the whole
-             // table instead of walking the index on started_at.
-             ...(where.length > 0 ? where : ["started_at >= ''"]),
-             ...(before ? ["(started_at, id, context_id) < (?, ?, ?)"] : []),
+             // table instead of walking the index in order.
+             ...(conditions.length > 0
+               ? [...where, ...within.where]
+               : [`${sortKey} >= ''`]),
+             ...(before
+               ? [
+                   `${sortKey} <= ? AND (${sortKey}, id, context_id) < (?, ?, ?)`,
+                 ]
+               : []),
            ];
            return `SELECT * FROM (SELECT rowid FROM exchanges
              WHERE ${terms.join(" AND ")} ${newestFirst} LIMIT ?)`;
@@ -601,14 +617,15 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const pageParams = [
       ...branches.flatMap(({ params }) => [
         ...params,
-        ...(before ?? []),
+        ...within.params,
+        ...(before ? [before[0], ...before] : []),
         limit + 1,
       ]),
       limit + 1,
     ];
     if (query.cursor !== undefined || query.total === false) {
       return this.pageOf(
-        page.all(...pageParams) as ExchangeRow[],
+        page.all(...pageParams) as ListedExchange[],
         limit,
         scope,
       );
@@ -617,10 +634,10 @@ export class SqliteTelemetryReader implements TelemetryReader {
     // from while a writer keeps adding rows.
     this.db.exec("BEGIN");
     try {
-      const rows = page.all(...pageParams) as ExchangeRow[];
+      const rows = page.all(...pageParams) as ListedExchange[];
       const { n } = this.db
         .prepare(`SELECT COUNT(*) AS n FROM exchanges ${filter}`)
-        .get(...matched.params) as { n: number };
+        .get(...matched.params, ...within.params) as { n: number };
       return { ...this.pageOf(rows, limit, scope), total: n };
     } finally {
       this.db.exec("COMMIT");
@@ -628,17 +645,22 @@ export class SqliteTelemetryReader implements TelemetryReader {
   }
 
   private pageOf(
-    rows: ExchangeRow[],
+    rows: ListedExchange[],
     limit: number,
     scope: CursorScope,
   ): TelemetryPage<TelemetryExchangeRecord> {
-    const items = rows.slice(0, limit).map(toExchangeRecord);
-    const last = items[items.length - 1];
+    const listed = rows.slice(0, limit);
+    const items = listed.map((row) => {
+      const stored: ExchangeRow & { sortKey?: string } = { ...row };
+      delete stored.sortKey;
+      return toExchangeRecord(stored);
+    });
+    const last = listed[listed.length - 1];
     return rows.length > limit && last
       ? {
           items,
           next: encodeCursor(
-            JSON.stringify([last.startedAt, last.id, last.contextId]),
+            JSON.stringify([last.sortKey, last.id, last.contextId]),
             scope,
           ),
         }
@@ -676,20 +698,25 @@ export class SqliteTelemetryReader implements TelemetryReader {
 
   exchange(id: string, contextId?: string): TelemetryExchangeRecord | null {
     if (!this.shape.exchanges) return null;
-    const row = (
-      contextId === undefined
-        ? this.statement(
-            "exchange",
-            `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?
-             ORDER BY started_at DESC LIMIT 1`,
-          ).get(id)
-        : this.statement(
-            "exchangeInContext",
-            `SELECT ${exchangeColumns(this.shape)} FROM exchanges
-             WHERE id = ? AND context_id = ?`,
-          ).get(id, contextId)
-    ) as ExchangeRow | undefined;
-    return row ? toExchangeRecord(row) : null;
+    if (contextId !== undefined) {
+      const row = this.statement(
+        "exchangeInContext",
+        `SELECT ${exchangeColumns(this.shape)} FROM exchanges
+         WHERE id = ? AND context_id = ?`,
+      ).get(id, contextId) as ExchangeRow | undefined;
+      return row ? toExchangeRecord(row) : null;
+    }
+    const rows = this.statement(
+      "exchange",
+      `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?`,
+    ).all(id) as ExchangeRow[];
+    return rows
+      .map(toExchangeRecord)
+      .reduce<TelemetryExchangeRecord | null>(
+        (latest, row) =>
+          latest === null || isLaterRun(row, latest) ? row : latest,
+        null,
+      );
   }
 
   steps(exchangeId: string, contextId?: string): TelemetryStep[] {
@@ -715,6 +742,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
           ...(this.shape.logs ? (["log"] as const) : []),
           ...(this.shape.events ? (["event"] as const) : []),
         ],
+        sortKeys: this.shape.sortKeys,
         eventIdColumn: (kind) => this.idColumn(kind),
         closed: () => this.closed,
       },
@@ -1234,6 +1262,9 @@ interface StoreShape extends ExchangeShape {
   readonly logs: boolean;
 }
 
+/** An exchange row with its place in the list. */
+type ListedExchange = ExchangeRow & { readonly sortKey: string };
+
 const CALLER_COLUMNS = [
   "principal_subject",
   "principal_issuer",
@@ -1264,6 +1295,11 @@ function readShape(db: SqliteDatabase): StoreShape {
       : new Set();
   const eventColumns = columns("events");
   const exchange = columns("exchanges");
+  const sortKeys: SortKeyShape = {
+    events: eventColumns.has("sort_key"),
+    logs: columns("logs").has("sort_key"),
+    exchanges: exchange.has("sort_key"),
+  };
   return {
     events: tables.has("events"),
     routes: tables.has("routes"),
@@ -1277,6 +1313,7 @@ function readShape(db: SqliteDatabase): StoreShape {
     exchangeTags: tables.has("exchange_tags"),
     rollups: tables.has("rollups"),
     logs: tables.has("logs"),
+    sortKeys,
   };
 }
 
@@ -1305,7 +1342,7 @@ function escapeLike(s: string): string {
  */
 function exchangeScope(query: TelemetryExchangeQuery): CursorScope {
   return cursorScope(
-    "telemetry.exchanges",
+    "telemetry.exchanges@2",
     query.routeId,
     typeof query.status === "object"
       ? JSON.stringify(query.status)

@@ -1,4 +1,5 @@
 import { port } from "./kernel/port.ts";
+import type { Stamp } from "./order.ts";
 import type { LogBindings, Logger, LogLevel } from "./logger.ts";
 
 /** What a plugin that stores log lines provides through {@link LOG_SINK}. */
@@ -10,8 +11,13 @@ export interface LogSink {
    *
    * @param redact - The redaction paths of the context's root logger when
    *   Routecraft built it, undefined for an application's own logger
+   * @param stamp - Stamps a line written now with its time and its place
+   *   among the context's events
    */
-  open(redact: readonly string[] | undefined): Logger | undefined;
+  open(
+    redact: readonly string[] | undefined,
+    stamp: () => Stamp,
+  ): Logger | undefined;
 }
 
 /**

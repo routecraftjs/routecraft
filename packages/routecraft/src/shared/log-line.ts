@@ -90,9 +90,15 @@ export class LineFormat {
    * One line, ending in a line break. Takes what a level of the logger
    * takes, and an error where the fields go, as callers without types do.
    *
+   * @param time - The line's time as it is written, now by default
    * @throws When a field cannot be read and the shape is strict
    */
-  line(level: LogLevel, first: unknown, second?: unknown): string {
+  line(
+    level: LogLevel,
+    first: unknown,
+    second?: unknown,
+    time: string = this.#shape.now(),
+  ): string {
     let fields: LogBindings = {};
     let message = second;
     if (first instanceof Error) fields = { err: first };
@@ -101,14 +107,15 @@ export class LineFormat {
     } else message = first ?? second;
     message ??= this.#messageOf(fields);
 
-    if (this.#bound.clashes) return this.#lineOnce(level, fields, message);
+    if (this.#bound.clashes)
+      return this.#lineOnce(level, fields, message, time);
     let own = "";
     for (const key in fields) {
-      if (this.#has(key)) return this.#lineOnce(level, fields, message);
+      if (this.#has(key)) return this.#lineOnce(level, fields, message, time);
       own += this.#part(fields, key);
     }
-    const { levelKey, timeKey, now } = this.#shape;
-    return `{"${levelKey}":"${level}","${timeKey}":${now()}${this.#bound.text}${own}${this.#message(message)}}\n`;
+    const { levelKey, timeKey } = this.#shape;
+    return `{"${levelKey}":"${level}","${timeKey}":${time}${this.#bound.text}${own}${this.#message(message)}}\n`;
   }
 
   #has(key: string): boolean {
@@ -122,11 +129,16 @@ export class LineFormat {
   }
 
   /** The line, when a key is given more than once: the last one stands. */
-  #lineOnce(level: LogLevel, fields: LogBindings, message: unknown): string {
-    const { levelKey, timeKey, now, messageKey } = this.#shape;
+  #lineOnce(
+    level: LogLevel,
+    fields: LogBindings,
+    message: unknown,
+    time: string,
+  ): string {
+    const { levelKey, timeKey, messageKey } = this.#shape;
     const parts = new Map([
       [levelKey, `,"${levelKey}":"${level}"`],
-      [timeKey, `,"${timeKey}":${now()}`],
+      [timeKey, `,"${timeKey}":${time}`],
     ]);
     const put = (key: string, part: string): void => {
       if (part !== "") parts.set(key, part);
