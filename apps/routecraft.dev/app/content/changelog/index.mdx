@@ -10,91 +10,93 @@ Routecraft is in active development -- APIs may change between minor versions.
 
 ---
 
-## v0.8.0 <Badge color="gray">In development</Badge>
+## [v0.8.0](https://github.com/routecraftjs/routecraft/releases/tag/v0.8.0) <Badge color="yellow">Pre-release</Badge>
 
-This section covers every change since the v0.7.2 release. 0.8.0 is the plugin release: everything Routecraft ships beyond the route grammar is a plugin built on the same sockets a third party uses, direct endpoints, retries, caching, authentication and deferral included. Routes built from the DSL are unchanged. The [migration guide](/docs/next/migrating/0.7-to-0.8) lists every breaking change with its fix.
+*December 2026*
+
+This section covers every change since the v0.7.2 release. 0.8.0 is the plugin release: everything Routecraft ships beyond the route grammar is a plugin built on the same sockets a third party uses, direct endpoints, retries, caching, authentication and deferral included. Routes built from the DSL are unchanged. The [migration guide](/docs/migrating/0.7-to-0.8) lists every breaking change with its fix.
 
 ### Core <Badge color="red">Breaking</Badge>
 
-- **Plugins are descriptors** -- `CraftPlugin`, `apply(ctx)` and `teardown(ctx, info)` are removed. A plugin is `definePlugin({ id, bind, start, stop })` and never receives the `CraftContext`; one still shaped with `apply` is refused with `RC1117`. See [plugins](/docs/next/migrating/0.7-to-0.8#1-plugins).
-- **`craft.config.ts` default-exports `defineProject(...)`** -- `defineConfig`, a plain default-exported object and the `craftConfig` named export are refused with `RC1120`. `telemetry()` is the `telemetry` key or `telemetryPlugin()`. See [the project export](/docs/next/migrating/0.7-to-0.8#19-project-export).
-- **`ex.principal` is `ex.auth.principal`** -- the principal is the auth plugin's facet; code holding a plain `Exchange` reads `principalOf(exchange)`. See [principal](/docs/next/migrating/0.7-to-0.8#2-principal).
-- **`registerDsl` is removed, and shared store keys are ports** -- route methods come from a plugin's `steps`, and state one plugin hands another is a typed `port<T>()`. See [steps](/docs/next/migrating/0.7-to-0.8#4-steps) and [ports](/docs/next/migrating/0.7-to-0.8#5-ports).
-- **Route visibility** -- `.visibility('public' | 'hidden' | 'internal')` replaces `direct({ internal: true })` on any source. A plugin's routes default to hidden, so the ops listing, OpenAPI and the agent catalogue leave them out, and a plugin route yields to an application route of the same id. See [visibility](/docs/next/migrating/0.7-to-0.8#27-visibility).
-- **`remotes` is removed** -- one instance reaches another over MCP: the sharing instance serves its routes with `mcp()`, the calling one names it under `mcp.clients` and proxies its tools with a route. `remotesPlugin`, the `REMOTES` port, `Remote(<name>)` and `RC5062` to `RC5064` go with it, and `OPS` and `DIRECT` move to `@2`. See [remotes](/docs/next/migrating/0.7-to-0.8#26-remotes).
-- **`bearerChallenge({ requestUrl })` is `({ resourceUrl })`** -- `resourceMetadataUrlFor(url)` is `({ resourceUrl })` too, and `@routecraft/routecraft` and `@routecraft/ai` upgrade together. See [challenge helpers](/docs/next/migrating/0.7-to-0.8#34-resource-url).
-- **Logging** -- `.log()` takes a level and a message, the `logger` export and `log()` / `debug()` are removed, and `defineProject({ logger })` sets the logger. `LOG_PRETTY` replaces `PINO_PRETTY`, pino and `pino-pretty` are no longer needed (a pino logger still [plugs in](/docs/next/reference/configuration#using-pino)), and a route's start and stop are logged at `debug`. See [logging](/docs/next/migrating/0.7-to-0.8#17-logging).
-- **A run ends in one language** -- `outcome.value`, `drop`, `defer`, `refuse` and `fail` replace `recovery`, an `.error()` that returns nothing passes the error on, a dropped HTTP request answers 204, and a refused run ends as `route:exchange:refused`. See [how a run ends](/docs/next/migrating/0.7-to-0.8#35-outcomes).
-- **The defer contract** -- `.defer({ schema })` is `.defer({ input })`, a resume request is `{ token, input }`, and `ex.deferral.result` is `ex.deferral.input`. A step or adapter that defers declares it. See [the defer contract](/docs/next/migrating/0.7-to-0.8#18-defer-contract).
-- **Parked deferrals are re-asked once** -- the continuation digest covers more of the route and no longer moves with Routecraft's own source, so a deferral parked on 0.7 is refused with `RC5048` on its first resume. A custom `DeferralStore` fences its claims. See [step identity](/docs/next/migrating/0.7-to-0.8#16-step-identity) and [deferral stores](/docs/next/migrating/0.7-to-0.8#6-deferral-store).
-- **Events carry ids, and bodies only on request** -- `details.exchange` is gone from every event; read `details.exchangeId`, and subscribe with `{ snapshots: true }` to read `details._snapshot`. See [event bodies](/docs/next/migrating/0.7-to-0.8#20-event-bodies).
-- **A failed split child fails the aggregate** -- a child that fails with nothing handling it fails the parent at `.aggregate()` instead of being left out of a shorter result. See [split child failure](/docs/next/migrating/0.7-to-0.8#22-split-child-failure).
-- **Credentials stay out of storage** -- an API key the `http()` mount verified is no longer on the exchange, and a parked exchange is stored without `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key` or any plugin's `secretHeaders`. See [event bodies](/docs/next/migrating/0.7-to-0.8#20-event-bodies).
-- **Internal names left the entry** -- the test-override and runtime helpers tagged `@internal` moved to `@routecraft/routecraft/internal`, which carries no compatibility promise. See [the defer contract](/docs/next/migrating/0.7-to-0.8#18-defer-contract).
-- **The correlation id is engine-owned** -- `.header()` refuses `routecraft.correlation_id`, `.correlate()` re-stamps it, and `event()` continues the causing journey. See [journeys](/docs/next/migrating/0.7-to-0.8#10-journeys).
+- **Plugins are descriptors** -- `CraftPlugin`, `apply(ctx)` and `teardown(ctx, info)` are removed. A plugin is `definePlugin({ id, bind, start, stop })` and never receives the `CraftContext`; one still shaped with `apply` is refused with `RC1117`. See [plugins](/docs/migrating/0.7-to-0.8#1-plugins).
+- **`craft.config.ts` default-exports `defineProject(...)`** -- `defineConfig`, a plain default-exported object and the `craftConfig` named export are refused with `RC1120`. `telemetry()` is the `telemetry` key or `telemetryPlugin()`. See [the project export](/docs/migrating/0.7-to-0.8#19-project-export).
+- **`ex.principal` is `ex.auth.principal`** -- the principal is the auth plugin's facet; code holding a plain `Exchange` reads `principalOf(exchange)`. See [principal](/docs/migrating/0.7-to-0.8#2-principal).
+- **`registerDsl` is removed, and shared store keys are ports** -- route methods come from a plugin's `steps`, and state one plugin hands another is a typed `port<T>()`. See [steps](/docs/migrating/0.7-to-0.8#4-steps) and [ports](/docs/migrating/0.7-to-0.8#5-ports).
+- **Route visibility** -- `.visibility('public' | 'hidden' | 'internal')` replaces `direct({ internal: true })` on any source. A plugin's routes default to hidden, so the ops listing, OpenAPI and the agent catalogue leave them out, and a plugin route yields to an application route of the same id. See [visibility](/docs/migrating/0.7-to-0.8#27-visibility).
+- **`remotes` is removed** -- one instance reaches another over MCP: the sharing instance serves its routes with `mcp()`, the calling one names it under `mcp.clients` and proxies its tools with a route. `remotesPlugin`, the `REMOTES` port, `Remote(<name>)` and `RC5062` to `RC5064` go with it, and `OPS` and `DIRECT` move to `@2`. See [remotes](/docs/migrating/0.7-to-0.8#26-remotes).
+- **`bearerChallenge({ requestUrl })` is `({ resourceUrl })`** -- `resourceMetadataUrlFor(url)` is `({ resourceUrl })` too, and `@routecraft/routecraft` and `@routecraft/ai` upgrade together. See [challenge helpers](/docs/migrating/0.7-to-0.8#34-resource-url).
+- **Logging** -- `.log()` takes a level and a message, the `logger` export and `log()` / `debug()` are removed, and `defineProject({ logger })` sets the logger. `LOG_PRETTY` replaces `PINO_PRETTY`, pino and `pino-pretty` are no longer needed (a pino logger still [plugs in](/docs/reference/configuration#using-pino)), and a route's start and stop are logged at `debug`. See [logging](/docs/migrating/0.7-to-0.8#17-logging).
+- **A run ends in one language** -- `outcome.value`, `drop`, `defer`, `refuse` and `fail` replace `recovery`, an `.error()` that returns nothing passes the error on, a dropped HTTP request answers 204, and a refused run ends as `route:exchange:refused`. See [how a run ends](/docs/migrating/0.7-to-0.8#35-outcomes).
+- **The defer contract** -- `.defer({ schema })` is `.defer({ input })`, a resume request is `{ token, input }`, and `ex.deferral.result` is `ex.deferral.input`. A step or adapter that defers declares it. See [the defer contract](/docs/migrating/0.7-to-0.8#18-defer-contract).
+- **Parked deferrals are re-asked once** -- the continuation digest covers more of the route and no longer moves with Routecraft's own source, so a deferral parked on 0.7 is refused with `RC5048` on its first resume. A custom `DeferralStore` fences its claims. See [step identity](/docs/migrating/0.7-to-0.8#16-step-identity) and [deferral stores](/docs/migrating/0.7-to-0.8#6-deferral-store).
+- **Events carry ids, and bodies only on request** -- `details.exchange` is gone from every event; read `details.exchangeId`, and subscribe with `{ snapshots: true }` to read `details._snapshot`. See [event bodies](/docs/migrating/0.7-to-0.8#20-event-bodies).
+- **A failed split child fails the aggregate** -- a child that fails with nothing handling it fails the parent at `.aggregate()` instead of being left out of a shorter result. See [split child failure](/docs/migrating/0.7-to-0.8#22-split-child-failure).
+- **Credentials stay out of storage** -- an API key the `http()` mount verified is no longer on the exchange, and a parked exchange is stored without `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key` or any plugin's `secretHeaders`. See [event bodies](/docs/migrating/0.7-to-0.8#20-event-bodies).
+- **Internal names left the entry** -- the test-override and runtime helpers tagged `@internal` moved to `@routecraft/routecraft/internal`, which carries no compatibility promise. See [the defer contract](/docs/migrating/0.7-to-0.8#18-defer-contract).
+- **The correlation id is engine-owned** -- `.header()` refuses `routecraft.correlation_id`, `.correlate()` re-stamps it, and `event()` continues the causing journey. See [journeys](/docs/migrating/0.7-to-0.8#10-journeys).
 
 ### Core
 
-- **Ports, hooks and facets** -- plugins share values through versioned ports, add hooks to the slots of the fixed chain, declare typed builder steps, and expose a facet on the exchange. A plugin can replace what fills `.authorize()`, the resilience operations and the cache store. See [plugins](/docs/next/advanced/plugins).
-- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/next/migrating/0.7-to-0.8#36-what-is-new-in-080).
-- **`servers.<name>.publicOrigin`** -- a server behind a proxy that ends TLS names its public address in OAuth metadata and 401 challenges. See [serversPlugin](/docs/next/reference/plugins/serversplugin#options).
-- **`auth:rejected` says why** -- the event carries a bounded `code` and `claim` for a refused JWT, never the token or the verifier's message. See [events](/docs/next/reference/events).
+- **Ports, hooks and facets** -- plugins share values through versioned ports, add hooks to the slots of the fixed chain, declare typed builder steps, and expose a facet on the exchange. A plugin can replace what fills `.authorize()`, the resilience operations and the cache store. See [plugins](/docs/advanced/plugins).
+- **Journeys** -- every exchange a hand-off produces records the exchange that caused it, events and log lines carry it, and W3C trace context crosses the `http()`, ops and MCP doors. See [what is new](/docs/migrating/0.7-to-0.8#36-what-is-new-in-080).
+- **`servers.<name>.publicOrigin`** -- a server behind a proxy that ends TLS names its public address in OAuth metadata and 401 challenges. See [serversPlugin](/docs/reference/plugins/serversplugin#options).
+- **`auth:rejected` says why** -- the event carries a bounded `code` and `claim` for a refused JWT, never the token or the verifier's message. See [events](/docs/reference/events).
 - **An error can become a deferral** -- `outcome.defer()` in an `.error()` handler, or a plugin's `error` hook, parks the failing exchange instead of ending it, and `route:exchange:denied` announces a deferral settled as denied.
-- **Parked runs by deadline** -- `continuations.listByDeadline()` starts with the run that expires first, and `continuations.pending()` counts the waiting ones. A custom `DeferralStore` implements `listByDeadline`. See [plugins](/docs/next/reference/plugins).
+- **Parked runs by deadline** -- `continuations.listByDeadline()` starts with the run that expires first, and `continuations.pending()` counts the waiting ones. A custom `DeferralStore` implements `listByDeadline`. See [plugins](/docs/reference/plugins).
 - **Bytes survive a deferral** -- a `Buffer` or `Uint8Array` in the body or headers is stored and revived, so a mail message with attachments and an agent prompted with a file can defer.
 - **`.validate()` can refuse the caller** -- a validator that returns or throws `outcome.refuse(reason, { kind })` ends the run as refused (`RC5068`), and the door that dispatched the route answers with the kind and the reason instead of a 500.
 - **`.cache({ when })`** -- a per-exchange condition beside `key`; `false` skips the read and the write and emits `route:cache:bypassed`. The default key folds in `routecraft.cache.discriminator` when a source sets it, so every default-key entry misses once after the upgrade.
 - **Types** -- `direct<T>()` types a source without a schema, `.to()` infers the body into a fetch-only adapter's callbacks, the brand guards such as `isRoutecraftError` narrow, a function `path` on `file()` as a source is a compile error, and `routes(a, b, c)` registers all three.
-- **Telemetry reader** -- `openTelemetryReader()` and the `TELEMETRY` port read the telemetry store read-only, with typed filters and cursor pages, and `telemetry.sqlite.exclude` leaves the exchanges of chosen routes out of it. See [monitoring](/docs/next/introduction/monitoring#reading-the-store).
+- **Telemetry reader** -- `openTelemetryReader()` and the `TELEMETRY` port read the telemetry store read-only, with typed filters and cursor pages, and `telemetry.sqlite.exclude` leaves the exchanges of chosen routes out of it. See [monitoring](/docs/introduction/monitoring#reading-the-store).
 - **`isTransient(error)`** -- the rule `.retry()` and `.circuitBreaker()` apply by default is exported, and `route:retry:stopped` says why a retry stopped.
 
 ### AI & MCP <Badge color="red">Breaking</Badge>
 
-- **`agent()` and `mcp()` need their plugin** -- an inline `agent({ ... })` needs `agent: {}` and a call to a remote tool by URL needs `mcp: {}`. See [required plugins](/docs/next/migrating/0.7-to-0.8#21-required-plugins).
-- **A cut-off model call fails** -- a call the provider ends on its output limit or content filter before the model produced anything fails with `AI1020` instead of returning an empty answer, and the default `maxTokens` of 1024 is not sent when `reasoning` asks the model to think. See [model outcomes](/docs/next/migrating/0.7-to-0.8#23-model-outcomes).
+- **`agent()` and `mcp()` need their plugin** -- an inline `agent({ ... })` needs `agent: {}` and a call to a remote tool by URL needs `mcp: {}`. See [required plugins](/docs/migrating/0.7-to-0.8#21-required-plugins).
+- **A cut-off model call fails** -- a call the provider ends on its output limit or content filter before the model produced anything fails with `AI1020` instead of returning an empty answer, and the default `maxTokens` of 1024 is not sent when `reasoning` asks the model to think. See [model outcomes](/docs/migrating/0.7-to-0.8#23-model-outcomes).
 - **`llm()` sends an empty `user:` as given** -- the body is used only when `user` is absent, as `agent()` already does.
-- **A route proxies a remote MCP server** -- `mcpPlugin({ proxy })` and its `guard` are removed; `.from(mcp({ proxy: 'server:*' }))` re-exposes a client's tools behind the chain every route has. See [MCP proxy routes](/docs/next/migrating/0.7-to-0.8#8-mcp-proxy-route).
-- **Invalid plugin options are `RC5003`** -- `mcpPlugin()` and `llmPlugin()` threw a `TypeError` for an invalid option; code that caught one tests `err.rc`. See [coded errors](/docs/next/migrating/0.7-to-0.8#25-coded-errors).
-- **A remote MCP server is reached over `https`** -- a client on plain `http` to a host that is not loopback sets `allowHttp: true`. See [MCP outbound](/docs/next/migrating/0.7-to-0.8#15-mcp-outbound).
-- **Declared fn ids are checked** -- in a project that augments `FnRegistry`, an undeclared name in `tools([...])` no longer compiles. See [typed fn ids](/docs/next/migrating/0.7-to-0.8#31-typed-fn-ids).
-- **An editor turn's body is the prompt text**, and an MCP tool call's arguments ride in `_snapshot`. See [ACP turn body](/docs/next/migrating/0.7-to-0.8#7-acp-turn-body) and [tool call arguments](/docs/next/migrating/0.7-to-0.8#14-mcp-tool-called-args).
+- **A route proxies a remote MCP server** -- `mcpPlugin({ proxy })` and its `guard` are removed; `.from(mcp({ proxy: 'server:*' }))` re-exposes a client's tools behind the chain every route has. See [MCP proxy routes](/docs/migrating/0.7-to-0.8#8-mcp-proxy-route).
+- **Invalid plugin options are `RC5003`** -- `mcpPlugin()` and `llmPlugin()` threw a `TypeError` for an invalid option; code that caught one tests `err.rc`. See [coded errors](/docs/migrating/0.7-to-0.8#25-coded-errors).
+- **A remote MCP server is reached over `https`** -- a client on plain `http` to a host that is not loopback sets `allowHttp: true`. See [MCP outbound](/docs/migrating/0.7-to-0.8#15-mcp-outbound).
+- **Declared fn ids are checked** -- in a project that augments `FnRegistry`, an undeclared name in `tools([...])` no longer compiles. See [typed fn ids](/docs/migrating/0.7-to-0.8#31-typed-fn-ids).
+- **An editor turn's body is the prompt text**, and an MCP tool call's arguments ride in `_snapshot`. See [ACP turn body](/docs/migrating/0.7-to-0.8#7-acp-turn-body) and [tool call arguments](/docs/migrating/0.7-to-0.8#14-mcp-tool-called-args).
 
 ### AI & MCP
 
 - **`tools/list` follows `.authorize()`** -- a caller is shown only the tools whose route admits them; `tools/call` is gated as before.
 - **MCP mounts** -- the server answers below its path with nothing to configure: `/mcp/<client>` serves the tools a route proxies from that client under the remote's own names, `/mcp/<name>` the application's own.
 - **Proxy routes shape what they expose** -- a proxy route's `.input()` and `.output()` are advertised in place of the remote's, a star route derives schemas with `schemas` and leaves tools out with `exclude`, an untouched result reaches the caller as the remote published it, and an exact route whose tool the remote no longer lists goes on standby with a warning.
-- **Stop a run before it spends more** -- `llmPlugin({ beforeModelCall })` runs before every request to a model, sees what the run used so far, and can end it with a reason. See [llmPlugin](/docs/next/reference/plugins/llmplugin#stop-a-run-before-it-spends-more).
+- **Stop a run before it spends more** -- `llmPlugin({ beforeModelCall })` runs before every request to a model, sees what the run used so far, and can end it with a reason. See [llmPlugin](/docs/reference/plugins/llmplugin#stop-a-run-before-it-spends-more).
 - **MCP Apps views** -- `mcp({ ui: { html } })` on a route with `.output()` ships a view a host such as Claude renders in place of JSON.
 - **One connection per HTTP MCP client** -- the tool listing and every call share it, so a call pays for no handshake and a stateful remote sees one session.
 - **Disabled is not down** -- an agent's reference to a route held back by `.enabled()`, or to a client with `enabled: false`, is left out with one warning instead of failing the start.
 - **Background tools over a route that parks** -- the handle stays open through the park and settles from the continuation's outcome.
 - **`fn()`** -- wraps an entry of `agentPlugin({ functions })` so the handler's `input` is typed by the entry's schema.
 - **Pinned MCP tools** -- `pins` on an MCP client holds it to the tool definitions in `mcp.lock`, which `craft mcp pin` writes; a new or changed tool is withheld or served as the pins say.
-- **MCP clients behind a login** -- `auth: connect({ clientId, scopes })` on a named client, `craft connect` to log in, and a credential store that refreshes and rotates tokens. See [servers behind a login](/docs/next/advanced/call-an-mcp#servers-behind-a-login).
+- **MCP clients behind a login** -- `auth: connect({ clientId, scopes })` on a named client, `craft connect` to log in, and a credential store that refreshes and rotates tokens. See [servers behind a login](/docs/advanced/call-an-mcp#servers-behind-a-login).
 - **A record of every call to a remote MCP tool** -- `plugin:mcp:remote:requested` and `plugin:mcp:remote:settled` name the client, the tool, the caller and the outcome.
 
 ### CLI <Badge color="red">Breaking</Badge>
 
-- **`craft run` logs to stderr, and `RUNNER_ARGV` is `RUNNER_INVOCATION`** -- a route's result is what stdout carries. See [craft run](/docs/next/migrating/0.7-to-0.8#12-craft-run-argv).
-- **`craft exec` exits `2` for a refused payload** -- input the route's schema refused is a usage error, as it already was under `craft run`. See [exit codes](/docs/next/migrating/0.7-to-0.8#24-exec-exit-codes).
+- **`craft run` logs to stderr, and `RUNNER_ARGV` is `RUNNER_INVOCATION`** -- a route's result is what stdout carries. See [craft run](/docs/migrating/0.7-to-0.8#12-craft-run-argv).
+- **`craft exec` exits `2` for a refused payload** -- input the route's schema refused is a usage error, as it already was under `craft run`. See [exit codes](/docs/migrating/0.7-to-0.8#24-exec-exit-codes).
 
 ### CLI
 
-- **`argv()`** -- `craft run <file> --field=value`, or JSON on stdin, reaches the route as one exchange, with `--help` from the `.input()` schema. See [argv](/docs/next/reference/adapters/argv).
-- **Hooks scoped by source** -- `sources: ["routecraft.adapter.argv"]` on a hook runs it only for exchanges that source admitted, and `sourceOf(exchange)` reads the same value, so a plugin can supply the operator's principal on the command line without opening the route's other doors. See [argv](/docs/next/reference/adapters/argv#no-principal).
+- **`argv()`** -- `craft run <file> --field=value`, or JSON on stdin, reaches the route as one exchange, with `--help` from the `.input()` schema. See [argv](/docs/reference/adapters/argv).
+- **Hooks scoped by source** -- `sources: ["routecraft.adapter.argv"]` on a hook runs it only for exchanges that source admitted, and `sourceOf(exchange)` reads the same value, so a plugin can supply the operator's principal on the command line without opening the route's other doors. See [argv](/docs/reference/adapters/argv#no-principal).
 - **Plugin tooling** -- a plugin declares commands and logins; `craft <namespace> <command>` and `craft connect` run them without starting the project.
 - **`craft tui` only reads** -- it opens the telemetry store read-only through the framework's reader instead of adding indexes and columns to a running application's database.
 - **`craft run --config <path>` and `--no-config`** -- a route file run on its own runs in the project it was built with.
 
 ### Adapters
 
-- **A mail message's flags are an array** <Badge color="red">Breaking</Badge> -- `flags` was a `Set`, which cannot be stored, so a route sourced from `mail()` could not defer. Code that calls `flags.has()` uses `flags.includes()`. See [mail flags](/docs/next/migrating/0.7-to-0.8#9-mail-flags).
-- **Mail is verified through servers you name** <Badge color="red">Breaking</Badge> -- `mail({ trusted: { servers, forwarders } })` names the receiving server and the forwarders to believe. See [trusted mail servers](/docs/next/migrating/0.7-to-0.8#32-mail-trusted).
-- **A missing file is `RC5014`** -- `file()`, `jsonl()`, `csv()` and `directory()` threw a bare error for a path that does not exist or cannot be read or written; they throw `RC5014` and `RC5015` with the errno error as `cause`, on a read, a write and a delete alike. See [coded errors](/docs/next/migrating/0.7-to-0.8#25-coded-errors).
+- **A mail message's flags are an array** <Badge color="red">Breaking</Badge> -- `flags` was a `Set`, which cannot be stored, so a route sourced from `mail()` could not defer. Code that calls `flags.has()` uses `flags.includes()`. See [mail flags](/docs/migrating/0.7-to-0.8#9-mail-flags).
+- **Mail is verified through servers you name** <Badge color="red">Breaking</Badge> -- `mail({ trusted: { servers, forwarders } })` names the receiving server and the forwarders to believe. See [trusted mail servers](/docs/migrating/0.7-to-0.8#32-mail-trusted).
+- **A missing file is `RC5014`** -- `file()`, `jsonl()`, `csv()` and `directory()` threw a bare error for a path that does not exist or cannot be read or written; they throw `RC5014` and `RC5015` with the errno error as `cause`, on a read, a write and a delete alike. See [coded errors](/docs/migrating/0.7-to-0.8#25-coded-errors).
 - **`http({ signature })` takes `"ed25519"`** -- a public-key signature over the timestamp and the raw body, as Telnyx and Discord sign their webhooks.
 - **`http()` cookies** -- `routecraft.http.cookies` reads request cookies by name, and a response header takes an array to send several `Set-Cookie` fields.
-- **Mail connections are encrypted** <Badge color="red">Breaking</Badge> -- with `secure: false`, `mail()` refuses to log in unless the connection was upgraded with STARTTLS, for IMAP and SMTP. `requireTLS: false` is the way out for a local test server. See [encrypted mail](/docs/next/migrating/0.7-to-0.8#33-mail-tls).
+- **Mail connections are encrypted** <Badge color="red">Breaking</Badge> -- with `secure: false`, `mail()` refuses to log in unless the connection was upgraded with STARTTLS, for IMAP and SMTP. `requireTLS: false` is the way out for a local test server. See [encrypted mail](/docs/migrating/0.7-to-0.8#33-mail-tls).
 - **`mail({ gmailSearch })`** -- a Gmail search query sent as `X-GM-RAW` and ANDed with the other filters.
 - **An unparseable `Date` header** -- `MailMessage.date` falls back to the time the message was read instead of carrying the raw header string.
 - **`html()` reads malformed Unicode** -- an unpaired surrogate reads as U+FFFD; before, a page holding two in a row could fail the exchange.
@@ -102,12 +104,12 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 
 ### Packages <Badge color="red">Breaking</Badge>
 
-- **`agentBrowser()` is removed** from `@routecraft/os`. See [agentBrowser](/docs/next/migrating/0.7-to-0.8#11-agent-browser).
-- **Four optional peers need a newer major** -- `mailauth` is `^8.2.1`, `nodemailer` is `^10.1.4`, `@ai-sdk/openai-compatible` is `^2.0.0` and `@huggingface/transformers` is `^4.3.1`. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
+- **`agentBrowser()` is removed** from `@routecraft/os`. See [agentBrowser](/docs/migrating/0.7-to-0.8#11-agent-browser).
+- **Four optional peers need a newer major** -- `mailauth` is `^8.2.1`, `nodemailer` is `^10.1.4`, `@ai-sdk/openai-compatible` is `^2.0.0` and `@huggingface/transformers` is `^4.3.1`. See [optional peers](/docs/migrating/0.7-to-0.8#13-optional-peers).
 
 ### Packages
 
-- **Four optional peers start at a patched release** -- `fast-xml-parser`, `papaparse`, `mailparser` and `yaml` no longer accept releases with a known advisory that a later one of the same major fixes. See [optional peers](/docs/next/migrating/0.7-to-0.8#13-optional-peers).
+- **Four optional peers start at a patched release** -- `fast-xml-parser`, `papaparse`, `mailparser` and `yaml` no longer accept releases with a known advisory that a later one of the same major fixes. See [optional peers](/docs/migrating/0.7-to-0.8#13-optional-peers).
 - **Three optional peers take a new major beside the old one** -- `croner` 10 or 11, `imapflow` 1 or 2, and `execa` 9 or 10.
 
 ## [v0.7.2](https://github.com/routecraftjs/routecraft/releases/tag/v0.7.2) <Badge color="yellow">Pre-release</Badge>
