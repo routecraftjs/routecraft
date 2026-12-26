@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { z } from "zod";
-import { spy, testContext, type TestContext } from "@routecraft/testing";
+import {
+  spy,
+  testContext,
+  waitFor,
+  type TestContext,
+} from "@routecraft/testing";
 import {
   TERMINAL_EXCHANGE_EVENTS,
   craft,
@@ -541,6 +546,41 @@ describe("the rules behind the outcomes", () => {
       "refuse refused",
       "fail failed",
     ]);
+  });
+
+  /**
+   * @case A .tap() callback returns or throws an outcome
+   * @preconditions Two routes whose tap answers with outcome.refuse, one by returning it and one by throwing it
+   * @expectedResult Each tap reports RC5032 naming the step on route:step:error, and the run it hangs off completes
+   */
+  test("an outcome from .tap() is reported, not lost", async () => {
+    const refusal = outcome.refuse("no");
+    const { t, ended } = await start([
+      craft()
+        .id("returned")
+        .from(direct())
+        .tap(() => refusal as never)
+        .to(noop()),
+      craft()
+        .id("thrown")
+        .from(direct())
+        .tap(() => {
+          throw refusal;
+        })
+        .to(noop()),
+    ]);
+    const reported: string[] = [];
+    t.ctx.on("route:step:error", ({ details }) => {
+      reported.push((details.error as Error).message);
+    });
+    await t.client.sendDirect("returned", {});
+    await t.client.sendDirect("thrown", {});
+    await waitFor(() => reported.length === 2);
+
+    for (const message of reported) {
+      expect(message).toContain("The tap step answered with outcome.refuse()");
+    }
+    expect(ended).toEqual(["returned completed", "thrown completed"]);
   });
 
   /**

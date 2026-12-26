@@ -4,6 +4,7 @@ import { deferring, testContext, type TestContext } from "@routecraft/testing";
 import {
   craft,
   http,
+  httpResponse,
   noop,
   type CraftConfig,
   type EventName,
@@ -166,20 +167,23 @@ describe("http cookies (cross-runtime contract)", () => {
   });
 
   /**
-   * @case A deferred 202 carries several cookies, and an empty array removes a framework header
-   * @preconditions A route that defers with a TTL, so the framework sets retry-after, with set-cookie as an array of two cookies and retry-after as an empty array
-   * @expectedResult The 202 carries both Set-Cookie fields and no retry-after, where without the override the framework would send one
+   * @case A deferred 202 carries the several cookies its defer prescribed
+   * @preconditions A route that sets a header early and defers with httpResponse() headers holding two cookies
+   * @expectedResult The 202 carries both Set-Cookie fields, and not the header set earlier in the route
    */
-  test("the deferred arm sends several cookies and drops a removed header", async () => {
+  test("the deferred arm sends the several cookies its defer prescribed", async () => {
     const bound = await bootHttp(
       craft()
         .id("cookie-deferred")
         .from(http({ path: "/deferred", method: "POST" }))
-        .header("routecraft.http.response.headers", {
-          "set-cookie": [SESSION, CLEARED],
-          "retry-after": [],
+        .header(httpResponse({ headers: { "x-early": "yes" } }))
+        .defer({
+          input: z.object({ approved: z.boolean() }),
+          ttl: "1h",
+          headers: httpResponse({
+            headers: { "set-cookie": [SESSION, CLEARED] },
+          }),
         })
-        .defer({ input: z.object({ approved: z.boolean() }), ttl: "1h" })
         .to(noop()),
       deferring(),
     );
@@ -192,7 +196,7 @@ describe("http cookies (cross-runtime contract)", () => {
     });
     expect(res.status).toBe(202);
     expect(res.headers.getSetCookie()).toEqual([SESSION, CLEARED]);
-    expect(res.headers.has("retry-after")).toBe(false);
+    expect(res.headers.has("x-early")).toBe(false);
     expect(((await res.json()) as { status: string }).status).toBe("deferred");
   });
 

@@ -568,6 +568,92 @@ export function createDispatcher(
         );
       });
     };
+    const stream = (plan: StreamPlan): Response => {
+      // A stream may stay quiet far longer than the listener's idle
+      // reaper allows, and the mount cannot know at bind time which of
+      // its routes will stream, so the slot is claimed here, for this
+      // request, once the body proves to be one. A listener already at
+      // its cap refuses rather than opening a stream it cannot bound.
+      const release = claimStreamingSlot?.();
+      if (claimStreamingSlot !== undefined && release === undefined) {
+        const response = jsonResponse(
+          { error: errorLabel(503), reason: "streaming_capacity" },
+          { status: 503, headers: { "retry-after": "5" } },
+        );
+        emitCompleted(opts, {
+          method: reported,
+          path: entry.matcher.pattern,
+          status: 503,
+          durationMs: ms(started),
+          routeId: entry.routeId,
+        });
+        return response;
+      }
+      // A stream admitted on a credential that expires mid-flight would
+      // otherwise keep serving on authority that has lapsed, and this is
+      // the first surface where one admission check covers an unbounded
+      // window. Closing is the whole remedy: a 401 cannot follow a 200, and
+      // an SSE client reconnects by specification, so the reconnect goes
+      // through ordinary admission and gets its 401 from the path that
+      // already exists. A principal with no `expiresAt` is left alone,
+      // because a credential with no expiry granting an unexpiring stream
+      // is the operator's choice honoured rather than a gap.
+      const expiry = principalExpirySignal(principal, {
+        clockToleranceSec,
+        onExpired: ({ subject }) => {
+          log.info(
+            { subject, routeId: entry.routeId, path: pathname },
+            "http source: closing stream, the admitted credential has expired",
+          );
+        },
+      });
+      const body = streamResponseBody(plan.body, {
+        signal: anySignal(
+          req.signal,
+          opts.shutdownSignal,
+          expiry?.signal,
+          revoked,
+        ),
+        preamble: plan.preamble,
+        onCleanupError: (error) => {
+          log.error(
+            { err: error, routeId: entry.routeId, method, path: pathname },
+            "http source: streaming route failed to clean up after the response ended",
+          );
+        },
+        onEnd: (error) => {
+          release?.();
+          expiry?.cancel();
+          if (error !== undefined) {
+            log.error(
+              { err: error, routeId: entry.routeId, method, path: pathname },
+              "http source: streaming response body failed after the status line was sent",
+            );
+          }
+          emitCompleted(opts, {
+            method: reported,
+            path: entry.matcher.pattern,
+            status: plan.status,
+            durationMs: ms(started),
+            routeId: entry.routeId,
+            principal: principal ? { subject: principal.subject } : undefined,
+            ...(error !== undefined
+              ? {
+                  error: {
+                    name: error instanceof Error ? error.name : "Error",
+                    message:
+                      error instanceof Error ? error.message : String(error),
+                  },
+                }
+              : {}),
+          });
+        },
+      });
+      return new Response(body, {
+        status: plan.status,
+        headers: plan.headers,
+      });
+    };
     try {
       let settlement: RunSettlement;
       if (entry.respond !== undefined) {
@@ -670,92 +756,8 @@ export function createDispatcher(
         discard(settlement.exchange.body);
       }
       const plan = planStream(answered.body, answered.headers);
-      if (plan) {
-        // A stream may stay quiet far longer than the listener's idle
-        // reaper allows, and the mount cannot know at bind time which of
-        // its routes will stream, so the slot is claimed here, for this
-        // request, once the body proves to be one. A listener already at
-        // its cap refuses rather than opening a stream it cannot bound.
-        const release = claimStreamingSlot?.();
-        if (claimStreamingSlot !== undefined && release === undefined) {
-          const response = jsonResponse(
-            { error: errorLabel(503), reason: "streaming_capacity" },
-            { status: 503, headers: { "retry-after": "5" } },
-          );
-          emitCompleted(opts, {
-            method: reported,
-            path: entry.matcher.pattern,
-            status: 503,
-            durationMs: ms(started),
-            routeId: entry.routeId,
-          });
-          return response;
-        }
-        // A stream admitted on a credential that expires mid-flight would
-        // otherwise keep serving on authority that has lapsed, and this is
-        // the first surface where one admission check covers an unbounded
-        // window. Closing is the whole remedy: a 401 cannot follow a 200, and
-        // an SSE client reconnects by specification, so the reconnect goes
-        // through ordinary admission and gets its 401 from the path that
-        // already exists. A principal with no `expiresAt` is left alone,
-        // because a credential with no expiry granting an unexpiring stream
-        // is the operator's choice honoured rather than a gap.
-        const expiry = principalExpirySignal(principal, {
-          clockToleranceSec,
-          onExpired: ({ subject }) => {
-            log.info(
-              { subject, routeId: entry.routeId, path: pathname },
-              "http source: closing stream, the admitted credential has expired",
-            );
-          },
-        });
-        const body = streamResponseBody(plan.body, {
-          signal: anySignal(
-            req.signal,
-            opts.shutdownSignal,
-            expiry?.signal,
-            revoked,
-          ),
-          preamble: plan.preamble,
-          onCleanupError: (error) => {
-            log.error(
-              { err: error, routeId: entry.routeId, method, path: pathname },
-              "http source: streaming route failed to clean up after the response ended",
-            );
-          },
-          onEnd: (error) => {
-            release?.();
-            expiry?.cancel();
-            if (error !== undefined) {
-              log.error(
-                { err: error, routeId: entry.routeId, method, path: pathname },
-                "http source: streaming response body failed after the status line was sent",
-              );
-            }
-            emitCompleted(opts, {
-              method: reported,
-              path: entry.matcher.pattern,
-              status: plan.status,
-              durationMs: ms(started),
-              routeId: entry.routeId,
-              principal: principal ? { subject: principal.subject } : undefined,
-              ...(error !== undefined
-                ? {
-                    error: {
-                      name: error instanceof Error ? error.name : "Error",
-                      message:
-                        error instanceof Error ? error.message : String(error),
-                    },
-                  }
-                : {}),
-            });
-          },
-        });
-        return new Response(body, {
-          status: plan.status,
-          headers: plan.headers,
-        });
-      }
+      if (plan) return stream(plan);
+      discard(answered.body);
       const response = serialiseResponse(answered.body, answered.headers);
       emitCompleted(opts, {
         method: reported,
@@ -800,14 +802,16 @@ export function createDispatcher(
       const prescribed = answering
         .map((routeId) => answerOf(err, routeId))
         .find((answer) => answer !== undefined);
+      const own =
+        refusal ?? jsonResponse({ error: errorLabel(500) }, { status: 500 });
+      const plan = prescribed && prescribedStream(prescribed, own);
+      if (plan === undefined) discard(prescribed?.body);
       const refused =
         prescribed === undefined
           ? refusal
-          : prescribedResponse(
-              prescribed,
-              refusal ??
-                jsonResponse({ error: errorLabel(500) }, { status: 500 }),
-            );
+          : plan !== undefined
+            ? stream(plan)
+            : prescribedResponse(prescribed, own);
       if (refused !== undefined) {
         if (refusal === undefined) {
           log.error(
@@ -820,6 +824,8 @@ export function createDispatcher(
             "http source: route refused the caller",
           );
         }
+        // A stream reports itself when it ends.
+        if (plan !== undefined) return refused;
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,
@@ -1022,6 +1028,9 @@ function planStream(
   if (!raw && !isAsyncIterable(body)) return undefined;
 
   const hint = readResponseHint(headers);
+  if (hint.status !== undefined && NULL_BODY_STATUSES.has(hint.status)) {
+    return undefined;
+  }
   const responseHeaders = withOverrides(
     raw
       ? { "content-type": hint.contentType ?? "application/octet-stream" }
@@ -1189,7 +1198,10 @@ function serialiseResponse(body: unknown, headers: ExchangeHeaders): Response {
   // An absent body is 204 unless the route overrode the status; everything
   // else is 200. The content type is the body's own unless the route named
   // one, and an absent body carries none at all.
-  const { init, contentType } = bodyToWire(body);
+  const { init, contentType } =
+    hint.status !== undefined && NULL_BODY_STATUSES.has(hint.status)
+      ? { init: null, contentType: undefined }
+      : bodyToWire(body);
   return new Response(init, {
     status: hint.status ?? (init === null ? 204 : 200),
     headers: withOverrides(
@@ -1221,6 +1233,20 @@ function resultOf(settlement: RunSettlement): {
   }
 }
 
+/** The plan for a refusal or a failure whose prescribed body is a stream, or `undefined`. */
+function prescribedStream(
+  answer: EndingAnswer,
+  own: Response,
+): StreamPlan | undefined {
+  const plan = planStream(answer.body, answer.headers ?? {});
+  if (plan === undefined) return undefined;
+  own.headers.forEach((value, name) => {
+    if (!plan.headers.has(name)) plan.headers.set(name, value);
+  });
+  const status = readResponseHint(answer.headers ?? {}).status ?? own.status;
+  return { ...plan, status };
+}
+
 /** The door's own answer with what the ending prescribes laid over it. */
 function prescribedResponse(answer: EndingAnswer, own: Response): Response {
   const hint = readResponseHint(answer.headers ?? {});
@@ -1239,7 +1265,9 @@ function prescribedResponse(answer: EndingAnswer, own: Response): Response {
     hint.headers,
   );
   const init = replaced === undefined ? own.body : replaced.init;
-  return new Response(NULL_BODY_STATUSES.has(status) ? null : init, {
+  const empty = NULL_BODY_STATUSES.has(status);
+  if (empty) headers.delete("content-type");
+  return new Response(empty ? null : init, {
     status,
     headers,
   });

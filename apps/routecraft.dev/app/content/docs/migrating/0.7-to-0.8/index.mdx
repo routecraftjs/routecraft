@@ -85,7 +85,7 @@ export const audit = definePlugin({
 | `apply(ctx)` | `bind(c)` |
 | `teardown(ctx, info)` | `stop(c, info)`; or register releases with `c.onDispose(fn)` |
 | `TeardownInfo` | `StopInfo` |
-| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 35](#36-what-is-new-in-080)) |
+| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 36](#36-what-is-new-in-080)) |
 | `route:error-handler:*` events with `scope: "context"` and `handlerIndex` | `scope: "slot"` and `hook` (the `pluginId/hookId`), `recoveryStrategy: "error-slot-hook"` |
 | `ctx.on(event, handler)` | `c.observe(event, handler)` |
 | `ctx.emit(event, details)` | `c.emit(event, details)` |
@@ -846,6 +846,7 @@ respond: async ({ settled }) => {
 | an aggregator that throws leaves the parent completed, with its input as the body | the parent fails | nothing, or answer in `.error()` |
 | one refused split child leaves a partial result | the join fails | return the partial result from `.error()` |
 | `.dispatch('failover')` moves on after a target that refuses | the refusal is the answer | throw to try the next target |
+| an `.error()` on a mail route that returns nothing marks the message done | the run fails, so the message stays unread and runs again on every cycle | return `outcome.drop(reason)` for a message that is done |
 | a mail message whose run refused it stays unread and is tried again | it is done, except for `rate_limited` and `unavailable` | throw when it must run again |
 | `.error()`, `.retry()` or another wrapper directly before `.choice()` builds, and covers none of the branches | [`RC5003`](/docs/reference/errors#rc-5003) at build | put it on the step in the branch, or before `.from()` |
 | a custom `retryOn` repeats a refusal, and the circuit breaker counts it | a refusal runs once and is not counted | nothing |

@@ -182,6 +182,12 @@ export function CenterExchangeDetail({
             <Text color="red">Error: {exchange.error}</Text>
           </>
         )}
+        {exchange.error && exchange.status === "refused" && (
+          <>
+            <Text> </Text>
+            <Text color="red">Refused: {exchange.error}</Text>
+          </>
+        )}
         {exchange.error && exchange.status === "dropped" && (
           <>
             <Text> </Text>

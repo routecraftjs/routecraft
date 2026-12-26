@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, waitFor, type TestContext } from "@routecraft/testing";
 import {
@@ -6,6 +9,9 @@ import {
   argv,
   craft,
   direct,
+  file,
+  http,
+  httpResponse,
   isDeferred,
   noop,
   opsPlugin,
@@ -259,5 +265,149 @@ describe("every outcome of .error(), per door", () => {
     await waitFor(() => events.length === 3);
 
     expect(events).toEqual([ending, ending, ending]);
+  });
+
+  /**
+   * @case A source that fails with its run, on a run the route refused
+   * @preconditions file() in whole-file mode over a readable file; the step throws and .error() refuses or fails
+   * @expectedResult A refusal is recorded as refused and the source ends normally, so nothing reaches context:error; a failure is reported for the run and again for the source it ends
+   */
+  test.each([
+    ["refuse", "refused", 0],
+    ["fail", "failed", 2],
+  ] as const)("file(): %s", async (name, ending, contextErrors) => {
+    const dir = await mkdtemp(join(tmpdir(), "outcome-file-"));
+    try {
+      const path = join(dir, "in.txt");
+      await writeFile(path, "hello");
+      const events: string[] = [];
+      let errors = 0;
+      t = await testContext()
+        .with(deferring())
+        .routes(
+          craft()
+            .id("reader")
+            .error(HANDLERS[name])
+            .from(file({ path }))
+            .process(boom)
+            .to(noop()),
+        )
+        .build();
+      for (const event of TERMINAL_EXCHANGE_EVENTS) {
+        t.ctx.on(event, () => {
+          events.push(event.replace("route:exchange:", ""));
+        });
+      }
+      t.ctx.on("context:error", () => {
+        errors++;
+      });
+      await t.ctx.start().catch(() => undefined);
+
+      expect(events).toEqual([ending]);
+      expect(errors).toBe(contextErrors);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * @case An ending whose answer is a stream
+   * @preconditions http() routes whose handler drops, refuses or fails with a ReadableStream body, one listener slot for streams
+   * @expectedResult The bytes reach the caller under the ending's status, and each stream gives its slot back
+   */
+  test("http() streams the answer of every ending", async () => {
+    const bytes = () => new Response("a,b").body!;
+    const headers = httpResponse({ contentType: "text/csv" });
+    const endings = {
+      drop: () => outcome.drop("empty", { body: bytes(), headers }),
+      refuse: () =>
+        outcome.refuse("closed", { kind: "conflict", body: bytes(), headers }),
+      fail: () => outcome.fail({ body: bytes(), headers }),
+    };
+    let port = 0;
+    t = await testContext()
+      .on("server:listening", ({ details }) => {
+        port = details.port;
+      })
+      .with({
+        servers: {
+          default: { port: 0, host: "127.0.0.1", maxStreamingRequests: 1 },
+        },
+        http: {},
+      })
+      .routes(
+        Object.entries(endings).map(([id, handler]) =>
+          craft()
+            .id(id)
+            .error(handler)
+            .from(http({ path: `/${id}`, method: "GET" }))
+            .process(boom)
+            .to(noop()),
+        ),
+      )
+      .build();
+    await t.startAndWaitReady();
+
+    for (const [id, status] of [
+      ["drop", 200],
+      ["refuse", 409],
+      ["fail", 500],
+    ] as const) {
+      const response = await fetch(`http://127.0.0.1:${port}/${id}`);
+      expect(response.status).toBe(status);
+      expect(response.headers.get("content-type")).toBe("text/csv");
+      expect(await response.text()).toBe("a,b");
+    }
+  });
+
+  /**
+   * @case An ending answered with a status that carries no body
+   * @preconditions http() routes that answer 204 from a refusal, a failure and a drop, each with a stream as its body
+   * @expectedResult 204, empty, without a content type, and the unread stream is cancelled
+   */
+  test("http() sends no content type with a 204", async () => {
+    let cancelled = 0;
+    const body = () =>
+      new ReadableStream({
+        cancel() {
+          cancelled++;
+        },
+      });
+    const headers = httpResponse({ status: 204 });
+    const endings = {
+      drop: () => outcome.drop("empty", { body: body(), headers }),
+      refuse: () => outcome.refuse("closed", { body: body(), headers }),
+      fail: () => outcome.fail({ body: body(), headers }),
+      "refuse-plain": () => outcome.refuse("closed", { headers }),
+    };
+    let port = 0;
+    t = await testContext()
+      .on("server:listening", ({ details }) => {
+        port = details.port;
+      })
+      .with({
+        servers: { default: { port: 0, host: "127.0.0.1" } },
+        http: {},
+      })
+      .routes(
+        Object.entries(endings).map(([id, handler]) =>
+          craft()
+            .id(id)
+            .error(handler)
+            .from(http({ path: `/${id}`, method: "GET" }))
+            .process(boom)
+            .to(noop()),
+        ),
+      )
+      .build();
+    await t.startAndWaitReady();
+
+    for (const id of Object.keys(endings)) {
+      const response = await fetch(`http://127.0.0.1:${port}/${id}`);
+      expect(response.status).toBe(204);
+      expect(response.headers.get("content-type")).toBeNull();
+      expect(await response.text()).toBe("");
+    }
+    expect(cancelled).toBe(3);
   });
 });
