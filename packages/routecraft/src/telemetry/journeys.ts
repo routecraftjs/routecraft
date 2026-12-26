@@ -104,14 +104,15 @@ async function loadJourney(
         >,
     );
     for (const { at, row, ...columns } of slice) {
-      const latest = toExchangeRecord(columns);
-      const held = folded.get(latest.id);
-      folded.set(
-        latest.id,
-        held !== undefined && precedesEnd(latest, held.latest)
-          ? { first: latest, latest: held.latest }
-          : { first: held?.first ?? latest, latest },
-      );
+      const record = toExchangeRecord(columns);
+      const { first, latest } = folded.get(record.id) ?? {
+        first: record,
+        latest: record,
+      };
+      folded.set(record.id, {
+        first: isLaterRun(record, first) ? first : record,
+        latest: isLaterRun(record, latest) ? record : latest,
+      });
       after = { at, row };
     }
     if (slice.length < asked) break;
@@ -151,15 +152,23 @@ const RUNNING: ReadonlySet<TelemetryJourneyExchangeStatus> = new Set([
 ]);
 
 /**
- * Whether `row` was written before `ended`, whatever their places say. A run
- * that parks in one context and ends in another has a row in each, and the
- * clock of the first may have run ahead; a run that ended never parks again.
+ * Whether `row` is of a later run than `held`, where one exchange has a row
+ * in each context it ran in. What the rows say comes first: a parked or
+ * resumed run came before the one that ended, and a resumed one before any
+ * other. Then their times decide, not their places in a list, which the
+ * latest time a context had seen can move.
  */
-export function precedesEnd(
-  row: Pick<TelemetryExchangeRecord, "status">,
-  ended: Pick<TelemetryExchangeRecord, "status">,
+export function isLaterRun(
+  row: Pick<TelemetryExchangeRecord, "status" | "startedAt">,
+  held: Pick<TelemetryExchangeRecord, "status" | "startedAt">,
 ): boolean {
-  return row.status === "deferred" && !RUNNING.has(ended.status);
+  const stage = stageOf(row) - stageOf(held);
+  return stage === 0 ? row.startedAt >= held.startedAt : stage > 0;
+}
+
+function stageOf({ status }: Pick<TelemetryExchangeRecord, "status">): number {
+  if (status === "resumed") return 0;
+  return RUNNING.has(status) ? 1 : 2;
 }
 
 const FAILED: ReadonlySet<TelemetryJourneyExchangeStatus> = new Set([
@@ -261,7 +270,7 @@ export async function readJourneys(
     `SELECT 1 FROM exchanges
      WHERE correlation_id = ? AND ${sortKey} >= ?
        AND (${sortKey}, rowid) > (?, ?)
-       AND +started_at < ? AND +started_at >= ? LIMIT 1`,
+       AND +started_at < ? AND +started_at >= ? AND +rowid <= ? LIMIT 1`,
   );
 
   const turn = new Turn();
@@ -281,7 +290,7 @@ export async function readJourneys(
         !met.has(correlationId) &&
         !newer.get(
           ...[correlationId, at.at, at.at, at.row],
-          ...[start.to, start.from],
+          ...[start.to, start.from, start.lastRow],
         )
       ) {
         const journey = await loadJourney(store, correlationId, turn);
@@ -302,7 +311,10 @@ export async function readJourneys(
   }
 
   function cursorAt({ at, row }: Position): string {
-    return encodeCursor(JSON.stringify([start.from, start.to, at, row]), scope);
+    return encodeCursor(
+      JSON.stringify([start.from, start.to, start.lastRow, at, row]),
+      scope,
+    );
   }
 }
 
@@ -310,7 +322,7 @@ export async function readJourneys(
 function candidates(
   { db, shape }: JourneyStore,
   correlationIds: readonly string[] | undefined,
-  { from, to }: Start,
+  { from, to, lastRow }: Start,
 ): (below: Position) => readonly Candidate[] {
   const sortKey = sortKeyOf("exchanges", shape.sortKeys.exchanges);
   if (correlationIds !== undefined) {
@@ -319,22 +331,25 @@ function candidates(
        FROM exchanges WHERE rowid IN (
          SELECT (SELECT rowid FROM exchanges
                  WHERE correlation_id = value AND +started_at >= ? AND +started_at < ?
+                   AND +rowid <= ?
                  ORDER BY ${sortKey} DESC, rowid DESC LIMIT 1)
          FROM json_each(?))
          AND (${sortKey}, rowid) < (?, ?)
        ORDER BY ${sortKey} DESC, rowid DESC LIMIT ${SCAN_ROWS}`,
     );
     const ids = JSON.stringify(correlationIds);
-    return ({ at, row }) => newest.all(from, to, ids, at, row) as Candidate[];
+    return ({ at, row }) =>
+      newest.all(from, to, lastRow, ids, at, row) as Candidate[];
   }
   const rows = db.prepare(
     `SELECT ${sortKey} AS at, rowid AS row, correlation_id AS correlationId
      FROM exchanges
      WHERE ${sortKey} >= ? AND ${sortKey} <= ? AND (${sortKey}, rowid) < (?, ?)
-       AND +started_at >= ? AND +started_at < ?
+       AND +started_at >= ? AND +started_at < ? AND +rowid <= ?
      ORDER BY ${sortKey} DESC, rowid DESC LIMIT ${SCAN_ROWS}`,
   );
-  return ({ at, row }) => rows.all(from, at, at, row, from, to) as Candidate[];
+  return ({ at, row }) =>
+    rows.all(from, at, at, row, from, to, lastRow) as Candidate[];
 }
 
 /** The result set a journey cursor pages. */
@@ -354,6 +369,11 @@ function journeyScope(query: TelemetryJourneyQuery): CursorScope {
 interface Start {
   readonly from: string;
   readonly to: string;
+  /**
+   * The last row there was at the first page. A row written since can belong
+   * anywhere in the list, and would hide its journey from the pages to come.
+   */
+  readonly lastRow: number;
   readonly position: Position;
 }
 
@@ -371,7 +391,10 @@ function startOf(
   if (query.cursor === undefined) {
     const range = readRange(query, query.correlationIds !== undefined);
     const at = sortKeyEnd(db, "exchanges", shape.sortKeys.exchanges, range);
-    return { ...range, position: { at, row: 0 } };
+    const { lastRow } = db
+      .prepare("SELECT COALESCE(MAX(rowid), 0) AS lastRow FROM exchanges")
+      .get() as { lastRow: number };
+    return { ...range, lastRow, position: { at, row: 0 } };
   }
   let key: unknown;
   try {
@@ -380,15 +403,21 @@ function startOf(
     if (error instanceof SyntaxError) malformedCursor();
     throw error;
   }
-  if (!Array.isArray(key) || key.length !== 4) malformedCursor();
-  const [from, to, at, row] = key as unknown[];
+  if (!Array.isArray(key) || key.length !== 5) malformedCursor();
+  const [from, to, lastRow, at, row] = key as unknown[];
   if (
     typeof from !== "string" ||
     typeof to !== "string" ||
     typeof at !== "string" ||
+    !Number.isInteger(lastRow) ||
     !Number.isInteger(row)
   ) {
     malformedCursor();
   }
-  return { from, to, position: { at, row: row as number } };
+  return {
+    from,
+    to,
+    lastRow: lastRow as number,
+    position: { at, row: row as number },
+  };
 }

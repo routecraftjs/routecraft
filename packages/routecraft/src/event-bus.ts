@@ -20,6 +20,7 @@ type EventExchange = Parameters<typeof snapshotOf>[0];
 /** What one subscription asked for, and on whose behalf it was made. */
 interface Subscription {
   readonly snapshots: boolean;
+  readonly immediate: boolean;
   readonly reader: string;
 }
 
@@ -42,6 +43,15 @@ interface Emitted {
  * at every level.
  */
 const MAX_NESTED_EMITS = 10_000;
+
+/**
+ * A subscription that is told of an event when it is emitted, before the
+ * events ahead of it in the queue. For an observer that others ask about the
+ * event at once, such as for the span of an exchange that just started.
+ */
+export interface ImmediateSubscription extends SubscribeOptions {
+  readonly immediate: true;
+}
 
 /** The reader a subscription made outside a plugin is counted under. */
 export const APPLICATION_READER = "application";
@@ -147,6 +157,7 @@ export class EventBus {
   ): () => void {
     const subscription: Subscription = {
       snapshots: options?.snapshots === true,
+      immediate: options !== undefined && "immediate" in options,
       reader,
     };
     if (event === "*") {
@@ -272,6 +283,7 @@ export class EventBus {
     const emitted = { event, seq, ts, sortKey, details, exchange };
     if (this.delivering) {
       this.queue.push(emitted);
+      this.deliver(emitted, "immediate");
       return;
     }
     this.delivering = true;
@@ -279,7 +291,7 @@ export class EventBus {
       this.deliver(emitted);
       // Walked rather than shifted: a shift moves every event behind it.
       for (let next = 0; next < this.queue.length; next++) {
-        this.deliver(this.queue[next]!);
+        this.deliver(this.queue[next]!, "queued");
       }
     } finally {
       if (this.queue.length > 0) this.queue = [];
@@ -288,14 +300,11 @@ export class EventBus {
     }
   }
 
-  private deliver<K extends EventName>({
-    event: name,
-    seq,
-    ts,
-    sortKey,
-    details: given,
-    exchange,
-  }: Emitted): void {
+  /** @param to - Which subscriptions: all of them when nothing was queued. */
+  private deliver<K extends EventName>(
+    { event: name, seq, ts, sortKey, details: given, exchange }: Emitted,
+    to: "all" | "immediate" | "queued" = "all",
+  ): void {
     const event = name as K;
     const details = given as EventDetailsMap[K];
     const exactSet = this.handlers.get(event);
@@ -325,6 +334,9 @@ export class EventBus {
     ];
 
     for (const [handler, subscription] of matching) {
+      if (to !== "all" && subscription.immediate !== (to === "immediate")) {
+        continue;
+      }
       try {
         const result = (handler as unknown as EventHandler<K>)(
           payloadFor(subscription),

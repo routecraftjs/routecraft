@@ -33,7 +33,7 @@ import type {
   TelemetryJourneyQuery,
 } from "./journey-types.ts";
 import {
-  precedesEnd,
+  isLaterRun,
   readJourney,
   readJourneys,
   type JourneyStore,
@@ -708,14 +708,13 @@ export class SqliteTelemetryReader implements TelemetryReader {
     }
     const rows = this.statement(
       "exchange",
-      `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?
-       ORDER BY ${sortKeyOf("exchanges", this.shape.sortKeys.exchanges)}`,
+      `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?`,
     ).all(id) as ExchangeRow[];
     return rows
       .map(toExchangeRecord)
       .reduce<TelemetryExchangeRecord | null>(
         (latest, row) =>
-          latest !== null && precedesEnd(row, latest) ? latest : row,
+          latest === null || isLaterRun(row, latest) ? row : latest,
         null,
       );
   }

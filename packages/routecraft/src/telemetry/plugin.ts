@@ -30,6 +30,7 @@ import type {
   TelemetrySqliteOptions,
 } from "./types.ts";
 import { LOG_SINK } from "../log-tap.ts";
+import type { ImmediateSubscription } from "../event-bus.ts";
 import { SORT_KEY, type Sorted, type Stamp } from "../order.ts";
 import {
   isThreshold,
@@ -811,6 +812,45 @@ class TelemetryRun {
   }
 
   /**
+   * Start a span for each exchange. Told at once: the exchange can log, or
+   * call out, before an event emitted from a handler has had its turn.
+   */
+  private observeSpanStarts(ctx: PluginContext, tracer: Tracer): () => void {
+    const immediate: ImmediateSubscription = { immediate: true };
+    return ctx.observe(
+      "route:exchange:started",
+      ({ contextId, details }) => {
+        const {
+          routeId,
+          exchangeId,
+          correlationId,
+          causationId,
+          remoteParent,
+        } = details;
+        const span = tracer.startSpan(
+          `exchange:${exchangeId}`,
+          {
+            attributes: {
+              [ATTR.SPAN_KIND]: SPAN_KIND.EXCHANGE,
+              [ATTR.ROUTE_ID]: routeId,
+              [ATTR.EXCHANGE_ID]: exchangeId,
+              [ATTR.CORRELATION_ID]: correlationId,
+              ...(causationId !== undefined
+                ? { [ATTR.CAUSATION_ID]: causationId }
+                : {}),
+              [ATTR.CONTEXT_ID]: contextId,
+            },
+          },
+          this.parentOf(contextId, causationId, remoteParent),
+        );
+        this.exchangeSpans.set(`${exchangeId}:${contextId}`, span);
+        this.liveSpans.set(exchangeId, span);
+      },
+      immediate,
+    );
+  }
+
+  /**
    * The parent of an exchange span: the causing exchange's span while it is
    * live in this process, else the remote span a door adopted for this
    * exchange (`remoteParent` on `route:exchange:started`), else none, which
@@ -1048,22 +1088,12 @@ class TelemetryRun {
             exchangeId: string;
             correlationId: string;
             causationId?: string;
-            remoteParent?: string;
             principal?: PrincipalRef;
           };
         } & Sorted,
       ) => {
-        const {
-          routeId,
-          exchangeId,
-          correlationId,
-          causationId,
-          remoteParent,
-          principal,
-        } = payload.details;
-        const key = `${exchangeId}:${payload.contextId}`;
-
-        // SQLite
+        const { routeId, exchangeId, correlationId, causationId, principal } =
+          payload.details;
         this.connection?.markLive(payload.contextId);
         this.sinkFor(payload)?.writeExchange(
           exchangeId,
@@ -1075,30 +1105,12 @@ class TelemetryRun {
           callerOf(principal),
           payload[SORT_KEY],
         );
-
-        // OTel
-        if (this.tracer) {
-          const span = this.tracer.startSpan(
-            `exchange:${exchangeId}`,
-            {
-              attributes: {
-                [ATTR.SPAN_KIND]: SPAN_KIND.EXCHANGE,
-                [ATTR.ROUTE_ID]: routeId,
-                [ATTR.EXCHANGE_ID]: exchangeId,
-                [ATTR.CORRELATION_ID]: correlationId,
-                ...(causationId !== undefined
-                  ? { [ATTR.CAUSATION_ID]: causationId }
-                  : {}),
-                [ATTR.CONTEXT_ID]: payload.contextId,
-              },
-            },
-            this.parentOf(payload.contextId, causationId, remoteParent),
-          );
-          this.exchangeSpans.set(key, span);
-          this.liveSpans.set(exchangeId, span);
-        }
       }) as EventHandler<EventName>),
     );
+
+    if (this.tracer) {
+      this.unsubscribers.push(this.observeSpanStarts(ctx, this.tracer));
+    }
 
     // Exchange re-stamped by `.correlate()`: the row and the span follow it.
     this.unsubscribers.push(

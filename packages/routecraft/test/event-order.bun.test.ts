@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
+import { BasicTracerProvider } from "@opentelemetry/sdk-trace-base";
 import { testContext } from "@routecraft/testing";
 import {
   craft,
@@ -388,45 +389,104 @@ describe("lists of a store whose clock was set back", () => {
   });
 
   /**
-   * @case A run that parked in one context and ended in another
-   * @preconditions The clock of the first context ran ahead, so its deferred row has the later place
-   * @expectedResult The exchange and its journey read as completed, and started when the run was parked
+   * @case A run whose rows stand in two contexts
+   * @preconditions Per row of the table: the earlier run, the later one, and a clock that ran ahead for the earlier one, at the time it wrote or only before it
+   * @expectedResult The exchange and its journey read as the later run left them
    */
-  test("reads a resumed run as ended, whichever clock ran ahead", async () => {
+  test.each([
+    ["resumed", "completed", "completed", "completed"],
+    ["deferred", "completed", "completed", "completed"],
+    ["resumed", "deferred", "deferred", "running"],
+    ["started", "deferred", "deferred", "running"],
+  ] as const)(
+    "reads a run %s and then %s",
+    async (first, second, status, journey) => {
+      for (const wroteAhead of first === "started" ? [false] : [false, true]) {
+        const connection = await SqliteConnection.open({ dbPath });
+        const insert = connection!.db.prepare(
+          `INSERT OR REPLACE INTO exchanges
+           (id, route_id, context_id, correlation_id, status, started_at, sort_key)
+         VALUES ('x', 'r', ?, 'x', ?, ?, ?)`,
+        );
+        const place = `${iso(60)}00000001e`;
+        insert.run("ahead", first, iso(wroteAhead ? 60 : 0), place);
+        insert.run("right", second, iso(1), `${iso(1)}00000001e`);
+        connection!.close();
+        const store = await openTelemetryReader({ dbPath });
+        try {
+          expect(store.exchange("x")?.status).toBe(status);
+          const read = await store.journey("x");
+          expect(read?.status).toBe(journey);
+          expect(read?.root.startedAt).toBe(iso(wroteAhead ? 60 : 0));
+        } finally {
+          store.close();
+        }
+      }
+    },
+  );
+
+  /**
+   * @case A journey goes on while its list is paged and the clock goes back
+   * @preconditions Journeys K and J, a first page that lists K, then an exchange of J with an earlier time and a later place
+   * @expectedResult J is on the next page, once
+   */
+  test("keeps a journey that moves on in its list", async () => {
     const connection = await SqliteConnection.open({ dbPath });
     const insert = connection!.db.prepare(
-      `INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at)
-       VALUES ('x', 'r', ?, 'x', ?, ?)`,
+      `INSERT INTO exchanges
+         (id, route_id, context_id, correlation_id, status, started_at, sort_key)
+       VALUES (?, 'r', 'c', ?, 'completed', ?, ?)`,
     );
-    insert.run("ahead", "deferred", new Date(START + 60_000).toISOString());
-    insert.run("right", "completed", new Date(START).toISOString());
-    connection!.close();
+    insert.run("j1", "J", iso(0), `${iso(0)}00000001e`);
+    insert.run("k1", "K", iso(30), `${iso(30)}00000002e`);
     reader = await openTelemetryReader({ dbPath });
-    expect(reader.exchange("x")?.status).toBe("completed");
-    const journey = await reader.journey("x");
-    expect(journey?.status).toBe("completed");
-    expect(journey?.root.startedAt).toBe(
-      new Date(START + 60_000).toISOString(),
-    );
+    const query = { from: iso(-60), to: iso(60), limit: 1 };
+    const page = await reader.journeys(query);
+    insert.run("j2", "J", iso(-30), `${iso(30)}00000003e`);
+    connection!.close();
+    const rest = await reader.journeys({ ...query, cursor: page.next! });
+    expect(
+      [...page.items, ...rest.items].map(({ correlationId }) => correlationId),
+    ).toEqual(["K", "J"]);
   });
 
   /**
-   * @case A resumed run that parks again in a third context
-   * @preconditions A row that was cut off while resumed, and a later deferred one
-   * @expectedResult The exchange reads as deferred: only an ended run outranks a parked one
+   * @case An event() route logs in its first step
+   * @preconditions Tracing is on, and the route starts while the event it watches is still being delivered
+   * @expectedResult The line carries the trace of its exchange
    */
-  test("reads a run that parked again as deferred", async () => {
-    const connection = await SqliteConnection.open({ dbPath });
-    const insert = connection!.db.prepare(
-      `INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at)
-       VALUES ('x', 'r', ?, 'x', ?, ?)`,
-    );
-    insert.run("second", "resumed", new Date(START).toISOString());
-    insert.run("third", "deferred", new Date(START + 60_000).toISOString());
-    connection!.close();
+  test("links a line to the exchange an event started", async () => {
+    const t = await testContext()
+      .with({
+        plugins: [
+          telemetryPlugin({
+            sqlite: { dbPath },
+            tracerProvider: new BasicTracerProvider(),
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("watch")
+          .from(event("route:exchange:completed"))
+          .process((exchange) => {
+            exchange.logger.warn("watched");
+            return exchange;
+          })
+          .to(noop()),
+        craft().id("runs").from(direct()).to(noop()),
+      ])
+      .build();
+    try {
+      await t.startAndWaitReady();
+      await t.client.sendDirect("runs", {});
+    } finally {
+      await t.stop();
+    }
     reader = await openTelemetryReader({ dbPath });
-    expect(reader.exchange("x")?.status).toBe("deferred");
-    expect((await reader.journey("x"))?.status).toBe("running");
+    const { items } = await reader.records({ limit: 1_000 });
+    const line = items.find(({ body }) => body === "watched");
+    expect(line?.traceId).toMatch(/^[0-9a-f]{32}$/);
   });
 
   /**
