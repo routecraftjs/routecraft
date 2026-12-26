@@ -8,7 +8,6 @@ import {
   rcError,
   resolveDatabasePath,
   resolveSqliteDriver,
-  sqliteWriteTransaction,
   type ResolvedSqliteDriver,
   type SqliteDatabase,
   type Logger,
@@ -16,6 +15,7 @@ import {
   type SqliteMigrationFailure,
   type SqliteStore,
 } from "@routecraft/routecraft";
+import { sqliteWriteTransaction } from "@routecraft/routecraft/internal";
 import type { AgentSessionKey } from "./types.ts";
 import type { SessionCasResult, SessionStore, StoredSession } from "./port.ts";
 // Registers AI1012, thrown from the store failures below.

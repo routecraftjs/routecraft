@@ -32,7 +32,7 @@ This section covers every change since the v0.7.2 release. 0.8.0 is the plugin r
 - **Credentials stay out of storage** -- an API key the `http()` mount verified is no longer on the exchange, and a parked exchange is stored without `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`, `X-Api-Key` or any plugin's `secretHeaders`. See [event bodies](/docs/next/migrating/0.7-to-0.8#20-event-bodies).
 - **Internal names left the entry** -- the test-override and runtime helpers tagged `@internal` moved to `@routecraft/routecraft/internal`, which carries no compatibility promise. See [the defer contract](/docs/next/migrating/0.7-to-0.8#18-defer-contract).
 - **SQLite stores overwrite what they delete** -- the first open on 0.8.0 rewrites the session and deferral files, an earlier version refuses them afterwards, and a default deferral file that cannot be used fails the start instead of falling back to memory. See [the upgrade](/docs/next/migrating/0.7-to-0.8#36-sqlite-erase).
-- **Custom session and deferral stores can forget** -- `SessionStore.remove` takes `{ ifVersion }` and answers whether it removed a record, no version is issued twice, and `DeferralStore.remove` is new and required. See [session stores](/docs/next/migrating/0.7-to-0.8#37-session-store).
+- **Custom session and deferral stores can forget** -- `SessionStore.remove` changes, and `DeferralStore.remove` is new and required. See [session stores](/docs/next/migrating/0.7-to-0.8#37-session-store).
 - **The correlation id is engine-owned** -- `.header()` refuses `routecraft.correlation_id`, `.correlate()` re-stamps it, and `event()` continues the causing journey. See [journeys](/docs/next/migrating/0.7-to-0.8#10-journeys).
 
 ### Core

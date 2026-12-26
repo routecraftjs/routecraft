@@ -38,10 +38,11 @@ import { closeUnansweredToolCalls, renderUserMessage } from "./render.ts";
 import { BoundedMap, SESSION_MEMORY_BOUND } from "./bounded.ts";
 import {
   AgentSessionStore,
+  CAS_ATTEMPTS,
   emptyAgentSession,
   SESSION_REMOVED,
+  unwritable,
 } from "./store.ts";
-import { MemorySessionStore } from "./memory-store.ts";
 import type { ResolvedSessionStore } from "./port.ts";
 import { isSessionDeferralMarker } from "./types.ts";
 import type {
@@ -128,6 +129,11 @@ export interface AgentTurnRequest<T = unknown> {
    */
   readonly agent: string;
   readonly exchange: Exchange<T>;
+  /**
+   * The agent step this dispatch runs, the same object on every attempt.
+   * With it a retried step keeps to the record its first attempt wrote to.
+   */
+  readonly step?: object;
   /**
    * The caller's message. Absent on a revived continuation, whose turn is
    * the inbox alone: the completion, or the messages that queued.
@@ -239,6 +245,12 @@ interface KeptRequest<T = unknown> {
   readonly record: AgentSessionRecordRef;
 }
 
+/** Where an agent step put its caller's message. */
+interface Placed {
+  readonly key: AgentSessionKey;
+  readonly record: AgentSessionRecordRef;
+}
+
 /** One run of a revived agent step, for the attempt that retries it. */
 interface Attempt {
   readonly outcome: Promise<AgentResult>;
@@ -322,6 +334,15 @@ export class AgentSessionRuntime {
     AgentSessionDeferralMarker,
     Attempt
   >();
+  /**
+   * Where each agent step of a running exchange put its message, by exchange
+   * id. A retry says that message again: it goes to the same record or
+   * nowhere, or it would open a removed conversation again. By id, because a
+   * route-scoped retry runs each attempt on an exchange object of its own.
+   */
+  private readonly placed = new BoundedMap<string, Map<object, Placed>>(
+    SESSION_MEMORY_BOUND,
+  );
   /** Revivals started by this process and not yet settled. */
   private readonly revivals = new Set<Promise<unknown>>();
   /** Set at teardown, so the boot drive starts no further revival. */
@@ -361,8 +382,7 @@ export class AgentSessionRuntime {
     const runtime = new AgentSessionRuntime(
       host,
       new AgentSessionStore(store.store, deferral.store),
-      store.backend !== "memory" &&
-        !(store.store instanceof MemorySessionStore),
+      store.durable,
     );
     runtime.listen();
     store.retain(runtime);
@@ -437,6 +457,7 @@ export class AgentSessionRuntime {
       snapshots,
     );
     this.host.observe("route:exchange:deferred", ({ details }) => {
+      this.placed.delete(details.exchangeId);
       const prior = this.resumedRuns.get(details.exchangeId);
       // Execution one's own terminal event: core runs the notify hook after
       // the store write and before this event, so a fast resume can land
@@ -464,12 +485,13 @@ export class AgentSessionRuntime {
     });
   }
 
-  /** Settle the handle a resumed run's terminal event names, when it names one. */
+  /** Forget a run that ended, and settle the handle it was resumed for, when there is one. */
   private settleResumed(
     exchangeId: string,
     snapshot: ExchangeSnapshotEnvelope["_snapshot"],
     outcome: () => BackgroundRunOutcome,
   ): void {
+    this.placed.delete(exchangeId);
     // The bus copies the exchange when it is read, so only a resumed run
     // pays for one.
     const revived = this.resumedRuns.get(exchangeId);
@@ -606,7 +628,7 @@ export class AgentSessionRuntime {
         k,
         req,
         req.message,
-        revived && { id: revived.record },
+        revived ? { id: revived.record } : this.placedBy(req),
         judged,
       );
       if (revived !== undefined) {
@@ -635,7 +657,7 @@ export class AgentSessionRuntime {
     }
     const id = randomUUID();
     const content = req.message;
-    const record = await this.write(req.key, req.agent, (r) => ({
+    const append = (r: AgentSessionRecord): AgentSessionRecord => ({
       ...r,
       inbox: [
         ...r.inbox,
@@ -648,7 +670,14 @@ export class AgentSessionRuntime {
           ...(req.interrupt ? { interrupt: true } : {}),
         },
       ],
-    }));
+    });
+    const earlier = this.placedBy(req);
+    const record =
+      earlier === undefined
+        ? await this.write(req.key, req.agent, append)
+        : await this.amendAs(req.key, req.agent, append, earlier);
+    if (record === undefined) return nothingToRun(req);
+    this.place(req, record);
     this.emit(req.exchange, "route:agent:session:queued", {
       agentName: req.agent,
       session: req.key,
@@ -698,8 +727,17 @@ export class AgentSessionRuntime {
       try {
         result = await current.outcome;
       } catch (err: unknown) {
-        // Otherwise it left this message to the turn after it.
-        if (current.consumed.size === 0 || current.consumed.has(id)) throw err;
+        // Otherwise it left this message to the turn after it, or it ran on
+        // a removed conversation, whose failure is not this caller's.
+        const elsewhere =
+          current.own.record !== undefined &&
+          current.own.record.id !== record.id;
+        if (
+          !elsewhere &&
+          (current.consumed.size === 0 || current.consumed.has(id))
+        ) {
+          throw err;
+        }
       }
       if (result !== undefined && current.consumed.has(id)) return result;
       if (this.active.has(k)) continue;
@@ -720,6 +758,20 @@ export class AgentSessionRuntime {
         };
       }
     }
+  }
+
+  /** The record an earlier attempt at this step wrote its message to. */
+  private placedBy(req: AgentTurnRequest): AgentSessionRecordRef | undefined {
+    if (req.step === undefined) return undefined;
+    const placed = this.placed.get(req.exchange.id)?.get(req.step);
+    return placed?.key === req.key ? placed.record : undefined;
+  }
+
+  private place(req: AgentTurnRequest, record: AgentSessionRecord): void {
+    if (req.step === undefined || req.message === undefined) return;
+    const steps = this.placed.get(req.exchange.id) ?? new Map();
+    steps.set(req.step, { key: req.key, record: { id: record.id } });
+    this.placed.set(req.exchange.id, steps);
   }
 
   /**
@@ -901,7 +953,7 @@ export class AgentSessionRuntime {
             { ...call, ...(origin ? { origin } : {}) },
           ],
         }),
-        own,
+        own ?? "any",
       );
     } catch (err: unknown) {
       this.startedHere.delete(call.handle);
@@ -1095,6 +1147,11 @@ export class AgentSessionRuntime {
    * denied approvals belong to the routes that asked, and stay in the
    * deferral store for `deferral.retention`.
    *
+   * The record goes only at the version its deferrals were read from, so a
+   * turn that stores a continuation meanwhile sends this round again. A round
+   * that finds another record than the first one did stops: the conversation
+   * this was asked to remove is gone, and the one there now was opened after.
+   *
    * @returns Whether this call removed it: `false` when there was nothing
    *   under that id, or another call removed it first
    * @throws AI1010 when another writer kept winning. The conversation is
@@ -1102,18 +1159,32 @@ export class AgentSessionRuntime {
    */
   async remove(key: AgentSessionKey): Promise<boolean> {
     const denied: Deferral[] = [];
+    const continuations = new Set<string>();
+    let first: AgentSessionRecordRef | undefined;
     try {
-      const removed = await this.store.remove(key, (deferral) => {
-        denied.push(deferral);
-      });
-      if (removed === undefined) return false;
-      if (this.lastRequests.get(key)?.record.id === removed.record.id) {
-        this.lastRequests.delete(key);
+      for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
+        const names = await this.store.named(key);
+        if (names === undefined) return false;
+        first ??= { id: names.id };
+        if (first.id !== names.id) return false;
+        for (const id of names.continuations) {
+          continuations.add(id);
+          await this.store.releaseDeferral(id, SESSION_REMOVED);
+        }
+        for (const id of names.parks) {
+          const park = await this.store.releaseDeferral(id, SESSION_REMOVED);
+          if (park) denied.push(park);
+        }
+        if (!(await this.store.removeAt(key, names.version))) continue;
+        if (this.lastRequests.get(key)?.record.id === first.id) {
+          this.lastRequests.delete(key);
+        }
+        await Promise.all(
+          [...continuations].map((id) => this.discardDeferral(key, id)),
+        );
+        return true;
       }
-      await Promise.all(
-        removed.continuations.map((id) => this.store.discardDeferral(id)),
-      );
-      return true;
+      throw unwritable(key, "removed");
     } finally {
       // After the record: a listener that looks the session up finds it gone.
       for (const deferral of denied) this.announceDenied(deferral);
@@ -1363,8 +1434,9 @@ export class AgentSessionRuntime {
    * Deny what a removed conversation left waiting: a process that died
    * between storing a deferral and naming it on the record leaves one that
    * nothing points at, and a removal could not find it. Skipped with a
-   * session store in memory, where a restart empties the store and a missing
-   * record says nothing.
+   * session store that does not outlive the process, and with one that holds
+   * no session at all: a new, moved or lost file looks just like one from
+   * which everything was removed, and its approvals must not be denied.
    *
    * A deferral of a route this application does not have is left for the
    * deployment that owns it, as the expiry sweep leaves it.
@@ -1372,6 +1444,7 @@ export class AgentSessionRuntime {
   private async denyAbandoned(): Promise<void> {
     const store = this.host.continuations;
     if (!this.durable || !store.available) return;
+    if ((await this.store.list()).length === 0) return;
     let after: DeferralListCursor | undefined;
     for (;;) {
       const page = await store.list({
@@ -1543,16 +1616,40 @@ export class AgentSessionRuntime {
    * `undefined` when it was removed, or when `of` names another record than
    * the one there now: whatever is still running for a removed conversation
    * must not bring it back or write into the one opened after it.
+   *
+   * @param of - The record this write belongs to, or `"any"` for one that is
+   *   right for whichever conversation has the id now
    */
   private amend(
     key: AgentSessionKey,
     mutate: (record: AgentSessionRecord) => AgentSessionRecord,
-    of?: AgentSessionRecordRef,
+    of: AgentSessionRecordRef | "any",
   ): Promise<AgentSessionRecord | undefined> {
     return this.store.update(key, (record) =>
-      record === undefined || (of !== undefined && record.id !== of.id)
+      record === undefined || (of !== "any" && record.id !== of.id)
         ? undefined
         : mutate(record),
+    );
+  }
+
+  /**
+   * {@link amend} for a dispatch that names its agent.
+   *
+   * @throws RC5003 when `agent` is not the agent the record names
+   */
+  private amendAs(
+    key: AgentSessionKey,
+    agent: string,
+    mutate: (record: AgentSessionRecord) => AgentSessionRecord,
+    of: AgentSessionRecordRef | "any",
+  ): Promise<AgentSessionRecord | undefined> {
+    return this.amend(
+      key,
+      (record) => {
+        assertAnsweredBy(record, agent);
+        return mutate(record);
+      },
+      of,
     );
   }
 
@@ -1633,8 +1730,7 @@ export class AgentSessionRuntime {
     overrides: AgentSessionOverrides,
   ): Promise<AgentSessionRecord | undefined> {
     assertOverridesAdvertised(agent, this.host.agent(agent) ?? {}, overrides);
-    return this.amend(key, (record) => {
-      assertAnsweredBy(record, agent);
+    const apply = (record: AgentSessionRecord): AgentSessionRecord => {
       const next = { ...record.overrides, ...overrides };
       // Undefined keys are dropped rather than stored: the store holds
       // plain JSON and an explicit undefined is not a value.
@@ -1646,7 +1742,8 @@ export class AgentSessionRuntime {
         ...record,
         overrides: cleaned as AgentSessionOverrides,
       };
-    });
+    };
+    return this.amendAs(key, agent, apply, "any");
   }
 
   /**
@@ -1825,18 +1922,12 @@ export class AgentSessionRuntime {
           },
         };
       };
-      // Only a turn that brings a caller's message may open a conversation.
+      // Only a turn that brings a new message has no record yet, and may
+      // open a conversation.
       const begin = (): Promise<AgentSessionRecord | undefined> =>
-        incoming !== undefined
+        own.record === undefined
           ? this.write(key, req.agent, mutate)
-          : this.amend(
-              key,
-              (r) => {
-                assertAnsweredBy(r, req.agent);
-                return mutate(r);
-              },
-              own.record,
-            );
+          : this.amendAs(key, req.agent, mutate, own.record);
       let started = await begin();
       if (unreconciled.calls !== undefined) {
         verdicts = await this.reconcileParked(key, unreconciled.calls);
@@ -1844,11 +1935,9 @@ export class AgentSessionRuntime {
       }
       if (started === undefined) {
         consumed.clear();
-        return {
-          text: "",
-          session: { agent: req.agent, id: key, status: "idle", queued: 0 },
-        };
+        return nothingToRun(req);
       }
+      this.place(req, started);
       const record: AgentSessionRecordRef = { id: started.id };
       own.record = record;
       // What an append landing on this session while it is idle runs on.
@@ -2082,9 +2171,13 @@ export class AgentSessionRuntime {
           return { ...record, deferring: announced };
         }
       }
-      return await this.amend(req.key, withoutDeferring, own).catch(() =>
-        withoutDeferring(record),
+      const unnamed = await this.amend(req.key, withoutDeferring, own).catch(
+        () => withoutDeferring(record),
       );
+      if (announced !== undefined) {
+        await this.discardDeferral(req.key, announced.deferralId);
+      }
+      return unnamed;
     }
     let updated: AgentSessionRecord | undefined;
     try {
@@ -2102,6 +2195,7 @@ export class AgentSessionRuntime {
           "agent session record write failed",
         )
         .catch(() => undefined);
+      await this.discardDeferral(req.key, deferral.deferralId);
       throw err;
     }
     if (updated === undefined) {
@@ -2138,8 +2232,11 @@ export class AgentSessionRuntime {
     deferral: AgentSessionDeferral,
   ): Promise<void> {
     await this.store.releaseDeferral(deferral.deferralId, "agent session idle");
-    await this.amend(key, (r) =>
-      r.deferral?.deferralId === deferral.deferralId ? withoutDeferral(r) : r,
+    await this.amend(
+      key,
+      (r) =>
+        r.deferral?.deferralId === deferral.deferralId ? withoutDeferral(r) : r,
+      "any",
     );
     await this.discardDeferral(key, deferral.deferralId);
   }
@@ -3048,6 +3145,14 @@ function scopeOwns(scope: AgentSessionScope, owner: string | null): boolean {
 /** The part of a scope a page cursor is bound to. */
 function scopeFingerprint(scope: AgentSessionScope): string | null {
   return scope === "operator" ? "operator" : `owner:${scope.owner ?? ""}`;
+}
+
+/** The answer to a dispatch whose conversation was removed before it could run. */
+function nothingToRun({ agent, key }: AgentTurnRequest): AgentResult {
+  return {
+    text: "",
+    session: { agent, id: key, status: "idle", queued: 0 },
+  };
 }
 
 function withoutTurn(record: AgentSessionRecord): AgentSessionRecord {

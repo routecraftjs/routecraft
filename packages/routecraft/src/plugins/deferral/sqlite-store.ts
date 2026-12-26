@@ -414,11 +414,7 @@ export class SqliteDeferralStore implements DeferralStore {
               AND COALESCE(claim_renewed_at, claimed_at) <= ?`,
         )
         .run(before.getTime());
-      return (
-        this.#db.prepare("SELECT changes() AS changed").get() as {
-          changed: number;
-        }
-      ).changed;
+      return sqliteChanges(this.#db);
     });
   }
 
@@ -468,12 +464,7 @@ export class SqliteDeferralStore implements DeferralStore {
           )
           // bun:sqlite binds undefined as NULL; better-sqlite3 rejects it.
           .run(stepState === undefined ? null : JSON.stringify(stepState), id);
-        won =
-          (
-            this.#db.prepare("SELECT changes() AS changed").get() as {
-              changed: number;
-            }
-          ).changed === 1;
+        won = sqliteChanges(this.#db) === 1;
       }
       row = this.#db.prepare(`SELECT * FROM deferrals WHERE id = ?`).get(id);
       this.#db.exec("COMMIT");
@@ -714,11 +705,7 @@ export class SqliteDeferralStore implements DeferralStore {
             AND outcome_at < ?`,
         )
         .run(before.getTime());
-      return (
-        this.#db.prepare("SELECT changes() AS changed").get() as {
-          changed: number;
-        }
-      ).changed;
+      return sqliteChanges(this.#db);
     });
     if (purged > 0) await this.#store.erase();
     return purged;
@@ -761,12 +748,7 @@ export class SqliteDeferralStore implements DeferralStore {
       this.#db.exec("BEGIN IMMEDIATE");
       this.#db.prepare(sql).run(...params);
       // bun:sqlite's run() only returns { changes } from partway through 1.1.
-      won =
-        (
-          this.#db.prepare("SELECT changes() AS changed").get() as {
-            changed: number;
-          }
-        ).changed === 1;
+      won = sqliteChanges(this.#db) === 1;
       row = this.#db.prepare(`SELECT * FROM deferrals WHERE id = ?`).get(id);
       this.#db.exec("COMMIT");
     } catch (cause) {

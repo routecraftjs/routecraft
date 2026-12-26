@@ -58,6 +58,7 @@ const HOLD: ScriptedTurn = {
 const ACT: ScriptedTurn = {
   toolCalls: [{ toolName: "direct__act", input: {} }],
 };
+const FAIL: ScriptedTurn = { fail: "the provider is down" };
 const ASK: ScriptedTurn = {
   toolCalls: [{ toolName: "direct__park", input: { ask: "may I" } }],
 };
@@ -146,6 +147,22 @@ async function start(
         .to(agent<Chat>("max", { session: (ex) => ex.body.session }))
         .to(noop())
         .build(),
+      ...craft()
+        .id("chat-step-retry")
+        .input({ body: Chat })
+        .from(direct())
+        .retry({ maxAttempts: 2, backoff: 0 })
+        .to(agent<Chat>("max", { session: (ex) => ex.body.session }))
+        .to(noop())
+        .build(),
+      ...craft()
+        .id("chat-route-retry")
+        .input({ body: Chat })
+        .retry({ maxAttempts: 2, backoff: 0 })
+        .from(direct())
+        .to(agent<Chat>("max", { session: (ex) => ex.body.session }))
+        .to(noop())
+        .build(),
     ])
     .build();
   t.ctx.on("route:exchange:denied", async ({ details }) => {
@@ -156,9 +173,13 @@ async function start(
   return t;
 }
 
-const send = (message: string, by: Principal = alice): Promise<AgentResult> =>
+const send = (
+  message: string,
+  by: Principal = alice,
+  route = "chat",
+): Promise<AgentResult> =>
   t!.client.sendDirect(
-    "chat",
+    route,
     { session: "s", message },
     { [HeadersKeys.AUTH_PRINCIPAL]: authorityOf(t!.ctx).brand({ ...by }) },
   ) as Promise<AgentResult>;
@@ -442,6 +463,23 @@ describe("a removal that competes", () => {
   });
 
   /**
+   * @case The deferral store fails after the record is gone
+   * @preconditions A stored continuation whose delete throws
+   * @expectedResult The removal still answers true: the conversation is gone, and the settled continuation is left to `deferral.retention`
+   */
+  test("answers true once the record is gone", async () => {
+    await start();
+    await askApproval();
+    deferrals.remove = async () => {
+      throw new Error("the disk is full");
+    };
+
+    expect(await remove()).toBe(true);
+    expect(await record()).toBeUndefined();
+    expect(await waiting()).toEqual([]);
+  });
+
+  /**
    * @case The conversation is removed and opened again under the removal
    * @preconditions The first conditional delete loses because the id now holds another record
    * @expectedResult The removal answers false and leaves the new conversation alone
@@ -466,11 +504,71 @@ describe("a removal that competes", () => {
   });
 });
 
+describe("a failed turn of a removed session", () => {
+  for (const route of ["chat-step-retry", "chat-route-retry"]) {
+    /**
+     * @case The caller's step, or its whole route, is retried after the conversation was removed
+     * @preconditions A turn held inside a tool call that fails after the removal, on a route with a second attempt
+     * @expectedResult The second attempt answers without text, calls no model, and does not open the conversation again
+     */
+    test(`its message does not come back (${route})`, async () => {
+      await start();
+      llm.script.push(HOLD, FAIL, { text: "again" });
+      const reply = send("the old secret", alice, route);
+      await until(() => release.length === 1);
+      await remove();
+      release[0]!();
+
+      expect(await reply).toMatchObject({
+        text: "",
+        session: { id: "s", status: "idle" },
+      });
+      expect(llm.calls).toHaveLength(1);
+      expect(await record()).toBeUndefined();
+    });
+
+    /**
+     * @case The same, when somebody else opened a conversation under the id meanwhile
+     * @preconditions As above, with bob's turn finished between the removal and the retry
+     * @expectedResult Bob's conversation holds one turn and none of the removed text
+     */
+    test(`its message does not reach the next conversation (${route})`, async () => {
+      await start();
+      llm.script.push(HOLD, FAIL, { text: "for bob" }, { text: "again" });
+      const reply = send("the old secret", alice, route);
+      await until(() => release.length === 1);
+      await remove();
+      const hers = send("hello", bob);
+      await until(async () => (await record())?.inbox.length === 1);
+      release[0]!();
+
+      expect((await reply).text).toBe("");
+      expect((await hers).text).toBe("for bob");
+      const now = (await record())!;
+      expect(now.turns).toBe(1);
+      expect(JSON.stringify(now)).not.toContain("old secret");
+    });
+  }
+
+  /**
+   * @case A turn fails and its step is retried, with nothing removed
+   * @preconditions A step with two attempts whose first model call fails
+   * @expectedResult The second attempt answers, in the same conversation
+   */
+  test("a retry without a removal still answers", async () => {
+    await start();
+    llm.script.push(FAIL, { text: "again" });
+
+    expect((await send("go", alice, "chat-step-retry")).text).toBe("again");
+    expect((await record())?.turns).toBe(1);
+  });
+});
+
 describe("what a crash leaves", () => {
   /**
    * @case A process died after a removal and before it settled everything
    * @preconditions A parked approval and a stored continuation whose record is gone without either being denied
-   * @expectedResult The boot over a durable session store denies and announces the approval and deletes the continuation. Over a store in memory, where a restart always empties it, or in an application without those routes, the boot leaves both waiting
+   * @expectedResult With another conversation still stored, the boot over a durable session store denies and announces the approval and deletes the continuation. Over a store in memory, in an application without those routes, or over a store that holds no session at all, the boot leaves both waiting
    */
   test("is denied by the next boot", async () => {
     await start();
@@ -481,6 +579,8 @@ describe("what a crash leaves", () => {
 
     await new AgentSessionRuntime(host, sessions).driveBoot();
     const elsewhere = { ...host, hasRoute: () => false };
+    await new AgentSessionRuntime(host, sessions, true).driveBoot();
+    await records.create("other", emptyAgentSession("other", "max"));
     await new AgentSessionRuntime(elsewhere, sessions, true).driveBoot();
     expect((await waiting()).sort()).toEqual(["chat", "park"]);
 

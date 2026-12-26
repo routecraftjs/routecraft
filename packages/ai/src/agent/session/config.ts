@@ -116,7 +116,14 @@ export async function createSessionStore(
   if (chosen !== undefined && typeof chosen === "object") {
     if (isSessionStore(chosen)) {
       releaseClaimant({ scope: host, claimant: SESSION_CLAIMANT });
-      return announce(host, resolved(chosen, "custom", false, configured));
+      return announce(
+        host,
+        resolved(chosen, "custom", {
+          ownsStore: false,
+          durable: !(chosen instanceof MemorySessionStore),
+          configured,
+        }),
+      );
     }
     const path = pathOf(chosen);
     claimSessionPath(host, path);
@@ -129,7 +136,11 @@ export async function createSessionStore(
     releaseClaimant({ scope: host, claimant: SESSION_CLAIMANT });
     return announce(
       host,
-      resolved(new MemorySessionStore(), "memory", true, configured),
+      resolved(new MemorySessionStore(), "memory", {
+        ownsStore: true,
+        durable: false,
+        configured,
+      }),
     );
   }
   if (chosen !== undefined) {
@@ -151,7 +162,11 @@ export async function createSessionStore(
     releaseClaimant({ scope: host, claimant: SESSION_CLAIMANT });
     return announce(
       host,
-      resolved(new MemorySessionStore(), "memory", true, configured),
+      resolved(new MemorySessionStore(), "memory", {
+        ownsStore: true,
+        durable: false,
+        configured,
+      }),
     );
   }
   // Claimed here rather than when the file is first written: the conflict
@@ -167,8 +182,7 @@ export async function createSessionStore(
         host.logger,
       ),
       "sqlite",
-      true,
-      configured,
+      { ownsStore: true, durable: true, configured },
     ),
   );
 }
@@ -247,7 +261,12 @@ async function openSqlite(
     logger,
     ...(loaders ? { loaders } : {}),
   });
-  return resolved(store, "sqlite", true, configured, store.driver);
+  return resolved(store, "sqlite", {
+    ownsStore: true,
+    durable: path !== ":memory:",
+    configured,
+    driver: store.driver,
+  });
 }
 
 /** One startup line per resolution, so the memory fallback shows in the log. */
@@ -314,18 +333,17 @@ function sessionsPluginFor(
 function resolved(
   store: SessionStore,
   backend: ResolvedSessionStore["backend"],
-  ownsStore: boolean,
-  configured: boolean,
-  driver?: string,
+  facts: Pick<
+    ResolvedSessionStore,
+    "ownsStore" | "durable" | "configured" | "driver"
+  >,
 ): ResolvedSessionStore {
   const writers: SessionWriter[] = [];
   let closed = false;
   return {
     store,
     backend,
-    ownsStore,
-    configured,
-    ...(driver !== undefined ? { driver } : {}),
+    ...facts,
     retain(writer) {
       writers.push(writer);
     },
@@ -333,7 +351,7 @@ function resolved(
       if (closed) return;
       closed = true;
       await Promise.allSettled(writers.map((writer) => writer.stop()));
-      if (ownsStore) await store.close();
+      if (facts.ownsStore) await store.close();
     },
   };
 }

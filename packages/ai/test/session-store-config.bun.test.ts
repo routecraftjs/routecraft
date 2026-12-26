@@ -65,6 +65,25 @@ describe("session store resolution", () => {
   });
 
   /**
+   * @case Only a store that outlives the process counts as durable, because the boot takes a session missing from one as removed
+   * @preconditions The memory backend by name and as an instance, SQLite in memory, a file, and the default file
+   * @expectedResult durable is false for the three that a restart empties and true for the two files
+   */
+  test("knows which stores survive a restart", async () => {
+    t = await testContext().build();
+    const durable = async (store: unknown): Promise<boolean> => {
+      const resolved = await createSessionStore(t!.ctx, { store } as never);
+      await resolved.close();
+      return resolved.durable;
+    };
+    expect(await durable("memory")).toBe(false);
+    expect(await durable(new MemorySessionStore())).toBe(false);
+    expect(await durable(":memory:")).toBe(false);
+    expect(await durable(join(scratch, "durable.db"))).toBe(true);
+    expect(await durable(undefined)).toBe(true);
+  });
+
+  /**
    * @case A store instance the caller supplies is used as is and never closed by the context
    * @preconditions sessions: { store } with a MemorySessionStore whose close() is counted
    * @expectedResult The backend reads custom, ownsStore is false, and the resolved close() leaves the store's own close() uncalled

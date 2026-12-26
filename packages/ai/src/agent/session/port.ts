@@ -39,6 +39,10 @@ export interface SessionCasResult {
  * shipped backends are {@link MemorySessionStore} and
  * {@link SqliteSessionStore}, and both run the same contract-test suite.
  *
+ * A store is taken to keep its sessions across a restart: at boot, an
+ * approval asked for by a session it no longer holds is denied. One that
+ * holds no session at all is taken for a new store and denies nothing.
+ *
  * The deferred continuation a session stores between turns is not here: it
  * is a deferred exchange and lives in the deferral store with every other
  * one.
@@ -116,6 +120,11 @@ export interface ResolvedSessionStore {
    * lifecycle and teardown must not close it.
    */
   readonly ownsStore: boolean;
+  /**
+   * Whether the sessions outlive the process. Without that a session missing
+   * at boot says nothing: a restart emptied the store, nobody removed it.
+   */
+  readonly durable: boolean;
   /** Whether a `sessions` block chose this store rather than the default. */
   readonly configured: boolean;
   /**

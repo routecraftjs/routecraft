@@ -962,7 +962,6 @@ export {
   REWRITE_ADVICE,
   SQLITE_APPLICATION_IDS,
   sqliteApplicationName,
-  sqliteWriteTransaction,
   type SqliteApplicationId,
   type SqliteMigrationFailure,
   type SqliteSchema,

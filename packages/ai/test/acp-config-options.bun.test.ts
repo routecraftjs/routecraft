@@ -228,6 +228,36 @@ describe("session config options", () => {
   });
 
   /**
+   * @case The conversation is removed while a change to it is on its way
+   * @preconditions A session that is removed after its options were read and before the change is written
+   * @expectedResult The call fails, no config_option_update is sent, and the change does not bring the conversation back
+   */
+  test("a change to a session removed meanwhile errors", async () => {
+    h = await boot();
+    const sessions = sessionsOf(h.t.ctx);
+    const configure = sessions.configure.bind(sessions);
+    sessions.configure = async (key, agent, overrides) => {
+      await sessions.remove(key);
+      return configure(key, agent, overrides);
+    };
+
+    await expect(
+      h.connect((agent) =>
+        agent.buildSession("/work").withSession((session) =>
+          agent.request("session/set_config_option", {
+            sessionId: session.sessionId,
+            configId: "model",
+            value: OPUS,
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+
+    expect(await sessions.store.list()).toEqual([]);
+    expect(h.seen).toEqual([]);
+  });
+
+  /**
    * @case An unknown option id is a genuine error
    * @preconditions A session, set on an id this mount does not serve
    * @expectedResult The call fails rather than returning a list, because a list would be a lie: there is nothing to report the current value of

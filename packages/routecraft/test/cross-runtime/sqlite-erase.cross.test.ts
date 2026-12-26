@@ -122,6 +122,24 @@ describe("deleted text (cross-runtime)", () => {
   });
 
   /**
+   * @case One settled deferral is removed by id
+   * @preconditions The same store and record
+   * @expectedResult The word is in none of the files after the removal, with the store still open
+   */
+  test("leaves no trace of a deferral removed by id", async () => {
+    const path = join(scratch, "removed.db");
+    const store = await SqliteDeferralStore.open({ path });
+    try {
+      await settledDeferral(store);
+      expect(hits(path)).toBeGreaterThan(0);
+      expect(await store.remove("d")).toBe(true);
+      expect(hits(path)).toBe(0);
+    } finally {
+      await store.close();
+    }
+  });
+
+  /**
    * @case A credential is deleted
    * @preconditions An unsealed credential store on disk that holds a known word
    * @expectedResult The word is in none of the files after the delete, with the store still open

@@ -15,7 +15,8 @@ import {
 // Registers AI1010, thrown from the record checks below.
 import "../../errors.ts";
 
-const CAS_ATTEMPTS = 20;
+/** Rounds before a write or a removal gives up on a record others keep changing. */
+export const CAS_ATTEMPTS = 20;
 
 /**
  * The typed layer over the two stores a session touches.
@@ -87,50 +88,18 @@ export class AgentSessionStore {
   }
 
   /**
-   * Remove a session's record, and settle every deferral it names first: the
-   * session's own continuation, and the approval each background call waits
-   * for. {@link AgentSessionRuntime.remove} is the door; it also announces
-   * what was denied and forgets what the process remembers.
-   *
-   * The names are read out of the raw stored value rather than through
-   * {@link load}: a record that fails validation is exactly the one an
-   * operator has been told to remove (`AI1010` says so).
-   *
-   * The record goes only at the version its names were read from, so a turn
-   * that stores a continuation meanwhile sends this round again. A round that
-   * finds another record than the first one did stops: the conversation this
-   * was asked to remove is gone, and the one there now was opened after.
-   *
-   * @param onDenied - Told of every background approval this call denied,
-   *   also when the removal then fails
-   * @returns What was removed, or `undefined` when there was nothing to
-   * @throws AI1010 when another writer kept winning
+   * What a removal has to settle, read out of the raw stored value rather
+   * than through {@link load}: a record that fails validation is exactly the
+   * one an operator has been told to remove (`AI1010` says so).
    */
-  async remove(
-    key: AgentSessionKey,
-    onDenied: (deferral: Deferral) => void,
-  ): Promise<RemovedSession | undefined> {
-    let first: AgentSessionRecordRef | undefined;
-    const continuations = new Set<string>();
-    for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
-      const stored = await this.records.get(key);
-      if (!stored) return undefined;
-      const names = namesIn(stored.value);
-      first ??= { id: names.id };
-      if (first.id !== names.id) return undefined;
-      for (const deferralId of names.continuations) {
-        continuations.add(deferralId);
-        await this.releaseDeferral(deferralId, SESSION_REMOVED);
-      }
-      for (const deferralId of names.parks) {
-        const denied = await this.releaseDeferral(deferralId, SESSION_REMOVED);
-        if (denied) onDenied(denied);
-      }
-      if (await this.records.remove(key, { ifVersion: stored.version })) {
-        return { record: first, continuations: [...continuations] };
-      }
-    }
-    throw unwritable(key, "removed");
+  async named(key: AgentSessionKey): Promise<StoredNames | undefined> {
+    const stored = await this.records.get(key);
+    return stored && { ...namesIn(stored.value), version: stored.version };
+  }
+
+  /** Delete the record at the version its names were read from, and nothing it names. */
+  async removeAt(key: AgentSessionKey, version: number): Promise<boolean> {
+    return this.records.remove(key, { ifVersion: version });
   }
 
   /**
@@ -172,17 +141,13 @@ export class AgentSessionStore {
   }
 }
 
-/** What {@link AgentSessionStore.remove} removed. */
-export interface RemovedSession {
-  readonly record: AgentSessionRecordRef;
-  /** The session's own continuations, settled, whose rows are left to delete. */
-  readonly continuations: readonly string[];
-}
-
 /** Why a removed session's deferrals were denied, on the record and on the event. */
 export const SESSION_REMOVED = "agent session removed";
 
-function unwritable(key: AgentSessionKey, what: "written" | "removed"): Error {
+export function unwritable(
+  key: AgentSessionKey,
+  what: "written" | "removed",
+): Error {
   return rcError("AI1010", undefined, {
     message: `Agent session "${key}" could not be ${what} after ${CAS_ATTEMPTS} attempts: another writer kept winning the compare-and-swap.`,
   });
@@ -281,8 +246,9 @@ function isDeferralOrAbsent(
   );
 }
 
-/** What a stored value names that a removal has to settle. */
-interface StoredNames extends AgentSessionRecordRef {
+/** What a stored record names that a removal has to settle. */
+export interface StoredNames extends AgentSessionRecordRef {
+  readonly version: number;
   /** The session's own continuations. */
   readonly continuations: readonly string[];
   /** The deferrals its background calls parked on. */
@@ -298,7 +264,7 @@ interface StoredNames extends AgentSessionRecordRef {
  * yields nothing rather than throwing: an unreleased deferral is a leak, and a
  * delete that cannot proceed is a conversation nobody can get rid of.
  */
-function namesIn(value: unknown): StoredNames {
+function namesIn(value: unknown): Omit<StoredNames, "version"> {
   const record = fieldsOf(value);
   const background = Array.isArray(record.background) ? record.background : [];
   return {

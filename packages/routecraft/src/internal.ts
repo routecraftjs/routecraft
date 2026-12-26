@@ -57,6 +57,7 @@ export {
   parseRuntimeVersion,
   type RuntimeVersion,
 } from "./shared/runtime-version.ts";
+export { sqliteWriteTransaction } from "./shared/sqlite/database.ts";
 export { opsItem } from "./plugins/ops/not-found.ts";
 export { opsInput } from "./plugins/ops/input.ts";
 export {

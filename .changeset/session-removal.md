@@ -4,7 +4,7 @@
 "@routecraft/testing": minor
 ---
 
-An agent session can be removed. `context.lookup(AGENTS).sessions().remove(id)` deletes the conversation with its stored continuation, denies the approvals its background tools wait for, and announces each on `route:exchange:denied` with the reason `agent session removed`. A turn that is still running answers its caller and writes nothing back; a later message under the same id opens a new conversation that shares nothing with the old one.
+An agent session can be removed. `context.lookup(AGENTS).sessions().remove(id)` deletes the conversation with its stored continuation, denies the approvals its background tools wait for, and announces each on `route:exchange:denied` with the reason `agent session removed`. A turn that is still running answers its caller and writes nothing back; a retry of its step does not send the message again; a later message under the same id opens a new conversation that shares nothing with the old one.
 
 Breaking:
 

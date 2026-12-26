@@ -429,8 +429,8 @@ stage leaves, so it names route ids rather than a total. Then:
   `stop` waits for that in-flight sweep rather than abandoning it, which is
   part of why plugin stop sits outside the bound.
 - **Nothing is settled or denied on the way down.** A deferred exchange
-  survives a forced shutdown exactly as it survives a graceful one. Only a
-  cancelled run denies its own deferral, and shutdown is not that.
+  survives a forced shutdown exactly as it survives a graceful one. A
+  shutdown is not a cancelled run, whose own deferral is denied.
 
 A clean shutdown inside the bound exits 0. A forced one exits 1, so
 exit-code-sensitive tooling can tell them apart; `craft start --once`
