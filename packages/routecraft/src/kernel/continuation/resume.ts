@@ -6,12 +6,14 @@ import {
   raisedInputValidation,
   validateAgainst,
 } from "../../pipeline/validation.ts";
+import { refusedBy } from "../../pipeline/settlement.ts";
 import { clipText } from "../../shared/text.ts";
 import { rcError } from "../../error.ts";
 import { rcCodeOf } from "../../brand.ts";
 import {
   type Exchange,
   DefaultExchange,
+  endingOf,
   HeadersKeys,
   setExchangeRoute,
   setRevival,
@@ -45,10 +47,10 @@ import {
   encodeOutcome,
 } from "./serialize.ts";
 import type { DetachedKind } from "../../pipeline/chain-policy.ts";
+import { errorInputsOf } from "./identity.ts";
 import { type DeferSite, resolvedSitesOf } from "./sites.ts";
 import {
   admittedBy,
-  raisedHookRefusalOf,
   routeTags,
   type ErrorHook,
   type StepHook,
@@ -445,7 +447,7 @@ export async function reviveDeferral(
   // Checked before the claim: a decision nobody can apply must not spend the record.
   const parker = deferral.errorPath?.handler;
   let stepParker: string | undefined;
-  if (parker !== undefined && parker !== "route") {
+  if (parker !== undefined && parker !== "route" && parker !== "step") {
     const live = context.hooks?.stepParker(
       parker,
       deferral.routeId,
@@ -486,6 +488,7 @@ export async function reviveDeferral(
         rcError("RC5049", cause, {
           message: `The payload for deferral "${id}" does not satisfy its declared schema: ${result.message}`,
         }),
+        { exchangeId: door.exchangeId, by: "payload" },
       );
     }
     payload = result.value;
@@ -517,12 +520,7 @@ export async function reviveDeferral(
     try {
       await runtime.store.recordContinuation(
         id,
-        failedOutcome(
-          expiry,
-          "the deferral expired",
-          resumedAt,
-          deferral.routeId,
-        ),
+        endedWith(expiry, "the deferral expired", resumedAt),
       );
     } catch (unrecorded) {
       route.logger.error(
@@ -599,7 +597,7 @@ export async function reviveDeferral(
     try {
       await runtime.store.recordContinuation(
         id,
-        failedOutcome(error, "the revival failed", resumedAt, deferral.routeId),
+        endedWith(error, "the revival failed", resumedAt),
       );
     } catch (unrecorded) {
       route.logger.error(
@@ -1030,24 +1028,25 @@ function rehydrate(
 }
 
 /**
- * The failed outcome the store caches and the acknowledgment carries for
- * `error`: its code when it has one, its message cut to
+ * The outcome the store caches and the acknowledgment carries for a run that
+ * ended with `error`: its code when it has one, its message cut to
  * {@link MAX_STORED_MESSAGE} so an interpolated upstream response cannot
  * grow the store by its size, and `fallback` when it carries no message.
- * The one producer, so the bound holds for every site that records a
- * failure rather than by each site's memory.
+ * The one producer, so the bound holds for every site that records an error
+ * rather than by each site's memory.
+ *
+ * @param ownRefusal - The parked run refused. A refusal a nested `direct()`
+ *   route raised was written for this route, not for the party waiting on
+ *   it, so that one is a failure here.
  */
-function failedOutcome(
+function endedWith(
   error: unknown,
   fallback: string,
   at: Date,
-  routeId: string,
+  ownRefusal = false,
 ): SerializedOutcome {
   const rc = rcCodeOf(error);
-  // The rule a door maps by: a refusal a nested `direct()` route raised was
-  // written for this route, not for the party waiting on it.
-  const raised = raisedHookRefusalOf(error);
-  const refused = raised?.routeId === routeId ? raised : undefined;
+  const refused = ownRefusal ? refusedBy(error) : undefined;
   const carrier = error as
     { meta?: { message?: unknown }; message?: unknown } | undefined;
   // A thrown value's message is whatever it carries; only a non-empty
@@ -1057,7 +1056,7 @@ function failedOutcome(
       typeof candidate === "string" && candidate.length > 0,
   );
   return {
-    status: "failed",
+    status: refused === undefined ? "failed" : "refused",
     error: {
       ...(rc === undefined ? {} : { rc }),
       message: clipText(message ?? fallback, MAX_STORED_MESSAGE),
@@ -1100,14 +1099,15 @@ async function runContinuation(
     return { status: "deferred", at };
   }
   if (result.dropped) {
-    return { status: "dropped", reason: "dropped by the route", at };
+    const reason = endingOf(result.exchange)?.reason ?? "dropped by the route";
+    return { status: "dropped", reason, at };
   }
-  if (result.failed) {
-    return failedOutcome(
+  if (result.failed || result.refused) {
+    return endedWith(
       result.error,
       "the continuation failed",
       at,
-      route.definition.id,
+      result.refused,
     );
   }
   let body: unknown;
@@ -1165,25 +1165,29 @@ function findSite(
   route: Route,
   deferral: Deferral,
 ): FoundSite | "ambiguous" | undefined {
-  if (deferral.errorPath) {
-    const schema = liveErrorPathSchema(
-      context,
-      route,
-      deferral.errorPath,
-      deferral.schema,
-    );
-    const live = {
-      schemaIsLive: true,
-      ...(schema !== undefined ? { schema } : {}),
+  const { errorPath } = deferral;
+  if (errorPath) {
+    const liveOf = (step?: Step<Adapter>): Omit<FoundSite, "site"> => {
+      const schema = liveErrorPathSchema(
+        context,
+        route,
+        errorPath,
+        deferral.schema,
+        step,
+      );
+      return {
+        schemaIsLive: true,
+        ...(schema !== undefined ? { schema } : {}),
+      };
     };
-    if (deferral.errorPath.origin === "admission") {
+    if (errorPath.origin === "admission") {
       const site = route.definition.admissionSite;
-      return site ? { site, ...live } : undefined;
+      return site ? { site, ...liveOf() } : undefined;
     }
     const candidates: FoundSite[] = [];
     for (const [step, resolved] of route.definition.errorPathSites ?? []) {
       if (resolved.kind === "site") {
-        candidates.push({ site: resolved.site, step, ...live });
+        candidates.push({ site: resolved.site, step, ...liveOf(step) });
       }
     }
     return pickSite(candidates, deferral);
@@ -1249,7 +1253,8 @@ function pickSite(
 /**
  * The schema an error-path park's resume payload is validated against, read
  * live off the handler that parked it: the route's `.error(handler, {
- * input })` or the error hook the record names. A handler that declares
+ * input })`, the one around the step the record is addressed to, or the error
+ * hook the record names. A handler that declares
  * none, or that is gone, yields no schema, and the hash comparison that
  * follows decides whether that matches what was parked. A record written
  * before the handler was recorded falls back to the descriptor: the one
@@ -1260,8 +1265,17 @@ function liveErrorPathSchema(
   route: Route,
   errorPath: ErrorPathRecord,
   stored: DeferralSchema,
+  step: Step<Adapter> | undefined,
 ): StandardSchemaV1 | undefined {
   if (errorPath.handler === "route") return route.definition.errorPathSchema;
+  if (errorPath.handler === "step") {
+    // Several can wrap one step, and the record does not say which one parked.
+    const inputs = step === undefined ? [] : errorInputsOf(step);
+    const parked = inputs.find(
+      (input) => describeSchema(input).hash === stored.hash,
+    );
+    return parked ?? (stored.absent ? undefined : inputs.find(Boolean));
+  }
   const hooks = context.errorHooks(route).decide;
   if (errorPath.handler !== undefined) {
     const parker =

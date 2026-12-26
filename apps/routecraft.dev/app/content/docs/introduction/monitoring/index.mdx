@@ -39,7 +39,7 @@ The runtime emits an event for everything that happens inside it. Three of them 
 | --- | --- |
 | `context:error` | A plugin or capability failed to start, the config was refused, or an exchange failed with no `.error()` handler left to catch it. The catch-all. |
 | `route:source:failed` | A source gave up producing, for example a mail connection that exhausted its reconnects. The capability is about to stop. |
-| `route:exchange:failed` | One exchange ended in an unrecoverable error. Carries `routeId`, `exchangeId`, `duration` and the `error`. |
+| `route:exchange:failed` | One exchange ended in an unrecoverable error. Carries `routeId`, `exchangeId`, `duration` and the `error`. A route that turned its caller away is `route:exchange:refused` instead, which is a route doing its job. |
 
 The runtime already logs each of them. To page someone, forward them to your alerting from a plugin, a file in `plugins/` that `craft start` loads on its own. `context:error` also fires for both of the others (an unhandled exchange failure, and a dead source whose capability then fails to run), so forwarding it alone sends one alert per failure. Set `ALERT_WEBHOOK_URL` in the environment to your alerting tool's incoming webhook:
 
@@ -206,7 +206,7 @@ Each exchange row says who ran it, how it ended and, for a failure, where:
 
 | Field | Holds |
 | --- | --- |
-| `status` | `started`, `completed`, `failed`, `dropped`, `refused` (the route's own `authorize()` gate refused the caller; a refusal by a route it called reads `failed`), `deferred` (parked at a `.defer()`), or `resumed`, `expired` or `denied` (how a parked run's deferral settled; a denial's reason is in `error`) |
+| `status` | `started`, `completed`, `failed`, `dropped`, `refused` (the route turned its caller away, at its `.authorize()`, `.input()` or `.throttle()`, in a `.validate()` or from `.error()`; a refusal by a route it called reads `failed`), `deferred` (parked at a `.defer()`), or `resumed`, `expired` or `denied` (how a parked run's deferral settled; a denial's reason is in `error`) |
 | `principal` | `{ subject, issuer, actor, clientId }` the exchange ran as, `actor` only when someone acted on the subject's behalf, `clientId` the OAuth client the call came through; `null` when anonymous |
 | `tags` | The tags [`.tag()`](/docs/reference/operations/tag) added to the exchange, written when its run ends or parks; empty while it runs |
 | `deferralId` | The deferral a parked run waits on |

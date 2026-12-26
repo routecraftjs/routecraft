@@ -16,7 +16,7 @@ import {
   definePlugin,
   direct,
   noop,
-  refuse,
+  outcome,
   type Principal,
 } from "@routecraft/routecraft";
 import { spy, testContext, type TestContext } from "@routecraft/testing";
@@ -1007,7 +1007,7 @@ describe("a revival that ends ahead of the agent step", () => {
                 return undefined;
               }
               return how === "refuse"
-                ? refuse("no unattended turns")
+                ? outcome.refuse("no unattended turns")
                 : info.defer!({ ttl: "1h" });
             },
           },

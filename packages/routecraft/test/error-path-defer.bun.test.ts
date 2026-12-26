@@ -12,8 +12,8 @@ import {
   isDeferred,
   noop,
   failedChildrenOf,
-  recovery,
-  isRecovery,
+  outcome,
+  isOutcome,
   type CraftConfig,
   type Deferred,
   type Exchange,
@@ -52,7 +52,7 @@ function payloadFrom(ex: Exchange) {
   };
 }
 
-describe("recovery.defer: parking an exchange from the error path", () => {
+describe("outcome.defer: parking an exchange from the error path", () => {
   let t: TestContext | undefined;
 
   afterEach(async () => {
@@ -62,25 +62,25 @@ describe("recovery.defer: parking an exchange from the error path", () => {
 
   /**
    * @case The directive is branded like its siblings and the guard accepts it
-   * @preconditions recovery.defer built with a bare request
-   * @expectedResult isRecovery accepts it and reports kind "defer"; a look-alike carrying no request is not a directive
+   * @preconditions outcome.defer built with a bare request
+   * @expectedResult isOutcome accepts it and reports the outcome "defer"; a look-alike carrying no request is not a directive
    */
-  test("recovery.defer is a branded directive isRecovery accepts", () => {
-    const directive = recovery.defer({ ttl: "1h" });
+  test("outcome.defer is a branded directive isOutcome accepts", () => {
+    const directive = outcome.defer({ ttl: "1h" });
 
-    expect(isRecovery(directive)).toBe(true);
-    expect(directive.kind).toBe("defer");
-    expect(isRecovery({ kind: "defer" })).toBe(false);
+    expect(isOutcome(directive)).toBe(true);
+    expect(directive.outcome).toBe("defer");
+    expect(isOutcome({ outcome: "defer" })).toBe(false);
     // Brand plus shape: a hand-built object reusing the brand but carrying no
-    // request must keep its plain-recovery-body meaning rather than parking
+    // request must keep its plain-body meaning rather than parking
     // an exchange with nothing to park it on.
-    const branded = { ...recovery.drop("x"), kind: "defer" } as unknown;
-    expect(isRecovery(branded)).toBe(false);
+    const branded = { ...outcome.drop("x"), outcome: "defer" } as unknown;
+    expect(isOutcome(branded)).toBe(false);
   });
 
   /**
    * @case A route-scope handler parks a mid-pipeline failure at the failing step
-   * @preconditions A three-step route whose middle step throws, and an .error() answering recovery.defer
+   * @preconditions A three-step route whose middle step throws, and an .error() answering outcome.defer
    * @expectedResult Execution one answers with the Deferred acknowledgment, the deferred event carries the failing step's position, and the resume re-runs the failing step without re-running the step before it
    */
   test("a mid-pipeline failure parks at the failing step, re-entrantly", async () => {
@@ -94,7 +94,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
       .routes([
         craft()
           .id("work")
-          .error(() => recovery.defer({ ttl: "1h" }))
+          .error(() => outcome.defer({ ttl: "1h" }))
           .from(direct())
           .transform((body) => {
             ran.push("first");
@@ -156,8 +156,8 @@ describe("recovery.defer: parking an exchange from the error path", () => {
           // that closes is the scope loop rather than this one.
           .error((error) =>
             insufficientAuthorityOf(error)
-              ? recovery.defer({ ttl: "1h" })
-              : recovery.rethrow(),
+              ? outcome.defer({ ttl: "1h" })
+              : undefined,
           )
           .from(direct())
           .transform((body) => {
@@ -201,7 +201,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
       token: deferred.token,
     })) as { continuation: { status: string; error?: { rc?: string } } };
 
-    expect(ack.continuation.status).toBe("failed");
+    expect(ack.continuation.status).toBe("refused");
     expect(ack.continuation.error?.rc).toBe("RC5043");
     // Non-destructive for the route's own work: the body still never ran.
     expect(bodyRan).toBe(false);
@@ -222,7 +222,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
       .routes([
         craft()
           .id("work")
-          .error(() => recovery.defer({ ttl: "1h" }), { input: Decision })
+          .error(() => outcome.defer({ ttl: "1h" }), { input: Decision })
           .from(direct())
           .transform((body) => {
             if (failOnce) {
@@ -277,7 +277,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
                 input: Decision,
                 run: (error) =>
                   (error as Error).message.includes("needs a human")
-                    ? recovery.defer({ ttl: "1h" })
+                    ? outcome.defer({ ttl: "1h" })
                     : undefined,
               },
             },
@@ -331,8 +331,8 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         .error(
           (error) =>
             (error as Error).message.includes("needs a human")
-              ? recovery.defer({ ttl: "1h" })
-              : recovery.rethrow(),
+              ? outcome.defer({ ttl: "1h" })
+              : undefined,
           { input: schema },
         )
         .from(direct())
@@ -388,7 +388,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
                 phase: "mutate",
                 mayDefer: true,
                 input: Decision,
-                run: () => recovery.defer({ ttl: "1h" }),
+                run: () => outcome.defer({ ttl: "1h" }),
               },
             },
           }),
@@ -397,7 +397,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
       .routes([
         craft()
           .id("work")
-          .error(() => recovery.defer({ ttl: "1h" }))
+          .error(() => outcome.defer({ ttl: "1h" }))
           .from(direct())
           .transform((body) => {
             if (failOnce) {
@@ -449,8 +449,8 @@ describe("recovery.defer: parking an exchange from the error path", () => {
           .error(
             (error) =>
               (error as Error).message.includes("needs a human")
-                ? recovery.defer({ ttl: "1h" })
-                : recovery.rethrow(),
+                ? outcome.defer({ ttl: "1h" })
+                : undefined,
             { input: Decision },
           )
           .from(direct())
@@ -474,21 +474,6 @@ describe("recovery.defer: parking an exchange from the error path", () => {
   });
 
   /**
-   * @case A step-scope .error() declares a schema
-   * @preconditions .error(handler, { schema }) placed after .from()
-   * @expectedResult RC5003 at the call: a step-scope handler cannot park, so it has no resume payload to describe
-   */
-  test("a step-scope .error() refuses a schema", () => {
-    expect(() =>
-      craft()
-        .id("work")
-        .from(direct())
-        .error(() => "recovered", { input: Decision })
-        .to(noop()),
-    ).toThrow(expect.objectContaining({ rc: "RC5003" }));
-  });
-
-  /**
    * @case notify runs after the record and before the event, with the caller's own acknowledgment
    * @preconditions A park whose notify records what it was handed and when
    * @expectedResult notify sees the same deferralId and token the caller receives, the record already exists when it runs, and the deferred event has not fired yet
@@ -505,7 +490,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("work")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: async (ack) => {
                 handed = ack;
@@ -548,7 +533,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
 
   /**
    * @case A park the framework refuses sends nothing external
-   * @preconditions A handler answering recovery.defer with notify, for a step inside a .split() fan-out, and rethrowing the failure the aggregate then raises for the parent
+   * @preconditions A handler answering outcome.defer with notify, for a step inside a .split() fan-out, and rethrowing the failure the aggregate then raises for the parent
    * @expectedResult The park is refused with RC5051 and notify never runs, so no token exists for a record that never will
    */
   test("a park refused with RC5051 runs no notify", async () => {
@@ -562,8 +547,8 @@ describe("recovery.defer: parking an exchange from the error path", () => {
           .id("fanned")
           .error((error) =>
             failedChildrenOf(error)
-              ? recovery.rethrow()
-              : recovery.defer({
+              ? undefined
+              : outcome.defer({
                   ttl: "1h",
                   notify: () => {
                     notified += 1;
@@ -607,7 +592,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("work")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: (ack) => {
                 issued = ack;
@@ -660,7 +645,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("work")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: () => {
                 throw new Error("the mail server said no");
@@ -712,7 +697,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("work")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               // Never settles. Without a bound this would hold the step,
               // which holds drain(), and the caller would wait behind it.
@@ -763,7 +748,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("work")
           .error((_error, _exchange, forward) =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               // The handler forwards rather than sending on its own: the
               // notification is then a route like any other, and `forward`
@@ -803,7 +788,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
 
   /**
    * @case A cancelled run refuses to park rather than leaving a live link
-   * @preconditions A context stopping while a handler answers recovery.defer
+   * @preconditions A context stopping while a handler answers outcome.defer
    * @expectedResult The run fails with RC5054 and nothing was written, matching the defer outcome case
    */
   test("a cancelled run refuses to park with RC5054", async () => {
@@ -821,7 +806,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
             // about: the caller is being told the run failed, so nothing may
             // stay resumable behind it.
             t!.ctx.getRouteById("work")!.stop();
-            return recovery.defer({
+            return outcome.defer({
               ttl: "1h",
               notify: () => {
                 notified += 1;
@@ -863,7 +848,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("work")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: () => {
                 notified += 1;
@@ -885,7 +870,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
 
   /**
    * @case A failure raised by the framework's own chain positions, after admission, is refused rather than replayed
-   * @preconditions A route-scope .timeout() elapsing after two steps have already run, with a handler answering recovery.defer
+   * @preconditions A route-scope .timeout() elapsing after two steps have already run, with a handler answering outcome.defer
    * @expectedResult RC5051 and nothing written, rather than an admission park that would re-run both completed steps on resume
    */
   test("a post-admission failure with no site is refused, not parked at position 0", async () => {
@@ -898,7 +883,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("slow")
           .timeout(40)
-          .error(() => recovery.defer({ ttl: "1h" }))
+          .error(() => outcome.defer({ ttl: "1h" }))
           .from(direct())
           .transform((body) => {
             ran.push("first");
@@ -930,7 +915,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
 
   /**
    * @case An admission park raised while a source parser is pending is refused
-   * @preconditions A callable source emitting a raw string with a parse function into a route whose .authorize() refuses the caller, and an .error() answering recovery.defer with notify
+   * @preconditions A callable source emitting a raw string with a parse function into a route whose .authorize() refuses the caller, and an .error() answering outcome.defer with notify
    * @expectedResult The source's emit rejects with RC5051, nothing is written and notify never runs: the parser arrives per message and cannot ride the record, so the continuation would resume against a body nothing parsed
    */
   test("an admission park with a source parser pending is refused with RC5051", async () => {
@@ -947,13 +932,13 @@ describe("recovery.defer: parking an exchange from the error path", () => {
           .authorize({ scopes: ["sessions:manage"] })
           .error((error) =>
             insufficientAuthorityOf(error)
-              ? recovery.defer({
+              ? outcome.defer({
                   ttl: "1h",
                   notify: async () => {
                     notified += 1;
                   },
                 })
-              : recovery.rethrow(),
+              : undefined,
           )
           .from((sub) => {
             void (async () => {
@@ -1008,7 +993,7 @@ describe("recovery.defer: parking an exchange from the error path", () => {
         craft()
           .id("retried")
           .retry({ maxAttempts: 2, backoff: 1 })
-          .error(() => recovery.defer({ ttl: "1h" }))
+          .error(() => outcome.defer({ ttl: "1h" }))
           .from(direct())
           .transform((body) => {
             ran.push("first");
@@ -1035,39 +1020,13 @@ describe("recovery.defer: parking an exchange from the error path", () => {
   });
 
   /**
-   * @case A step-scope .error() wrapper cannot park, and says why
-   * @preconditions An .error() attached after .from(), answering recovery.defer
-   * @expectedResult RC5051 naming the reason, rather than a park at a position the walk never addressed
-   */
-  test("a step-scope .error() wrapper refuses recovery.defer with a named reason", async () => {
-    t = await testContext()
-      .with({ deferral: { store: new MemoryDeferralStore(), secret: SECRET } })
-      .routes([
-        craft()
-          .id("work")
-          .from(direct())
-          .error(() => recovery.defer({ ttl: "1h" }))
-          .transform(() => {
-            throw new Error("needs a human");
-          })
-          .to(noop()),
-      ])
-      .build();
-    await t.startAndWaitReady();
-
-    await expect(t.client.sendDirect("work", {})).rejects.toThrow(
-      /step-scope \.error\(\) handler that answered with recovery\.defer\(\)/,
-    );
-  });
-
-  /**
    * @case The two deferral hooks state their opposite commit orderings and name each other
    * @preconditions The shipped source of the directive and of deferAside
    * @expectedResult Each JSDoc states its own ordering and points at the other, so the two can never be read as the same hook
    */
   test("notify and deferAside's announce each document their ordering and name the other", async () => {
     const directive = await readFile(
-      new URL("../src/recovery.ts", import.meta.url),
+      new URL("../src/kernel/outcome.ts", import.meta.url),
       "utf8",
     );
     const aside = await readFile(

@@ -420,7 +420,8 @@ describe("outsider: steps that defer and resume, on the published entry", () => 
 
     expect(sent).toEqual(["work"]);
     expect(seen).toEqual([["work", { approved: true }]]);
-    expect(t.errors).toHaveLength(1);
+    expect(t.errors).toHaveLength(0);
+    expect(t.refusals.map((error) => error.rc)).toEqual(["RC5049"]);
   });
 
   /**

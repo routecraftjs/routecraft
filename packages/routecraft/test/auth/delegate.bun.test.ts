@@ -490,7 +490,7 @@ describe("authorize() delegation awareness", () => {
       .routes(builder.validate(authorize(options)).to(s))
       .build();
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
     try {
@@ -898,7 +898,7 @@ describe(".delegate() builder step", () => {
           .to(s),
       )
       .build();
-    t.ctx.on("route:exchange:failed", ((payload: {
+    t.ctx.on("route:exchange:refused", ((payload: {
       details: { error: unknown };
     }) => {
       failures.push(payload.details.error);

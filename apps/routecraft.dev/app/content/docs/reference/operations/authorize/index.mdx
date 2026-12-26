@@ -103,7 +103,7 @@ Failure modes:
 - **Missing scope:** throws [`RC5038`](/docs/reference/errors#rc-5038). Recoverable: the cause carries `missing.scopes` so a consent flow can request exactly what is absent, and `missing.mode` says how to read it. `"all"` lists required scopes that are absent, every one needed; `"any"` lists the whole accepted set of an `anyScope` check, of which one suffices, so a consent flow offers the choice instead of requesting all of them.
 - **An empty `anyScope`:** throws [`RC2001`](/docs/reference/errors#rc-2001) when the validator is built, before any request. An accepted set naming nobody admits nobody, so it is refused rather than read as no check.
 
-All codes flow through the route's normal error path: `.error()` handles them like any other validation failure; without `.error()`, `route:exchange:failed` fires.
+The run ends as `route:exchange:refused`. `.error()` hears the failure and may answer it with an [outcome](/docs/reference/operations/error#outcomes), to word the refusal or to wait for a grant. **A value it returns is not used**: a catch-all handler cannot let an unauthorized caller in.
 
 ## What a caller is shown
 
@@ -111,7 +111,7 @@ A door that lists what a caller may call asks the same question in advance. The 
 
 ## What an HTTP caller receives
 
-When the route was reached through the [`http()` source](/docs/reference/adapters/http) or the [ops dispatch door](/docs/reference/plugins/opsplugin#dispatching), an unrecovered refusal answers the caller with a client status rather than a 500. Both doors map it the same way:
+When the route was reached through the [`http()` source](/docs/reference/adapters/http) or the [ops dispatch door](/docs/reference/plugins/opsplugin#dispatching), a refusal the route's `.error()` did not answer with an outcome answers the caller with a client status rather than a 500. Both doors map it the same way:
 
 | Code | Status | Body | `WWW-Authenticate` (bearer principals) |
 | --- | --- | --- | --- |

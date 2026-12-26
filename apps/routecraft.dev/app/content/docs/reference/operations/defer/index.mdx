@@ -13,6 +13,8 @@ defer(options: {
   meta?: JsonValue
   message?: string
   url?: string
+  details?: Record<string, unknown>
+  headers?: ExchangeHeaders
 }): RouteBuilder<Current>
 ```
 
@@ -33,7 +35,7 @@ craft()
           .filter((ex) =>
             ex.deferral.input.approved
               ? true
-              : { reason: `rejected by ${ex.deferral.resumedBy?.subject}` },
+              : outcome.drop(`rejected by ${ex.deferral.resumedBy?.subject}`),
           ),
     ),
   )
@@ -48,6 +50,8 @@ craft()
 | `meta` | plain JSON | -- | No | Anything the resuming route needs to decide who may resume, or an operator needs to read off the record. Persisted verbatim, never interpreted, and never surfaced on the acknowledgment. See [Who may resume](#who-may-resume). |
 | `message` | `string` | -- | No | One sentence for whoever made the call that says what the run waits for. One line, at most 500 characters. See [What the caller reads](#what-the-caller-reads). |
 | `url` | `string` | -- | No | Where a person can follow it up: an absolute `http` or `https` link without a user name or password, at most 2,048 characters. |
+| `details` | plain JSON | -- | No | Data for the caller, on the acknowledgment as `details`. Never stored, and never a secret. |
+| `headers` | `ExchangeHeaders` | -- | No | Headers for the door that answers the acknowledgment, such as the ones `httpResponse()` builds. Headers set earlier in the route do not count. |
 
 <Callout type="warning" title="There is no approve or deny">
 
@@ -64,6 +68,7 @@ A durable defer cannot hold a caller: the resume payload arrives in hours or day
   "status": "deferred",
   "message": "This waits for a person's approval.",       // when the author gives one
   "url": "https://harness.example/approvals/42",           // when the author gives one
+  "details": { "amountCents": 90000 },                     // when the author gives them
   "deferralId": "3f1c…~0",
   "token": "eyJ2Ijox…",       // signed, single use
   "input": { "type": "object", … },   // when a declared input schema renders one
@@ -71,13 +76,13 @@ A durable defer cannot hold a caller: the resume payload arrives in hours or day
 }
 ```
 
-That is the whole acknowledgment. It carries the CONTRACT (what to send back, where, and until when) and, when the author gives them, one sentence and one link for the caller. Nothing else is on it: everything policy-shaped lives on the record, because the acknowledgment crosses the wire to whoever called the route, including the party a resume hook exists to judge.
+That is the whole acknowledgment. It carries the CONTRACT (what to send back, where, and until when) and, when the author gives them, one sentence, one link and `details` for the caller. Nothing else is on it: everything policy-shaped lives on the record, because the acknowledgment crosses the wire to whoever called the route, including the party a resume hook exists to judge.
 
 A route with a reachable defer therefore has output type `Output | Deferred`. Each source renders that its own way:
 
 | Source | Rendering |
 |--------|-----------|
-| `http()` | `202 Accepted`, the `Deferred` value as the body, `Retry-After` from the `ttl` |
+| `http()` | `202 Accepted`, the `Deferred` value as the body. A status set earlier in the route does not count: this is not its result |
 | `mcp()` | an ordinary `isError: false` tool result whose text block is the acknowledgment as JSON; a tool that declares `.output()` and can defer advertises `anyOf: [Output, Deferred]` and carries the same value in `structuredContent`, and on the 2025 protocol revision both sides arrive inside the `{ result: ... }` envelope (see [the `mcp()` adapter reference](/docs/reference/adapters/mcp)) |
 | `direct()` | the value itself; the caller narrows with `isDeferred(result)` |
 | `cron()`, `simple()`, file | nothing on the wire, a log line only; completion is simply deferred |
@@ -97,13 +102,13 @@ Without words of your own, the caller of a parked run sees a status and a token.
 })
 ```
 
-`ctx.defer()`, `recovery.defer()`, `info.defer()` and an agent tool's `ctx.defer()` take the same two options at runtime, so there the text and the link can name the request.
+`ctx.defer()`, `outcome.defer()`, `info.defer()` and an agent tool's `ctx.defer()` take the same options at runtime, so there the text and the link can name the request.
 
 - **They go to whoever made the call.** They leave the application on the acknowledgment, and an agent that made the call keeps them in its thread and its tool result. An agent whose tool runs in the [background](/docs/reference/plugins/agentplugin#background-tools) does not get them: its handle stays open until the park settles. Say only what that caller may see.
 - **Never put a resume token in `url`.** A model may read it, and whoever holds the token can resume the run. Link to a page that signs the person in.
 - **The parked run writes them nowhere else.** Its deferral record, events and logs do not carry them. What an operator needs belongs in `meta`.
 
-A value that breaks a rule in the table is refused with [`RC5003`](/docs/reference/errors#rc-5003) before anything is stored: at build for `.defer()`, at the call for `ctx.defer()`, and when the framework parks the run for `recovery.defer()` and `info.defer()`, so a `catch` around those two does not see it.
+A value that breaks a rule in the table is refused with [`RC5003`](/docs/reference/errors#rc-5003) before anything is stored: at build for `.defer()`, at the call for `ctx.defer()`, and when the framework parks the run for `outcome.defer()` and `info.defer()`, so a `catch` around those two does not see it.
 
 ## Everything else is existing grammar
 

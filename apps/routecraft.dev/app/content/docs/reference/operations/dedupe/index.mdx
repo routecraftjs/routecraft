@@ -52,7 +52,7 @@ craft()
 - Key is reserved immediately on entry (single-flight: a second exchange with the same key that arrives while the first is still in flight is dropped).
 - If the key is already reserved or committed, the exchange is dropped.
 - The reservation is committed only when the exchange completes the route cleanly (`route:exchange:completed`), so future occurrences are recognised as duplicates.
-- On failure (`route:exchange:failed`) or a downstream drop (`route:exchange:dropped`, e.g. a later `filter` rejects it), the reservation is released, so an input that was not actually handled is not permanently suppressed and a re-send may try again.
+- On failure (`route:exchange:failed`), a refusal (`route:exchange:refused`) or a downstream drop (`route:exchange:dropped`, e.g. a later `filter` rejects it), the reservation is released, so an input that was not actually handled is not permanently suppressed and a re-send may try again.
 
 **Events:**
 - `route:operation:dedupe:pass` - emitted when an unseen key is reserved, with the derived `key`.

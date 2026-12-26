@@ -323,12 +323,12 @@ export function opsPlugin(options: OpsPluginOptions = {}): Plugin {
           }
         }
       });
-      // `route:exchange:dropped` is deliberately not subscribed. A drop is
-      // the third terminal state and suppresses `completed`, but it is not
-      // evidence either way: the exchange may have been filtered out before
-      // the dependency was ever reached. Reporting a verdict from it would
-      // be inventing one, so a bound indicator on a route that only drops
-      // goes stale, which is the truthful answer.
+      // `route:exchange:dropped` and `route:exchange:refused` are
+      // deliberately not subscribed. Neither is evidence: the exchange may
+      // have been filtered out, or its caller turned away, before the
+      // dependency was ever reached. Reporting a verdict from one would be
+      // inventing it, so a bound indicator on a route that only drops or
+      // refuses goes stale, which is the truthful answer.
       c.observe("route:exchange:failed", ({ details }) => {
         state.exchangeFailed(details.routeId);
         if (hasBoundIndicators) {

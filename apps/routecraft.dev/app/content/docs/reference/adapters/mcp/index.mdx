@@ -136,7 +136,7 @@ The advertised union over-approximates for agent-bearing routes: the framework c
 
 **Declined calls:**
 
-A route that drops the exchange (a `.filter()` rejecting, a `.choice()` matching no branch, an error handler returning `recovery.drop()`) has produced no result. The call comes back as `isError: true` saying the tool declined the request (`AI2002`), which mirrors [RC5031](/docs/reference/errors#rc-5031) on the direct and forward surfaces. This applies to every tool, declared output or not.
+A route that drops the exchange (a `.filter()` rejecting, a `.choice()` matching no branch, an error handler returning `outcome.drop()`) has produced no result. A `body` on the drop is what the caller reads, still as an error. The call comes back as `isError: true` saying the tool declined the request (`AI2002`), which mirrors [RC5031](/docs/reference/errors#rc-5031) on the direct and forward surfaces. This applies to every tool, declared output or not.
 
 **Failed calls:**
 

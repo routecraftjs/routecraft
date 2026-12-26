@@ -17,6 +17,7 @@ import {
 } from "@routecraft/testing";
 import {
   craft,
+  outcome,
   simple,
   mail,
   direct,
@@ -2393,6 +2394,82 @@ describe("Mail Adapter", () => {
       await startPromise.catch(() => {});
 
       expect(mockMessageFlagsAdd).not.toHaveBeenCalled();
+    });
+
+    /**
+     * @case A message is done, or comes back, by how its run ended
+     * @preconditions Poll source with default markSeen, one message, a step that throws, and an .error() per ending
+     * @expectedResult A value, a drop, a deferral and a refusal mark it Seen; a failure and a refusal that says to come back later leave it unread
+     */
+    test.each<[string, () => unknown, boolean]>([
+      ["value", () => "handled", true],
+      ["drop", () => outcome.drop("spam"), true],
+      ["defer", () => outcome.defer({ ttl: "1h" }), true],
+      ["refuse", () => outcome.refuse("Not for us."), true],
+      [
+        "refuse as unavailable",
+        () => outcome.refuse("Later.", { kind: "unavailable" }),
+        false,
+      ],
+      [
+        "refuse as rate_limited",
+        () => outcome.refuse("Later.", { kind: "rate_limited" }),
+        false,
+      ],
+      ["fail", () => outcome.fail(), false],
+      ["nothing", () => undefined, false],
+    ])("a run that ends by %s", async (_name, handler, seen) => {
+      let fetched = false;
+      mockFetch.mockImplementation(() => ({
+        async *[Symbol.asyncIterator]() {
+          if (fetched) return;
+          fetched = true;
+          yield {
+            uid: 21,
+            flags: new Set([]),
+            envelope: {
+              messageId: "<ending@test.com>",
+              from: [{ address: "a@b.com" }],
+              to: [{ address: "c@d.com" }],
+              subject: "Ending",
+              date: new Date("2026-04-22"),
+            },
+            source: Buffer.from("content"),
+          };
+        },
+      }));
+      t = await testContext()
+        .with({
+          ...deferring(),
+          mail: {
+            accounts: {
+              default: {
+                imap: {
+                  host: "imap.test.com",
+                  auth: { user: "u", pass: "p" },
+                },
+              },
+            },
+          },
+        })
+        .routes(
+          craft()
+            .id("test-ending")
+            .error(handler)
+            .from(mail("INBOX", { pollInterval: 5 }))
+            .process(() => {
+              throw new Error("downstream boom");
+            }),
+        )
+        .build();
+
+      const startPromise = t.ctx.start();
+      await new Promise((r) => setTimeout(r, 20));
+      await t.ctx.stop();
+      await startPromise.catch(() => {});
+
+      expect(fetched).toBe(true);
+      expect(mockMessageFlagsAdd.mock.calls).toHaveLength(seen ? 1 : 0);
     });
 
     /**

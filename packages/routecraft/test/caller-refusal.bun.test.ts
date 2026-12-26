@@ -12,7 +12,7 @@ import {
   defaultAuthority,
   noop,
   rcError,
-  refuse,
+  outcome,
   simple,
   wireIssues,
   type Principal,
@@ -68,7 +68,7 @@ describe("callerRefusalOf()", () => {
       )
       .build();
     await t.test();
-    const error = t.errors[0];
+    const error = t.refusals[0];
 
     expect(
       callerRefusalOf(error, { routeId: "typed", principal: undefined }),
@@ -112,7 +112,7 @@ describe("callerRefusalOf()", () => {
       )
       .build();
     await t.test();
-    const error = t.errors[0];
+    const error = t.refusals[0];
 
     const refusal = callerRefusalOf(error, {
       routeId: "many",
@@ -287,7 +287,8 @@ describe("callerRefusalOf()", () => {
               admitted: {
                 id: "shape",
                 phase: "validate",
-                run: () => refuse("tenant header missing", { kind: "invalid" }),
+                run: () =>
+                  outcome.refuse("tenant header missing", { kind: "invalid" }),
               },
             },
           }),
@@ -333,7 +334,8 @@ describe("callerRefusalOf()", () => {
               admitted: {
                 id: "who",
                 phase: "validate",
-                run: () => refuse("sign in first", { kind: "unauthenticated" }),
+                run: () =>
+                  outcome.refuse("sign in first", { kind: "unauthenticated" }),
               },
             },
           }),
@@ -428,7 +430,8 @@ describe("callerRefusalOf()", () => {
                 id: "deny",
                 phase: "validate",
                 routes: ["inner"],
-                run: () => refuse("internal policy", { kind: "forbidden" }),
+                run: () =>
+                  outcome.refuse("internal policy", { kind: "forbidden" }),
               },
             },
           }),
@@ -538,7 +541,7 @@ describe("callerRefusalOf()", () => {
       )
       .build();
     await t.test();
-    const error = t.errors[0];
+    const error = t.refusals[0];
 
     const refusal = callerRefusalOf(error, {
       routeId: "limited",

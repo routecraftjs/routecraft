@@ -65,7 +65,7 @@ The second part is which failures may also refuse traffic, which is decided by f
 | Route running with nothing to serve (`standby`), such as an [MCP proxy route](/docs/reference/adapters/mcp#proxying-a-remote-server) whose remote tool the client no longer lists | `inactive` | It fails closed. A tool the vendor renamed or retired is a person's fix, not a page. A client that has listed no tools also puts its exact routes on standby, and there the cause can be the upstream, so watch the client's failed listing, which the MCP plugin logs at warn. Listed with `details.reason`, excluded from aggregation, and back to `running` when the target returns (`up`, or `degraded` while a circuit breaker is still open) |
 | Route running normally | `up` | |
 | One-shot finished, or route stopped cleanly | `inactive` | Excluded from aggregation entirely |
-| An exchange failed | no change | A refused caller, a validation error, or a business rule saying no is a healthy route behaving correctly |
+| An exchange failed or was refused | no change | A refused caller, a validation error, or a business rule saying no is a healthy route behaving correctly |
 
 **Disabled is not offline, and neither is failed.** The three are separate readings of separate situations: `failed` is a route that should be running and is not, `offline` is a running deployment having capability taken away from it, and `disabled` is capability that was never configured. Collapsing any pair would either page on a dormant route or stop paging on a derotated one. A disabled route reports its reason in `details.reason`, so an operator reading `/ops` sees
 
@@ -378,15 +378,15 @@ Three outcomes, told apart because they need different answers:
 | --- | --- | --- |
 | `completed` | 200 | The route ran and produced `body` |
 | `deferred` | 202 | The route deferred; `deferral` carries the acknowledgment |
-| `dropped` | 200 | A filter rejected the exchange, so there is no result body |
+| `dropped` | 200 | A filter or an error handler dropped the exchange. There is no result; `body` is what the drop carried, when it carried one |
 
 Two refusals come before any route runs, and both are about the id in the path. An id no route answers to is 404 `{ "error": "not found" }`, the same answer a disabled tier gives. A route that exists but cannot take a dispatch (no `direct()` source, declared internal, stopped or disabled) is 409 carrying [`RC5060`](/docs/reference/errors#rc-5060) and a message naming the remedy.
 
-A route that fails answers 500 carrying the framework's error `code` and never its message. That includes `RC5004` and `RC5060` raised inside the route, such as a nested `direct()` call to an endpoint nothing answers: the id the caller named was found, and the missing endpoint is the route's dependency. Three failures are the caller's rather than the instance's and answer with a client status instead, the same way the [`http()` source](/docs/reference/adapters/http) answers them:
+A route that fails answers 500 carrying the framework's error `code` and never its message, or the body and status its `.error()` handler gave [`outcome.fail()`](/docs/reference/operations/error#outcomes). That includes `RC5004` and `RC5060` raised inside the route, such as a nested `direct()` call to an endpoint nothing answers: the id the caller named was found, and the missing endpoint is the route's dependency. Three failures are the caller's rather than the instance's and answer with a client status instead, the same way the [`http()` source](/docs/reference/adapters/http) answers them:
 
 - A body the route's [`.input()`](/docs/reference/operations/input) schema refuses answers 400 with the schema's issues, in the shape given under [RC5065](/docs/reference/errors#rc-5065).
 - A refusal by the route's own `.authorize()` answers 401 or 403, in the shapes listed under [what an HTTP caller receives](/docs/reference/operations/authorize#what-an-http-caller-receives). A route-level scope refusal reads exactly like the tier check's own `insufficient_scope`, naming the route's scope instead of the tier's.
-- A refusal by a plugin's validate hook, the route's own `.validate()` step or a plugin step declared [`refuses: true`](/docs/reference/plugins#refusing-steps) answers with the status the refusal's kind maps to and its reason, in the shape given under [RC5068](/docs/reference/errors#rc-5068).
+- A refusal by a plugin's validate hook, the route's own `.validate()` step, a plugin step declared [`refuses: true`](/docs/reference/plugins#refusing-steps) or the route's `.error()` handler answers with the status the refusal's kind maps to and its reason, in the shape given under [RC5068](/docs/reference/errors#rc-5068).
 
 **Dispatch is an ops route too**, so it runs the route chain like any [ops route](#ops-routes): a token holding `ops:routes:dispatch` dispatches without the tier's scope, a tier token keeps working, and a refused scope answers 403 naming both. The dispatch route's own exchange is the first one a request makes, so a plugin hook that runs on every route sees it before the dispatched route's. The capability scope grants dispatch and nothing else, which keeps the rule that dispatch never rides along with a read. The dispatch route's exchange completes whatever the dispatched route does: a refusal or failure there is counted and logged on the dispatched route alone, and the dispatch route's exchange carries only the outcome's name, so its events never hold a deferral's resume token.
 

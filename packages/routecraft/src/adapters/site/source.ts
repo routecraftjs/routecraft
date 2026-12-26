@@ -296,13 +296,10 @@ export class SiteSourceAdapter implements Source<SiteAsset> {
     const options = this.options;
     const token = this.token;
     let plan: SitePlan | undefined;
-    const respond: HttpResponder = async ({ finished }) => {
-      const exchange = await finished.then(
-        (result) => result,
-        () => undefined,
-      );
-      if (exchange === undefined || plan === undefined) return undefined;
-      const body = exchange.body as Partial<BrandedAsset> | null | undefined;
+    const respond: HttpResponder = async ({ settled }) => {
+      const run = await settled;
+      if (run.ending !== "completed" || plan === undefined) return undefined;
+      const body = run.body as Partial<BrandedAsset> | null | undefined;
       if (
         typeof body !== "object" ||
         body === null ||
@@ -313,7 +310,7 @@ export class SiteSourceAdapter implements Source<SiteAsset> {
       return answer(
         plan,
         body[SITE_ASSET],
-        exchange.headers["routecraft.http.response.headers"] as
+        run.headers["routecraft.http.response.headers"] as
           HttpResponseHeaders | undefined,
       );
     };

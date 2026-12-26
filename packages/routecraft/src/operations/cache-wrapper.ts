@@ -3,11 +3,15 @@ import { type Duration, parseDuration } from "../shared/duration.ts";
 import {
   type Exchange,
   DefaultExchange,
+  emitExchangeDropped,
+  endingOf,
+  getExchangeContext,
   isDropped,
   markDropped,
   principalOf,
   HeadersKeys,
 } from "../exchange.ts";
+import { refusalFor } from "../kernel/hooks.ts";
 import { wrapperEventScope } from "./event-scope.ts";
 import { rcError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
@@ -435,9 +439,18 @@ export function assignCacheSites(route: RouteDefinition): {
  * own exchanges accordingly. Internal; never escapes the wrapper.
  */
 class CacheLoaderDrop extends Error {
-  constructor() {
+  constructor(readonly ending: ReturnType<typeof endingOf>) {
     super("routecraft.cache.drop");
     this.name = "CacheLoaderDrop";
+  }
+}
+
+/** Carries an ending of the leader's step out of the loader, to it and to every waiter. */
+class CacheLoaderEnding extends Error {
+  constructor(
+    readonly ending: Extract<StepOutcome, { kind: "refuse" | "fail" | "park" }>,
+  ) {
+    super("routecraft.cache.ending");
   }
 }
 
@@ -650,8 +663,15 @@ export function cacheStepRun(options: BoundCacheOptions): CacheStep {
             const outcome = await run.attempt();
             // A genuine drop is signalled by the drop outcome, never by an
             // undefined body: `transform(() => undefined)` is a value.
+            if (
+              outcome.kind === "refuse" ||
+              outcome.kind === "fail" ||
+              outcome.kind === "park"
+            ) {
+              throw new CacheLoaderEnding(outcome);
+            }
             if (outcome.kind === "drop" || isDropped(exchange)) {
-              throw new CacheLoaderDrop();
+              throw new CacheLoaderDrop(endingOf(exchange));
             }
             if (
               outcome.kind === "fanOut" ||
@@ -672,11 +692,30 @@ export function cacheStepRun(options: BoundCacheOptions): CacheStep {
         );
       } catch (err) {
         if (err instanceof CacheLoaderDrop) {
-          // Mark this exchange (it may be a waiter whose own inner never
-          // ran) so the template's empty-queue branch forwards a drop.
-          markDropped(exchange);
           run.emit("route:cache:miss", { ...scoped, key, dropped: true });
+          // The step announced the drop of the exchange it ran for; a waiter's is announced here.
+          if (ranInner) markDropped(exchange);
+          else {
+            emitExchangeDropped(getExchangeContext(exchange), {
+              routeId,
+              correlationId,
+              reason: err.ending?.reason ?? "dropped",
+              exchange,
+              answer: err.ending?.answer,
+            });
+          }
           return { kind: "drop" };
+        }
+        if (err instanceof CacheLoaderEnding) {
+          run.emit("route:cache:miss", { ...scoped, key, dropped: true });
+          const { ending } = err;
+          return ending.kind === "refuse"
+            ? {
+                ...ending,
+                exchange,
+                error: refusalFor(ending.error, exchange.id),
+              }
+            : { ...ending, exchange };
         }
         // `"get"`: the provider read threw before the inner ran; `"inner"`:
         // the wrapped step threw; `"set"`: the inner succeeded and the

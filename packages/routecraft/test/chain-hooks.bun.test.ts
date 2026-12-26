@@ -10,7 +10,7 @@ import {
   isHookRefusal,
   defaultAuthority,
   noop,
-  refuse,
+  outcome,
   type Adapter,
   type ErrorHook,
   type Exchange,
@@ -240,7 +240,7 @@ describe("chain hooks", () => {
           .to(noop()),
       ])
       .build();
-    t.ctx.on("route:exchange:failed", ({ details }) => {
+    t.ctx.on("route:exchange:refused", ({ details }) => {
       failures.push(details.error);
     });
 
@@ -482,7 +482,7 @@ describe("chain hooks", () => {
   });
 
   /**
-   * @case A validate hook refuses with refuse(reason)
+   * @case A validate hook refuses with outcome.refuse(reason)
    * @preconditions A beforeAuth validate hook refusing exchanges without x-tenant, and an error-slot observe hook
    * @expectedResult The refused exchange fails with RC5068 naming the hook and the reason, the error slot hears it, and an exchange carrying the header passes
    */
@@ -497,7 +497,7 @@ describe("chain hooks", () => {
               phase: "validate",
               run: (exchange) =>
                 exchange.headers["x-tenant"] === undefined
-                  ? refuse("no tenant header")
+                  ? outcome.refuse("no tenant header")
                   : undefined,
             },
           }),
@@ -539,7 +539,7 @@ describe("chain hooks", () => {
 
   /**
    * @case A validate hook names how a door should answer its refusal
-   * @preconditions An admitted validate hook refusing with refuse(reason, { kind: "not_found" })
+   * @preconditions An admitted validate hook refusing with outcome.refuse(reason, { kind: "not_found" })
    * @expectedResult The RC5068 carries the kind on its detail and names it in the message
    */
   test("a refusal carries the kind the hook chose", async () => {
@@ -550,7 +550,8 @@ describe("chain hooks", () => {
             admitted: {
               id: "exists",
               phase: "validate",
-              run: () => refuse("no such record", { kind: "not_found" }),
+              run: () =>
+                outcome.refuse("no such record", { kind: "not_found" }),
             },
           }),
         ],

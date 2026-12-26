@@ -16,6 +16,7 @@ import {
   craft,
   direct,
   noop,
+  outcome,
   principalOf,
   rcCodeOf,
   type Deferral,
@@ -95,7 +96,7 @@ function parkRoute(
     .defer({ input: Decision, ttl })
     .filter((ex) =>
       (ex.deferral.input as Decision).verdict === "drop"
-        ? { reason: "the approver withdrew" }
+        ? outcome.drop("the approver withdrew")
         : true,
     )
     .transform((_body, ex) => {

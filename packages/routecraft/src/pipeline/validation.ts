@@ -5,11 +5,20 @@ import {
   type ExchangeHeaders,
   DefaultExchange,
   markOutputValidated,
-  emitExchangeFailed,
+  emitExchangeRefused,
 } from "../exchange.ts";
-import { rcError, formatSchemaIssues } from "../error.ts";
+import {
+  formatSchemaIssues,
+  processError,
+  rcError,
+  type RoutecraftError,
+} from "../error.ts";
+import { bindRefusal, type RefusedBy } from "../kernel/run-refusal.ts";
 import { isThenable } from "../shared/thenable.ts";
-import type { ErrorHandler, ForwardFn, Route } from "../route.ts";
+import type { Route } from "../route.ts";
+import { announceFailure, decideError, logDecision } from "./error-decision.ts";
+import type { ExecutorDeps } from "./executor.ts";
+import { hasCompleted, type RunResult } from "./run-result.ts";
 
 /**
  * Dependencies the validation helpers need from the owning route. Passed
@@ -21,9 +30,6 @@ export interface ValidationDeps {
   context: CraftContext;
   /** The owning route, surfaced on validation event payloads. */
   route: Route;
-  errorHandler?: ErrorHandler;
-  /** Build a forward callable whose target inherits `caller`'s headers. */
-  buildForward: (caller: Exchange) => ForwardFn;
 }
 
 /**
@@ -136,7 +142,11 @@ export async function validateAgainst<S extends StandardSchemaV1>(
  * deliberately not the declared output but the other arm of the route's
  * `Output | Deferred` type.
  *
- * @param deps - Route identity plus the route-scope error handler
+ * A failure is decided the way a step's is: the route's `.error()` handler,
+ * then the error hooks. A body a handler goes on with is checked against the
+ * same schemas, or a recovery could hand out what `.output()` refuses.
+ *
+ * @param deps - The run's deps, whose definition carries the error handler
  * @param schemas - The route's declared output schemas, if any
  * @param result - The run's result
  * @param startTime - Run start, for the failure path's duration
@@ -144,40 +154,72 @@ export async function validateAgainst<S extends StandardSchemaV1>(
  *
  * @internal
  */
-export async function applyOutputStage<
-  R extends {
-    exchange: Exchange;
-    failed: boolean;
-    dropped: boolean;
-    deferred: boolean;
-    error?: unknown;
-  },
->(
-  deps: ValidationDeps,
+export async function applyOutputStage(
+  deps: ExecutorDeps,
   schemas: { body?: StandardSchemaV1; headers?: StandardSchemaV1 } | undefined,
-  result: R,
+  result: RunResult,
   startTime: number,
-): Promise<R> {
-  if (result.failed || result.dropped || result.deferred) return result;
+): Promise<RunResult> {
+  if (!hasCompleted(result)) return result;
   if (!schemas?.body && !schemas?.headers) return result;
+  const { exchange } = result;
+  const validate = (candidate: Exchange): Promise<Exchange> =>
+    applyOutputValidation(deps, candidate, schemas);
+  let error: RoutecraftError;
   try {
-    return {
-      ...result,
-      exchange: await applyOutputValidation(deps, result.exchange, schemas),
-    };
-  } catch (err) {
-    return {
-      ...result,
-      // `deferred` is false by construction: this arm only runs for a
-      // result that reached validation.
-      ...(await handleOutputValidationFailure(
-        deps,
-        result.exchange,
-        err,
-        startTime,
-        schemas,
-      )),
-    };
+    return { ...result, exchange: await validate(exchange) };
+  } catch (thrown) {
+    error = processError(thrown);
+  }
+  deps.context.emit(
+    "route:step:error",
+    {
+      routeId: deps.routeId,
+      error,
+      route: deps.route,
+      exchangeId: exchange.id,
+      operation: "output",
+    },
+    exchange,
+  );
+  const decision = await decideError(deps, {
+    exchange,
+    error,
+    stepLabel: "output",
+    pendingSourceParse: false,
+    admitted: true,
+    accept: validate,
+  });
+  const duration = Date.now() - startTime;
+  switch (decision.kind) {
+    case "recovered":
+    case "deferred":
+      return { ...result, exchange: decision.exchange };
+    case "dropped":
+      return { ...result, dropped: true };
+    case "refused":
+      emitExchangeRefused(
+        deps.context,
+        deps.routeId,
+        exchange,
+        duration,
+        decision.error,
+      );
+      return { ...result, refused: true, error: decision.error };
+    case "failed":
+      announceFailure(deps, exchange, decision.error, duration);
+      return {
+        ...result,
+        failed: true,
+        error: decision.error,
+        decided: { answer: decision.answer },
+      };
+    case "unhandled":
+      if (decision.error === error) {
+        logDecision(exchange, error, { operation: "output" });
+      }
+      announceFailure(deps, exchange, decision.error, duration, error);
+      return { ...result, failed: true, error: decision.error };
   }
 }
 
@@ -277,9 +319,13 @@ const RAISED = new WeakMap<Error, RaisedInputValidation>();
  *
  * @internal
  */
-export function raisedInputValidation<E extends Error>(error: E): E {
+export function raisedInputValidation<E extends Error>(
+  error: E,
+  run: { readonly exchangeId: string | undefined; readonly by: RefusedBy },
+): E {
   if (isInputValidationFailure(error.cause)) {
     const { invalid } = error.cause;
+    bindRefusal(error, { routeId: invalid.routeId, ...run });
     RAISED.set(
       error,
       Object.freeze({
@@ -413,7 +459,7 @@ function outputValidationFailure(
  *
  * Used by the synthetic parse step (input validates the parsed body) and
  * by the standalone synthetic input step for parser-less sources; both
- * paths sit at chain position #4, so `.error()` can recover an RC5065 for
+ * paths sit at chain position #4, so `.error()` hears an RC5065 for
  * every source shape (see #187, #447).
  */
 export async function validateInputOrThrow(
@@ -433,6 +479,7 @@ export async function validateInputOrThrow(
             message: `Body validation failed for route "${deps.routeId}": ${res.message}`,
           },
         ),
+        { exchangeId: exchange.id, by: "gate" },
       );
     }
     current = DefaultExchange.rewrap(current, { body: res.value });
@@ -453,6 +500,7 @@ export async function validateInputOrThrow(
             message: `Header validation failed for route "${deps.routeId}": ${res.message}`,
           },
         ),
+        { exchangeId: exchange.id, by: "gate" },
       );
     }
     const headerValue = res.value as ExchangeHeaders | undefined;
@@ -492,94 +540,13 @@ export function inputValidationFailure(
 }
 
 /**
- * Handle an output-validation failure. Delegates to the route's error
- * handler when one is configured (mirroring how step errors recover);
- * otherwise emits `route:exchange:failed` and returns a failed result so the
- * caller can surface the error.
- */
-export async function handleOutputValidationFailure(
-  deps: ValidationDeps,
-  exchange: Exchange,
-  error: unknown,
-  startTime: number,
-  schemas: { body?: StandardSchemaV1; headers?: StandardSchemaV1 },
-): Promise<{
-  exchange: Exchange;
-  failed: boolean;
-  dropped: boolean;
-  error?: unknown;
-}> {
-  const routeId = deps.routeId;
-
-  deps.context.emit(
-    "route:step:error",
-    {
-      routeId,
-      error,
-      route: deps.route,
-      exchangeId: exchange.id,
-      operation: "output",
-    },
-    exchange,
-  );
-
-  if (deps.errorHandler) {
-    try {
-      const forward = deps.buildForward(exchange);
-      const recovered = await deps.errorHandler(error, exchange, forward);
-      // Re-validate the recovered body against the same output schemas
-      // before declaring success. Without this, an `errorHandler` that
-      // returns another invalid payload would silently bypass the
-      // route's `.output()` contract and flow out via
-      // `route:exchange:completed`. A second failure here cascades through
-      // the existing handlerErr branch so the failure surfaces the
-      // same way (`route:exchange:failed` plus the failure result).
-      const recoveredExchange = await applyOutputValidation(
-        deps,
-        DefaultExchange.rewrap(exchange, { body: recovered }),
-        schemas,
-      );
-      deps.context.emit(
-        "route:error:caught",
-        {
-          routeId,
-          error,
-          route: deps.route,
-          exchangeId: recoveredExchange.id,
-        },
-        recoveredExchange,
-      );
-      return { exchange: recoveredExchange, failed: false, dropped: false };
-    } catch (handlerErr) {
-      emitExchangeFailed(
-        deps.context,
-        routeId,
-        exchange,
-        Date.now() - startTime,
-        handlerErr,
-      );
-      return { exchange, failed: true, dropped: false, error: handlerErr };
-    }
-  }
-
-  emitExchangeFailed(
-    deps.context,
-    routeId,
-    exchange,
-    Date.now() - startTime,
-    error,
-  );
-  return { exchange, failed: true, dropped: false, error };
-}
-
-/**
  * Validate the final exchange against the route's `output` schemas.
  * On success returns the validated (possibly new) exchange. On failure
  * throws an RC5002 error so the normal error / error-handler flow takes
  * over.
  */
 export async function applyOutputValidation(
-  deps: ValidationDeps,
+  deps: Pick<ValidationDeps, "routeId">,
   exchange: Exchange,
   schemas: { body?: StandardSchemaV1; headers?: StandardSchemaV1 },
 ): Promise<Exchange> {

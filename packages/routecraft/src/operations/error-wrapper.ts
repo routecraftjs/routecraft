@@ -1,188 +1,179 @@
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
   type Exchange,
   getExchangeContext,
   getExchangeRoute,
   HeadersKeys,
-  DefaultExchange,
-  markDropped,
 } from "../exchange.ts";
 import { processError, rcError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
-import { isRecovery, applyDropDirective } from "../recovery.ts";
+import type { Identity } from "../kernel/continuation/identity.ts";
+import { givenBy, isOutcome, prescribedBy } from "../kernel/outcome.ts";
+import {
+  dropForHandler,
+  goOnWith,
+  handlerEvent,
+  handlerRefusal,
+  passesOn,
+  reportAnswered,
+  type HandlerAnswer,
+} from "../pipeline/handler-result.ts";
 import type { ErrorHandler } from "../route.ts";
 import type { Adapter, Step, StepContext, StepOutcome } from "../types.ts";
 import { WrapperStep } from "./wrapper.ts";
-import type { Identity } from "../kernel/continuation/identity.ts";
 
 /**
- * Step-scope `.error()` handler. Wraps a single step. On wrapped-step
- * success the pipeline continues unchanged; on wrapped-step failure
- * the user-supplied handler runs, its return value replaces
- * `exchange.body`, and the pipeline continues with the next step.
+ * Step-scope `.error()` handler: the route-level handler's contract
+ * (`(error, exchange, forward) => ...`) bound to one step. When the wrapped
+ * step fails, what the handler returns decides:
  *
- * Mirrors the route-level `errorHandler` semantics (`(err, exchange,
- * forward) => unknown`), but bound to one step instead of the whole
- * pipeline. The handler receives the same `forward` callable as the
- * route-level handler, so a step-scope handler can delegate recovery
- * to a direct route the same way:
+ * - a value (or `outcome.value()`) replaces `exchange.body` and the next step
+ *   runs;
+ * - `outcome.drop`, `refuse` or `fail` ends the run there, and no outer
+ *   handler is asked;
+ * - `outcome.defer` parks the exchange at this step, which runs again on
+ *   resume;
+ * - nothing, or a throw, passes the error on to the route-level handler, or
+ *   to the default error path when there is none.
  *
  * ```ts
  * .error((err, ex, forward) => forward('errors.dlq', ex.body))
  * .to(http({ url: 'https://flaky.api/x' }))
  * ```
  *
- * If the handler itself throws, the wrapper rethrows so the route's
- * outer catch in `runPipeline` fires the route-level handler when one is
- * defined, or the default `route:error` / `context:error` /
- * `route:exchange:failed` path otherwise. The route is NOT stopped.
+ * A refusal the wrapped step returned is not a failure, so the handler never
+ * hears one.
  *
  * Emits scope-aware lifecycle events:
  * - `route:error-handler:invoked`  ({ scope: "step", stepLabel })
- * - `route:error-handler:recovered` on handler success
- * - `route:error-handler:failed`    on handler throw (rethrown)
+ * - `route:error-handler:recovered` when the handler answered
+ * - `route:error-handler:failed`    when the error passes on (rethrown)
  */
 export class ErrorWrapperStep<
   T extends Adapter = Adapter,
 > extends WrapperStep<T> {
+  /**
+   * What a resume payload must satisfy when the handler parks the exchange,
+   * read back live at the resume door.
+   *
+   * @internal
+   */
+  readonly input: StandardSchemaV1 | undefined;
+
   constructor(
     inner: Step<T>,
     private readonly handler: ErrorHandler,
+    options: { readonly input?: StandardSchemaV1 } = {},
   ) {
     super(inner);
+    this.input = options.input;
   }
 
   protected override readonly wrapperKind = "routecraft.error";
 
   protected override identityOptions(): Omit<Identity, "kind"> {
-    return { options: { handler: this.handler } };
+    return {
+      options: {
+        handler: this.handler,
+        ...(this.input !== undefined ? { input: this.input } : {}),
+      },
+    };
   }
 
   protected override async runInner(
     exchange: Exchange,
     ctx: StepContext,
   ): Promise<StepOutcome> {
-    const route = getExchangeRoute(exchange);
-    const context = getExchangeContext(exchange);
-    const stepLabel = this.label ?? String(this.operation);
-    const correlationId = exchange.headers[
-      HeadersKeys.CORRELATION_ID
-    ] as string;
-
-    // Run the inner step and pass its outcome through unchanged on
-    // success. The inner never sees the work queue, so a failure here
-    // has scheduled nothing; recovery simply substitutes an outcome.
     try {
       return await this.runStep(exchange, ctx);
-    } catch (rawInnerError) {
-      // The step-scope handler receives the same shape the route-scope
-      // handler does, so one that branches on `error.rc` works in both.
-      const innerError = processError(rawInnerError);
-      const routeId = route?.definition.id;
-      if (route && context && routeId) {
-        context.emit("route:error-handler:invoked", {
-          routeId,
-          exchangeId: exchange.id,
-          correlationId,
-          originalError: innerError,
-          failedOperation: stepLabel,
-          scope: "step",
-          stepLabel,
-        });
-      }
+    } catch (thrown) {
+      // Processed as the route-level handler's error is, so one that
+      // branches on `error.rc` works in both.
+      const error = processError(thrown);
+      if (ctx.signal?.aborted) throw error;
+      return await this.answer(exchange, error, ctx.signal);
+    }
+  }
 
-      try {
-        const forward = route?.getForward(exchange);
-        if (!forward) {
-          // Should not happen in normal pipelines (route is always
-          // bound), but fail loudly rather than silently mis-recover.
-          throw rcError("RC5001", innerError, {
-            message:
-              "Step-scope .error() handler ran without a route binding; cannot build forward()",
-          });
-        }
-        const recovered = await this.handler(innerError, exchange, forward);
-        if (isRecovery(recovered)) {
-          if (recovered.kind === "rethrow") {
-            // Declarative equivalent of `throw error` inside the
-            // handler: fall through to the handler-threw path below with
-            // the original error so the route-level cascade fires.
-            throw innerError;
-          }
-          if (recovered.kind === "defer") {
-            // A step-scope wrapper cannot name a park position: refused
-            // (resilience-wrappers.md §4).
-            throw rcError("RC5051", innerError, {
-              message: `Step "${stepLabel}" has a step-scope .error() handler that answered with recovery.defer(), which the framework cannot place: a step-scope wrapper inside a stack is not a position the defer-site walk addresses, so there is nothing to revive the continuation at.`,
-              suggestion:
-                "Park from the route-scope .error() handler (declared before .from()) or from an error slot hook declared with mayDefer: true; both see the same failure and the executor resolves the failing step's position for them.",
-            });
-          }
-          // `recovery.drop()`: resolve the error by discarding the
-          // exchange (shared semantics in applyDropDirective). The
-          // forward guard above already threw when no route is bound, so
-          // context/routeId are present here in any framework-built
-          // pipeline; the fallback mark keeps the drop flag correct for
-          // synthetic exchanges in unit tests.
-          if (route && context && routeId) {
-            applyDropDirective({
-              context,
-              routeId,
-              exchange,
-              originalError: innerError,
-              failedOperation: stepLabel,
-              correlationId,
-              reason: recovered.reason,
-              scope: "step",
-              stepLabel,
-            });
-          } else {
-            markDropped(exchange);
-          }
+  /** Ask the handler about `error`, and turn its answer into the step's outcome. */
+  private async answer(
+    exchange: Exchange,
+    error: ReturnType<typeof processError>,
+    signal: AbortSignal | undefined,
+  ): Promise<StepOutcome> {
+    const stepLabel = this.label ?? String(this.operation);
+    const route = getExchangeRoute(exchange);
+    const context = getExchangeContext(exchange);
+    if (!route || !context) {
+      throw rcError("RC5001", error, {
+        message:
+          "Step-scope .error() handler ran without a route binding; cannot build forward()",
+      });
+    }
+    const asked: HandlerAnswer = {
+      context,
+      routeId: route.definition.id,
+      exchange,
+      originalError: error,
+      failedOperation: stepLabel,
+      correlationId: exchange.headers[HeadersKeys.CORRELATION_ID] as string,
+      scope: "step",
+      stepLabel,
+    };
+    const event = handlerEvent(asked);
+    context.emit("route:error-handler:invoked", event);
+
+    try {
+      const result = await givenBy(() =>
+        this.handler(error, exchange, route.getForward(exchange)),
+      );
+      if (signal?.aborted || passesOn(result, error, exchange)) throw error;
+      if (!isOutcome(result) || result.outcome === "value") {
+        const next = goOnWith(exchange, result);
+        reportAnswered(asked, "value");
+        return { kind: "continue", exchange: next };
+      }
+      switch (result.outcome) {
+        case "drop":
+          dropForHandler(asked, result);
           return { kind: "drop" };
+        case "refuse":
+          reportAnswered(asked, "refuse");
+          return {
+            kind: "refuse",
+            exchange,
+            error: handlerRefusal(exchange, result, error, "error", stepLabel),
+          };
+        case "fail": {
+          reportAnswered(asked, "fail");
+          const answer = prescribedBy(result);
+          return {
+            kind: "fail",
+            exchange,
+            error,
+            ...(answer !== undefined ? { answer } : {}),
+          };
         }
-        // Build a recovered exchange (the original is frozen). Inheriting
-        // identity / internals via rewrap keeps event correlation
-        // (exchangeId, route binding) consistent across the recovery.
-        const recoveredExchange = DefaultExchange.rewrap(exchange, {
-          body: recovered,
-        });
-
-        if (route && context && routeId) {
-          context.emit("route:error-handler:recovered", {
-            routeId,
-            exchangeId: exchange.id,
-            correlationId,
-            originalError: innerError,
-            failedOperation: stepLabel,
-            recoveryStrategy: "step-error-handler",
-            scope: "step",
-            stepLabel,
-          });
-        }
-        return { kind: "continue", exchange: recoveredExchange };
-      } catch (handlerError) {
-        if (route && context && routeId) {
-          context.emit("route:error-handler:failed", {
-            routeId,
-            exchangeId: exchange.id,
-            correlationId,
-            originalError: innerError,
-            failedOperation: stepLabel,
-            recoveryStrategy: "step-error-handler",
-            scope: "step",
-            stepLabel,
-          });
-        }
-        // Rethrow so `runPipeline` cascades to the route-level handler
-        // (or the default error path when none is set). Wrap raw
-        // throws in `RoutecraftError` for consistent observability;
-        // pass-through if already an RoutecraftError.
-        throw isRoutecraftError(handlerError)
-          ? handlerError
-          : rcError("RC5001", handlerError, {
-              message: `Step-scope .error() handler for "${stepLabel}" threw`,
-            });
+        case "defer":
+          // Reported by the executor, once the park is real.
+          return {
+            kind: "park",
+            exchange,
+            directive: result,
+            error,
+            ...(this.input !== undefined ? { input: this.input } : {}),
+          };
       }
+    } catch (handlerError) {
+      context.emit("route:error-handler:failed", {
+        ...event,
+        recoveryStrategy: "step-error-handler",
+      });
+      throw isRoutecraftError(handlerError)
+        ? handlerError
+        : rcError("RC5001", handlerError, {
+            message: `Step-scope .error() handler for "${stepLabel}" threw`,
+          });
     }
   }
 }

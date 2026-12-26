@@ -1,3 +1,4 @@
+import { METHODS_WITHOUT_BODY } from "./body-parser";
 import type {
   HttpRouteEntry,
   HttpRouteRegistry,
@@ -107,27 +108,9 @@ export function buildOpenApiDocument(
     const path = patternToOpenApi(entry.matcher.pattern);
     const method = entry.method.toLowerCase() as OpenApiMethod;
     const item = (doc.paths[path] ??= {});
-    // A route with a responder documents no success code: the answer comes
-    // from a function and nothing here can know what it returns. Its
-    // rejection codes stay, since every gate still runs ahead of it.
-    const successResponses = entry.respond
-      ? {}
-      : {
-          "200": { description: "Successful response" },
-          "204": { description: "No content" },
-        };
     const op: OpenApiOperation = {
       operationId: entry.routeId,
-      responses: {
-        ...successResponses,
-        "400": { description: "Bad request" },
-        "401": { description: "Unauthorized" },
-        "403": { description: "Forbidden" },
-        "404": { description: "Not found" },
-        "405": { description: "Method not allowed" },
-        "413": { description: "Content too large" },
-        "500": { description: "Internal server error" },
-      },
+      responses: responsesOf(entry),
     };
     const summary = entry.discovery?.title;
     if (summary) op.summary = summary;
@@ -154,6 +137,44 @@ export function buildOpenApiDocument(
   }
 
   return doc;
+}
+
+/**
+ * What the route can answer, as far as its definition says: its result, a
+ * drop, a wait, its gates and a failure. `4XX` stands for what a check or an
+ * `.error()` handler refuses with, which only the author can name.
+ */
+function responsesOf(
+  entry: HttpRouteEntry,
+): Record<string, { description: string }> {
+  const { answers } = entry;
+  const takesBody = !METHODS_WITHOUT_BODY.has(entry.method);
+  const responses: Record<string, { description: string }> = {};
+  const add = (when: boolean, status: string, description: string): void => {
+    if (when) responses[status] = { description };
+  };
+  // A responder is a function, so nothing here knows what it returns.
+  const ownAnswer = entry.respond === undefined;
+  add(ownAnswer, "200", "Successful response");
+  add(ownAnswer && answers.defers, "202", "Accepted; the run waits");
+  add(
+    ownAnswer && (answers.drops || !answers.alwaysHasBody),
+    "204",
+    "No content",
+  );
+  add(takesBody || answers.checksInput, "400", "Bad request");
+  add(answers.checksCaller, "401", "Unauthorized");
+  add(answers.checksCaller, "403", "Forbidden");
+  add(takesBody, "413", "Content too large");
+  add(answers.limitsRate, "429", "Too many requests");
+  add(true, "4XX", "The request was refused");
+  add(true, "500", "Internal server error");
+  for (const [status, { description }] of Object.entries(
+    entry.responses ?? {},
+  )) {
+    add(true, status, description);
+  }
+  return responses;
 }
 
 /**

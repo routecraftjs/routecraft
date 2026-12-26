@@ -7,14 +7,14 @@ import {
   mintDeferTicket,
   type DeferTicket,
 } from "../kernel/continuation/sites.ts";
-import type { ErrorPathDeferRequest } from "../recovery.ts";
+import type { OutcomeDeferRequest } from "../kernel/outcome.ts";
 import { anySignal } from "../shared/abort.ts";
 import { parseDuration } from "../shared/duration.ts";
 import type { ExecutorDeps } from "./executor.ts";
 
 /**
  * Park an exchange at a resolved error-path site: what an error hook's
- * `recovery.defer()` and a step hook's `info.defer()` share once each has
+ * `outcome.defer()` and a step hook's `info.defer()` share once each has
  * decided where the exchange resumes.
  *
  * The execution signal cancels, not intake, so a route that only stops
@@ -29,7 +29,7 @@ export async function parkAtSite(
   exchange: Exchange,
   args: {
     readonly site: DeferTicket["site"];
-    readonly request: ErrorPathDeferRequest;
+    readonly request: OutcomeDeferRequest;
     readonly errorPath: NonNullable<DeferTicket["errorPath"]>;
     readonly schema?: StandardSchemaV1;
     /** Names the call in a refused option and in the cancellation refusal. */
@@ -55,6 +55,12 @@ export async function parkAtSite(
         ...(notifySignal ? { notifySignal } : {}),
         ...(schema !== undefined ? { schema } : {}),
         ...(meta !== undefined ? { meta } : {}),
+        ...(args.request.details !== undefined
+          ? { details: args.request.details }
+          : {}),
+        ...(args.request.headers !== undefined
+          ? { headers: args.request.headers }
+          : {}),
         ...(callBinding !== undefined ? { callBinding } : {}),
         ...(ttl !== undefined
           ? { expiresInMs: parseDuration(ttl, `${args.caller}({ ttl })`) }

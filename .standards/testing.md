@@ -70,7 +70,7 @@ The `test(...)` string itself is the searchable label. Keep it short and declara
 | Helper | Use for |
 |--------|---------|
 | `testContext()` | Build an isolated `CraftContext` with plugins, routes, and stores. Returns a `TestContext` with `start()` / `stop()` lifecycle and an in-memory event log. Default for any test that touches routes or plugins. |
-| `t.test()` | Run the routes once and wait for completion. Errors raised inside route handlers do not reject; inspect `t.errors` instead. |
+| `t.test()` | Run the routes once and wait for completion. Errors raised inside route handlers do not reject; inspect `t.errors` instead, and `t.refusals` for a run its route refused. |
 | `t.startAndWaitReady()` | Start the context without running routes (e.g. to assert on side effects of plugin init or to interact via direct endpoints). |
 | `spy()` | Spy destination that records every received exchange. Use as the terminal `.to()` when you want to assert on what reached it. |
 | `pseudo()` | Configurable adapter that you fully control (source, destination, both). Use when no real adapter fits the test scenario. |
@@ -189,6 +189,8 @@ Errors thrown inside route handlers are caught by the runtime, logged at the bou
 await t.test();
 expect(t.errors[0]?.message).toMatch(/.../);
 ```
+
+A run the route refused (a gate, a check, `outcome.refuse()`) is no error and is not in `t.errors`: read `t.refusals`, which holds each `route:exchange:refused`, and `refusedBy(error)` for the kind and the reason.
 
 Errors thrown at construction (e.g. `validateAgentOptions` running inside `agent({...})`) DO reject the `await ... .build()` call. Use `await expect(builder).rejects.toThrow(...)` for those.
 

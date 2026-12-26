@@ -35,6 +35,7 @@ import { randomUUID } from "node:crypto";
 import type { Exchange, ExchangeHeaders } from "../../exchange.ts";
 import { rcError } from "../../error.ts";
 import type { Source, Subscription } from "../../operations/from.ts";
+import { emitUnanswered } from "../shared/emit.ts";
 import type { Destination, SendContext } from "../../operations/to.ts";
 import type { Enricher } from "../../operations/enrich.ts";
 import type { CarddavClientManager } from "./client-manager.ts";
@@ -185,7 +186,7 @@ export class CarddavAdapter
         // Surface a malformed vCard as a per-exchange parse failure (RC5016)
         // via the synthetic parse step, so the route's `.error()` handler can
         // recover it instead of tearing down the read.
-        await sub.emit({
+        await emitUnanswered(sub, {
           message: raw as unknown as VCardBody,
           headers: this.buildHeaders(dav, account, uidFromUrl(dav.url)),
           parse: () => {
@@ -197,7 +198,7 @@ export class CarddavAdapter
         continue;
       }
 
-      await sub.emit({
+      await emitUnanswered(sub, {
         message: card.data,
         headers: this.buildHeaders(
           dav,

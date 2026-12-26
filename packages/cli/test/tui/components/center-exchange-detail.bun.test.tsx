@@ -92,6 +92,27 @@ describe("CenterExchangeDetail", () => {
   });
 
   /**
+   * @case Shows "Refused:" text for refused exchanges
+   * @preconditions Exchange with status "refused" and a reason in the error field
+   * @expectedResult Output contains "Refused:" followed by the reason text
+   */
+  test("shows Refused for refused exchanges", () => {
+    const { lastFrame } = render(
+      <CenterExchangeDetail
+        exchange={makeExchange({
+          status: "refused",
+          error: "The month is closed.",
+        })}
+        events={[]}
+        width={80}
+        height={30}
+        scrollOffset={0}
+      />,
+    );
+    expect(lastFrame()!).toContain("Refused: The month is closed.");
+  });
+
+  /**
    * @case Shows "Reason:" text for dropped exchanges
    * @preconditions Exchange with status "dropped" and a reason in the error field
    * @expectedResult Output contains "Reason:" followed by the reason text

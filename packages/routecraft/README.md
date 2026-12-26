@@ -149,7 +149,7 @@ const ctx = new ContextBuilder()
 context:starting / started / stopping / stopped / error
 route:registered / starting / started / stopping / stopped
 route:error / route:error:caught
-route:exchange:started / completed / failed / dropped / restored
+route:exchange:started / completed / failed / refused / dropped / restored
 route:step:started / completed / failed / error
 route:batch:started / flushed / stopped
 route:error-handler:invoked / recovered / failed

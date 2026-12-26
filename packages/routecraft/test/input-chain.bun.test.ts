@@ -6,6 +6,7 @@ import {
   simple,
   direct,
   isInputValidationFailure,
+  refusedBy,
 } from "@routecraft/routecraft";
 
 /**
@@ -28,11 +29,11 @@ describe("Input validation in the filter chain (#447)", () => {
   });
 
   /**
-   * @case .error() recovers RC5065 from a parser-less source
+   * @case .error() hears RC5065 from a parser-less source, and a value from it cannot open the gate
    * @preconditions Route with .input() schema and a route-scope .error() handler returning a fallback; the simple() source attaches no parser and emits an invalid body
-   * @expectedResult The handler observes RC5065 and the exchange completes with the fallback body (route-scope recovery resolves the exchange; remaining steps do not run), with no error escaping
+   * @expectedResult The handler observes RC5065 and the run stays refused: nothing completes, and no application error is reported
    */
-  test("no-parser source: .error() observes and recovers RC5065", async () => {
+  test("no-parser source: .error() observes RC5065 and its value leaves the refusal", async () => {
     let seenRc: string | undefined;
     const completed: unknown[] = [];
 
@@ -61,7 +62,8 @@ describe("Input validation in the filter chain (#447)", () => {
 
     expect(seenRc).toBe("RC5065");
     expect(t.errors).toHaveLength(0);
-    expect(completed).toEqual([{ id: "fallback" }]);
+    expect(completed).toEqual([]);
+    expect(t.refusals.map((error) => error.rc)).toEqual(["RC5065"]);
   });
 
   /**
@@ -86,7 +88,7 @@ describe("Input validation in the filter chain (#447)", () => {
       .build();
     await t.test();
 
-    const details = t.errors
+    const details = t.refusals
       .map((error) => error.cause)
       .filter(isInputValidationFailure)
       .map((cause) => ({
@@ -103,11 +105,11 @@ describe("Input validation in the filter chain (#447)", () => {
   });
 
   /**
-   * @case .error() recovers RC5065 identically when the source attaches a parser
+   * @case .error() hears RC5065 identically when the source attaches a parser
    * @preconditions Route with .input() schema and .error() fallback; a callable source emits a JSON string with a parse function, and the parsed body fails the schema
-   * @expectedResult Same behaviour as the no-parser source: the handler observes RC5065 and the exchange completes with the fallback body
+   * @expectedResult Same behaviour as the no-parser source: the handler observes RC5065 and the run stays refused
    */
-  test("parser source: .error() observes and recovers RC5065", async () => {
+  test("parser source: .error() observes RC5065 and its value leaves the refusal", async () => {
     let seenRc: string | undefined;
     const completed: unknown[] = [];
 
@@ -148,15 +150,16 @@ describe("Input validation in the filter chain (#447)", () => {
 
     expect(seenRc).toBe("RC5065");
     expect(t.errors).toHaveLength(0);
-    expect(completed).toEqual([{ id: "fallback" }]);
+    expect(completed).toEqual([]);
+    expect(t.refusals.map((error) => error.rc)).toEqual(["RC5065"]);
   });
 
   /**
-   * @case Unrecovered validation failure takes the normal failure path, not a drop
+   * @case A refused payload ends as refused, not failed and not dropped
    * @preconditions Route with .input() schema, no .error() handler, parser-less source with an invalid body
-   * @expectedResult route:step:failed fires with operation "input", route:exchange:failed follows, and route:exchange:dropped never fires (the pre-#447 eager path emitted a drop instead)
+   * @expectedResult route:step:failed fires with operation "input", route:exchange:refused follows, and neither a failure nor a drop is reported
    */
-  test("unrecovered failure emits step:failed(input) + exchange:failed, no drop", async () => {
+  test("a refused payload emits step:failed(input) + exchange:refused, no failure and no drop", async () => {
     const events: string[] = [];
 
     t = await testContext()
@@ -167,6 +170,9 @@ describe("Input validation in the filter chain (#447)", () => {
       })
       .on("route:exchange:failed", () => {
         events.push("exchange:failed");
+      })
+      .on("route:exchange:refused", () => {
+        events.push("exchange:refused");
       })
       .on("route:exchange:dropped", () => {
         events.push("exchange:dropped");
@@ -182,19 +188,20 @@ describe("Input validation in the filter chain (#447)", () => {
 
     await t.test();
 
-    expect(t.errors).toHaveLength(1);
-    expect(t.errors[0].rc).toBe("RC5065");
+    expect(t.errors).toHaveLength(0);
+    expect(t.refusals.map((error) => error.rc)).toEqual(["RC5065"]);
     expect(events).toContain("step:failed:input");
-    expect(events).toContain("exchange:failed");
+    expect(events).toContain("exchange:refused");
+    expect(events).not.toContain("exchange:failed");
     expect(events).not.toContain("exchange:dropped");
   });
 
   /**
-   * @case Cross-route recovery: the consumer's .error() shields the producer
-   * @preconditions Producer sends an invalid body to a direct endpoint whose route has .input() plus an .error() fallback
-   * @expectedResult The endpoint recovers, the producer's send resolves with the recovered result, and neither route errors
+   * @case A caller answers a called route's refusal where it calls
+   * @preconditions Producer sends an invalid body to a direct endpoint whose route has .input(), with a step-scope .error() on the call that reads refusedBy()
+   * @expectedResult The endpoint refuses, the producer goes on with its own fallback, and no application error is reported
    */
-  test("cross-route: consumer .error() recovery resolves the producer's send", async () => {
+  test("cross-route: the producer answers the endpoint's refusal", async () => {
     const producerDest = mock();
 
     t = await testContext()
@@ -202,17 +209,15 @@ describe("Input validation in the filter chain (#447)", () => {
         craft()
           .id("producer")
           .from(simple({ id: 123 }))
+          .error((err) => {
+            if (refusedBy(err)?.kind === "invalid") return { id: "recovered" };
+            throw err;
+          })
           .to(direct("endpoint"))
           .to(producerDest),
         craft()
           .id("endpoint")
           .input({ body: z.object({ id: z.string() }) })
-          .error((err) => {
-            if ((err as { rc?: string }).rc === "RC5065") {
-              return { id: "recovered" };
-            }
-            throw err;
-          })
           .from(direct())
           .to(mock()),
       ])

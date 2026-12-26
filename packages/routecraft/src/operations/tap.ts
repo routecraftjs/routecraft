@@ -13,7 +13,10 @@ import {
   getExchangeContext,
   getExchangeRoute,
 } from "../exchange.ts";
-import { rcError } from "../error.ts";
+import { rcCodeOf } from "../brand.ts";
+import { rcError, type RoutecraftError } from "../error.ts";
+import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
+import { givenBy, isOutcome } from "../kernel/outcome.ts";
 import type { Destination, SendContext } from "./to.ts";
 import type { Enricher } from "./enrich.ts";
 import { hasSend, hasFetch, missingSlotError } from "./adapter-roles.ts";
@@ -121,7 +124,10 @@ export class TapStep<T = unknown> implements Step<Adapter> {
         if (override) {
           await invokeSendOverride(snapshot, this.adapter, override);
         } else if (this.callable) {
-          await Promise.resolve(this.callable(snapshot, sink));
+          const given = await givenBy(() => this.callable!(snapshot, sink));
+          if (isOutcome(given)) {
+            throw misplacedOutcome(`The ${this.label ?? "tap"} step`, given);
+          }
         } else if (hasSend<T>(this.adapter)) {
           await Promise.resolve(this.adapter.send(snapshot, sink));
         } else if (hasFetch<T, unknown>(this.adapter)) {
@@ -130,11 +136,14 @@ export class TapStep<T = unknown> implements Step<Adapter> {
           throw missingSlotError("`.tap()`");
         }
       } catch (error: unknown) {
-        const err = rcError("RC5001", error, {
-          message: `Error tapping exchange ${snapshot.id}`,
-          suggestion:
-            "Tap errors can be handled in the route-level error() operation.",
-        });
+        const err =
+          rcCodeOf(error) === "RC5032"
+            ? (error as RoutecraftError)
+            : rcError("RC5001", error, {
+                message: `Error tapping exchange ${snapshot.id}`,
+                suggestion:
+                  "Tap errors can be handled in the route-level error() operation.",
+              });
         const tapLabel = this.label ?? "tap";
         context.emit(
           "route:step:error",

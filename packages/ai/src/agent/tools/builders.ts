@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   HeadersKeys,
+  isRoutecraftError,
+  settlementOf,
   type Authority,
   rcError,
   type Capability,
@@ -453,7 +455,35 @@ export async function dispatchDirect<TIn>(
   const dispatch = deliver(
     Object.keys(headers).length > 0 ? (headers as ExchangeHeaders) : undefined,
   );
-  return raceAbort(dispatch, hctx.abortSignal, routeId);
+  return raceAbort(
+    dispatch.catch((error: unknown) => forAgent(error, routeId)),
+    hctx.abortSignal,
+    routeId,
+  );
+}
+
+/**
+ * Reject with what the route told its caller. An answer the route wrote for
+ * a refusal, a drop or a failure is the message the model reads, in place of
+ * the error it answered, which stays as the cause for the operator. A failure
+ * the route left unanswered passes unchanged.
+ */
+async function forAgent(error: unknown, routeId: string): Promise<never> {
+  const settled = await settlementOf(Promise.reject(error), {
+    routeId,
+    principal: undefined,
+  });
+  const told =
+    settled.ending === "completed" || settled.ending === "deferred"
+      ? undefined
+      : (settled.body ??
+        (settled.ending === "refused" && settled.refusal.kind === "refused"
+          ? settled.refusal.reason
+          : undefined));
+  if (told === undefined) throw error;
+  throw rcError(isRoutecraftError(error) ? error.rc : "RC5001", error, {
+    message: typeof told === "string" ? told : JSON.stringify(told),
+  });
 }
 
 /**

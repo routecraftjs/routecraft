@@ -274,12 +274,12 @@ export const tenancy = definePlugin({
 
 ### `validate`: allow or refuse \{#validate}
 
-A validate hook allows the exchange by returning nothing and refuses it by returning `refuse(reason, { kind })`. A refusal fails the run with [`RC5068`](/docs/reference/errors#rc-5068) naming the hook and the reason, and that failure reaches the route's `.error()` and the `error` slot like any other. A refusal in `exit` is the exception: the work is done, so it goes straight to the caller. A validate hook that returns anything else is `RC1115`.
+A validate hook allows the exchange by returning nothing and refuses it by returning `outcome.refuse(reason, { kind })`. A refusal ends the run as refused, with [`RC5068`](/docs/reference/errors#rc-5068) naming the hook and the reason. It is a decision, so it goes straight to the caller: the route's `.error()` and the deciding hooks of the `error` slot are not asked, and `observe` hooks hear it. A validate hook that returns anything else is `RC1115`.
 
 The kind is the hook's say over how a door answers the caller, in a vocabulary no transport owns: `forbidden` unless given, or `invalid`, `unauthenticated`, `not_found`, `conflict`, `gone`, `rate_limited` or `unavailable`. The `http()` source and the ops dispatch door map it to a status (403, 400, 401, 404, 409, 410, 429, 503) and the MCP server to a tool error naming it, each carrying the reason and never the hook. Write the reason for the caller: it crosses the wire, clipped like a schema issue.
 
 ```ts
-import { definePlugin, principalOf, refuse } from '@routecraft/routecraft'
+import { definePlugin, principalOf, outcome } from '@routecraft/routecraft'
 
 export const sameTenant = definePlugin({
   id: 'acme.same-tenant',
@@ -292,7 +292,7 @@ export const sameTenant = definePlugin({
         const tenant = exchange.headers['x-tenant']
         const principal = principalOf(exchange)
         if (principal?.claims?.['tenant'] !== tenant) {
-          return refuse(`principal is not a member of tenant ${String(tenant)}`)
+          return outcome.refuse(`principal is not a member of tenant ${String(tenant)}`)
         }
         return undefined
       },
@@ -307,7 +307,7 @@ export const sameTenant = definePlugin({
 
 ### The `error` slot \{#the-error-slot}
 
-An `error` hook hears every failure the route's own `.error()` did not settle. In `observe` it only hears. In `mutate` it may decide: return a recovery body, `recovery.drop()`, `recovery.defer(...)` or `recovery.rethrow()`, or `undefined` to pass to the next hook. The first answer decides.
+An `error` hook hears every failure the route's own `.error()` did not settle. In `observe` it only hears. In `mutate` it may decide: return a value or an [outcome](/docs/reference/operations/error#outcomes), or nothing to pass to the next hook. The first answer decides. Throwing the error it was given leaves it unanswered for every later hook too.
 
 ```ts
 import { definePlugin, RoutecraftError } from '@routecraft/routecraft'
@@ -332,7 +332,7 @@ export const staleQuotes = definePlugin({
 
 The hook's `info` carries `routeId`, `tags`, `execution` (`1` on the first run, `2` once the exchange is a resumed continuation) and `forward`, which sends to a `direct()` endpoint under the failing exchange's principal.
 
-A hook that may answer `recovery.defer()` declares `mayDefer: true`, which makes every route it applies to deferrable, so the application refuses to start without a deferral runtime. It declares `input` beside it when the resume payload has a shape: the resume door reads the schema back off the hook and validates the payload against it, exactly as it does for a `.defer()` step. The error ladder from step to route to slot is described on the [`.error()` reference](/docs/reference/operations/error).
+A hook that may answer `outcome.defer()` declares `mayDefer: true`, which makes every route it applies to deferrable, so the application refuses to start without a deferral runtime. It declares `input` beside it when the resume payload has a shape: the resume door reads the schema back off the hook and validates the payload against it, exactly as it does for a `.defer()` step. The error ladder from step to route to slot is described on the [`.error()` reference](/docs/reference/operations/error).
 
 ### Settling conflicts
 
@@ -384,7 +384,7 @@ export const approvals = definePlugin({
 Another plugin hooks the point under `hooks.points`, with the same phases as a slot:
 
 ```ts
-import { definePlugin, refuse } from '@routecraft/routecraft'
+import { definePlugin, outcome } from '@routecraft/routecraft'
 
 export const audit = definePlugin({
   id: 'acme.audit',
@@ -396,7 +396,7 @@ export const audit = definePlugin({
         run(exchange) {
           const { request, approved } = exchange.body as { request: string; approved: boolean }
           exchange.logger.info({ request, approved }, 'decision recorded')
-          return request.length === 0 ? refuse('a decision names its request', { kind: 'invalid' }) : undefined
+          return request.length === 0 ? outcome.refuse('a decision names its request', { kind: 'invalid' }) : undefined
         },
       },
     },
@@ -482,7 +482,7 @@ The `.log()`, `.map()` and `.schema()` methods are ordinary builder methods. `.a
 
 ### Steps that refuse the caller \{#steps-that-refuse-the-caller}
 
-A step that checks the caller, such as one that fetches the person's token for a provider and finds the grant missing, declares `refuses: true` and throws or returns `refuse(reason, { kind })`. Unless the route's `.error()` recovers, the caller gets the kind and the reason, as from [`.validate()`](/docs/reference/operations/validate), and `.provider()` in the route reads as the gate it is. Throw an outage as a plain error, so `.retry()` still applies: a refusal is never retried. See [refusing steps](/docs/reference/plugins#refusing-steps).
+A step that checks the caller, such as one that fetches the person's token for a provider and finds the grant missing, declares `refuses: true` and returns `outcome.refuse(reason, { kind })`. The caller gets the kind and the reason, as from [`.validate()`](/docs/reference/operations/validate), and `.provider()` in the route reads as the gate it is. Throw an outage as a plain error, so `.retry()` still applies: a refusal is never retried. See [refusing steps](/docs/reference/plugins#refusing-steps).
 
 ### Steps that defer or resume \{#steps-that-defer-or-resume}
 

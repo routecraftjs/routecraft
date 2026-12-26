@@ -8,6 +8,7 @@ import {
   type Principal,
   type Tag,
   identified,
+  isDropped,
 } from "@routecraft/routecraft";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
@@ -1412,8 +1413,7 @@ function governedMcpTool(
         headers?.[HeadersKeys.AUTH_PRINCIPAL] as Principal | undefined,
       );
     }
-    const declined = declinedError(governed, exchange);
-    if (declined) throw declined;
+    if (isDropped(exchange)) throw declinedError(governed);
     return exchange.body;
   };
   const fields = {

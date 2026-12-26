@@ -32,6 +32,7 @@
       "started",
       "completed",
       "failed",
+      "refused",
       "dropped",
       "restored",
       "deferred",

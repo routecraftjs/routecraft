@@ -7,7 +7,11 @@ import {
   checkedNotice,
 } from "../../kernel/continuation/notice.ts";
 import { unbuiltRefusal } from "../../kernel/continuation/handles.ts";
-import { type Exchange, OperationType } from "../../exchange.ts";
+import {
+  type Exchange,
+  type ExchangeHeaders,
+  OperationType,
+} from "../../exchange.ts";
 import type { Adapter, StepContext, StepOutcome } from "../../types.ts";
 import type { Duration } from "../../shared/duration.ts";
 import { parseDuration } from "../../shared/duration.ts";
@@ -74,6 +78,17 @@ export interface DeferOptions<
    * cannot reach records already deferred.
    */
   meta?: unknown;
+  /**
+   * Data for the caller on the acknowledgment, beside `message` and `url`.
+   * Never stored, and never a secret.
+   */
+  details?: Readonly<Record<string, unknown>>;
+  /**
+   * Headers the door that answers the acknowledgment reads, such as the
+   * ones `httpResponse()` builds. Headers set earlier in the route do not
+   * count for a run that ends waiting.
+   */
+  headers?: ExchangeHeaders;
 }
 
 /** Marker adapter for the defer step; its options live on the step. */
@@ -99,13 +114,17 @@ export class DeferStep implements DeferringStep {
   readonly #meta?: unknown;
   readonly #ttl?: Duration;
   /** Not part of the step's identity: rewording it must not refuse what is parked. */
-  readonly #notice: DeferNotice;
+  readonly #answer: DeferNotice & Pick<DeferOptions, "details" | "headers">;
 
   constructor(options: DeferOptions = {}) {
     rejectStaleOptions(options, "defer", RENAMED_TO_INPUT);
     if (options.input !== undefined) this.#input = options.input;
     if (options.meta !== undefined) this.#meta = options.meta;
-    this.#notice = checkedNotice(options, ".defer()");
+    this.#answer = {
+      ...checkedNotice(options, ".defer()"),
+      ...(options.details !== undefined ? { details: options.details } : {}),
+      ...(options.headers !== undefined ? { headers: options.headers } : {}),
+    };
     if (options.ttl !== undefined) {
       // Parsed here so a bad duration fails the build, not the first exchange.
       parseDuration(options.ttl, ".defer({ ttl })");
@@ -142,7 +161,7 @@ export class DeferStep implements DeferringStep {
       });
     }
     return ctx.defer({
-      ...this.#notice,
+      ...this.#answer,
       ...(this.#ttl !== undefined ? { ttl: this.#ttl } : {}),
       ...(this.#meta !== undefined ? { meta: this.#meta } : {}),
     });

@@ -144,7 +144,7 @@ export abstract class WrapperStep<
    * framework-level walks of the route's step tree.
    *
    * Without this a wrapped nesting step hides everything inside it: a
-   * `.error(h).choice(when(p, (b) => b.defer(...)))` route resolved zero
+   * `.error(h).multicast((b) => b.defer(...))` route resolved zero
    * defer sites, which silently disabled the build-time refusals AND the
    * startup check, and then failed at runtime, after the approver had
    * already been notified, with a diagnostic telling the user to build the
@@ -187,6 +187,13 @@ export abstract class WrapperStep<
   }
 
   constructor(protected readonly inner: Step<T>) {
+    if (inner.operation === OperationType.CHOICE) {
+      throw rcError("RC5003", undefined, {
+        message:
+          "A wrapper (.error(), .retry(), .timeout(), .cache() and the like) covers the one step after it, and .choice() is a fork in the route rather than a step: the steps of the chosen branch run after it, outside the wrapper. " +
+          "Put the wrapper on the step inside the branch, such as when(isLarge, (b) => b.error(handler).to(ledger)), or put .error() before .from(), where it covers every branch.",
+      });
+    }
     if (
       NON_WRAPPABLE_OPERATIONS.has(inner.operation) ||
       deferDeclarationOf(inner)?.revival === "next-step"

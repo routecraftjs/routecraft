@@ -1,9 +1,6 @@
-import { isDropped } from "../../exchange";
 import type { Source, Subscription } from "../../operations/from";
 import { RUNNER_INVOCATION } from "../../context";
-import { isDeferred } from "../../kernel/continuation/deferred";
-import { callerRefusalOf } from "../../pipeline/caller-refusal";
-import { rcCodeOf } from "../../brand";
+import { settlementOf } from "../../pipeline/settlement";
 import {
   renderDirectedJsonSchema,
   ROUTE_SCHEMA_TARGET,
@@ -115,35 +112,42 @@ export class ArgvSourceAdapter implements Source<unknown> {
     const input = commandLineInput(invocation.argv, stdin);
     if ("error" in input) return { outcome: "usage", message: input.error };
 
-    try {
-      const exchange = await sub.emit({ message: input.body });
-      if (isDropped(exchange)) {
+    // The door admits no principal and reads no credential.
+    const run = await settlementOf(sub.emit({ message: input.body }), {
+      routeId,
+      principal: undefined,
+      credentialCouldHelp: false,
+    });
+    switch (run.ending) {
+      case "completed":
+        return { outcome: "completed", body: run.body };
+      case "deferred":
+        return { outcome: "deferred", deferral: run.acknowledgment };
+      case "dropped":
         return {
           outcome: "dropped",
           message: `Route "${routeId}" dropped the exchange before it produced a result.`,
+          ...prescribed(run),
         };
-      }
-      if (isDeferred(exchange.body)) {
-        return { outcome: "deferred", deferral: exchange.body };
-      }
-      return { outcome: "completed", body: exchange.body };
-    } catch (error: unknown) {
-      return failureOutcome(error, routeId);
+      case "refused":
+        return {
+          outcome: "refused",
+          refusal: run.refusal,
+          ...prescribed(run),
+        };
+      case "failed":
+        return {
+          outcome: "failed",
+          message: messageOf(run.error),
+          ...prescribed(run),
+        };
     }
   }
 }
 
-function failureOutcome(error: unknown, routeId: string): RunnerOutcome {
-  if (rcCodeOf(error) === "RC5031") {
-    return { outcome: "dropped", message: messageOf(error) };
-  }
-  const refusal = callerRefusalOf(error, {
-    routeId,
-    principal: undefined,
-    credentialCouldHelp: false,
-  });
-  if (refusal !== undefined) return { outcome: "refused", refusal };
-  return { outcome: "failed", message: messageOf(error) };
+/** The payload an ending carries in place of the runner's own text. */
+function prescribed(run: { readonly body?: unknown }): { body?: unknown } {
+  return run.body === undefined ? {} : { body: run.body };
 }
 
 function messageOf(error: unknown): string {

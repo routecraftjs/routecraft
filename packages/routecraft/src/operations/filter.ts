@@ -10,28 +10,29 @@ import {
   OperationType,
   emitExchangeDropped,
 } from "../exchange.ts";
+import {
+  givenBy,
+  isOutcome,
+  prescribedBy,
+  type OutcomeDrop,
+} from "../kernel/outcome.ts";
+import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
 import { operationEventScope } from "./event-scope.ts";
+import { rcCodeOf } from "../brand.ts";
 import { rcError } from "../error.ts";
 
 /**
- * Returned by a filter predicate to drop an exchange with a reason.
- * The reason is recorded in telemetry and shown in the TUI.
- */
-export interface FilterDropResult {
-  reason: string;
-}
-
-/**
  * Predicate over the full exchange. Return `true` to keep the exchange,
- * `false` to drop it, or `{ reason: "..." }` to drop with an explanation.
+ * `false` to drop it, or `outcome.drop(reason)` to drop it with a reason for
+ * operators, and with an answer for the caller when it needs its own.
  *
  * @template T - Body type of the exchange
  *
  * @example
  * ```ts
  * .filter((ex) => {
- *   if (!ex.body.name) return { reason: "name is required" };
- *   if (ex.body.age < 18) return { reason: "age must be 18 or older" };
+ *   if (!ex.body.name) return outcome.drop("name is required");
+ *   if (ex.body.age < 18) return outcome.drop("age must be 18 or older");
  *   return true;
  * })
  * ```
@@ -39,9 +40,7 @@ export interface FilterDropResult {
 export type CallableFilter<
   T = unknown,
   Ex extends Exchange<T> = Exchange<T>,
-> = (
-  exchange: Ex,
-) => Promise<boolean | FilterDropResult> | boolean | FilterDropResult;
+> = (exchange: Ex) => Promise<boolean | OutcomeDrop> | boolean | OutcomeDrop;
 
 /**
  * Filter adapter: keeps or drops the exchange based on a predicate. Used with `.filter()`.
@@ -90,14 +89,11 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
     }
 
     try {
-      const result = await Promise.resolve(this.adapter.filter(exchange));
-
-      // Determine if the exchange should be dropped and extract the reason.
-      const dropReason = isFilterDrop(result)
-        ? result.reason
-        : result
-          ? undefined
-          : "filtered";
+      const drop = dropOf(
+        await givenBy(() => this.adapter.filter(exchange)),
+        stepLabel,
+      );
+      const dropReason = drop === true ? "filtered" : drop?.reason;
 
       if (dropReason !== undefined) {
         exchange.logger.debug(
@@ -124,6 +120,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
           correlationId,
           reason: dropReason,
           exchange,
+          answer: drop === true ? undefined : prescribedBy(drop ?? {}),
         });
         return { kind: "drop" };
       }
@@ -139,6 +136,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      if (rcCodeOf(error) === "RC5032") throw error;
       throw rcError("RC5001", error, {
         message: "Filter predicate threw",
       });
@@ -161,14 +159,28 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
 }
 
 /**
- * Type guard for a {@link FilterDropResult} returned by a filter predicate.
+ * Whether the predicate dropped the exchange: `true` for a plain falsy
+ * result, the drop when it gave one, `undefined` to keep the exchange.
+ *
+ * @throws RC5032 for any other outcome, and for the `{ reason }` object an
+ *   earlier release read as a drop, which would keep the exchange as truthy
  */
-function isFilterDrop(
-  value: boolean | FilterDropResult,
-): value is FilterDropResult {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as FilterDropResult).reason === "string"
-  );
+function dropOf(
+  result: unknown,
+  stepLabel: string,
+): true | OutcomeDrop | undefined {
+  if (isOutcome(result)) {
+    if (result.outcome === "drop") return result;
+    throw misplacedOutcome(`The ${stepLabel} step`, result);
+  }
+  if (
+    typeof result === "object" &&
+    result !== null &&
+    typeof (result as { reason?: unknown }).reason === "string"
+  ) {
+    throw rcError("RC5032", undefined, {
+      message: `The ${stepLabel} step returned { reason }, which does not drop an exchange. Return outcome.drop(reason).`,
+    });
+  }
+  return result ? undefined : true;
 }

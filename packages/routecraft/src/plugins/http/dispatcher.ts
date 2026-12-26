@@ -1,3 +1,5 @@
+import type { EndingAnswer } from "../../kernel/outcome.ts";
+import { answerOf } from "../../kernel/run-refusal.ts";
 import {
   errorLabel,
   foldResponseHeaders,
@@ -6,14 +8,10 @@ import {
   textRefusal,
 } from "./response.ts";
 import { callerRefusalResponse } from "./caller-refusal.ts";
-import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
+import { settlementOf, type RunSettlement } from "../../pipeline/settlement.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { defaultLogger, type Logger } from "../../logger";
-import {
-  type Exchange,
-  type ExchangeHeaders,
-  HeadersKeys,
-} from "../../exchange";
+import { type ExchangeHeaders, HeadersKeys } from "../../exchange";
 import { isRoutecraftError, rcCodeOf } from "../../brand";
 import { rcError } from "../../error";
 import { isDeferred } from "../../kernel/continuation/deferred";
@@ -543,11 +541,121 @@ export function createDispatcher(
       ),
     } as ExchangeHeaders;
 
-    // 6. Run the route. The runtime hands us back the final exchange (post
-    //    user steps and any registered .error() handler). We translate its
-    //    body + response hints into a Response.
+    // 6. Run the route and answer how it ended.
+    const unauthenticated = await unauthenticatedAnswer(
+      opts,
+      principal,
+      resolveAuth,
+      request,
+      entry.routeId,
+    );
+    const origin = {
+      routeId: entry.routeId,
+      principal,
+      credentialCouldHelp: unauthenticated !== undefined,
+    };
+    /**
+     * Cancel a stream nobody will read: it holds its socket or file
+     * descriptor until GC finalises it. Cancelling can itself reject (a
+     * locked stream throws), and the request is answered already.
+     */
+    const discard = (body: unknown): void => {
+      if (!isReadableStream(body)) return;
+      void body.cancel().catch((error: unknown) => {
+        log.warn(
+          { err: error, routeId: entry.routeId, method, path: pathname },
+          "http source: could not cancel the unread body of a run",
+        );
+      });
+    };
+    const stream = (plan: StreamPlan): Response => {
+      // A stream may stay quiet far longer than the listener's idle
+      // reaper allows, and the mount cannot know at bind time which of
+      // its routes will stream, so the slot is claimed here, for this
+      // request, once the body proves to be one. A listener already at
+      // its cap refuses rather than opening a stream it cannot bound.
+      const release = claimStreamingSlot?.();
+      if (claimStreamingSlot !== undefined && release === undefined) {
+        const response = jsonResponse(
+          { error: errorLabel(503), reason: "streaming_capacity" },
+          { status: 503, headers: { "retry-after": "5" } },
+        );
+        emitCompleted(opts, {
+          method: reported,
+          path: entry.matcher.pattern,
+          status: 503,
+          durationMs: ms(started),
+          routeId: entry.routeId,
+        });
+        return response;
+      }
+      // A stream admitted on a credential that expires mid-flight would
+      // otherwise keep serving on authority that has lapsed, and this is
+      // the first surface where one admission check covers an unbounded
+      // window. Closing is the whole remedy: a 401 cannot follow a 200, and
+      // an SSE client reconnects by specification, so the reconnect goes
+      // through ordinary admission and gets its 401 from the path that
+      // already exists. A principal with no `expiresAt` is left alone,
+      // because a credential with no expiry granting an unexpiring stream
+      // is the operator's choice honoured rather than a gap.
+      const expiry = principalExpirySignal(principal, {
+        clockToleranceSec,
+        onExpired: ({ subject }) => {
+          log.info(
+            { subject, routeId: entry.routeId, path: pathname },
+            "http source: closing stream, the admitted credential has expired",
+          );
+        },
+      });
+      const body = streamResponseBody(plan.body, {
+        signal: anySignal(
+          req.signal,
+          opts.shutdownSignal,
+          expiry?.signal,
+          revoked,
+        ),
+        preamble: plan.preamble,
+        onCleanupError: (error) => {
+          log.error(
+            { err: error, routeId: entry.routeId, method, path: pathname },
+            "http source: streaming route failed to clean up after the response ended",
+          );
+        },
+        onEnd: (error) => {
+          release?.();
+          expiry?.cancel();
+          if (error !== undefined) {
+            log.error(
+              { err: error, routeId: entry.routeId, method, path: pathname },
+              "http source: streaming response body failed after the status line was sent",
+            );
+          }
+          emitCompleted(opts, {
+            method: reported,
+            path: entry.matcher.pattern,
+            status: plan.status,
+            durationMs: ms(started),
+            routeId: entry.routeId,
+            principal: principal ? { subject: principal.subject } : undefined,
+            ...(error !== undefined
+              ? {
+                  error: {
+                    name: error instanceof Error ? error.name : "Error",
+                    message:
+                      error instanceof Error ? error.message : String(error),
+                  },
+                }
+              : {}),
+          });
+        },
+      });
+      return new Response(body, {
+        status: plan.status,
+        headers: plan.headers,
+      });
+    };
     try {
-      let exchange: Exchange;
+      let settlement: RunSettlement;
       if (entry.respond !== undefined) {
         // Refused for every responder, not just one that answers early: which
         // it is cannot be known before calling it. See HttpResponder.
@@ -567,24 +675,20 @@ export function createDispatcher(
         }
         // Started before the responder so the exchange is in-flight for the
         // shutdown drain whether or not the responder waits for it.
-        const finished = entry.handler(parsedBody, handlerHeaders);
-        // Claimed here, before the responder sees it, so an ignored `finished`
-        // never surfaces as an unhandled rejection. The pipeline's own
-        // boundary has already logged it; logging again would duplicate.
-        const settled = finished.then(
-          (result) => result,
-          () => undefined,
+        const settled = settlementOf(
+          entry.handler(parsedBody, handlerHeaders),
+          origin,
         );
         // A run the responder answered never reaches the catch below, so its
         // scope refusal is counted here; a deferred run, or a refusal the
         // responder rethrew, is counted there.
         const countDetachedRefusal = (rethrown?: unknown): void => {
-          finished.catch((err: unknown) => {
+          void settled.then((run) => {
             if (
-              err !== rethrown &&
-              principal !== undefined &&
-              callerRefusalOf(err, { routeId: entry.routeId, principal })
-                ?.kind === "insufficient_scope"
+              run.ending === "refused" &&
+              run.error !== rethrown &&
+              run.refusal.kind === "insufficient_scope" &&
+              principal !== undefined
             ) {
               safeNotify(() =>
                 opts.onScopeRefused?.(principal.scheme, entry.routeId),
@@ -592,24 +696,12 @@ export function createDispatcher(
             }
           });
         };
-        // The response is built by the responder, so nothing will ever read
-        // the exchange's body, and a stream holds its socket or file
-        // descriptor until GC finalises it. Cancelling can itself reject (a
-        // locked stream throws), and an unhandled rejection is fatal under
-        // Node's default, so the failure is logged rather than thrown into
-        // a request that has already been answered.
+        // The response is built by the responder, so nothing else will read
+        // the run's body.
         const cancelUnreadBody = (): void => {
-          void settled
-            .then((result) => {
-              const body = result?.body;
-              return isReadableStream(body) ? body.cancel() : undefined;
-            })
-            .catch((error: unknown) => {
-              log.warn(
-                { err: error, routeId: entry.routeId, method, path: pathname },
-                "http source: could not cancel the unread body of a detached run",
-              );
-            });
+          void settled.then((run) => {
+            if ("exchange" in run) discard(run.exchange.body);
+          });
         };
         let descriptor: HttpResponseDescriptor | undefined;
         try {
@@ -623,7 +715,7 @@ export function createDispatcher(
               path: entry.matcher.pattern,
               ...(principal !== undefined ? { principal } : {}),
             },
-            finished,
+            settled,
           });
         } catch (error) {
           // The pipeline is already running and cannot be un-started, so the
@@ -648,98 +740,25 @@ export function createDispatcher(
         }
         // Deferred: await the run already in flight, never start a second one,
         // which would process the delivery twice.
-        exchange = await finished;
+        settlement = await settled;
       } else {
-        exchange = await entry.handler(parsedBody, handlerHeaders);
+        settlement = await settlementOf(
+          entry.handler(parsedBody, handlerHeaders),
+          origin,
+        );
       }
-      const plan = planStream(exchange.body, exchange.headers);
-      if (plan) {
-        // A stream may stay quiet far longer than the listener's idle
-        // reaper allows, and the mount cannot know at bind time which of
-        // its routes will stream, so the slot is claimed here, for this
-        // request, once the body proves to be one. A listener already at
-        // its cap refuses rather than opening a stream it cannot bound.
-        const release = claimStreamingSlot?.();
-        if (claimStreamingSlot !== undefined && release === undefined) {
-          const response = jsonResponse(
-            { error: errorLabel(503), reason: "streaming_capacity" },
-            { status: 503, headers: { "retry-after": "5" } },
-          );
-          emitCompleted(opts, {
-            method: reported,
-            path: entry.matcher.pattern,
-            status: 503,
-            durationMs: ms(started),
-            routeId: entry.routeId,
-          });
-          return response;
-        }
-        // A stream admitted on a credential that expires mid-flight would
-        // otherwise keep serving on authority that has lapsed, and this is
-        // the first surface where one admission check covers an unbounded
-        // window. Closing is the whole remedy: a 401 cannot follow a 200, and
-        // an SSE client reconnects by specification, so the reconnect goes
-        // through ordinary admission and gets its 401 from the path that
-        // already exists. A principal with no `expiresAt` is left alone,
-        // because a credential with no expiry granting an unexpiring stream
-        // is the operator's choice honoured rather than a gap.
-        const expiry = principalExpirySignal(principal, {
-          clockToleranceSec,
-          onExpired: ({ subject }) => {
-            log.info(
-              { subject, routeId: entry.routeId, path: pathname },
-              "http source: closing stream, the admitted credential has expired",
-            );
-          },
-        });
-        const body = streamResponseBody(plan.body, {
-          signal: anySignal(
-            req.signal,
-            opts.shutdownSignal,
-            expiry?.signal,
-            revoked,
-          ),
-          preamble: plan.preamble,
-          onCleanupError: (error) => {
-            log.error(
-              { err: error, routeId: entry.routeId, method, path: pathname },
-              "http source: streaming route failed to clean up after the response ended",
-            );
-          },
-          onEnd: (error) => {
-            release?.();
-            expiry?.cancel();
-            if (error !== undefined) {
-              log.error(
-                { err: error, routeId: entry.routeId, method, path: pathname },
-                "http source: streaming response body failed after the status line was sent",
-              );
-            }
-            emitCompleted(opts, {
-              method: reported,
-              path: entry.matcher.pattern,
-              status: plan.status,
-              durationMs: ms(started),
-              routeId: entry.routeId,
-              principal: principal ? { subject: principal.subject } : undefined,
-              ...(error !== undefined
-                ? {
-                    error: {
-                      name: error instanceof Error ? error.name : "Error",
-                      message:
-                        error instanceof Error ? error.message : String(error),
-                    },
-                  }
-                : {}),
-            });
-          },
-        });
-        return new Response(body, {
-          status: plan.status,
-          headers: plan.headers,
-        });
+      const answered = resultOf(settlement);
+      // A dropped body is nobody's answer, unless the drop named it itself.
+      if (
+        settlement.ending === "dropped" &&
+        settlement.exchange.body !== answered.body
+      ) {
+        discard(settlement.exchange.body);
       }
-      const response = serialiseResponse(exchange.body, exchange.headers);
+      const plan = planStream(answered.body, answered.headers);
+      if (plan) return stream(plan);
+      discard(answered.body);
+      const response = serialiseResponse(answered.body, answered.headers);
       emitCompleted(opts, {
         method: reported,
         path: entry.matcher.pattern,
@@ -753,13 +772,7 @@ export function createDispatcher(
       const refusalContext = {
         resourceUrl: request.resourceUrl,
         principal,
-        unauthenticated: await unauthenticatedAnswer(
-          opts,
-          principal,
-          resolveAuth,
-          request,
-          entry.routeId,
-        ),
+        unauthenticated,
         onScopeRefused: () => {
           if (principal !== undefined) {
             safeNotify(() =>
@@ -771,23 +784,48 @@ export function createDispatcher(
       };
       const dispatched =
         entry.answersFor !== undefined ? params[entry.answersFor] : undefined;
+      // The dispatched route's answer is this caller's too, as its refusal is.
+      const answering = [entry.routeId, dispatched].filter(
+        (routeId) => routeId !== undefined,
+      );
+      const refusal = answering
+        .map((routeId) =>
+          callerRefusalResponse(err, {
+            ...refusalContext,
+            routeId,
+            ...(routeId === entry.routeId
+              ? { queryAsBody: entry.queryAsBody }
+              : {}),
+          }),
+        )
+        .find((response) => response !== undefined);
+      const prescribed = answering
+        .map((routeId) => answerOf(err, routeId))
+        .find((answer) => answer !== undefined);
+      const own =
+        refusal ?? jsonResponse({ error: errorLabel(500) }, { status: 500 });
+      const plan = prescribed && prescribedStream(prescribed, own);
+      if (plan === undefined) discard(prescribed?.body);
       const refused =
-        callerRefusalResponse(err, {
-          ...refusalContext,
-          routeId: entry.routeId,
-          queryAsBody: entry.queryAsBody,
-        }) ??
-        (dispatched !== undefined
-          ? callerRefusalResponse(err, {
-              ...refusalContext,
-              routeId: dispatched,
-            })
-          : undefined);
+        prescribed === undefined
+          ? refusal
+          : plan !== undefined
+            ? stream(plan)
+            : prescribedResponse(prescribed, own);
       if (refused !== undefined) {
-        log.debug(
-          { err, routeId: entry.routeId, method, path: pathname },
-          "http source: route refused the caller",
-        );
+        if (refusal === undefined) {
+          log.error(
+            { err, routeId: entry.routeId, method, path: pathname },
+            "http source: route failed with a prescribed answer",
+          );
+        } else {
+          log.debug(
+            { err, routeId: entry.routeId, method, path: pathname },
+            "http source: route refused the caller",
+          );
+        }
+        // A stream reports itself when it ends.
+        if (plan !== undefined) return refused;
         emitCompleted(opts, {
           method: reported,
           path: entry.matcher.pattern,
@@ -990,6 +1028,9 @@ function planStream(
   if (!raw && !isAsyncIterable(body)) return undefined;
 
   const hint = readResponseHint(headers);
+  if (hint.status !== undefined && NULL_BODY_STATUSES.has(hint.status)) {
+    return undefined;
+  }
   const responseHeaders = withOverrides(
     raw
       ? { "content-type": hint.contentType ?? "application/octet-stream" }
@@ -1140,20 +1181,14 @@ function serialiseResponse(body: unknown, headers: ExchangeHeaders): Response {
   // A deferred exchange answers 202 with the acknowledgment as its body. HTTP
   // is the one transport with an out-of-band status channel, so the status
   // carries the `Output | Deferred` discrimination and the declared 200
-  // body type stays the route's own output. `Retry-After` is the TTL, which
-  // is the honest hint: after it, the deferral is no longer resumable. An
-  // explicit `.header("routecraft.http.response.status", ...)` still wins,
-  // because a route that overrode the status meant it.
+  // body type stays the route's own output. A status on the deferral still
+  // wins, because a route that chose one meant it.
   if (isDeferred(body)) {
-    const retryAfter = retryAfterSeconds(body.expiresAt);
     return new Response(JSON.stringify(body), {
       status: hint.status ?? 202,
       headers: withOverrides(
         {
           "content-type": hint.contentType ?? "application/json; charset=utf-8",
-          ...(retryAfter !== undefined
-            ? { "retry-after": String(retryAfter) }
-            : {}),
         },
         hint.headers,
       ),
@@ -1163,7 +1198,10 @@ function serialiseResponse(body: unknown, headers: ExchangeHeaders): Response {
   // An absent body is 204 unless the route overrode the status; everything
   // else is 200. The content type is the body's own unless the route named
   // one, and an absent body carries none at all.
-  const { init, contentType } = bodyToWire(body);
+  const { init, contentType } =
+    hint.status !== undefined && NULL_BODY_STATUSES.has(hint.status)
+      ? { init: null, contentType: undefined }
+      : bodyToWire(body);
   return new Response(init, {
     status: hint.status ?? (init === null ? 204 : 200),
     headers: withOverrides(
@@ -1176,17 +1214,63 @@ function serialiseResponse(body: unknown, headers: ExchangeHeaders): Response {
 }
 
 /**
- * Whole seconds until `expiresAt`, for `Retry-After`.
- *
- * Absent when the deferral has no TTL (nothing honest to promise) or the
- * deadline has already passed (a `Retry-After: 0` would invite an immediate
- * retry against a deferral that can no longer be resumed).
+ * What a run that produced an answer puts on the wire. A refusal and a
+ * failure are thrown, to the one place that renders both.
  */
-function retryAfterSeconds(expiresAt: string | undefined): number | undefined {
-  if (expiresAt === undefined) return undefined;
-  const remaining = Date.parse(expiresAt) - Date.now();
-  if (!Number.isFinite(remaining) || remaining <= 0) return undefined;
-  return Math.ceil(remaining / 1000);
+function resultOf(settlement: RunSettlement): {
+  body: unknown;
+  headers: ExchangeHeaders;
+} {
+  switch (settlement.ending) {
+    case "completed":
+    case "dropped":
+      return { body: settlement.body, headers: settlement.headers };
+    case "deferred":
+      return { body: settlement.acknowledgment, headers: settlement.headers };
+    case "refused":
+    case "failed":
+      throw settlement.error;
+  }
+}
+
+/** The plan for a refusal or a failure whose prescribed body is a stream, or `undefined`. */
+function prescribedStream(
+  answer: EndingAnswer,
+  own: Response,
+): StreamPlan | undefined {
+  const plan = planStream(answer.body, answer.headers ?? {});
+  if (plan === undefined) return undefined;
+  own.headers.forEach((value, name) => {
+    if (!plan.headers.has(name)) plan.headers.set(name, value);
+  });
+  const status = readResponseHint(answer.headers ?? {}).status ?? own.status;
+  return { ...plan, status };
+}
+
+/** The door's own answer with what the ending prescribes laid over it. */
+function prescribedResponse(answer: EndingAnswer, own: Response): Response {
+  const hint = readResponseHint(answer.headers ?? {});
+  const status = hint.status ?? own.status;
+  const replaced =
+    answer.body === undefined ? undefined : bodyToWire(answer.body);
+  const kept: Record<string, string> = {};
+  own.headers.forEach((value, name) => (kept[name] = value));
+  const headers = withOverrides(
+    {
+      ...kept,
+      ...(replaced?.contentType !== undefined
+        ? { "content-type": hint.contentType ?? replaced.contentType }
+        : {}),
+    },
+    hint.headers,
+  );
+  const init = replaced === undefined ? own.body : replaced.init;
+  const empty = NULL_BODY_STATUSES.has(status);
+  if (empty) headers.delete("content-type");
+  return new Response(empty ? null : init, {
+    status,
+    headers,
+  });
 }
 
 function readResponseHint(headers: ExchangeHeaders): HttpResponseHint {

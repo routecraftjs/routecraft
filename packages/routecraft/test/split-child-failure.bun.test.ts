@@ -4,7 +4,6 @@ import {
   craft,
   failedChildrenOf,
   rcError,
-  recovery,
   simple,
 } from "@routecraft/routecraft";
 
@@ -192,7 +191,7 @@ describe("a failed split child at the aggregate", () => {
           .error((error) => {
             const children = failedChildrenOf(error);
             handled.push(children ? "parent" : "child");
-            return children ? { partial: true } : recovery.rethrow();
+            return children ? { partial: true } : undefined;
           })
           .from(simple([[1, 2]]))
           .split()

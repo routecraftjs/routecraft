@@ -1,5 +1,5 @@
 import type { Principal } from "../../principal.ts";
-import type { RefusalKind } from "../../kernel/hooks.ts";
+import type { RefusalKind } from "../../kernel/outcome.ts";
 import {
   callerRefusalOf,
   type CallerRefusal,

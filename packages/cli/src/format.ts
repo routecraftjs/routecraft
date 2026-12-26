@@ -52,11 +52,12 @@ export function renderDispatch(
   if (format === "raw") {
     if (outcome.outcome === "completed") return asRaw(outcome.body);
     if (outcome.outcome === "deferred") return asJson(outcome.deferral);
-    return asRaw(outcome.message);
+    return asRaw(outcome.body ?? outcome.message);
   }
 
   if (outcome.outcome === "completed") return prettyValue(outcome.body);
   if (outcome.outcome === "dropped") {
+    if (outcome.body !== undefined) return prettyValue(outcome.body);
     // Named as a drop rather than a failure. A filter said no and there is
     // no response body, which is a different thing to go and look at from a
     // step that broke.

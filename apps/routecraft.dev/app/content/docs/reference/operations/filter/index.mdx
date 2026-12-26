@@ -12,7 +12,11 @@ filter(fn: Filter<Current> | CallableFilter<Current>): RouteBuilder<Current>
 
 Filter exchanges based on a predicate. The predicate receives the full `Exchange` object, allowing you to filter based on headers, body, or other exchange properties.
 
-Return `true` to keep the exchange, `false` to drop it, or `{ reason: "..." }` to drop with an explanation that is recorded in telemetry and shown in the TUI.
+Return `true` to keep the exchange, `false` to drop it, or [`outcome.drop(reason)`](/docs/reference/operations/error#outcomes) to drop with an explanation that is recorded in telemetry and shown in the TUI.
+
+A drop is not a result. A caller that asked for one is told so, and never gets its own input back: `http()` answers 204, an MCP tool call and a `direct()` call get an error. `outcome.drop(reason, { body, headers })` answers with something else. The reason itself stays with the operator.
+
+A filter decides whether to go on. To turn a caller away with a reason, use [`.validate()`](/docs/reference/operations/validate).
 
 ```ts skip="fragment: not a complete statement on its own"
 // Simple boolean filter
@@ -20,10 +24,15 @@ Return `true` to keep the exchange, `false` to drop it, or `{ reason: "..." }` t
 
 // Drop with a reason (shown in TUI traces)
 .filter((exchange) => {
-  if (!exchange.body.name) return { reason: "name is required" };
-  if (exchange.body.age < 18) return { reason: "age must be 18 or older" };
+  if (!exchange.body.name) return outcome.drop("name is required");
+  if (exchange.body.age < 18) return outcome.drop("age must be 18 or older");
   return true;
 })
+
+// Answer a duplicate delivery with 200 and a body
+.filter((exchange) =>
+  isNew(exchange.body.id) || outcome.drop("duplicate", { body: { seen: true } }),
+)
 
 // Async filter
 .filter(async (exchange) => await isValidOrder(exchange.body))

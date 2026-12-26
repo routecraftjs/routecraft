@@ -3,6 +3,7 @@ import { toSignalContext } from "../src/types.ts";
 import { testContext, spy, type TestContext } from "@routecraft/testing";
 import {
   craft,
+  outcome,
   simple,
   carddav,
   VCard,
@@ -385,6 +386,35 @@ describe("CardDAV source (read)", () => {
   let t: TestContext;
   afterEach(async () => {
     if (t) await t.stop();
+  });
+
+  /**
+   * @case The route refuses every card
+   * @preconditions Two cards in the book; the step throws and .error() refuses
+   * @expectedResult Both cards are read, each run ends refused, and the source does not fail
+   */
+  test("reads on after a card the route refused", async () => {
+    CarddavClientManager.createDriverClient = async () =>
+      fakeDriver([
+        { url: `${BOOK_URL}abc-123.vcf`, etag: '"1"', data: ICLOUD_VCARD },
+        { url: `${BOOK_URL}def-456.vcf`, etag: '"2"', data: ICLOUD_VCARD },
+      ]);
+    t = await testContext()
+      .with(ACCOUNT_CONFIG)
+      .routes(
+        craft()
+          .error(() => outcome.refuse("unknown contact"))
+          .from(carddav())
+          .process(() => {
+            throw new Error("boom");
+          })
+          .to(spy()),
+      )
+      .build();
+    await t.test();
+
+    expect(t.errors).toHaveLength(0);
+    expect(t.refusals).toHaveLength(2);
   });
 
   /**

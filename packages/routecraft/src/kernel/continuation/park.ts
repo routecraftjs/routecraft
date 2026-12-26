@@ -7,6 +7,7 @@ import {
   HeadersKeys,
   asideSequenceOf,
   markDeferred,
+  setEnding,
   noteAsideSequence,
 } from "../../exchange.ts";
 import type { DeferTicket } from "./sites.ts";
@@ -117,6 +118,7 @@ export async function deferExchange(
 
   const ack: Deferred = createDeferred({
     ...request.notice,
+    ...(request.details !== undefined ? { details: request.details } : {}),
     deferralId: id,
     token: runtime.signer.mint(id, new Date(), request.callBinding),
     ...(schema.jsonSchema !== undefined ? { input: schema.jsonSchema } : {}),
@@ -135,6 +137,9 @@ export async function deferExchange(
   }
 
   markDeferred(deferred);
+  if (request.headers !== undefined) {
+    setEnding(deferred, { answer: { headers: request.headers } });
+  }
   // Before the event, which ends the run's span: the line then carries it.
   deferred.logger.info(
     { deferralId: id, routeId, position: request.site.position },
@@ -327,7 +332,7 @@ function describeRecord(
  *   the caller's own record can name the deferral from the first write on:
  *   a crash between the two leaves a reference to release rather than a
  *   record nothing points at, which nothing would retire without a ttl.
- *   The opposite ordering to the `notify` hook a `recovery.defer()` directive
+ *   The opposite ordering to the `notify` hook a `outcome.defer()` directive
  *   carries, which is awaited AFTER its write: this one hands an id to an
  *   in-process caller that can release a dangling reference, while that one
  *   hands a token to a person, and a person must never hold a link to a

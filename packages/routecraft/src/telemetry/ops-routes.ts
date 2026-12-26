@@ -1,6 +1,6 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { PluginContext } from "../kernel/plugin.ts";
-import { type Refusal, refuse } from "../kernel/refusal.ts";
+import { outcome, type Refusal } from "../kernel/outcome.ts";
 import { opsInput } from "../plugins/ops/input.ts";
 import { DEFAULT_PAGE_SIZE, PAGE_FIELDS } from "../plugins/ops/pagination.ts";
 import { opsRoute, type OpsRouteStart } from "../plugins/ops/route.ts";
@@ -447,9 +447,12 @@ function listExchanges(
   query: ExchangeListQuery,
 ): OpsExchangePage | Refusal {
   if (query.issuer !== undefined && query.subject === undefined) {
-    return refuse("issuer filters a subject, so it needs subject too.", {
-      kind: "invalid",
-    });
+    return outcome.refuse(
+      "issuer filters a subject, so it needs subject too.",
+      {
+        kind: "invalid",
+      },
+    );
   }
   const page = reader.exchanges({
     ...(query.route !== undefined ? { routeId: query.route } : {}),
@@ -544,12 +547,12 @@ function readStore<B, T>(
     route.validate((exchange) => {
       const store = reader();
       if (store === undefined)
-        return refuse(STORE_OFF, { kind: "unavailable" });
+        return outcome.refuse(STORE_OFF, { kind: "unavailable" });
       try {
         return read(store, exchange.body);
       } catch (err) {
         if (rcCodeOf(err) === "RC5059" && err instanceof Error) {
-          return refuse(err.message, { kind: "invalid" });
+          return outcome.refuse(err.message, { kind: "invalid" });
         }
         throw err;
       }
@@ -610,7 +613,8 @@ export function registerTelemetryRoutes(
       reader,
       (store, { id, contextId }): OpsExchangeDetail | Refusal => {
         const record = store.exchange(id, contextId);
-        if (record === null) return refuse(NO_EXCHANGE, { kind: "not_found" });
+        if (record === null)
+          return outcome.refuse(NO_EXCHANGE, { kind: "not_found" });
         return {
           ...record,
           steps: store.steps(id, record.contextId),
@@ -639,7 +643,7 @@ export function registerTelemetryRoutes(
       (store, { id, contextId }): OpsExchangeSnapshot | Refusal => {
         const snapshot = store.snapshot(id, contextId);
         if (snapshot === null) {
-          return refuse("No snapshot is stored for that exchange.", {
+          return outcome.refuse("No snapshot is stored for that exchange.", {
             kind: "not_found",
           });
         }

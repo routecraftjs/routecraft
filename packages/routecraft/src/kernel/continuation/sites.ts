@@ -1,7 +1,7 @@
 import type { IdentityValue } from "./identity.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { rcError } from "../../error.ts";
-import { OperationType } from "../../exchange.ts";
+import { OperationType, type ExchangeHeaders } from "../../exchange.ts";
 import { NESTED_STEPS, DEFERS, RESUMES } from "../../dsl-symbol.ts";
 import type { Adapter, Step } from "../../types.ts";
 import type { CraftContext } from "../../context.ts";
@@ -172,6 +172,10 @@ export interface DeferTicket {
   readonly meta?: unknown;
   /** What the acknowledgment tells the caller. Checked, and never persisted. */
   readonly notice?: DeferNotice;
+  /** Data for the caller on the acknowledgment; never persisted. */
+  readonly details?: Readonly<Record<string, unknown>>;
+  /** The headers the answering door reads; never persisted. */
+  readonly headers?: ExchangeHeaders;
   /**
    * Identity of the call this deferral belongs to, when the deferring step
    * mints one credential per call. Persisted as the record's `callBinding`
@@ -182,14 +186,14 @@ export interface DeferTicket {
   readonly site: DeferSite;
   /**
    * What the error path recorded about this park. Set only when the park
-   * came from an error handler's `recovery.defer()`; absent for every
+   * came from an error handler's `outcome.defer()`; absent for every
    * `.defer()` step and every re-entrant deferral.
    */
   readonly errorPath?: ErrorPathRecord;
   /**
    * Tell someone the exchange parked, awaited AFTER the record is written
    * and BEFORE the deferred event fires. See the ordering note on
-   * `ErrorPathDeferRequest.notify`, which is where it comes from.
+   * `OutcomeDeferRequest.notify`, which is where it comes from.
    */
   readonly notify?: (ack: Deferred) => void | Promise<void>;
   /**
@@ -370,7 +374,7 @@ export interface ResolvedDeferSites {
  * Whether a built route can raise a durable deferral: statically (a
  * declared `.defer()`), at runtime (a defer-capable step that MAY defer),
  * or from the error path (an error-slot hook that applies to this route and
- * may answer with `recovery.defer()`). The predicate transports key on to
+ * may answer with `outcome.defer()`). The predicate transports key on to
  * advertise a `Deferred` acknowledgment arm, owned here next to the fields
  * it reads so a new way for a route to defer updates every consumer in one
  * edit.

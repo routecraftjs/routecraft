@@ -1,3 +1,6 @@
+import { failureOf } from "./kernel/run-refusal.ts";
+import { hasCompleted } from "./pipeline/run-result.ts";
+import { resultOfCall } from "./pipeline/settlement.ts";
 import { DIRECT } from "./kernel/direct.ts";
 import { randomUUID } from "node:crypto";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
@@ -9,7 +12,6 @@ import {
   type ExchangeHeaders,
   DefaultExchange,
   EXCHANGE_INTERNALS,
-  isDropped,
   emitExchangeStarted,
   emitExchangeCompleted,
 } from "./exchange.ts";
@@ -75,6 +77,7 @@ import type { DeferSite, ErrorPathSite } from "./kernel/continuation/sites.ts";
 import { nestedStepsOf, resolvedSitesOf } from "./kernel/continuation/sites.ts";
 import {
   describeSteps,
+  errorInputsOf,
   type InferredNode,
 } from "./kernel/continuation/identity.ts";
 import { pluginsUsedBy } from "./kernel/route-uses.ts";
@@ -119,37 +122,35 @@ export type ForwardFn = (
   payload: unknown,
 ) => Promise<unknown>;
 
-/**
- * Error handler invoked when a step in the route pipeline throws an unhandled error.
- *
- * The pipeline does not resume after this handler runs. The handler's return value
- * becomes the route's final exchange body. Use `forward` to delegate to another route.
- *
- * Instead of a recovery body the handler may return a branded `Recovery`
- * directive built with the `recovery` helpers (see `recovery.ts`):
- * `recovery.drop(reason?)` discards the exchange (emits
- * `route:exchange:dropped`, no `route:exchange:completed`), and
- * `recovery.rethrow()` propagates the original error exactly as if the
- * handler had thrown it, and `recovery.defer(request)` parks the exchange
- * durably and answers with the `Deferred` acknowledgment. Plain (unbranded)
- * return values are unaffected.
- *
- * @param error - The thrown error
- * @param exchange - The exchange at the point of failure
- * @param forward - Sends a payload to another route via the direct adapter
- * @returns Static fallback value, result of forward(), or a `Recovery` directive
- */
-/** Options of a route-scope `.error(handler, options)`. */
+/** Options of an `.error(handler, options)`. */
 export interface RouteErrorOptions {
   /**
    * What a resume payload must satisfy when the handler parks the exchange
-   * with `recovery.defer()`. Declared here rather than in the handler so the
+   * with `outcome.defer()`. Declared here rather than in the handler so the
    * resume door can read it back live and validate against it (`RC5049`);
    * a changed or removed schema refuses the resume (`RC5048`).
    */
   readonly input?: StandardSchemaV1;
 }
 
+/**
+ * Error handler: hears a failure and decides how the run ends.
+ *
+ * - Return a value to go on with it: the route's final body at route scope,
+ *   the next step's body at step scope. `outcome.value(body, { headers })`
+ *   sets headers too.
+ * - Return `outcome.drop`, `outcome.defer`, `outcome.refuse` or
+ *   `outcome.fail` to end the run, each with an answer for the caller.
+ * - Return nothing, or throw, to pass the error on.
+ *
+ * A value cannot replace a failed `.input()`, `.authorize()` or route-level
+ * `.throttle()`: the refusal stands and the caller hears it. A refusal a step
+ * returned is final and never reaches a handler.
+ *
+ * @param error - The thrown error
+ * @param exchange - The exchange at the point of failure
+ * @param forward - Sends a payload to another route via the direct adapter
+ */
 export type ErrorHandler = (
   error: unknown,
   exchange: Exchange,
@@ -466,7 +467,7 @@ export type RouteDefinition<T = unknown> = {
    *
    * Says nothing about whether this route defers. A route with no handler
    * anywhere near it still has the map; what decides is whether a handler
-   * ever answers with `recovery.defer()`.
+   * ever answers with `outcome.defer()`.
    *
    * @internal
    */
@@ -966,6 +967,7 @@ export class DefaultRoute implements Route {
     }
     if (
       definition.errorPathSchema !== undefined ||
+      declaresErrorInput(definition.steps) ||
       this.context.hasDeferringHook(definition)
     ) {
       walk(definition.steps, "resume", "on the error path");
@@ -1099,11 +1101,7 @@ export class DefaultRoute implements Route {
         routeId: this.definition.id,
         context: this.context,
         route: this,
-        buildForward: (caller: Exchange) => this.buildForward(caller),
       };
-      if (this.definition.errorHandler) {
-        deps.errorHandler = this.definition.errorHandler;
-      }
       this.cachedValidationDeps = deps;
     }
     return this.cachedValidationDeps;
@@ -1435,7 +1433,7 @@ export class DefaultRoute implements Route {
       const finalResult = await applyExitSlot(
         this.executorDeps(),
         await applyOutputStage(
-          this.validationDeps(),
+          this.executorDeps(),
           this.definition.discovery?.output,
           shaped,
           startTime,
@@ -1444,11 +1442,7 @@ export class DefaultRoute implements Route {
         "afterOutput",
       );
 
-      if (
-        !finalResult.failed &&
-        !finalResult.dropped &&
-        !finalResult.deferred
-      ) {
+      if (hasCompleted(finalResult)) {
         const duration = Date.now() - startTime;
         emitExchangeCompleted(
           this.context,
@@ -1461,8 +1455,13 @@ export class DefaultRoute implements Route {
 
       // Reject so callers (CraftClient, direct channel) can handle the error.
       // Source adapters catch this rejection and continue processing.
+      if (finalResult.refused) throw finalResult.error;
       if (finalResult.failed && finalResult.error) {
-        throw finalResult.error;
+        throw failureOf(
+          finalResult.error,
+          { routeId: this.definition.id, exchangeId: exchange.id },
+          finalResult.decided,
+        );
       }
 
       return finalResult.exchange;
@@ -1598,7 +1597,7 @@ export class DefaultRoute implements Route {
       ),
     };
     const result = await runPipeline(deps, exchange, start);
-    if (!result.failed && !result.dropped) {
+    if (hasCompleted(result)) {
       emitExchangeCompleted(
         this.context,
         this.definition.id,
@@ -1648,15 +1647,7 @@ export class DefaultRoute implements Route {
       const result = await this.context
         .require(DIRECT)
         .send(endpoint as string, forwardExchange);
-      // Mirror CraftClient.sendDirect: a dropped exchange has no result,
-      // and resolving with its body would echo the forwarded payload back
-      // as if the target route produced it.
-      if (isDropped(result)) {
-        throw rcError("RC5031", undefined, {
-          message: `Forward target "${String(endpoint)}" dropped the exchange instead of completing it; there is no result body.`,
-        });
-      }
-      return result.body;
+      return resultOfCall(result, `Forward target "${String(endpoint)}"`);
     };
   }
 
@@ -1714,4 +1705,13 @@ export class DefaultRoute implements Route {
       });
     }
   }
+}
+
+/** Whether an `.error()` on any step, nested ones included, declares a resume schema. */
+function declaresErrorInput(steps: ReadonlyArray<Step<Adapter>>): boolean {
+  return steps.some(
+    (step) =>
+      errorInputsOf(step).some((input) => input !== undefined) ||
+      nestedStepsOf(step).some((nested) => declaresErrorInput(nested.steps)),
+  );
 }

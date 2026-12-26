@@ -8,8 +8,7 @@ import {
   definePlugin,
   direct,
   noop,
-  recovery,
-  refuse,
+  outcome,
   type CraftConfig,
   type Exchange,
   type Principal,
@@ -64,8 +63,8 @@ function archiveRoute(ran: { body: number }) {
       .authorize({ scopes: [LENT], effective: true, actor: "any" })
       .error((error) =>
         insufficientAuthorityOf(error)
-          ? recovery.defer({ ttl: "4h" })
-          : recovery.rethrow(),
+          ? outcome.defer({ ttl: "4h" })
+          : undefined,
       )
       .from(direct())
       .transform((body) => {
@@ -152,7 +151,7 @@ describe("the resume elevate hook", () => {
                 routes: ["archive"],
                 run: () => {
                   seen.push("afterAuth");
-                  return refuse("tenant mismatch");
+                  return outcome.refuse("tenant mismatch");
                 },
               },
             },
@@ -180,7 +179,7 @@ describe("the resume elevate hook", () => {
 
     expect(seen).toEqual(["afterAuth"]);
     expect(ack.continuation).toMatchObject({
-      status: "failed",
+      status: "refused",
       error: { rc: "RC5068" },
     });
     expect(ran.body).toBe(0);
@@ -209,7 +208,7 @@ describe("the resume elevate hook", () => {
       token: deferred.token,
     })) as { continuation: { status: string; error?: { rc?: string } } };
 
-    expect(ack.continuation.status).toBe("failed");
+    expect(ack.continuation.status).toBe("refused");
     expect(ack.continuation.error?.rc).toBe("RC5043");
     expect(ran.body).toBe(0);
   });
@@ -565,8 +564,8 @@ describe("the resume elevate hook", () => {
           .authorize({ scopes: [LENT], actor: "any" })
           .error((error) =>
             insufficientAuthorityOf(error)
-              ? recovery.defer({ ttl: "4h" })
-              : recovery.rethrow(),
+              ? outcome.defer({ ttl: "4h" })
+              : undefined,
           )
           .from(direct())
           .transform((body) => {

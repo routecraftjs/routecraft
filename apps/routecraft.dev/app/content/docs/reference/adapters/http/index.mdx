@@ -107,7 +107,8 @@ export const account = craft()
 | `queryAsBody` | `boolean` | `false` | No | Make the query string and the path parameters the body, on a method without one (`GET`, `HEAD`, `DELETE`, `OPTIONS`), so an `.input()` body schema validates them. Each key once, a repeated key as an array, and a path parameter over a query key of the same name. Refused with [`RC5003`](/docs/reference/errors#rc-5003) on a method that carries a body. |
 | `rawBody` | `boolean` | `false` | No | Attach the exact wire bytes of the request body to the exchange as `routecraft.http.rawBody` (a `Uint8Array`). See [Signed webhooks](#signed-webhooks). |
 | `signature` | `HttpWebhookSignatureOptions` | -- | No | Verify a webhook signature against the raw body and reject 401 before the route runs. Body-bearing methods only. See [Signed webhooks](#signed-webhooks). |
-| `respond` | `HttpResponder` | -- | No | Function deciding when the caller is answered and with what. Returning without awaiting `finished` answers now and detaches the pipeline. Omit it and the framework answers with the pipeline's result. See [Acknowledge, then process](#acknowledge-then-process). |
+| `respond` | `HttpResponder` | -- | No | Function deciding when the caller is answered and with what. Returning without awaiting `settled` answers now and detaches the pipeline. Omit it and the framework answers with the pipeline's result. See [Acknowledge, then process](#acknowledge-then-process). |
+| `responses` | `HttpResponseDocs` | -- | No | Answers to document in `/openapi.json`, by status (`"409"`) or class (`"4XX"`): what an `.error()` handler or a responder decides, which the document cannot read from a function. It replaces a derived entry with the same key and enforces nothing. |
 
 ### Request metadata on the exchange
 
@@ -146,6 +147,39 @@ Override via the exchange before the response is built:
 - `routecraft.http.response.status` -> numeric status (e.g. `201`).
 - `routecraft.http.response.contentType` -> explicit content-type.
 - `routecraft.http.response.headers` -> extra response headers, by name. A name replaces the framework's own header of that name, matched case-insensitively, and an empty array removes it. An array value sends one field per entry, which is how a response sets several cookies; for any other name the entries are combined into one comma-separated field.
+
+### Answer with another status
+
+`httpResponse({ status, contentType, headers })` returns the headers above, so a route names a status without spelling them. A step sets the status of a result, and an `.error()` handler answers a failure with an [outcome](/docs/reference/operations/error#outcomes):
+
+```ts
+import { craft, http, httpResponse, outcome, rcCodeOf } from '@routecraft/routecraft'
+
+export default craft()
+  .id('create-order')
+  .error((error) => {
+    if (rcCodeOf(error) === 'RC5010') {
+      return outcome.refuse('The order system is down, try again.', {
+        kind: 'unavailable',
+        headers: httpResponse({ headers: { 'retry-after': '30' } }),
+      })
+    }
+    throw error
+  })
+  .from(http({ path: '/orders', method: 'POST' }))
+  .to(http({ url: 'https://orders.example.com', method: 'POST' }))
+  .header(httpResponse({ status: 201 }))
+```
+
+| How the run ends | Status |
+| --- | --- |
+| it completes | 200, or 204 without a body |
+| a step or `outcome.drop()` drops it | 204 |
+| it waits | 202 with the acknowledgment |
+| it refuses its caller | the status of the refusal's [kind](/docs/reference/errors#rc-5068) |
+| it fails | 500 |
+
+A `body` or `headers` on the outcome replaces that answer. A status a step set earlier counts only when the run completes.
 
 ### Cookies
 
@@ -417,7 +451,7 @@ Registered alongside user routes; user routes with the same path always win.
 These two never fail, so neither can tell an orchestrator to restart or derotate anything. For probes that answer from real route, breaker and dependency state, use the [ops plugin](/docs/reference/plugins/opsplugin), which serves `/health`, `/health/live` and `/health/ready`. Enabling it on the same server stands the `/health` and `/ready` built-ins down and answers both paths with the real report (`/ready` with the readiness view); an application route at `/ready` on that server is then refused at boot.
 
 </Callout>
-- `GET /openapi.json` -> OpenAPI 3.1 document built from the route registry. Only public routes are documented: a route declared [`.visibility('hidden')`](/docs/reference/operations/visibility) or `'internal'`, which includes every plugin route by default, still serves but is left out. Paths, methods, summaries, descriptions, and path params populate in v1; request/response body schemas are stubs until the Standard-Schema-to-JSON-Schema follow-up lands.
+- `GET /openapi.json` -> OpenAPI 3.1 document built from the route registry. Only public routes are documented: a route declared [`.visibility('hidden')`](/docs/reference/operations/visibility) or `'internal'`, which includes every plugin route by default, still serves but is left out. Paths, methods, summaries, descriptions, and path params populate in v1. The responses are what the route's definition can answer: 200, 202 where it can defer, 204 where a step can drop, the statuses of its own gates, one `4XX` entry for a refusal, and what [`responses`](#answer-with-another-status) adds; request/response body schemas are stubs until the Standard-Schema-to-JSON-Schema follow-up lands.
 
 #### Configuring built-ins
 
@@ -703,15 +737,18 @@ This covers the symmetric half of the specification. Its asymmetric entries (`v1
 
 Rules enforced at construction (`RC5003` from the `http({...})` call site): `signature` requires a body-bearing method (`POST`, `PUT`, `PATCH`), a non-empty `secret` (for `"ed25519"`, a parseable `publicKey` and a `timestampHeader`), and a known `scheme`. At request time, oversized bodies still return 413 before any signature computation, and an empty body on a signature-gated route is verified rather than waved through. The gate is independent of the mount wall; webhook endpoints typically live on a public mount, since the signature is the credential.
 
-**Manual verification (escape hatch).** For providers whose scheme is not built in, opt in to the raw bytes and verify in a route step. Note the semantics differ from the built-in gate: `.filter()` drops an unsigned or invalid delivery (the exchange ends with a `route:exchange:dropped` event and the sender receives the route's normal empty response), it does not return 401 or raise RC5039. That is usually fine for webhooks, since providers only distinguish 2xx from non-2xx, but if you need an explicit 401 use the built-in `signature` option or set the response status yourself before dropping.
+**Manual verification (escape hatch).** For providers whose scheme is not built in, opt in to the raw bytes and verify in a route step. The check refuses with `.validate()`, so the sender reads a 403 and knows the delivery was not accepted. It does not raise RC5039, and it cannot answer 401: that is for a door that verifies a credential, so use the built-in `signature` option where the provider needs one. A `.filter()` is wrong here: it drops the delivery and answers 204, which the sender reads as accepted.
 
 ```typescript skip="fragment: a chain shown without its route"
-.from(http({ path: '/hooks/custom', method: 'POST', rawBody: true }))
-.filter((ex) => {
+const signedByProvider = (ex) => {
   const signature = ex.headers['routecraft.http.rawHeaders']?.['x-custom-signature']
-  if (!signature) return { reason: 'missing x-custom-signature header' }
-  return verifyMySignature(ex.headers['routecraft.http.rawBody']!, signature)
-})
+  return signature && verifyMySignature(ex.headers['routecraft.http.rawBody']!, signature)
+    ? ex.body
+    : outcome.refuse('The signature does not match.')
+}
+
+.from(http({ path: '/hooks/custom', method: 'POST', rawBody: true }))
+.validate(signedByProvider)
 ```
 
 RC5039 applies only to the built-in `signature` gate; it is documented on the [errors reference](/docs/reference/errors#rc-5039).
@@ -723,13 +760,16 @@ A webhook sender is not waiting for your pipeline. Bird treats anything past a f
 `respond` is a function that decides when the caller is answered, and with what. It is called once per request, after every gate has passed and after the pipeline has been started, and the response is sent when it returns. So the function itself decides whether the caller waits:
 
 ```typescript skip="fragment: isPing is illustrative"
-// Acknowledge and process. `finished` is never touched, so the answer goes
+// Acknowledge and process. `settled` is never touched, so the answer goes
 // out now and the pipeline keeps running.
 respond: () => ({ status: 202 })
 
-// Answer with the result. This is what the framework does when `respond` is
-// omitted, written out.
-respond: async ({ finished }) => ({ status: 200, body: (await finished).body })
+// Choose the answer of a result. `settled` never rejects, so look at how the
+// run ended and leave the other endings to the framework.
+respond: async ({ settled }) => {
+  const run = await settled
+  return run.ending === 'completed' ? { status: 201, body: run.body } : undefined
+}
 
 // Decide per request. A descriptor is sent as soon as it is returned;
 // `undefined` defers to the pipeline and answers with its result.
@@ -758,15 +798,15 @@ export const birdHook = craft()
   })
 ```
 
-The responder receives `{ request, finished }`. `request` is what the route sees: the parsed body, the lower-cased headers, the path params, the method, the matched pattern, and the principal where one was admitted. It is deliberately not the `Request`, whose body has already been read to parse it and to verify the signature and so cannot be read again. `finished` is the promise of the completed exchange, already running; the framework has claimed its rejection, so ignoring it is safe.
+The responder receives `{ request, settled }`. `request` is what the route sees: the parsed body, the lower-cased headers, the path params, the method, the matched pattern, and the principal where one was admitted. It is deliberately not the `Request`, whose body has already been read to parse it and to verify the signature and so cannot be read again. `settled` is the promise of how the run ended, already running. It never rejects: `ending` is `completed`, `dropped`, `deferred`, `refused` or `failed`, with what belongs to it. A responder that answers without looking at `ending` answers a refusal and a failure as a success.
 
-It returns a descriptor, `{ status, headers?, body? }`, which the dispatcher serialises by the same rules it applies to a pipeline result. Omit `body` for an empty response, which is what a bare acknowledgement wants. Returning `undefined` instead of a descriptor defers to the pipeline: the dispatcher waits for `finished` and answers with its result, exactly as when the option is absent.
+It returns a descriptor, `{ status, headers?, body? }`, which the dispatcher serialises by the same rules it applies to a pipeline result. Omit `body` for an empty response, which is what a bare acknowledgement wants. Returning `undefined` instead of a descriptor defers to the pipeline: the dispatcher waits for `settled` and answers for the ending, exactly as when the option is absent.
 
 `status` is required and must be an integer between 200 and 599; anything else is refused rather than passed to the platform, because an omitted status would otherwise be a silent `200` that a webhook sender reads as an acknowledgement. A status that forbids a body (`204`, `205`, `304`, `101`) sends none, so the same responder behaves identically under Bun and Node rather than serving on one and failing on the other. A responder that throws answers `500`, and the pipeline it already started keeps running, so the sender's redelivery will duplicate it.
 
 Every gate still runs before the responder is called: path and method matching, the body size limit, body parsing, signature verification, and the mount's credential check where it has one. Rejections are unchanged, so a bad signature is still a `401`, the sender still sees it, and the responder never runs.
 
-What changes, once a responder answers before the pipeline finishes, is where a failure goes. The response is gone by then, so a failure reaches the route's `.error()` handler and the ordinary error events (`route:error`, `context:error`, `route:exchange:failed`), and nowhere else. Give such a route an `.error()` handler; without one the failure is visible only to an event listener and the log.
+What changes, once a responder answers before the pipeline finishes, is where a failure goes. The response is gone by then, so a failure reaches the route's `.error()` handler and the ordinary error events (`route:error`, `context:error`, `route:exchange:failed`), and a refusal to `route:exchange:refused`, and nowhere else. Give such a route an `.error()` handler; without one the failure is visible only to an event listener and the log.
 
 A graceful shutdown still waits for a detached run. The run is the route's in-flight work from the moment it starts, and the context drains that work before any listener closes, bounded by the same shutdown deadline as everything else. Once shutdown has begun a responder is not called at all: the request answers `503` with `retry-after` rather than an answer this process cannot promise to honour, and the sender redelivers to the next instance.
 
@@ -781,7 +821,7 @@ Bound admission instead: give `.concurrency()` a `maxQueue`, or `mode: "reject"`
 
 **A refusal only reaches the sender if it happens before the answer.** Every transport gate does: path and method, body size, body parse, signature, and the mount's credential check. The pre-from chain positions that run inside the pipeline do not, `.authorize()` among them, so a scope denial on a route that answers early stops the work while the caller has already been told `202` and cannot tell a denial from acceptance. A route that must be able to refuse its caller does not answer early.
 
-**What a responder gives up.** Response hints (`routecraft.http.response.status` and its siblings) are inert, because the descriptor is the answer and it is built here rather than from the exchange. Streaming and the deferral acknowledgement both live on the framework's own path, so a route that streams omits the option; an exchange body that turns out to be a stream is cancelled once the pipeline finishes, since nothing will read it and it may hold a socket or a file descriptor. And `/openapi.json` advertises no success code for a route with a responder, because the document cannot know what a function returns; the rejection codes stay, since every gate still runs ahead of it. A route that wants documented success codes omits the option.
+**What a responder gives up.** Response hints (`routecraft.http.response.status` and its siblings) are inert, because the descriptor is the answer and it is built here rather than from the exchange. Streaming and the deferral acknowledgement both live on the framework's own path, so a route that streams omits the option; an exchange body that turns out to be a stream is cancelled once the pipeline finishes, since nothing will read it and it may hold a socket or a file descriptor. And `/openapi.json` advertises no success code for a route with a responder, because the document cannot know what a function returns; name them in `responses`. The rejection codes stay, since every gate still runs ahead of it.
 
 **What this does not do.** A delivery answered for and then lost to a crash is not retried, replayed, or persisted; that is the sender's redelivery to make, which is what deduplicating on `webhook-id` in the route is for.
 

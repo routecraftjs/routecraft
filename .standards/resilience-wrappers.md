@@ -85,24 +85,25 @@ failure.
 
 ### What a step-scope `.error()` handler may return
 
-The three plain answers (a recovery body, `recovery.drop()`,
-`recovery.rethrow()`) all work at step scope, because none of them needs
-to know WHERE in the route the wrapper sits.
+Everything a route-scope handler may answer: a plain value or
+`outcome.value()` goes on with the next step, `outcome.drop()`,
+`outcome.refuse()`, `outcome.fail()` and `outcome.defer()` end the run, and
+`undefined` or a throw passes the error to the next ring. One rule at both
+scopes is the point: do not add an answer to one of them only.
 
-`recovery.defer()` does, and is refused there with `RC5051`. A park needs
-a POSITION to revive at, and positions are assigned by the defer-site walk
-to the entries of `definition.steps`, which is the OUTERMOST wrapper of a
-stack: an `.error()` wrapped by a `.retry()` is not in that array at all
-and cannot look its own site up. A park resolved by guessing would revive
-a continuation that re-enters the stack somewhere the approval was never
-taken against, which is the class of bug the site walk exists to prevent.
+An ending is a `StepOutcome` (`drop`, `refuse`, `fail`, `park`), never a throw,
+so a wrapper outside the handler sees a settled step: a `.retry()` around it
+does not repeat an ending, and a `.circuitBreaker()` does not count one.
 
-The two scopes that CAN name a position reach the same failure: the
-route-scope `.error()` handler, and an error-slot hook. Both leave
-the resolution to the executor, which holds the failing step. If a future
-change gives a wrapper a stable address within the walk, this refusal is
-what should be revisited, and the message names the alternatives so a user
-is never merely blocked.
+`outcome.defer()` parks at the entry of `definition.steps` that holds the
+handler, which is the OUTERMOST wrapper of its stack. The wrapper cannot look
+its own position up, because an `.error()` inside a `.retry()` is not in that
+array, so it returns `park` and the executor, which holds the step, resolves
+it. A resume re-runs that whole stack.
+
+A wrapper directly before `.choice()` is refused at build (`RC5003`): a choice
+only picks a branch, and the branch's steps run after the wrapper is done, so
+it would cover none of them.
 
 ## 5. Implementation skeleton
 
@@ -180,7 +181,7 @@ behaviour in `runInner` directly.
 
 Key contract points:
 
-- The inner step never sees the engine's work queue: it returns a `StepOutcome` (`continue` / `complete` / `drop` / `branch` / `fanOut`) and the pipeline executor owns all scheduling. A failed inner step has, by construction, scheduled nothing, so recovery simply substitutes an outcome (typically `{ kind: "continue", exchange: recovered }`). There is no buffer to capture, relay, or clear.
+- The inner step never sees the engine's work queue: it returns a `StepOutcome` (`continue` / `complete` / `drop` / `refuse` / `fail` / `park` / `branch` / `fanOut`) and the pipeline executor owns all scheduling. A failed inner step has, by construction, scheduled nothing, so recovery simply substitutes an outcome (typically `{ kind: "continue", exchange: recovered }`). There is no buffer to capture, relay, or clear.
 - Pass `ctx` (the `StepContext`) through to `this.inner.execute(exchange, ctx)` unchanged; it carries the narrow executor capabilities (e.g. `takePending` for join steps) and the wrapper must not intercept them. One sanctioned exception: a position that owns a cancellation boundary (`timeout`) abandons its attempt through the signal it passes to `attempt(signal)`, which `stepPositionRun` links with any enclosing `ctx.signal` via `AbortSignal.any`, leaving every other capability untouched, so the inner step can abort cancellation-aware IO when the earliest enclosing deadline fires.
 - The provider's events carry `scope` and `stepLabel` from the run, so a step-scope run emits `scope: "step"` with the wrapped step's label and a route-scope run `scope: "route"`; a position never hard-codes either.
 - Throwing from `runInner` propagates out so the executor's catch in `pipeline/executor.ts` cascades to the route-level handler (or default error path). Wrappers do not need to re-emit `step:failed` themselves; the template emits it via try/catch.

@@ -206,13 +206,14 @@ describe("a structural plugin step", () => {
   });
 
   /**
-   * @case A validate hook returns a refusal built by hand with the registered brand rather than by refuse()
-   * @preconditions The brand is Symbol.for("routecraft.hook.refusal"), as the package's other build would produce
+   * @case A validate hook returns a refusal built by hand with the registered brand rather than by outcome.refuse()
+   * @preconditions The brand is Symbol.for("routecraft.outcome"), as the package's other build would produce
    * @expectedResult RC5068: the refusal is read by its brand, not by the module that built it
    */
   test("a refusal from another build is read as one", async () => {
     const foreignRefusal = {
-      [Symbol.for("routecraft.hook.refusal")]: true,
+      [Symbol.for("routecraft.outcome")]: true,
+      outcome: "refuse",
       reason: "denied elsewhere",
       kind: "forbidden",
     };

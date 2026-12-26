@@ -7,7 +7,8 @@ import {
   isHookRefusal,
   noop,
   otherwise,
-  refuse,
+  outcome,
+  refusedBy,
   when,
 } from "../src/index.ts";
 import { anonymousOrigin as origin } from "./helpers/authority.ts";
@@ -53,8 +54,8 @@ describe(".validate() refusing the caller", () => {
   });
 
   /**
-   * @case A validator that returns refuse()
-   * @preconditions Route "capture" whose .validate() answers refuse(reason, { kind: "conflict" }) for a body it rejects, and a later step that reads the validated body's title
+   * @case A validator that returns outcome.refuse()
+   * @preconditions Route "capture" whose .validate() answers outcome.refuse(reason, { kind: "conflict" }) for a body it rejects, and a later step that reads the validated body's title
    * @expectedResult The run fails with RC5068 whose cause names the step and the route, callerRefusalOf classifies it for "capture" with the kind and the reason exactly as a validate hook's refusal, and undefined for any other route id; the refusal never reaches the next step as the body, and the body type after .validate() excludes the refusal
    */
   test("tells the caller why when the validator returns a refusal", async () => {
@@ -66,9 +67,12 @@ describe(".validate() refusing the caller", () => {
           .from(direct<{ title?: string }>())
           .validate((exchange) =>
             exchange.body.title === "Weekly sync"
-              ? refuse("A meeting page titled Weekly sync already exists.", {
-                  kind: "conflict",
-                })
+              ? outcome.refuse(
+                  "A meeting page titled Weekly sync already exists.",
+                  {
+                    kind: "conflict",
+                  },
+                )
               : exchange.body,
           )
           .transform((body) => {
@@ -107,8 +111,8 @@ describe(".validate() refusing the caller", () => {
   });
 
   /**
-   * @case A validator that throws refuse()
-   * @preconditions Route "capture" whose .validate() throws refuse(reason) with no kind for a body it rejects
+   * @case A validator that throws outcome.refuse()
+   * @preconditions Route "capture" whose .validate() throws outcome.refuse(reason) with no kind for a body it rejects
    * @expectedResult The thrown refusal is raised and classified exactly as a returned one, with the default kind forbidden
    */
   test("tells the caller why when the validator throws a refusal", async () => {
@@ -119,7 +123,7 @@ describe(".validate() refusing the caller", () => {
           .from(direct<{ title?: string }>())
           .validate((exchange) => {
             if (exchange.body.title === undefined) {
-              throw refuse("A title is required for a page.");
+              throw outcome.refuse("A title is required for a page.");
             }
             return exchange.body;
           })
@@ -154,7 +158,9 @@ describe(".validate() refusing the caller", () => {
         craft()
           .id("capture")
           .from(direct<{ title?: string }>())
-          .validate(() => refuse("Already exists.", { kind: "conflict" }))
+          .validate(() =>
+            outcome.refuse("Already exists.", { kind: "conflict" }),
+          )
           .to(noop()),
       ])
       .build();
@@ -170,7 +176,7 @@ describe(".validate() refusing the caller", () => {
 
   /**
    * @case The body type after a validator that may refuse
-   * @preconditions A validator returning the body or refuse(), and one returning refuse() alone
+   * @preconditions A validator returning the body or outcome.refuse(), and one returning outcome.refuse() alone
    * @expectedResult The route's body type after .validate() is the validator's body type with no Refusal in it, and a validator that only refuses leaves the body type as it was
    */
   test("keeps the refusal out of the body type", () => {
@@ -179,7 +185,7 @@ describe(".validate() refusing the caller", () => {
       .from(direct<{ title?: string }>())
       .validate((exchange) =>
         exchange.body.title === undefined
-          ? refuse("A title is required for a page.")
+          ? outcome.refuse("A title is required for a page.")
           : exchange.body,
       );
     expectBodyOf(either).toEqualTypeOf<{ title?: string }>();
@@ -187,7 +193,7 @@ describe(".validate() refusing the caller", () => {
     const always = craft()
       .id("always")
       .from(direct<{ title?: string }>())
-      .validate(() => refuse("Never."));
+      .validate(() => outcome.refuse("Never."));
     expectBodyOf(always).toEqualTypeOf<{ title?: string }>();
   });
 
@@ -218,7 +224,7 @@ describe(".validate() refusing the caller", () => {
       .from(direct<{ title?: string }>())
       .validate(async (exchange) =>
         exchange.body.title === undefined
-          ? refuse("A title is required for a page.")
+          ? outcome.refuse("A title is required for a page.")
           : { title: exchange.body.title },
       );
     expectBodyOf(eitherAsync).toEqualTypeOf<{ title: string }>();
@@ -239,24 +245,31 @@ describe(".validate() refusing the caller", () => {
   });
 
   /**
-   * @case A route answers its own validator's refusal in .error()
-   * @preconditions Route "capture" with .error() recovering an RC5068 into a body, and a .validate() that refuses
-   * @expectedResult The refusal reaches the route's error handler like any failure, and the handler's recovery body is the run's result
+   * @case A route's own refusal is a decision, not an error
+   * @preconditions Route "capture" with .error() turning whatever it hears into a body, and a .validate() that refuses
+   * @expectedResult The handler is not asked and the caller reads the refusal
    */
-  test("reaches the route's own error handler like any failure", async () => {
+  test("is not put to the route's own error handler", async () => {
     t = await testContext()
       .routes(
         craft()
           .id("capture")
           .from(direct<{ title?: string }>())
           .error((err) => ({ recovered: (err as { rc?: string }).rc }))
-          .validate(() => refuse("Already exists.", { kind: "conflict" }))
+          .validate(() =>
+            outcome.refuse("Already exists.", { kind: "conflict" }),
+          )
           .to(noop()),
       )
       .build();
     await t.startAndWaitReady();
-    const result = await t.client.sendDirect("capture", { title: "x" });
+    const error = await t.client
+      .sendDirect("capture", { title: "x" })
+      .catch((e: unknown) => e);
 
-    expect(result).toEqual({ recovered: "RC5068" });
+    expect(refusedBy(error)).toMatchObject({
+      kind: "conflict",
+      reason: "Already exists.",
+    });
   });
 });

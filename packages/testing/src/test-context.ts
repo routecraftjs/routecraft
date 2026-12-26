@@ -122,7 +122,7 @@ export interface TestOptions {
 
 /**
  * Test-friendly wrapper around CraftContext. Runs the real context but manages
- * lifecycle (start, wait routes ready, drain, stop) and collects errors.
+ * lifecycle (start, wait routes ready, drain, stop) and collects errors and refusals.
  * t.logger is a route-scoped spy logger and t.contextLogger captures logs made
  * directly by the context.
  */
@@ -134,7 +134,14 @@ export class TestContext {
   readonly logger: SpyLogger;
   /** Spy logger for calls made directly on the context logger. */
   readonly contextLogger: SpyLogger;
+  /** Every `context:error`: what went wrong in the application. */
   readonly errors: RoutecraftError[] = [];
+  /**
+   * Every `route:exchange:refused`: what a route turned away by its own
+   * check. Refusing is a route doing its job, so none of these is in
+   * {@link errors}.
+   */
+  readonly refusals: RoutecraftError[] = [];
   private readonly routesReadyTimeoutMs: number;
 
   private startedPromise?: Promise<void>;
@@ -156,11 +163,13 @@ export class TestContext {
       options?.routesReadyTimeout === undefined
         ? DEFAULT_ROUTES_READY_TIMEOUT_MS
         : parseDuration(options.routesReadyTimeout, "routesReadyTimeout");
-    const pushError = (err: unknown) => {
-      this.errors.push(isRoutecraftError(err) ? err : rcError("RC9901", err));
-    };
-    ctx.on("context:error", (payload) => {
-      pushError(payload.details.error);
+    const asRoutecraftError = (err: unknown): RoutecraftError =>
+      isRoutecraftError(err) ? err : rcError("RC9901", err);
+    ctx.on("context:error", ({ details }) => {
+      this.errors.push(asRoutecraftError(details.error));
+    });
+    ctx.on("route:exchange:refused", ({ details }) => {
+      this.refusals.push(asRoutecraftError(details.error));
     });
   }
 

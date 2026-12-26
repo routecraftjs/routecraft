@@ -600,4 +600,4 @@ export interface OpsRouteQuery extends OpsRouteFilter {
 export type OpsDispatchOutcome =
   | { outcome: "completed"; body: unknown }
   | { outcome: "deferred"; deferral: Deferred }
-  | { outcome: "dropped"; message: string };
+  | { outcome: "dropped"; message: string; body?: unknown };

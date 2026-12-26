@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { definePlugin, refuse, type Plugin } from "@routecraft/routecraft";
+import { definePlugin, outcome, type Plugin } from "@routecraft/routecraft";
 import { acpHarness, type AcpHarness } from "./helpers/acp-harness.ts";
 import { MODEL } from "./helpers/defer-fixtures.ts";
 import {
@@ -150,7 +150,7 @@ describe("ACP mount failures on the wire", () => {
             id: "gate",
             phase: "validate",
             routes: ["routecraft.acp.agent.max"],
-            run: () => refuse(`no more today (${kind})`, { kind }),
+            run: () => outcome.refuse(`no more today (${kind})`, { kind }),
           },
         },
       });

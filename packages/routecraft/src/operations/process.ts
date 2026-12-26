@@ -8,6 +8,8 @@ import {
   toSignalContext,
 } from "../types.ts";
 import { type Exchange, OperationType, DefaultExchange } from "../exchange.ts";
+import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
+import { isOutcome } from "../kernel/outcome.ts";
 
 /**
  * Function form of a processor: receives the full exchange and returns a new
@@ -83,6 +85,10 @@ export class ProcessStep<T = unknown, R = T> implements Step<Processor<T, R>> {
     const returned = await Promise.resolve(
       this.adapter.process(exchange, toSignalContext(ctx)),
     );
+    // An outcome has no body to read, so it would go on as an empty one.
+    if (isOutcome(returned)) {
+      throw misplacedOutcome("The process step", returned);
+    }
     // The fast path is identity equality (the user returned the same `ex`
     // they were given). For anything else -- a plain spread, a freshly
     // constructed `DefaultExchange`, or even an exchange built against a

@@ -5,6 +5,7 @@ import {
   isProject,
   isRouteBuilder,
   isRouteDefinition,
+  TERMINAL_EXCHANGE_EVENTS,
   defaultLogger,
   mergeProjectConfig,
   rcCodeOf,
@@ -206,6 +207,12 @@ export async function startCommand(
       if (outcome === "failed") {
         return fail(
           "The first exchange failed. See the logged error for the cause.",
+          log,
+        );
+      }
+      if (outcome === "refused") {
+        return fail(
+          "The first exchange was refused by its route. See the log for the reason.",
           log,
         );
       }
@@ -486,15 +493,16 @@ function refuseUnknownRoute(
 }
 
 /** How the first exchange ended, for the `--once` shutdown decision. */
-type ExchangeOutcome = "completed" | "failed" | "dropped" | "deferred";
+type ExchangeOutcome =
+  "completed" | "failed" | "refused" | "dropped" | "deferred";
 
 /** What ends the `--once` wait; `disabled` is a named route that was not started. */
 type OnceOutcome = ExchangeOutcome | "disabled";
 
 /**
  * Resolve on the first exchange that reaches a terminal outcome, on any
- * route or on `routeId` alone. `--once` treats a failure, a drop and a
- * deferral as terminal alongside a completion, so a CI smoke check reports
+ * route or on `routeId` alone. `--once` treats a failure, a refusal, a drop
+ * and a deferral as terminal alongside a completion, so a CI smoke check reports
  * instead of hanging until it is killed. For the same reason a `routeId`
  * that `.enabled()` keeps from starting ends the wait at once.
  *
@@ -532,10 +540,12 @@ function watchFirstExchange(
           end("disabled");
         }
       }),
-      context.on("route:exchange:completed", finish("completed")),
-      context.on("route:exchange:failed", finish("failed")),
-      context.on("route:exchange:dropped", finish("dropped")),
-      context.on("route:exchange:deferred", finish("deferred")),
+      ...TERMINAL_EXCHANGE_EVENTS.map((event) =>
+        context.on(
+          event,
+          finish(event.slice("route:exchange:".length) as ExchangeOutcome),
+        ),
+      ),
     );
   });
 }

@@ -205,7 +205,7 @@ Give the plugin a different `namespace`.
 Hook broke its phase
 
 **Why it happens**  
-An `observe` hook returned a value, a `validate` hook returned something other than nothing or `refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.tags`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`, `routecraft.peer.address`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`error` has no `validate`), a `perAttempt` hook is not a wrapper, a `step` hook omits `when` or declares one other than `before` or `after`, a hook outside `step` declares `when`, or a step hook declares `mayDefer` without being a `before` `validate` hook, or `input` without `mayDefer`.
+An `observe` hook returned a value, a `validate` hook returned something other than nothing or `outcome.refuse(reason)`, a `mutate` hook wrote an engine-owned header (`routecraft.id`, `routecraft.route`, `routecraft.operation`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.tags`, `routecraft.correlation_id`, `routecraft.causation_id`, `routecraft.trace.parent`, `routecraft.journey.joined`, `routecraft.peer.address`), a hook declared a `sources` selector that is empty or sits in `perAttempt`, a hook declared a phase its slot does not have (`error` has no `validate`), a `perAttempt` hook is not a wrapper, a `step` hook omits `when` or declares one other than `before` or `after`, a hook outside `step` declares `when`, or a step hook declares `mayDefer` without being a `before` `validate` hook, or `input` without `mayDefer`.
 
 **Suggestion**  
 Return nothing from `observe`, change the exchange only in `mutate`, and decide only in `validate`. A `perAttempt` hook is `{ wrap(proceed, exchange, info) }` and calls `proceed()` exactly once; calling it twice is this error too.
@@ -336,7 +336,7 @@ Read the error message and suggestion in the log; check adapter documentation. U
 Validation failed
 
 **Why it happens**  
-Framework-enforced schema validation failed on something the instance itself produced: the route's `.output()` schema before the primary destination fires (routes to the error handler on failure), a `validate()` step's schema, an aggregator that received an empty array, or a validator that threw a plain error. A `.validate()` validator that returns or throws `refuse()` is not this code but [RC5068](#rc-5068), which the door that dispatched the refusing route answers as the caller's; raised inside a nested `direct()` call it stays the instance's at the outer door.
+Framework-enforced schema validation failed on something the instance itself produced: the route's `.output()` schema before the primary destination fires (routes to the error handler on failure), a `validate()` step's schema, an aggregator that received an empty array, or a validator that threw a plain error. A `.validate()` validator that answers `outcome.refuse()` is not this code but [RC5068](#rc-5068), which the door that dispatched the refusing route answers as the caller's; raised inside a nested `direct()` call it stays the instance's at the outer door.
 
 The route's `.input()` schema is [RC5065](#rc-5065) instead, because a caller's bad payload is the caller's fault and this code's cases are the instance's. A transport that answers a request maps the two to different statuses.
 
@@ -626,19 +626,23 @@ Re-read the resource to pick up the current state and ETag, re-apply your change
 Exchange dropped before completion
 
 **Why it happens**  
-A request/reply caller (`client.sendDirect()` or an error handler's `forward()`) dispatched into a route that discarded the exchange instead of completing it: a `.filter()` rejected it or an `.error()` handler returned `recovery.drop()`. (Source-side `onParseError: 'drop'` never reaches this path; it drops inside the source's read loop, which has no request/reply caller.) A dropped exchange has no response body, so resolving would hand the caller back its own request; the framework rejects instead. This is **not retryable**: the same input is dropped the same way every time.
+A request/reply caller (`client.sendDirect()` or an error handler's `forward()`) dispatched into a route that discarded the exchange instead of completing it: a `.filter()` rejected it or an `.error()` handler returned `outcome.drop()`. A drop that carries a `body` still rejects: the body is on the ending, for a door to answer with. (Source-side `onParseError: 'drop'` never reaches this path; it drops inside the source's read loop, which has no request/reply caller.) A dropped exchange has no response body, so resolving would hand the caller back its own request; the framework rejects instead. This is **not retryable**: the same input is dropped the same way every time.
 
 **Suggestion**  
-If the caller should receive a value, recover with a body in `.error()` instead of `recovery.drop()`, or let the exchange pass the filter. If dropping is intended, catch the error and branch on `error.rc === 'RC5031'`.
+If the caller should receive a value, return it from `.error()` instead of `outcome.drop()`, or let the exchange pass the filter. If dropping is intended, catch the error and branch on `error.rc === 'RC5031'`.
 
 ## RC5032
 Unsupported step outcome
 
 **Why it happens**  
-A step returned a `StepOutcome` the engine cannot schedule. In practice this only happens with a custom step: the built-in steps always return a supported kind. Either the kind is one this build does not know, or a `defer` outcome arrived without a ticket the kernel issued: a step defers by declaring `DEFERS` and calling `ctx.defer()`, and a hand-built outcome is refused, and so is a deferral raised for another exchange or one already used. It is also raised when a step called `ctx.defer()` and then returned, because it caught the call's rejection or never awaited it: the exchange would otherwise run on past the point it asked to stop at, so nothing is parked and the exchange fails. This is **not retryable**: the same step returns the same outcome every time.
+Two causes. The first is an `outcome.*` in a place that cannot answer with it: `.transform()`, `.process()`, `.aggregate()` or another step that only makes a body, a `.filter()` that returned anything but `outcome.drop()`, or a check whose `outcome.refuse()` carries a `body` or `headers`. The message names the step. Before, such a value would have gone on as the body.
+
+The second is a `StepOutcome` the engine cannot schedule. In practice this only happens with a custom step: the built-in steps always return a supported kind. Either the kind is one this build does not know, or a `defer` outcome arrived without a ticket the kernel issued: a step defers by declaring `DEFERS` and calling `ctx.defer()`, and a hand-built outcome is refused, and so is a deferral raised for another exchange or one already used. It is also raised when a step called `ctx.defer()` and then returned, because it caught the call's rejection or never awaited it: the exchange would otherwise run on past the point it asked to stop at, so nothing is parked and the exchange fails. This is **not retryable**: the same step returns the same outcome every time.
 
 **Suggestion**  
-Return one of the supported outcomes from your step: `continue`, `complete`, `drop`, `branch`, or `fanOut`. To defer an exchange, use [`.defer()`](/docs/reference/operations/defer), or declare `DEFERS` on your own step and call `ctx.defer()`, rather than hand-rolling the outcome: the kernel needs the site the builder assigns to work out what would run on resume. Await or return `ctx.defer()`, and rethrow what a `catch` around it receives when `isDeferSignal(error)` is true.
+For an `outcome.*` in the wrong place, throw from the step and return the outcome from [`.error()`](/docs/reference/operations/error#outcomes); a check that turns the caller away belongs in [`.validate()`](/docs/reference/operations/validate).
+
+In a custom step, return one of the supported outcomes: `continue`, `complete`, `drop`, `branch`, or `fanOut`. To defer an exchange, use [`.defer()`](/docs/reference/operations/defer), or declare `DEFERS` on your own step and call `ctx.defer()`, rather than hand-rolling the outcome: the kernel needs the site the builder assigns to work out what would run on resume. Await or return `ctx.defer()`, and rethrow what a `catch` around it receives when `isDeferSignal(error)` is true.
 
 ## RC5033
 Dedupe key derivation failed
@@ -850,10 +854,10 @@ A denied deferral is terminal. Re-submit the work as a new exchange rather than 
 Defer not supported at this position
 
 **Why it happens**  
-A `.defer()` was declared where the framework cannot durably defer and revive the exchange: inside a `.split()` that no `.aggregate()` balances, or inside a `.multicast()` path or `.dispatch()` target.
+A `.defer()` was declared where the framework cannot durably defer and revive the exchange: inside a `.split()` that no `.aggregate()` balances, or inside a `.multicast()` path or `.dispatch()` target. Also raised at run time when an error handler answers `outcome.defer()` for a failure at such a position, or for a failure of the route's `.output()` schema, where no step is left to resume at.
 
 **Suggestion**  
-Split the work into per-item child capabilities, each its own exchange deferring independently, or move the defer onto the main flow or a `.choice()` branch of it. Raised at `craft()` build time, so it fails on the deploy that introduced it.
+Split the work into per-item child capabilities, each its own exchange deferring independently, or move the defer onto the main flow or a `.choice()` branch of it. For a `.defer()` it is raised at `craft()` build time, so it fails on the deploy that introduced it. A handler that cannot park answers with another [outcome](/docs/reference/operations/error#outcomes).
 
 ## RC5052
 Deferral runtime not configured
@@ -987,9 +991,9 @@ Raise the ceiling on the call when the endpoint legitimately returns more than 1
 Request validation failed
 
 **Why it happens**  
-A payload a caller supplied did not satisfy the route's `.input()` schema, on the body or on the headers. Validation runs at filter chain position #4, before any step of the pipeline, so nothing of the route has executed when this is raised and a route-scope `.error()` can recover it like any other chain failure.
+A payload a caller supplied did not satisfy the route's `.input()` schema, on the body or on the headers. Validation runs at filter chain position #4, before any step of the pipeline, so nothing of the route has executed when this is raised. The run ends as refused. A route-scope `.error()` hears it and may answer with an [outcome](/docs/reference/operations/error#outcomes); a plain value it returns is not used, because the payload is still wrong.
 
-This is the caller's fault rather than the instance's, which is the whole reason it is not [RC5002](#rc-5002). RC5002 also covers `.output()` validation, a mid-pipeline `validate()` step's schema and an empty aggregation, none of which the caller can do anything about; a `.validate()` validator that answers `refuse()` is [RC5068](#rc-5068), the caller's again on the door that dispatched the refusing route, and the instance's at an outer door when it came up through `direct()`. Splitting them lets a transport answer the two differently: the [`http()` source](/docs/reference/adapters/http) and the [ops dispatch mount](/docs/reference/plugins/opsplugin) answer this code with a 400, where a route failure is a 500, and the [MCP server](/docs/reference/adapters/mcp) answers it with the issues where any other failure carries only its code.
+This is the caller's fault rather than the instance's, which is the whole reason it is not [RC5002](#rc-5002). RC5002 also covers `.output()` validation, a mid-pipeline `validate()` step's schema and an empty aggregation, none of which the caller can do anything about; a `.validate()` validator that answers `outcome.refuse()` is [RC5068](#rc-5068), the caller's again on the door that dispatched the refusing route, and the instance's at an outer door when it came up through `direct()`. Splitting them lets a transport answer the two differently: the [`http()` source](/docs/reference/adapters/http) and the [ops dispatch mount](/docs/reference/plugins/opsplugin) answer this code with a 400, where a route failure is a 500, and the [MCP server](/docs/reference/adapters/mcp) answers it with the issues where any other failure carries only its code.
 
 The 400 carries the part that failed and the schema's issues, never the error's message, which names the route:
 
@@ -1029,7 +1033,7 @@ Implement the member the message names (the [0.7 to 0.8 migration guide](/docs/m
 Deferral notification failed
 
 **Why it happens**  
-An error handler answered with [`recovery.defer({ notify })`](/docs/reference/operations/error#recovery-defer-request), the exchange parked, and then the `notify` hook threw or did not settle before the deferring route's abort signal fired.
+An error handler answered with [`outcome.defer({ notify })`](/docs/reference/operations/error#outcome-defer), the exchange parked, and then the `notify` hook threw or did not settle before the deferring route's abort signal fired.
 
 Nobody was successfully told the work is waiting, so the deferral was denied claim-first and its resume link is dead: a token that did reach a recipient reads [RC5050](#rc-5050) rather than reviving work whose caller was told the run failed. The hook's own failure is carried as the cause.
 
@@ -1039,15 +1043,15 @@ The hook is bounded by the deferring route's abort signal, widened by an enclosi
 Notify by forwarding to a route your application owns rather than calling a mailer inline. The send is then a route like any other: retryable, observable, and testable without the handler, and it runs under the parked exchange's principal because `forward` carries identity by reference. A hook that legitimately takes longer than the route allows needs the route's `.timeout()` widened, not the bound removed.
 
 ## RC5068
-Refused by a validate hook or a step
+Refused by a validate hook, a step or an error handler
 
 **Why it happens**  
-A plugin's `validate` hook returned `refuse(reason, { kind })` for this exchange, or the route's own `.validate()` validator returned or threw one, or a plugin step built with `step(fn, { refuses: true })` did. The message names the hook (`pluginId/hookId`) and the slot it ran in, or the step's label, the kind and the reason. The refusal reaches the route's `.error()` and the `error` slot like any other failure, except one raised in `exit`, after the work completed, which goes straight to the caller.
+A plugin's `validate` hook returned `outcome.refuse(reason, { kind })` for this exchange, or the route's own `.validate()` validator did, or a plugin step built with `step(fn, { refuses: true })`, or an `.error()` handler. The message names the hook (`pluginId/hookId`) and the slot it ran in, or the step's label, the kind and the reason. The run ends as `route:exchange:refused`. It is a decision, so the route's `.error()` and the deciding hooks of the `error` slot are not asked about it; `observe` hooks hear it.
 
-A door that dispatched the route answers the caller with the kind and the reason, never the hook or the step: the `http()` source and the ops dispatch door map the kind to a status (`invalid` 400, `unauthenticated` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `gone` 410, `rate_limited` 429, `unavailable` 503) and answer `{ "error": "<status text>", "code": "RC5068", "reason": "<the refuser's reason>" }`; the MCP server answers a tool error naming the kind and the reason; the ACP mount answers `-32602` for `invalid` and `-32001` for every other kind, with `{ code, kind, reason }` in the error's data. An `unauthenticated` refusal on a door that reads no credential is answered as `forbidden`. The same code raised by a nested `direct()` call stays the instance's and answers as any other failure.
+A door that dispatched the route answers the caller with the kind and the reason, never the hook or the step: the `http()` source and the ops dispatch door map the kind to a status (`invalid` 400, `unauthenticated` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `gone` 410, `rate_limited` 429, `unavailable` 503) and answer `{ "error": "<status text>", "code": "RC5068", "reason": "<the refuser's reason>" }`; the MCP server answers a tool error naming the kind and the reason; the ACP mount answers `-32602` for `invalid` and `-32001` for every other kind, with `{ code, kind, reason }` in the error's data. An `unauthenticated` refusal on a door that reads no credential is answered as `forbidden`. The same code raised by a nested `direct()` call stays the instance's and answers as any other failure; read it with [`refusedBy(error)`](/docs/reference/operations/error#refused-by) to pass it on.
 
 **Suggestion**  
-Read the reason in the message: it is usually a property of the request (a missing header, a principal outside a tenant, a record that already exists). A route can answer the refusal in its own `.error()`. If a hook is wrong for this application, switch it off by id with `hooks.disable`, or scope it with the hook's `routes` or `tags`. Writing a hook, a validator or a refusing step, pick the kind the caller can act on and write the reason for the caller: both cross the wire.
+Read the reason in the message: it is usually a property of the request (a missing header, a principal outside a tenant, a record that already exists). If a hook is wrong for this application, switch it off by id with `hooks.disable`, or scope it with the hook's `routes` or `tags`. Writing a hook, a validator or a refusing step, pick the kind the caller can act on and write the reason for the caller: both cross the wire.
 
 ## RC5069
 Cache condition failed
@@ -1388,13 +1392,13 @@ The route's own output validation reports a violation it catches as [RC5002](#rc
 MCP tool declined the request
 
 **Why it happens**  
-The route behind an MCP tool dropped the exchange instead of completing it: a `.filter()` rejected it, a `.choice()` matched no branch, or an error handler returned `recovery.drop()`. A dropped exchange resolves with the body it came in with, so there is no result to return and the request body is not one.
+The route behind an MCP tool dropped the exchange instead of completing it: a `.filter()` rejected it, a `.choice()` matched no branch, or an error handler returned `outcome.drop()`. There is no result to return, and the request body is not one.
 
 This is the MCP-side equivalent of [RC5031](#rc-5031) on the direct and forward surfaces. The call comes back as `isError: true` saying the tool declined, and never as a successful result carrying the caller's own arguments back.
 
 **Suggestion**  
 - Give the route a branch that produces a result the caller can use (an empty list, an explicit not-found shape) if the caller should receive a value.
-- Recover with a body in `.error()` rather than dropping, when the drop is an error path.
+- Return a value from `.error()` rather than dropping, when the drop is an error path. `outcome.drop(reason, { body })` says something to the caller and stays a declined call.
 - Keep the drop if declining is genuinely correct for that input; the client sees an error result, which is the honest answer.
 
 ## AI2003

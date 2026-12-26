@@ -73,7 +73,7 @@ type ChainField = Exclude<keyof RouteDefinition, NonChainField>;
  *   work resuming; it is the route being told something about it.
  * - `admission` is execution two of an exchange that was parked from the
  *   error path BEFORE the route admitted it: an error handler answered a
- *   pre-from failure with `recovery.defer()`, so nothing in the body ran and
+ *   pre-from failure with `outcome.defer()`, so nothing in the body ran and
  *   the chain above it never finished. It is the only re-entry that is an
  *   admission rather than a continuation, which is why it is not a `resume`
  *   with a flag: the whole point of the column is that positions mean

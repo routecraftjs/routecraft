@@ -1,7 +1,11 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { CraftContext } from "../../context.ts";
 import { rcError } from "../../error.ts";
-import { peekRevival, type Exchange } from "../../exchange.ts";
+import {
+  peekRevival,
+  type Exchange,
+  type ExchangeHeaders,
+} from "../../exchange.ts";
 import type { Route } from "../../route.ts";
 import { anySignal } from "../../shared/abort.ts";
 import { type Duration, parseDuration } from "../../shared/duration.ts";
@@ -29,6 +33,16 @@ import {
 
 /** What a step hands `ctx.defer()` when it defers the exchange. */
 export interface DeferRequest extends DeferNotice {
+  /**
+   * Data for the caller on the acknowledgment, beside `message` and `url`:
+   * an approval id, a queue position. Never stored, and never a secret.
+   */
+  readonly details?: Readonly<Record<string, unknown>>;
+  /**
+   * Headers the door that answers the acknowledgment reads, such as the
+   * ones `httpResponse()` builds. Never stored.
+   */
+  readonly headers?: ExchangeHeaders;
   /** How long the deferral stays resumable. Absent means the application's default. */
   readonly ttl?: Duration;
   /**
@@ -201,7 +215,16 @@ export function deferHandleFor(
   const raise = async (request: DeferRequest): Promise<never> => {
     const resolved = siteOf();
     rejectStaleOptions(request, "ctx.defer", RENAMED_TO_INPUT);
-    const { ttl, meta, callBinding, stepState, input, notify } = request;
+    const {
+      ttl,
+      meta,
+      callBinding,
+      stepState,
+      input,
+      notify,
+      details,
+      headers,
+    } = request;
     if (
       resolved.revival === "next-step" &&
       (input !== undefined || stepState !== undefined)
@@ -222,6 +245,8 @@ export function deferHandleFor(
             ? { expiresInMs: parseDuration(ttl, "defer({ ttl })") }
             : {}),
           ...(meta !== undefined ? { meta } : {}),
+          ...(details !== undefined ? { details } : {}),
+          ...(headers !== undefined ? { headers } : {}),
           ...(callBinding !== undefined ? { callBinding } : {}),
           ...(stepState !== undefined ? { stepState } : {}),
           ...(notify !== undefined ? { notify } : {}),

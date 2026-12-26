@@ -356,18 +356,24 @@ ctx.on('plugin:started', ({ details }) => {
 
           <CheatSection
             id="error-handling"
-            eyebrow="Recovery"
+            eyebrow="Outcomes"
             title="Error handling"
           >
-            <CheatCode skip="fragment: source, destination are illustrative">{`craft()
+            <CheatCode skip="fragment: source, destination, isGone, isDuplicate are illustrative">{`craft()
   .error((error, exchange, forward) => {
-    // Return a recovery value
-    return { recovered: true }
+    // Go on with another value
+    if (error.rc === 'RC5011') return { stale: true }
 
-    // Or forward to a dead-letter route
-    return forward('dlq', {
-      source: error.message,
-    })
+    // Turn the caller away with a reason
+    if (isGone(error))
+      return outcome.refuse('Gone', { kind: 'gone' })
+
+    // Drop it, for operators only
+    if (isDuplicate(error))
+      return outcome.drop('seen before')
+
+    // Not ours: pass it on
+    throw error
   })
   .from(source)
   .to(destination)`}</CheatCode>

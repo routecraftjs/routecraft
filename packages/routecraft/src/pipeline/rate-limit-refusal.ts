@@ -1,3 +1,5 @@
+import { bindRefusal } from "../kernel/run-refusal.ts";
+
 /**
  * What a door trusts about a throttle refusal: the route whose route-scope
  * gate refused the exchange and how long until a token frees, frozen at the
@@ -7,6 +9,8 @@
  */
 export interface RaisedRateLimit {
   readonly routeId: string;
+  /** The exchange the gate refused. */
+  readonly exchangeId: string;
   readonly retryAfterMs: number;
 }
 
@@ -26,6 +30,11 @@ const RAISED = new WeakMap<Error, RaisedRateLimit>();
  */
 export function bindRateLimit(error: Error, detail: RaisedRateLimit): void {
   RAISED.set(error, Object.freeze({ ...detail }));
+  bindRefusal(error, {
+    routeId: detail.routeId,
+    exchangeId: detail.exchangeId,
+    by: "gate",
+  });
 }
 
 /**

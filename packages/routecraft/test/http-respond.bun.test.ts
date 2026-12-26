@@ -31,7 +31,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * The webhook form from the docs: answer 202 at once, never touch `finished`,
+ * The webhook form from the docs: answer 202 at once, never touch `settled`,
  * leave the pipeline running detached.
  */
 const ACKNOWLEDGE: HttpResponder = () => ({ status: 202 });
@@ -40,10 +40,12 @@ const ACKNOWLEDGE: HttpResponder = () => ({ status: 202 });
  * A responder that awaits the pipeline, which is what the framework does on
  * its own. Used to show the two halves of the same option side by side.
  */
-const AWAIT_RESULT: HttpResponder = async ({ finished }) => ({
-  status: 200,
-  body: (await finished).body,
-});
+const AWAIT_RESULT: HttpResponder = async ({ settled }) => {
+  const run = await settled;
+  return run.ending === "completed"
+    ? { status: 200, body: run.body }
+    : undefined;
+};
 
 function signSha256Hex(body: string): string {
   return createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex");
@@ -104,7 +106,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case The 202 arrives before the pipeline finishes
-   * @preconditions a responder answering 202 without awaiting `finished`, on a route whose step defers on a deferred the test resolves only after asserting the response
+   * @preconditions a responder answering 202 without awaiting `settled`, on a route whose step defers on a deferred the test resolves only after asserting the response
    * @expectedResult The fetch resolves 202 with an empty body while the step is still deferred; the step then completes
    */
   test("answers 202 before a slow pipeline step completes", async () => {
@@ -173,10 +175,10 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A responder that awaits the pipeline answers with its result
-   * @preconditions A responder awaiting `finished` and returning the finished exchange's body
+   * @preconditions A responder awaiting `settled` and returning the settled run's body
    * @expectedResult 200 with the pipeline's body, so the same option covers both waiting and not waiting
    */
-  test("a responder that awaits finished answers with the result", async () => {
+  test("a responder that awaits settled answers with the result", async () => {
     const bound = await bootHttp({
       routes: craft()
         .id("explicit-result")
@@ -204,7 +206,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A bad signature still rejects, and the early answer never happens
-   * @preconditions a responder answering 202 without awaiting `finished`, alongside a signature gate, with a signature computed over a different body
+   * @preconditions a responder answering 202 without awaiting `settled`, alongside a signature gate, with a signature computed over a different body
    * @expectedResult 401 { error: "unauthorized", reason: "invalid signature" }; the pipeline never runs
    */
   test("a signature failure answers 401 and never runs the pipeline", async () => {
@@ -253,7 +255,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A correctly signed delivery is accepted early
-   * @preconditions a responder answering 202 without awaiting `finished`, with a signature gate and a valid signature over the exact body sent
+   * @preconditions a responder answering 202 without awaiting `settled`, with a signature gate and a valid signature over the exact body sent
    * @expectedResult 202 with an empty body, and the pipeline runs
    */
   test("a valid signature is answered 202 and the pipeline runs", async () => {
@@ -302,7 +304,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case The mount's wall still rejects before the early answer
-   * @preconditions a responder answering 202 without awaiting `finished`, on a walled mount, request carrying no credential
+   * @preconditions a responder answering 202 without awaiting `settled`, on a walled mount, request carrying no credential
    * @expectedResult 401 and the pipeline never runs, so the option cannot be used to skip admission
    */
   test("a walled mount answers 401 and never runs the pipeline", async () => {
@@ -352,7 +354,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A detached failure reaches the route's .error() handler
-   * @preconditions a responder answering 202 without awaiting `finished`, on a route whose step throws after the 202 has been answered
+   * @preconditions a responder answering 202 without awaiting `settled`, on a route whose step throws after the 202 has been answered
    * @expectedResult The 202 is already sent, and the route's .error() handler still receives the failure
    */
   test("a pipeline failure after the 202 reaches .error()", async () => {
@@ -395,7 +397,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A detached failure with no .error() handler still raises the error events
-   * @preconditions a responder answering 202 without awaiting `finished`, no .error() handler, a step that throws after the 202
+   * @preconditions a responder answering 202 without awaiting `settled`, no .error() handler, a step that throws after the 202
    * @expectedResult route:exchange:failed and route:error fire for the route, and the failure never surfaces as an unhandled rejection
    */
   test("a detached failure with no .error() handler raises route:exchange:failed", async () => {
@@ -449,7 +451,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case request:completed reports the 202
-   * @preconditions a responder answering 202 without awaiting `finished`, with per-request events on (the default)
+   * @preconditions a responder answering 202 without awaiting `settled`, with per-request events on (the default)
    * @expectedResult One plugin:http:request:completed carrying status 202 for the route, emitted when the caller is answered rather than when the pipeline ends
    */
   test("plugin:http:request:completed reports status 202", async () => {
@@ -496,7 +498,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A graceful shutdown waits for a detached run
-   * @preconditions a responder answering 202 without awaiting `finished`, the pipeline deferred on a deferred, stop() called immediately on receiving the 202 and never waiting for the pipeline to be observed first
+   * @preconditions a responder answering 202 without awaiting `settled`, the pipeline deferred on a deferred, stop() called immediately on receiving the 202 and never waiting for the pipeline to be observed first
    * @expectedResult stop() does not resolve while the detached run is deferred, and the run completes rather than being abandoned. Stopping without first waiting for the step is deliberate: it also pins the ordering, because a dispatcher that answered before starting the run would enqueue after the drain had already found the route idle, and the delivery would be lost
    */
   test("shutdown waits for a detached run in flight", async () => {
@@ -593,7 +595,6 @@ describe("HTTP source respond", () => {
     // The gates still run ahead of the responder, so those answers stay
     // documented: a webhook route that could never be rejected would be the
     // opposite lie.
-    expect(Object.keys(responder)).toContain("401");
     expect(Object.keys(responder)).toContain("413");
 
     const normal = doc.paths["/orders"]!["post"]!.responses;
@@ -879,7 +880,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A responder can build its answer from the request alone
-   * @preconditions A responder reading the request body and returning a 202 carrying a value derived from it, never touching finished, on a route whose step defers on a deferred
+   * @preconditions A responder reading the request body and returning a 202 carrying a value derived from it, never touching settled, on a route whose step defers on a deferred
    * @expectedResult The 202 and its derived body arrive while the step is still deferred, and the pipeline afterwards runs to its destination
    */
   test("a responder maps its answer from the request and still detaches", async () => {
@@ -931,21 +932,22 @@ describe("HTTP source respond", () => {
   });
 
   /**
-   * @case A responder can shape both status and body from the finished exchange
-   * @preconditions A responder awaiting finished and returning a status and body derived from the finished exchange's body
+   * @case A responder can shape both status and body from the settled run
+   * @preconditions A responder awaiting settled and returning a status and body derived from the settled run's body
    * @expectedResult Both come from the pipeline's result, so awaiting gives the responder the same material the framework's own path uses
    */
-  test("a responder shapes status and body from the finished exchange", async () => {
+  test("a responder shapes status and body from the settled run", async () => {
     const bound = await bootHttp({
       routes: craft()
-        .id("shape-from-finished")
+        .id("shape-from-settled")
         .from(
           http({
             path: "/hooks/shape",
             method: "POST",
-            respond: async ({ finished }) => {
-              const ex = await finished;
-              const body = ex.body as { created: boolean; id: string };
+            respond: async ({ settled }) => {
+              const run = await settled;
+              if (run.ending !== "completed") return undefined;
+              const body = run.body as { created: boolean; id: string };
               return {
                 status: body.created ? 201 : 200,
                 headers: { location: `/orders/${body.id}` },
@@ -1039,10 +1041,7 @@ describe("HTTP source respond", () => {
           http({
             path: "/hooks/stream-desc",
             method: "POST",
-            respond: async ({ finished }) => ({
-              status: 200,
-              body: (await finished).body,
-            }),
+            respond: AWAIT_RESULT,
           }),
         )
         .process((ex) =>
@@ -1187,7 +1186,7 @@ describe("HTTP source respond", () => {
 
   /**
    * @case A route's authorize refusal answers 403 through a responder, whichever way it reaches the door
-   * @preconditions Two routes behind jwt() declaring .authorize({ roles: ["admin"] }): one whose responder awaits `finished` and so rethrows the refusal, one whose responder returns undefined so the door awaits the run itself; the bearer carries no roles
+   * @preconditions Two routes behind jwt() declaring .authorize({ roles: ["admin"] }): one whose responder awaits `settled` and leaves every ending but a result to the framework, one whose responder returns undefined at once; the bearer carries no roles
    * @expectedResult Both answer 403 insufficient_permissions, and request:completed reports 403 for each. The refusal is the original error on both paths, so neither falls to the responder's 500
    */
   test("an authorize refusal answers 403 on both responder paths", async () => {

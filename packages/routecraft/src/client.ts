@@ -1,8 +1,9 @@
 import type { CraftContext } from "./context.ts";
 import type { Exchange, ExchangeHeaders } from "./exchange.ts";
-import { DefaultExchange, isDropped } from "./exchange.ts";
+import { DefaultExchange } from "./exchange.ts";
 import { rcError } from "./error.ts";
 import { DIRECT, sanitizeEndpoint } from "./kernel/direct.ts";
+import { resultOfCall } from "./pipeline/settlement.ts";
 
 /**
  * Programmatic client for dispatching messages into running routes.
@@ -45,6 +46,8 @@ export class CraftClient {
    *   the route's output type is not derivable from the request type, so
    *   callers narrow explicitly.
    * @throws {RoutecraftError} RC5004 if no direct channel exists for the endpoint
+   * @throws {RoutecraftError} RC5031 if the route dropped the exchange
+   * @throws The route's own refusal or failure; read a refusal with `refusedBy`
    */
   async sendDirect<T = unknown, R = unknown>(
     endpoint: string,
@@ -63,14 +66,6 @@ export class CraftClient {
       ...(headers !== undefined && { headers }),
     });
     const result = (await channel.send(sanitized, exchange)) as Exchange;
-    // A dropped exchange has no response: resolving with its body would
-    // hand the caller back its own request as if it were the route's
-    // output. Surface the drop as an error the caller can branch on.
-    if (isDropped(result)) {
-      throw rcError("RC5031", undefined, {
-        message: `Direct endpoint "${endpoint}" dropped the exchange instead of completing it; there is no response body.`,
-      });
-    }
-    return result.body as R;
+    return resultOfCall(result, `Direct endpoint "${endpoint}"`) as R;
   }
 }

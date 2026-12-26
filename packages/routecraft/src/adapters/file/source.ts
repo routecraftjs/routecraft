@@ -4,6 +4,7 @@ import type { FileOptions } from "./types.ts";
 import type { ExchangeHeaders } from "../../exchange.ts";
 import { FileHeaders } from "./types.ts";
 import { forEachLine } from "../shared/line-reader.ts";
+import { emitUnanswered } from "../shared/emit.ts";
 import { throwFileError } from "../shared/fs-errors.ts";
 import { staticSourcePathError } from "../shared/file-role-guards.ts";
 
@@ -86,7 +87,7 @@ export class FileSourceAdapter<T = unknown> implements Source<string> {
       if (sub.signal.aborted) return;
 
       // Emit the content
-      await sub.emit({ message: content });
+      await emitUnanswered(sub, { message: content });
     }
   };
 }

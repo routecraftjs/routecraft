@@ -1,3 +1,4 @@
+import { TERMINAL_EXCHANGE_EVENTS } from "../exchange.ts";
 import type { DeferralOutcome } from "../kernel/continuation/types.ts";
 
 /**
@@ -262,13 +263,7 @@ export const CREATE_SNAPSHOTS_CAPTURED_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_snapshots_captured ON exchange_snapshots(julianday(captured_at))`;
 
 /** The exchange lifecycle events that can carry the caller. */
-const CALLER_EVENTS = [
-  "route:exchange:started",
-  "route:exchange:deferred",
-  "route:exchange:completed",
-  "route:exchange:failed",
-  "route:exchange:dropped",
-]
+const CALLER_EVENTS = ["route:exchange:started", ...TERMINAL_EXCHANGE_EVENTS]
   .map((name) => `'${name}'`)
   .join(", ");
 

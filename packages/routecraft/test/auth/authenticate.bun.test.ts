@@ -170,7 +170,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
   /**
    * @case .authenticate() returning undefined leaves the caller anonymous
    * @preconditions Resolver returns undefined; a later authorize() requires a principal
-   * @expectedResult exchange:failed fires RC5012 (no principal attached)
+   * @expectedResult exchange:refused fires RC5012 (no principal attached)
    */
   test(".authenticate() returning undefined attaches no principal", async () => {
     const s = spy<string>();
@@ -188,7 +188,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
 
     const failures: unknown[] = [];
     t.ctx.on(
-      "route:exchange:failed" as EventName,
+      "route:exchange:refused" as EventName,
       ((payload: FailedEventDetails) => {
         failures.push(payload.details.error);
       }) as Parameters<typeof t.ctx.on>[1],
@@ -204,7 +204,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
    * @case authorize() rejects a self-asserted principal written to headers
    * @preconditions A .process() step writes a plain principal object onto the
    *                principal header (no authenticate()), then authorize() runs
-   * @expectedResult exchange:failed fires RC5023; the destination is skipped
+   * @expectedResult exchange:refused fires RC5023; the destination is skipped
    */
   test("authorize() rejects a raw principal with RC5023", async () => {
     const s = spy<string>();
@@ -233,7 +233,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
 
     const failures: unknown[] = [];
     t.ctx.on(
-      "route:exchange:failed" as EventName,
+      "route:exchange:refused" as EventName,
       ((payload: FailedEventDetails) => {
         failures.push(payload.details.error);
       }) as Parameters<typeof t.ctx.on>[1],
@@ -250,7 +250,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
    * @preconditions Mint a principal with role "user", then a .process() spreads it
    *                into a new object with role "admin" (which drops the brand),
    *                then authorize() requires "admin"
-   * @expectedResult exchange:failed fires RC5023, not RC5015: the elevated copy
+   * @expectedResult exchange:refused fires RC5023, not RC5015: the elevated copy
    *                 is not trusted at all
    */
   test("authorize() rejects a spread-elevated principal with RC5023", async () => {
@@ -279,7 +279,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
 
     const failures: unknown[] = [];
     t.ctx.on(
-      "route:exchange:failed" as EventName,
+      "route:exchange:refused" as EventName,
       ((payload: FailedEventDetails) => {
         failures.push(payload.details.error);
       }) as Parameters<typeof t.ctx.on>[1],
@@ -296,7 +296,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
    * @preconditions A .process() reads every own symbol from a genuine authentic
    *                principal and stamps them onto a forged, pre-frozen object
    *                with role "admin", then authorize() requires "admin"
-   * @expectedResult exchange:failed fires RC5023. Authenticity is WeakSet
+   * @expectedResult exchange:refused fires RC5023. Authenticity is WeakSet
    *                 membership, not a reflectable property, so the copy is not
    *                 trusted. Guards against regressing to a property brand.
    */
@@ -341,7 +341,7 @@ describe(".authenticate() operation and authorize() authenticity gate", () => {
 
     const failures: unknown[] = [];
     t.ctx.on(
-      "route:exchange:failed" as EventName,
+      "route:exchange:refused" as EventName,
       ((payload: FailedEventDetails) => {
         failures.push(payload.details.error);
       }) as Parameters<typeof t.ctx.on>[1],

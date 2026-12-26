@@ -66,6 +66,7 @@ import {
   HeadersKeys,
   principalOf,
   sourceOf,
+  TERMINAL_EXCHANGE_EVENTS,
   type Exchange,
 } from "./exchange.ts";
 import { principalRef } from "./kernel/continuation/principal-ref.ts";
@@ -2474,19 +2475,11 @@ function withCorrelation<D>(details: D, exchange: Exchange | undefined): D {
 /** The lifecycle events that say who the exchange ran as. */
 const PRINCIPAL_EVENTS: ReadonlySet<string> = new Set([
   "route:exchange:started",
-  "route:exchange:completed",
-  "route:exchange:failed",
-  "route:exchange:dropped",
-  "route:exchange:deferred",
+  ...TERMINAL_EXCHANGE_EVENTS,
 ]);
 
 /** The lifecycle events that say which tags the exchange carried by then. */
-const TAGGED_EVENTS: ReadonlySet<string> = new Set([
-  "route:exchange:completed",
-  "route:exchange:failed",
-  "route:exchange:dropped",
-  "route:exchange:deferred",
-]);
+const TAGGED_EVENTS: ReadonlySet<string> = new Set(TERMINAL_EXCHANGE_EVENTS);
 
 /**
  * The events handed an exchange for its facts alone. `started` leaves the

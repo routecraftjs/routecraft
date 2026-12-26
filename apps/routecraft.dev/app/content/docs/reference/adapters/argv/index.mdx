@@ -114,9 +114,9 @@ The final body goes to stdout. Logs go to stderr under `craft run`, so `craft ru
 | Exit | When |
 | --- | --- |
 | `0` | The route completed, or it deferred: the `Deferred` acknowledgement is printed with its deferral id and resume token. The token resumes only through a durable deferral store and a resume route that outlive the process |
-| `1` | The route failed, a filter dropped the exchange, or the route never read the command line (disabled, or it failed to start) |
+| `1` | The route failed, a filter or a handler dropped the exchange, or the route never read the command line (disabled, or it failed to start) |
 | `2` | A usage error: a malformed command line, a missing or unknown route name, stdin that is not JSON, a reserved field, or an `.input()` failure (the schema issues are printed) |
-| `4` | A plugin validate hook, the route's own `.validate()` step or a plugin step declared `refuses: true` refused the caller, except an `invalid` refusal, which exits `2`. A route-scope `.throttle()` that rejects also exits `4` |
+| `4` | A plugin validate hook, the route's own `.validate()` step or a plugin step declared `refuses: true` refused the caller, or its `.error()` answered `outcome.refuse()`, except an `invalid` refusal, which exits `2`. A route-scope `.throttle()` that rejects also exits `4` |
 
 After the one exchange the source completes and the CLI stops the context, so the process exits even when `direct()` or `mcp()` would hold the route open.
 

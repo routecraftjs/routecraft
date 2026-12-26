@@ -7,13 +7,14 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Adapter, Step, StepOutcome } from "../types.ts";
 import { type Exchange, OperationType, DefaultExchange } from "../exchange.ts";
 import { rcError } from "../error.ts";
-import { unlessRefused, type Refusal } from "../kernel/hooks.ts";
+import { unlessRefused } from "../kernel/hooks.ts";
+import type { Refusal } from "../kernel/outcome.ts";
 import { validateAgainst } from "../pipeline/validation.ts";
 
 /**
  * Callable validator function. Receives the full exchange and returns the
  * validated (possibly coerced) body value. Throws on a failure that is the
- * instance's; returns or throws a {@link Refusal} built with `refuse()`
+ * instance's; returns or throws a {@link Refusal} built with `outcome.refuse()`
  * to refuse the caller with a reason a door forwards.
  *
  * @template T - Input body type

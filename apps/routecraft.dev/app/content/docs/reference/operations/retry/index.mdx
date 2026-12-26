@@ -53,6 +53,8 @@ By default, `retry` checks the error's `retryable` property:
 
 `isTransient(error)` is that rule as a function, so a custom `retryOn` can narrow it instead of restating it: `retryOn: (e) => isTransient(e) && rcCodeOf(e) !== 'RC5013'`.
 
+A decision is never repeated, whatever `retryOn` says: a refusal from `.validate()` and an [outcome](/docs/reference/operations/error#outcomes) from an `.error()` inside the retry end the run on the first attempt.
+
 This means:
 - Errors with `retryable: false` are **not retried** (e.g., validation, auth, and config errors, which fail the same way every time)
 - Errors with `retryable: true` **are retried**, including timeouts (`RC5011`), connection failures (`RC5010`), and rate limits (`RC5013`)

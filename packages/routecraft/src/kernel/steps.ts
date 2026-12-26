@@ -6,7 +6,8 @@ import { rcError } from "../error.ts";
 import { shippedPlugins } from "./defaults.ts";
 import { PROTOCOL_NAMES } from "./facets.ts";
 import { DefaultExchange, OperationType, type Exchange } from "../exchange.ts";
-import { unlessRefused, type Refusal } from "./hooks.ts";
+import { unlessRefused } from "./hooks.ts";
+import type { Refusal } from "./outcome.ts";
 import {
   toSignalContext,
   type Adapter,
@@ -129,7 +130,7 @@ interface CallbackAdapter<In, Out> extends Adapter {
  *
  * A function-form step that may refuse the caller says so with
  * `refuses: true`. A {@link Refusal} it throws or returns, built with
- * `refuse()`, fails the run with `RC5068` naming the step's label, exactly
+ * `outcome.refuse()`, fails the run with `RC5068` naming the step's label, exactly
  * as one from `.validate()` does, so the door that dispatched the route
  * answers the caller with the kind and the reason. Any other error it
  * throws is the instance's, as without the option, and `.retry()` still
@@ -242,7 +243,7 @@ export interface StepOptions {
   readonly defers?: DeferDeclaration;
   /** The step resumes deferred exchanges: the kernel hands it `ctx.resume`. */
   readonly resumes?: true;
-  /** Function form only: a `refuse()` the callback throws or returns fails the run with `RC5068`, which a door maps for its caller. */
+  /** Function form only: a `outcome.refuse()` the callback throws or returns fails the run with `RC5068`, which a door maps for its caller. */
   readonly refuses?: true;
 }
 

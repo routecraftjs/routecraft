@@ -565,7 +565,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Exchange dropped before completion",
     suggestion:
-      "The target route discarded the exchange instead of completing it (a filter rejected it, the source's onParseError was 'drop', or an error handler returned recovery.drop()), so there is no response body for a request/reply caller. If the caller should receive a value, recover with a body in .error() or let the exchange pass the filter.",
+      "The target route discarded the exchange instead of completing it (a filter rejected it, the source's onParseError was 'drop', or an error handler returned outcome.drop()), so there is no response body for a request/reply caller. If the caller should receive a value, recover with a body in .error() or let the exchange pass the filter.",
     docs: `${DOCS_BASE}#rc-5031`,
     retryable: false,
   },
@@ -573,7 +573,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Unsupported step outcome",
     suggestion:
-      "A step returned a StepOutcome the engine cannot schedule. Either the kind is one this build does not know, a 'defer' outcome arrived without a ticket the kernel issued, or a step called `ctx.defer()` and then returned. A step defers by declaring `DEFERS` and calling `ctx.defer()`, which carries where the exchange resumes; a hand-built defer outcome is refused, and so is a call whose rejection the step caught or never awaited. If you wrote a custom step, return a supported outcome (continue, complete, drop, branch, fanOut). Retrying will not help.",
+      "A step answered with something the engine cannot act on. An outcome.*() belongs in .error(), outcome.drop() also in .filter(), outcome.refuse() also in .validate(); from any other step it is refused here. For a custom step, either the kind is one this build does not know, a 'defer' outcome arrived without a ticket the kernel issued, or a step called `ctx.defer()` and then returned. A step defers by declaring `DEFERS` and calling `ctx.defer()`, which carries where the exchange resumes; a hand-built defer outcome is refused, and so is a call whose rejection the step caught or never awaited. Return a supported outcome (continue, complete, drop, branch, fanOut). Retrying will not help.",
     docs: `${DOCS_BASE}#rc-5032`,
     retryable: false,
   },
@@ -713,7 +713,7 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Deferral result rejected",
     suggestion:
-      "The payload handed to `.resume()` failed the `input` schema declared at the deferring site: the `.defer()` step, or the route-scope `.error(handler, { input })` or error hook `input` that parked it. The deferral is left resumable, so a corrected payload still works. Check the mapping function in `.resume((ex) => ({ token, input: result }))`: it owns the SHAPE of the payload, while validation happens at revival because only the deferral knows the schema. Unlike an expiry or a changed continuation, this is raised in the RESUME INGRESS route only: a malformed payload is a per-request input error, not a change the deferred route has to re-ask about. Handle it with an `.error()` on the ingress route if the caller deserves a reply.",
+      "The payload handed to `.resume()` failed the `input` schema declared at the deferring site: the `.defer()` step, or the `.error(handler, { input })` or error hook `input` that parked it. The deferral is left resumable, so a corrected payload still works. Check the mapping function in `.resume((ex) => ({ token, input: result }))`: it owns the SHAPE of the payload, while validation happens at revival because only the deferral knows the schema. Unlike an expiry or a changed continuation, this is raised in the RESUME INGRESS route only: a malformed payload is a per-request input error, not a change the deferred route has to re-ask about. Handle it with an `.error()` on the ingress route if the caller deserves a reply.",
     docs: `${DOCS_BASE}#rc-5049`,
     retryable: false,
   },
@@ -833,15 +833,15 @@ export const RC: { [K in CoreErrorCode]: RCMeta } = {
     category: "Runtime",
     message: "Deferral notification failed",
     suggestion:
-      "An error handler answered with `recovery.defer({ notify })`, the exchange parked, and then the `notify` hook threw or did not settle before the deferring route's abort signal fired. Nobody was successfully told the work is waiting, so the deferral was denied claim-first and its resume link is dead: a token that did go out reads RC5050 rather than reviving work whose caller was told it failed. The hook's own failure is the cause. Notify by forwarding to a route the application owns rather than calling a mailer inline, so the send is a route like any other: retryable, observable, and testable without the handler. A hook that legitimately takes longer than the route allows needs the route's `.timeout()` widened, not the bound removed.",
+      "An error handler answered with `outcome.defer({ notify })`, the exchange parked, and then the `notify` hook threw or did not settle before the deferring route's abort signal fired. Nobody was successfully told the work is waiting, so the deferral was denied claim-first and its resume link is dead: a token that did go out reads RC5050 rather than reviving work whose caller was told it failed. The hook's own failure is the cause. Notify by forwarding to a route the application owns rather than calling a mailer inline, so the send is a route like any other: retryable, observable, and testable without the handler. A hook that legitimately takes longer than the route allows needs the route's `.timeout()` widened, not the bound removed.",
     docs: `${DOCS_BASE}#rc-5067`,
     retryable: false,
   },
   RC5068: {
     category: "Runtime",
-    message: "Refused by a validate hook or a step",
+    message: "Refused by a validate hook, a step or an error handler",
     suggestion:
-      "A plugin's validate hook, the route's own .validate() step or a step declared refuses: true refused this exchange with refuse(); the message names which and its reason. A refusal reaches the error slot like any failure, so a route can answer it. If a hook's refusal is wrong for this route, the application can disable the hook by id with hooks.disable.",
+      "A plugin's validate hook, the route's own .validate() step, a step declared refuses: true or an .error() handler refused this exchange with outcome.refuse(); the message names which and its reason. The run ends as refused and no .error() handler is asked about it, because nothing failed: write what the caller should read in the refusal itself. If a hook's refusal is wrong for this route, the application can disable the hook by id with hooks.disable.",
     docs: `${DOCS_BASE}#rc-5068`,
     retryable: false,
   },

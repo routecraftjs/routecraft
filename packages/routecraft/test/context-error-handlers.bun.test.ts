@@ -7,8 +7,7 @@ import {
   definePlugin,
   direct,
   noop,
-  recovery,
-  refuse,
+  outcome,
   routeCanDefer,
   type ErrorHook,
   type HooksConfig,
@@ -47,7 +46,7 @@ function failing(id: string, message = "boom") {
 /**
  * The `error` slot: plugin hooks that hear every failure the route's own
  * `.error()` did not settle. `mutate` hooks decide (first answer wins,
- * `recovery.rethrow()` declines for the whole slot), `observe` hooks only
+ * throwing the error declines for the whole slot), `observe` hooks only
  * hear, and the order is the application's plugin list unless `hooks.order`
  * says otherwise.
  */
@@ -338,7 +337,9 @@ describe("the error slot", () => {
       .routes([
         craft()
           .id("work")
-          .error(() => recovery.rethrow())
+          .error((error) => {
+            throw error;
+          })
           .from(direct())
           .transform(() => {
             throw new Error("boom");
@@ -353,20 +354,20 @@ describe("the error slot", () => {
   });
 
   /**
-   * @case recovery.rethrow() from a hook declines for the whole slot
-   * @preconditions A first mutate hook answering recovery.rethrow() and a second that would recover
+   * @case A hook that throws the error again declines for the whole slot
+   * @preconditions A first mutate hook throwing the error it was given and a second that would recover
    * @expectedResult The second is never consulted and the original error reaches the caller
    */
-  test("recovery.rethrow() declines on behalf of every later hook", async () => {
+  test("throwing the error declines on behalf of every later hook", async () => {
     const seen: string[] = [];
     t = await testContext()
       .with({
         plugins: [
           errorPlugin("test.decline", {
             phase: "mutate",
-            run() {
+            run(error) {
               seen.push("decline");
-              return recovery.rethrow();
+              throw error;
             },
           }),
           errorPlugin("test.recover", {
@@ -593,7 +594,7 @@ describe("the error slot", () => {
 
   /**
    * @case A hook can drop the exchange as well as recover it
-   * @preconditions A hook answering recovery.drop
+   * @preconditions A hook answering outcome.drop
    * @expectedResult The exchange is dropped, with the reason on the drop event
    */
   test("a hook may drop the failing exchange", async () => {
@@ -603,7 +604,7 @@ describe("the error slot", () => {
         plugins: [
           errorPlugin("test.drop", {
             phase: "mutate",
-            run: () => recovery.drop("poison"),
+            run: () => outcome.drop("poison"),
           }),
         ],
       })
@@ -624,7 +625,7 @@ describe("the error slot", () => {
 
   /**
    * @case A hook can park the exchange, which is the reason the slot can defer
-   * @preconditions A mayDefer hook answering recovery.defer on a route that declares no defer site
+   * @preconditions A mayDefer hook answering outcome.defer on a route that declares no defer site
    * @expectedResult The run answers with the Deferred acknowledgment and the record exists
    */
   test("a hook may park a route that declares no defer of its own", async () => {
@@ -636,7 +637,7 @@ describe("the error slot", () => {
           errorPlugin("test.park", {
             phase: "mutate",
             mayDefer: true,
-            run: () => recovery.defer({ ttl: "1h" }),
+            run: () => outcome.defer({ ttl: "1h" }),
           }),
         ],
       })
@@ -663,7 +664,7 @@ describe("the error slot", () => {
           errorPlugin("test.park", {
             phase: "mutate",
             mayDefer: true,
-            run: () => recovery.defer({ ttl: "1h" }),
+            run: () => outcome.defer({ ttl: "1h" }),
           }),
         ],
       })
@@ -790,7 +791,7 @@ describe("the error slot", () => {
         phase: "mutate",
         mayDefer: true,
         routes,
-        run: () => recovery.defer({ ttl: "1h" }),
+        run: () => outcome.defer({ ttl: "1h" }),
       });
 
     t = await testContext()
@@ -824,7 +825,7 @@ describe("the error slot", () => {
         plugins: [
           errorPlugin("test.park", {
             phase: "mutate",
-            run: () => recovery.defer({ ttl: "1h" }),
+            run: () => outcome.defer({ ttl: "1h" }),
           }),
         ],
       })
@@ -864,7 +865,7 @@ describe("the error slot", () => {
           errorPlugin("test.park", {
             phase: "mutate",
             mayDefer: true,
-            run: () => recovery.defer({ ttl: "1h" }),
+            run: () => outcome.defer({ ttl: "1h" }),
           }),
         ],
       })
@@ -926,7 +927,7 @@ describe("the error slot", () => {
           errorPlugin("test.park", {
             phase: "mutate",
             mayDefer: true,
-            run: () => recovery.defer({ ttl: "1h" }),
+            run: () => outcome.defer({ ttl: "1h" }),
           }),
         ],
       })
@@ -996,7 +997,7 @@ describe("the error slot", () => {
                 result: deferralOf(exchange)?.input,
               });
               if (info.routeId === "downstream") return { done: true };
-              if (info.execution === 1) return recovery.defer({ ttl: "1h" });
+              if (info.execution === 1) return outcome.defer({ ttl: "1h" });
               await info.forward("downstream" as never, {
                 from: "the continuation",
               });
@@ -1098,7 +1099,7 @@ describe("the error slot", () => {
               executions.push(info.execution);
               kinds.push(info.kind);
               return info.execution === 1
-                ? recovery.defer({ ttl: "1h" })
+                ? outcome.defer({ ttl: "1h" })
                 : { gaveUp: true };
             },
           }),
@@ -1147,7 +1148,7 @@ describe("the error slot", () => {
                 phase: "validate",
                 run: () => {
                   admissionRuns++;
-                  return refuse("ingress only");
+                  return outcome.refuse("ingress only");
                 },
               },
               error: [
@@ -1212,7 +1213,7 @@ describe("the error slot", () => {
             run(_error, _exchange, info) {
               heard.push(`every:${info.kind}`);
               return info.execution === 1
-                ? recovery.defer({ ttl: "1h" })
+                ? outcome.defer({ ttl: "1h" })
                 : { gaveUp: true };
             },
           }),

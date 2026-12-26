@@ -4,11 +4,32 @@ import type { RouteDiscovery, RouteOrigin, RouteVisibility } from "../../route";
 import type {
   HttpAuth,
   HttpMethod,
+  HttpResponseDocs,
   HttpResponder,
 } from "../../adapters/http/types";
 import type { TraceContextMode } from "../../trace-context.ts";
 import type { PathMatcher } from "./path-matcher";
 import type { HttpWebhookSignatureOptions } from "./webhook-signature";
+
+/**
+ * What a route's own definition says about its possible answers. A handler
+ * is a closure, so what it decides is documented by
+ * {@link HttpServerOptions.responses} instead.
+ */
+export interface HttpRouteAnswers {
+  /** A result always has a body: the route declares `.output()`. */
+  readonly alwaysHasBody: boolean;
+  /** A step may drop the exchange. */
+  readonly drops: boolean;
+  /** The run may stop to wait, and answers with the acknowledgment. */
+  readonly defers: boolean;
+  /** The payload is checked by `.input()`. */
+  readonly checksInput: boolean;
+  /** A credential is needed: the mount's wall, or the route's `.authorize()`. */
+  readonly checksCaller: boolean;
+  /** A route-level `.throttle()` may refuse. */
+  readonly limitsRate: boolean;
+}
 
 /**
  * One entry in an http mount's route registry. Created when a
@@ -65,6 +86,10 @@ export interface HttpRouteEntry {
    * changes nothing on the wire.
    */
   readonly answersFor?: string;
+  /** Which answers the route can give beside a result, used by /openapi.json. */
+  readonly answers: HttpRouteAnswers;
+  /** The route author's own words for its answers, over the derived ones. */
+  readonly responses?: HttpResponseDocs;
   /** Provided by the source on subscribe; the dispatcher calls it once it has a parsed body. */
   readonly handler: (
     body: unknown,

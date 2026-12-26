@@ -10,7 +10,7 @@ title: cache
 cache(options?: CacheOptions): RouteBuilder<Current>
 ```
 
-Cache and reuse the result of an expensive operation. When a cached value exists for the derived key, the body is replaced with the cached value and the wrapped operation is skipped. Only successful executions are cached; errors and dropped exchanges leave the cache untouched.
+Cache and reuse the result of an expensive operation. When a cached value exists for the derived key, the body is replaced with the cached value and the wrapped operation is skipped. Only successful executions are cached; a run that fails, is refused, waits or is dropped at the wrapped part leaves the cache untouched. The body is what is cached, not the headers: a status set inside the cached part is not repeated on a hit.
 
 **Mental model:** Dual-mode, and the position decides what "successful" means.
 

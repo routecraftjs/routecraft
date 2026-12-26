@@ -13,7 +13,7 @@ import {
   noop,
   opsPlugin,
   rcError,
-  refuse,
+  outcome,
   type HttpAuth,
   type OpsPage,
   type OpsRouteDetail,
@@ -431,8 +431,11 @@ describe("the ops management API", () => {
               phase: "validate",
               run: (_exchange, info) => {
                 if (info.routeId === "lookup")
-                  return refuse("no such record", { kind: "not_found" });
-                if (info.routeId === "guarded") return refuse("not yours");
+                  return outcome.refuse("no such record", {
+                    kind: "not_found",
+                  });
+                if (info.routeId === "guarded")
+                  return outcome.refuse("not yours");
                 return undefined;
               },
             },
@@ -469,7 +472,7 @@ describe("the ops management API", () => {
 
   /**
    * @case A route's own .validate() step refuses a dispatched route
-   * @preconditions An open dispatch tier; route "capture" whose .validate() answers refuse(reason, { kind: "conflict" }) for every body
+   * @preconditions An open dispatch tier; route "capture" whose .validate() answers outcome.refuse(reason, { kind: "conflict" }) for every body
    * @expectedResult 409 carrying the fixed error word, the RC5068 code and the step's reason, and neither the step's name nor the error message
    */
   test("answers a validate step refusal with the status its kind maps to", async () => {
@@ -480,7 +483,7 @@ describe("the ops management API", () => {
           .id("capture")
           .from(direct())
           .validate(() =>
-            refuse("A page with this title already exists.", {
+            outcome.refuse("A page with this title already exists.", {
               kind: "conflict",
             }),
           )

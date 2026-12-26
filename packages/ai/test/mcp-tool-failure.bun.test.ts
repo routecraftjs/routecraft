@@ -7,7 +7,7 @@ import {
   direct,
   noop,
   rcError,
-  refuse,
+  outcome,
   step,
   type AnyRouteBuilder,
   type Body,
@@ -225,7 +225,8 @@ describe("MCP tool failure text", () => {
               admitted: {
                 id: "once",
                 phase: "validate",
-                run: () => refuse("already archived", { kind: "conflict" }),
+                run: () =>
+                  outcome.refuse("already archived", { kind: "conflict" }),
               },
             },
           }),
@@ -244,7 +245,7 @@ describe("MCP tool failure text", () => {
 
   /**
    * @case The tool route's own .validate() step refuses the call
-   * @preconditions Tool route "archive" whose .validate() answers refuse(reason, { kind: "conflict" })
+   * @preconditions Tool route "archive" whose .validate() answers outcome.refuse(reason, { kind: "conflict" })
    * @expectedResult The refusal text names the kind, the code and the step's reason, exactly as a validate hook's, and never the step
    */
   test("answers a validate step refusal with its kind and reason", async () => {
@@ -253,7 +254,9 @@ describe("MCP tool failure text", () => {
         .id("archive")
         .description("Guarded")
         .from(mcp())
-        .validate(() => refuse("already archived", { kind: "conflict" }))
+        .validate(() =>
+          outcome.refuse("already archived", { kind: "conflict" }),
+        )
         .to(noop()),
     ]);
 
@@ -266,7 +269,7 @@ describe("MCP tool failure text", () => {
 
   /**
    * @case A plugin step declared refuses: true refuses the call
-   * @preconditions Tool route "archive" built with a project's craft() whose plugin step .guard() throws refuse(reason, { kind: "unauthenticated" }); called with an admitted principal
+   * @preconditions Tool route "archive" built with a project's craft() whose plugin step .guard() throws outcome.refuse(reason, { kind: "unauthenticated" }); called with an admitted principal
    * @expectedResult The same refusal text a .validate() step gets, with the kind downgraded to forbidden because the caller already holds a credential, and never the step's name
    */
   test("answers a refusing plugin step as it answers a validate step", async () => {
@@ -276,7 +279,9 @@ describe("MCP tool failure text", () => {
         guard: () =>
           step<Body, Body>(
             () => {
-              throw refuse("Sign in again", { kind: "unauthenticated" });
+              throw outcome.refuse("Sign in again", {
+                kind: "unauthenticated",
+              });
             },
             { refuses: true },
           ),

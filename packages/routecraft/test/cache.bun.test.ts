@@ -1411,7 +1411,7 @@ describe(".cache() route scope: dual-mode wrapper", () => {
           })
           .to(noop()),
       )
-      .on("route:exchange:failed", ({ details }) => {
+      .on("route:exchange:refused", ({ details }) => {
         guestErrors.push((details as { error: { rc?: string } }).error);
       })
       .build();

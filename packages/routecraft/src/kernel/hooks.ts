@@ -10,19 +10,22 @@ import {
 import type { ExchangeHeaders } from "../exchange.ts";
 import { OperationType, exchangeTagsOf } from "../exchange.ts";
 import type { ForwardFn } from "../route.ts";
-import type { ErrorPathDeferRequest } from "../recovery.ts";
 import type { Adapter, Step } from "../types.ts";
 import type { Logger } from "../logger.ts";
 import type { PluginOptionValues } from "./steps.ts";
+import { answeringCheck, misplacedOutcome } from "./misplaced-outcome.ts";
 import {
+  isOutcome,
   isRefusal,
+  prescribedBy,
   REFUSAL_KINDS,
-  refuse,
+  type EndingAnswer,
+  type Outcome,
+  type OutcomeDeferRequest,
   type Refusal,
   type RefusalKind,
-} from "./refusal.ts";
-
-export { isRefusal, REFUSAL_KINDS, refuse, type Refusal, type RefusalKind };
+} from "./outcome.ts";
+import { answerOf, bindAnswer, bindRefusal } from "./run-refusal.ts";
 
 /**
  * The slots of the route chain, in order. Positions sit between them and
@@ -141,6 +144,22 @@ export type RaisedHookRefusal = HookRefusal["refused"];
 const RAISED = new WeakMap<Error, RaisedHookRefusal>();
 
 /**
+ * The same refusal on another exchange that shared the refused work: every
+ * waiter of one cached computation is refused as itself.
+ *
+ * @internal
+ */
+export function refusalFor(error: Error, exchangeId: string): Error {
+  const refused = RAISED.get(error);
+  return refused === undefined
+    ? error
+    : refusalError(refused, error.message, exchangeId, {
+        answer: answerOf(error, refused.routeId),
+        cause: (error.cause as Error | undefined)?.cause,
+      });
+}
+
+/**
  * Whether `value` (an `RC5068` error's `cause`) carries the
  * {@link HookRefusal} detail.
  *
@@ -192,11 +211,29 @@ export function raisedHookRefusalOf(
 export function refusalError(
   refused: RaisedHookRefusal,
   message: string,
+  exchangeId: string,
+  detail: {
+    /** What the refusal prescribes for the caller. */
+    readonly answer?: EndingAnswer | undefined;
+    /** The failure a handler answered with this refusal, for the operator. */
+    readonly cause?: unknown;
+  } = {},
 ): Error {
   const bound: RaisedHookRefusal = Object.freeze({ ...refused });
-  const detail = Object.assign(new Error(bound.reason), { refused: bound });
-  const error = rcError("RC5068", detail, { message });
+  const cause = Object.assign(
+    new Error(
+      bound.reason,
+      detail.cause !== undefined ? { cause: detail.cause } : undefined,
+    ),
+    { refused: bound },
+  );
+  const error = rcError("RC5068", cause, { message });
   RAISED.set(error, bound);
+  bindRefusal(error, { routeId: bound.routeId, exchangeId, by: "decision" });
+  const answer = prescribedBy(detail.answer ?? {});
+  if (answer !== undefined) {
+    bindAnswer(error, { routeId: bound.routeId, exchangeId }, answer);
+  }
   return error;
 }
 
@@ -222,28 +259,28 @@ export async function unlessRefused<T>(
   try {
     result = await call();
   } catch (error) {
-    if (isRefusal(error)) throw stepRefusal(label, exchange, error);
+    if (isOutcome(error)) throw stepRefusal(label, exchange, error);
     throw error;
   }
-  if (isRefusal(result)) throw stepRefusal(label, exchange, result);
-  return result;
+  if (isOutcome(result)) throw stepRefusal(label, exchange, result);
+  return result as T;
 }
 
-function stepRefusal(
-  label: string,
-  exchange: Exchange,
-  refusal: Refusal,
-): Error {
+function stepRefusal(label: string, exchange: Exchange, given: Outcome): Error {
+  const where = `The ${label} step`;
+  if (!isRefusal(given)) return misplacedOutcome(where, given);
+  if (prescribedBy(given) !== undefined) return answeringCheck(where);
   return refusalError(
     {
       origin: "step",
       hook: label,
       slot: STEP_REFUSAL_SLOT,
       routeId: routeIdOf(exchange),
-      kind: refusal.kind,
-      reason: refusal.reason,
+      kind: given.kind,
+      reason: given.reason,
     },
-    `The ${label} step refused the exchange (${refusal.kind}): ${refusal.reason}`,
+    `The ${label} step refused the exchange (${given.kind}): ${given.reason}`,
+    exchange.id,
   );
 }
 
@@ -370,7 +407,7 @@ export interface StepHookInfo extends HookInfo {
    * that can park in place: absent inside a split, a tap's copy, or any
    * other position a deferral cannot be revived from.
    */
-  readonly defer?: (request?: ErrorPathDeferRequest) => never;
+  readonly defer?: (request?: OutcomeDeferRequest) => never;
   /**
    * Set on the one run where this hook parked the exchange and it was
    * resumed: the step is about to run again and this hook decides it.
@@ -430,16 +467,16 @@ export interface ErrorHookInfo extends HookInfo {
 
 /**
  * A hook in the `error` slot. It hears every failure the route's own
- * `.error()` did not settle. In `observe` it only hears. In `mutate` it may
- * answer with a recovery body, `recovery.drop()`, `recovery.defer()` or
- * `recovery.rethrow()`; `undefined` passes to the next hook, and the first
- * answer decides. Any other value is the recovery body, a logger's return
- * included, so a mutate hook that means to pass returns nothing.
+ * `.error()` did not settle. In `observe` it only hears. In `mutate` it
+ * answers as `.error()` does: with an `outcome`, or with a value the run goes
+ * on with. `undefined` passes to the next hook, and the first answer decides.
+ * Any other value is an answer, a logger's return included, so a mutate hook
+ * that means to pass returns nothing.
  */
 export interface ErrorHook extends HookBase {
   readonly phase: "observe" | "mutate";
   /**
-   * This hook may answer with `recovery.defer()`. Declared rather than
+   * This hook may answer with `outcome.defer()`. Declared rather than
    * detected because a hook is an opaque closure: it makes every route it
    * applies to deferrable, so the application refuses to start without a
    * deferral runtime.
@@ -447,7 +484,7 @@ export interface ErrorHook extends HookBase {
   readonly mayDefer?: boolean;
   /**
    * What a resume payload must satisfy when this hook parks the exchange
-   * with `recovery.defer()`. Declared on the hook so the resume door reads
+   * with `outcome.defer()`. Declared on the hook so the resume door reads
    * it live and validates against it (`RC5049`); a changed or removed
    * schema refuses the resume (`RC5048`).
    */
@@ -1147,6 +1184,9 @@ export async function runExchangeHooks(
     if (hook.phase === "validate") {
       if (result === undefined) continue;
       if (isRefusal(result)) {
+        if (prescribedBy(result) !== undefined) {
+          throw answeringCheck(`Validate hook ${entry.id}`);
+        }
         throw refusalError(
           {
             origin: "hook",
@@ -1157,10 +1197,11 @@ export async function runExchangeHooks(
             reason: result.reason,
           },
           `${entry.id} refused the exchange in "${info.slot}" (${result.kind}): ${result.reason}`,
+          current.id,
         );
       }
       throw rcError("RC1115", undefined, {
-        message: `Validate hook ${entry.id} in "${info.slot}" returned something other than a refusal. A validate hook allows by returning nothing and refuses with refuse(reason); it never changes the exchange.`,
+        message: `Validate hook ${entry.id} in "${info.slot}" returned something other than a refusal. A validate hook allows by returning nothing and refuses with outcome.refuse(reason); it never changes the exchange.`,
       });
     }
     if (result === undefined) continue;

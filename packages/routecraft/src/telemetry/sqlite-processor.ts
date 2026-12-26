@@ -19,6 +19,7 @@ export const ATTR = {
   DEFERRAL_OUTCOME: "routecraft.deferral.outcome",
   DEFERRAL_REASON: "routecraft.deferral.reason",
   ERROR: "routecraft.error",
+  REFUSED: "routecraft.refused",
   OPERATION_TYPE: "routecraft.operation.type",
   ADAPTER_ID: "routecraft.adapter.id",
 } as const;
@@ -522,13 +523,13 @@ export class SqliteSpanProcessor {
           ts,
           attrs[ATTR.DEFERRAL_ID] as string,
         );
-      } else if (span.status.code === 2) {
+      } else if (attrs[ATTR.REFUSED] === true || span.status.code === 2) {
         // SpanStatusCode.ERROR = 2
         const error =
           (attrs[ATTR.ERROR] as string) ?? span.status.message ?? "unknown";
         this.failExchange(exchangeId, contextId, ts, durationMs, {
           message: error,
-          refused: false,
+          refused: attrs[ATTR.REFUSED] === true,
         });
       } else {
         this.completeExchange(exchangeId, contextId, ts, durationMs);

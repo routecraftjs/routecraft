@@ -22,7 +22,7 @@ The leading strategy argument is **required**: there is no safe default, because
 
 ## Strategies
 
-- **`failover`** -- try targets in order until one succeeds. A target that deliberately drops the exchange counts as handled; only a genuine failure fails over. The preferred-target cursor persists across exchanges, so a healthy target keeps serving and a dead one is not re-probed every exchange (it does not auto-revert to a recovered earlier target until the current one fails). Pairs naturally with per-target `.retry()` / `.circuitBreaker()`.
+- **`failover`** -- try targets in order until one succeeds. A target that drops or refuses the exchange has answered it; only a failure fails over. The preferred-target cursor persists across exchanges, so a healthy target keeps serving and a dead one is not re-probed every exchange (it does not auto-revert to a recovered earlier target until the current one fails). Pairs naturally with per-target `.retry()` / `.circuitBreaker()`.
 - **`round-robin`** -- hand out targets in order, cycling.
 - **`weighted`** -- distribute by the `weighted()` weights using smooth weighted round-robin, so the distribution matches the weights and is deterministic rather than random. Un-weighted targets default to weight 1.
 - **`sticky`** -- exchanges sharing a `key` go to the same target. New keys are round-robined across targets and remembered in an LRU-bounded affinity map. Object form only, because `key` is required.
@@ -41,7 +41,7 @@ The leading strategy argument is **required**: there is no safe default, because
 ## Semantics
 
 - **Side-effect-only.** The selected target runs on its own deep clone (fresh id, preserved correlation id) and the ORIGINAL exchange continues downstream unchanged, so the body type is preserved and a target's output is unconstrained. Dispatch waits for the selected target to settle before the original continues.
-- **Error isolation.** A target that throws fires its own clone's error events (`route:error` / `route:exchange:failed`) but does not fail the route or the dispatch step. For `failover`, a failure advances to the next target; if every target fails, `route:operation:dispatch:exhausted` fires and the original still continues.
+- **Error isolation.** A target that throws fires its own clone's error events (`route:error` / `route:exchange:failed`) but does not fail the route or the dispatch step, and an [outcome](/docs/reference/operations/error#outcomes) in a target ends that target only. For `failover`, a failure advances to the next target; if every target fails, `route:operation:dispatch:exhausted` fires and the original still continues.
 - **Per-route state.** The round-robin cursor, the failover cursor, the weighted running weights, and the sticky affinity map are kept per route, so distinct contexts running the same route definition never cross-route each other's traffic.
 
 A bare destination must be an object destination (`{ send }`); a callable destination (a bare function with a `send` method) is indistinguishable from a sub-pipeline callback at runtime, so wrap it as `(b) => b.to(callableDest)`.

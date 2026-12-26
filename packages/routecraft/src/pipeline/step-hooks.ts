@@ -12,7 +12,7 @@ import {
   type StepHookInfo,
   type StepView,
 } from "../kernel/hooks.ts";
-import type { ErrorPathDeferRequest } from "../recovery.ts";
+import type { OutcomeDeferRequest } from "../kernel/outcome.ts";
 import type { Route } from "../route.ts";
 import type { Adapter, Step, StepOutcome } from "../types.ts";
 import { STEP_OPTIONS } from "../dsl-symbol.ts";
@@ -89,7 +89,7 @@ function viewOf(step: Step<Adapter>): StepView {
 class StepHookDeferral {
   constructor(
     readonly hook: InstalledHook,
-    readonly request: ErrorPathDeferRequest,
+    readonly request: OutcomeDeferRequest,
     readonly exchange: Exchange,
   ) {}
 }
@@ -169,7 +169,7 @@ export function stepHooksAround(
                 ...info,
                 ...(mayPark
                   ? {
-                      defer: (request: ErrorPathDeferRequest = {}): never => {
+                      defer: (request: OutcomeDeferRequest = {}): never => {
                         raised = new StepHookDeferral(entry, request, current);
                         throw raised;
                       },

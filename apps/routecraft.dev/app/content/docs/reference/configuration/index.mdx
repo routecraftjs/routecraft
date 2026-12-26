@@ -495,7 +495,7 @@ export default defineProject({
 
 A name that matches no installed hook, or an `order` key that is not `slot/phase`, refuses the build with [`RC1112`](/docs/reference/errors#rc-1112).
 
-A failure the route's own `.error()` did not settle reaches the `error` slot, where a plugin's error hook may recover it, drop it, or park it with [`recovery.defer()`](/docs/reference/operations/error#recovery-defer-request). There is no config-level error handler: write the hook in a plugin and list the plugin in `plugins`. Slots, phases and every hook field are in the [Plugins reference](/docs/reference/plugins#hooks); worked examples are in the [Plugins guide](/docs/advanced/plugins#hooks).
+A failure the route's own `.error()` did not settle reaches the `error` slot, where a plugin's error hook may answer it with a value or an [outcome](/docs/reference/operations/error#outcomes). There is no config-level error handler: write the hook in a plugin and list the plugin in `plugins`. Slots, phases and every hook field are in the [Plugins reference](/docs/reference/plugins#hooks); worked examples are in the [Plugins guide](/docs/advanced/plugins#hooks).
 
 ## Logging configuration
 
