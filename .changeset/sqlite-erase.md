@@ -3,7 +3,7 @@
 "@routecraft/ai": minor
 ---
 
-The SQLite stores overwrite what they delete. A deleted row stayed readable in the freed pages of the file and in its write-ahead log; the session, deferral and telemetry stores now remove it from both, as the credential store did. While another connection reads the file the log cannot be emptied: the store warns once and removes the text as soon as that reader lets go. `openSqliteStore()` opens a store of your own the same way, with its pragmas, its schema and the erase.
+The SQLite stores overwrite what they delete. A deleted row stayed readable in the freed pages of the file and in its write-ahead log; the session, deferral and telemetry stores now overwrite the row and empty the log, as the credential store did. SQLite can leave a short piece of a row in a page it reorganised earlier; `VACUUM` with the application stopped removes that too. While another connection reads the file the log cannot be emptied: the store warns once and removes the text as soon as that reader lets go. `openSqliteStore()` opens a store of your own the same way, with its pragmas, its schema and the erase.
 
 Breaking:
 

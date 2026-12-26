@@ -258,7 +258,9 @@ export class SqliteDeferralStore implements DeferralStore {
     } catch (cause) {
       if (isRoutecraftError(cause)) throw cause;
       throw rcError("RC5044", cause, {
-        message: `The deferral store at "${path}" could not be opened. Give the process a file it can write at deferral.store.path, or set deferral.store to "memory" when nothing has to survive a restart.`,
+        message: isSqliteBusy(cause)
+          ? `The deferral store at "${path}" is locked by another process.`
+          : `The deferral store at "${path}" could not be opened. Give the process a file it can write at deferral.store.path, or set deferral.store to "memory" when nothing has to survive a restart.`,
       });
     }
   }

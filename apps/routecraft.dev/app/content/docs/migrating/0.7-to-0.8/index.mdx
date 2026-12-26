@@ -866,7 +866,7 @@ A wrapper of your own that runs the step behind it hands on every `StepOutcome` 
 
 ## 36. SQLite stores overwrite what they delete \{#36-sqlite-erase}
 
-A row deleted from a SQLite file stays readable in it, in the freed pages and in the write-ahead log, until something else happens to be written there. The session, deferral and telemetry stores now overwrite what they delete, as the credential store already did, so a removed conversation or a payload past its age is gone from the disk.
+A row deleted from a SQLite file stays readable in it, in the freed pages and in the write-ahead log, until something else happens to be written there. The session, deferral and telemetry stores now overwrite what they delete, as the credential store already did, so a removed conversation or a payload past its age no longer waits in the file for something to land on it. SQLite can still leave a [short piece of a row](/docs/reference/configuration#sessions) in a page it reorganised earlier.
 
 **Two files are rewritten once.** `deferrals.db` and `sessions.db` can still hold text that 0.7 deleted, so each is rewritten the first time 0.8.0 opens it: at the start, or for the default session file when the first conversation is read or written.
 

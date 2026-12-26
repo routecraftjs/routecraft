@@ -42,9 +42,14 @@ export interface SqliteStoreOptions {
 /**
  * An open database file of one of the framework's stores.
  *
- * What a store deletes is gone from the file: `secure_delete` overwrites
- * the row, and {@link SqliteStore.erase} empties the write-ahead log, which
- * holds a copy until then. Either one alone leaves the text readable.
+ * What a store deletes is overwritten: `secure_delete` overwrites the row,
+ * and {@link SqliteStore.erase} empties the write-ahead log, which holds a
+ * copy until then. Either one alone leaves the text readable.
+ *
+ * What neither reaches is the stale copy SQLite leaves in the unused part
+ * of a page when it moves rows between pages: a short piece of a row
+ * deleted later can stay there until the page is reused or the file is
+ * vacuumed.
  */
 export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
   readonly db: D;
@@ -69,10 +74,10 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
    * Remove what was deleted so far from the write-ahead log too. Call it
    * after a delete and await it.
    *
-   * Calls made together share one run, since each waits for the disk. While another connection still reads
-   * the log it cannot be emptied: this resolves all the same, logs one
-   * warning, and goes on trying in the background, at close, and at the
-   * next open.
+   * Calls made together share one run, since each waits for the disk.
+   * While another connection still reads the log it cannot be emptied: this
+   * resolves all the same, logs one warning, and goes on trying in the
+   * background, at close, and at the next open.
    */
   erase(): Promise<void> {
     return (this.#erasing ??= Promise.resolve().then(() => {
@@ -83,7 +88,8 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
 
   #eraseNow(): void {
     if (this.#closed || !this.#logged) return;
-    if (this.#emptyLog()) {
+    const failure = this.#emptyLog();
+    if (failure === undefined) {
       clearTimeout(this.#retry);
       this.#retry = undefined;
       this.#pause = FIRST_PAUSE_MS;
@@ -92,8 +98,10 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
     if (this.#retry !== undefined) return;
     if (this.#pause === FIRST_PAUSE_MS) {
       (this.#logger ?? defaultLogger()).warn(
-        { path: this.#path },
-        "Deleted data is still in the store's write-ahead log, because another connection reads it. It is removed once that reader lets go.",
+        { path: this.#path, ...(failure.cause ? { err: failure.cause } : {}) },
+        failure.cause
+          ? "Deleted data is still in the store's write-ahead log, which could not be emptied. It is tried again."
+          : "Deleted data is still in the store's write-ahead log, because another connection reads it. It is removed once that reader lets go.",
       );
     }
     this.#retry = setTimeout(() => {
@@ -104,17 +112,20 @@ export class SqliteStore<D extends SqliteDatabase = SqliteDatabase> {
     this.#retry.unref?.();
   }
 
-  /** Whether the log is empty now. Never waits: a wait would hold the whole thread. */
-  #emptyLog(): boolean {
+  /**
+   * Empty the log, or say what stood in the way: a `cause`, or none when it
+   * is another connection's lock. Never waits, which would hold the thread.
+   */
+  #emptyLog(): { readonly cause?: unknown } | undefined {
     try {
       return withoutWaiting(this.db, () => {
         // A lock is reported in the row, not thrown.
         const row = this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as
           { busy: number } | null | undefined;
-        return !row?.busy;
+        return row?.busy ? {} : undefined;
       });
-    } catch {
-      return false;
+    } catch (cause) {
+      return isSqliteBusy(cause) ? {} : { cause };
     }
   }
 

@@ -27,8 +27,6 @@ export const DEFAULT_TELEMETRY_DB_PATH = ".routecraft/telemetry.db";
 export interface SqliteConnectionOptions {
   /** Path to the SQLite database file. */
   dbPath?: string;
-  /** Enable WAL mode (defaults to `true`). */
-  walMode?: boolean;
   /**
    * How long rows are kept, in milliseconds, per kind; absent or `0` keeps
    * that kind for good. Removing an exchange removes its events and
@@ -181,7 +179,6 @@ export class SqliteConnection {
       const store = await openSqliteStore<TelemetryDatabase>({
         driver,
         path: dbPath,
-        journal: options?.walMode === false ? "delete" : "wal",
         schema: (db) => {
           for (const ddl of ALL_DDL) db.exec(ddl);
           addMissingColumns(db);
