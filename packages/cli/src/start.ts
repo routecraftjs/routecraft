@@ -209,6 +209,12 @@ export async function startCommand(
           log,
         );
       }
+      if (outcome === "refused") {
+        return fail(
+          "The first exchange was refused by its route. See the log for the reason.",
+          log,
+        );
+      }
       // A forced stop abandoned in-flight work, which is not a clean run
       // whatever the first exchange did. `--once` never reaches
       // `shutdownHandler`, so without this the same binary would report the

@@ -422,6 +422,28 @@ describe("CLI start command", () => {
   });
 
   /**
+   * @case the route --once waits for refuses its first exchange
+   * @preconditions A finite route whose .validate() step refuses
+   * @expectedResult The command fails, naming the refusal, as it does for a failure
+   */
+  test("--once fails when the first exchange is refused", async () => {
+    const root = makeProject({
+      "craft.config.ts": EMPTY_CONFIG,
+      "capabilities/closed.ts": [
+        `import { craft, simple, noop, outcome } from "@routecraft/routecraft";`,
+        `export default craft().id("closed").from(simple("hi")).validate(() => outcome.refuse("closed today")).to(noop());`,
+        "",
+      ].join("\n"),
+    });
+    const result = await startCommand(root, {
+      once: "closed",
+      timeoutMs: 10_000,
+    });
+    expect(result).toMatchObject({ success: false });
+    expect(JSON.stringify(result)).toContain("refused");
+  });
+
+  /**
    * @case --once names a route that cannot answer
    * @preconditions An id the project does not have; then a route whose source never fires, with a timeout
    * @expectedResult The unknown id fails before the start, listing the routes; the silent one fails at the timeout naming the route

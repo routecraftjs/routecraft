@@ -4,7 +4,7 @@
 "@routecraft/cli": minor
 ---
 
-A parked run can tell its caller what it waits for. Every way to park takes `message`, one sentence, and `url`, a link a person can follow: `.defer()`, `ctx.defer()`, `recovery.defer()`, `info.defer()`, an agent tool's `ctx.defer()` and `DeferError`. Both are on the `Deferred` acknowledgment, so an MCP client, an `http()` caller, a calling agent and `craft` show them. The parked run writes them to no record, event or log. A value that is not usable is refused with `RC5003` before anything is stored.
+A parked run can tell its caller what it waits for. Every way to park takes `message`, one sentence, and `url`, a link a person can follow: `.defer()`, `ctx.defer()`, `outcome.defer()`, `info.defer()`, an agent tool's `ctx.defer()` and `DeferError`. Both are on the `Deferred` acknowledgment, so an MCP client, an `http()` caller, a calling agent and `craft` show them. The parked run writes them to no record, event or log. A value that is not usable is refused with `RC5003` before anything is stored.
 
 A resume token no longer reaches a calling agent's model when a remote tool parks. The guard missed an acknowledgment inside the 2025 MCP `{ result }` envelope and one sent as JSON text by a tool without `.output()`.
 

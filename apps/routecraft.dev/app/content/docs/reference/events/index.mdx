@@ -66,7 +66,7 @@ A header or body value that cannot be cloned is `{ unserializable: true }`. The 
 | `context:started` | After context initialization, BEFORE any route or plugin `start()` hook has run. For readiness, await `ctx.whenStarted()` | `{}` |
 | `context:stopping` | Before shutdown begins | `{ reason? }` |
 | `context:stopped` | After all capabilities have stopped | `{ forced, pending }` |
-| `context:error` | Something failed at context level: a plugin's `bind` or `start` threw, a capability failed to start, the config was refused, or an exchange failed with no handler left to catch it | `{ error, route?, exchangeId?, correlationId? }` |
+| `context:error` | Something failed at context level: a plugin's `bind` or `start` threw, a capability failed to start, the config was refused, or an exchange failed with no handler left to catch it. A route that refused its caller is not a failure and is not here | `{ error, route?, exchangeId?, correlationId? }` |
 
 `context:stopped` reports how the shutdown ended. `forced` is true when the
 drain did not finish inside
@@ -97,15 +97,15 @@ A capability held back by its [`.enabled()`](/docs/reference/operations/enabled)
 | `route:source:failed` | A source gave up producing (e.g. a connection-backed source exhausted its reconnect attempts) and the route is about to stop | `{ routeId, route, adapter?, error }` |
 | `route:enablement:changed` | A capability's [`.enabled()`](/docs/reference/operations/enabled) verdict changed (or was reached for the first time), or it stayed disabled with a different reason. `reason` is present only when `enabled` is false | `{ routeId, route, enabled, reason? }` |
 | `route:standby:changed` | A running route has nothing to serve, or has something again: its source is subscribed but what it points at is gone, such as an [MCP proxy route](/docs/reference/adapters/mcp#proxying-a-remote-server) whose remote tool the client no longer lists. Emitted on a change only, and with `standby: false` when a route on standby stops, so its state does not outlive it; `reason` is present only when `standby` is true. Ops reports the route `inactive` with the reason | `{ routeId, standby, reason? }` |
-| `route:error` | An exchange failed unrecoverably on this capability: no route-scope `.error()` handler, or the handler itself rethrew | `{ routeId, error, route?, exchangeId?, correlationId? }` |
-| `route:error:caught` | A route-scope `.error()` handler resolved the failure: its return value becomes the final body, or, when it returns `recovery.drop()`, the exchange is dropped. Either way the steps after the failure do not run | `{ routeId, error, route?, exchangeId?, correlationId? }` |
+| `route:error` | An exchange failed unrecoverably on this capability: nobody decided it, or a handler answered `outcome.fail()` | `{ routeId, error, route?, exchangeId?, correlationId? }` |
+| `route:error:caught` | A route-scope `.error()` handler decided the failure: its value becomes the final body, or `outcome.drop()` ends the run. Either way the steps after the failure do not run | `{ routeId, error, route?, exchangeId?, correlationId? }` |
 
 `route:source:failed` is the signal to alarm on for a dead channel: unlike `route:stopping`, it never fires for an orderly shutdown. `adapter` is the `adapterId` of the failed source when the adapter declares one (e.g. `routecraft.adapter.mail`).
 
 `route:error` and `route:error:caught` are the two outcomes of the same
-moment, and exactly one of them fires per failure. `route:error` always
+moment, and exactly one of them fires per failure that a route handler heard. `route:error` always
 fires with `context:error` and `route:exchange:failed`; `route:error:caught`
-fires with `route:error-handler:recovered`. Use the pair for an error rate
+fires with `route:error-handler:recovered`. An answer of `outcome.defer()` or `outcome.refuse()` fires neither: the run waits, or its caller was turned away. Use the pair for an error rate
 per capability, and the [error handler operations](#error-handler-operations)
 below when you need which handler ran and how it recovered.
 
@@ -118,6 +118,7 @@ Fired per exchange, scoped to the capability that owns it. `routeId` is the capa
 | `route:exchange:started` | Exchange enters the pipeline (parent or child) | `{ routeId, exchangeId, correlationId, causationId?, remoteParent?, principal?, source?, visibility?, registeredBy? }` |
 | `route:exchange:completed` | Exchange finished successfully (or consumed by aggregate) | `{ routeId, exchangeId, correlationId, duration, principal?, tags? }` |
 | `route:exchange:failed` | Exchange encountered an unrecoverable error | `{ routeId, exchangeId, correlationId, duration, error, failedChildren?, principal?, tags? }` |
+| `route:exchange:refused` | The route turned its caller away: its own `.input()`, `.authorize()` or route-level `.throttle()`, a `.validate()` step or validate hook that refused, or a handler that answered `outcome.refuse()`. The caller's side, not the application's, so neither `route:error` nor `context:error` fires with it | `{ routeId, exchangeId, correlationId, duration, error, principal?, tags? }` |
 | `route:exchange:dropped` | Exchange intentionally removed from the pipeline | `{ routeId, exchangeId, correlationId, reason, principal?, tags? }` |
 | `route:exchange:restored` | Exchange restored from cache, skipping steps | `{ routeId, exchangeId, correlationId, source }` |
 | `route:exchange:deferred` | Exchange deferred at a [`.defer()`](/docs/reference/operations/defer); execution one ends here | `{ routeId, exchangeId, correlationId, deferralId, position, expiresAt?, principal?, tags? }` |
@@ -132,11 +133,26 @@ The `exchangeId` field is the exchange's own ID, not the correlation ID. Use `co
 
 Every `route:exchange:*` event also carries `causationId`: the `exchangeId` of the exchange that caused this one, absent on a chain root (a request from outside, a timer, a mail arriving). Correlation groups a journey and causation draws its tree, so a ledger stores each edge from `route:exchange:started`, and re-stamps it on `route:exchange:correlated`, which is not a terminal event: it fires between `started` and the terminal event when a `.correlate()` step re-stamps the exchange. The engine sets the cause at every hand-off: a `direct()` call or `forward()`, an agent's tool call, a `.tap()`, `.multicast()` or `.dispatch()` clone, a `.split()` child, a `.debounce()` release, an `event()` delivery, and a door that adopted the caller's [trace context](/docs/introduction/exchange#journeys-correlation-and-causation). On `route:exchange:started`, `remoteParent` is the `traceparent` a door adopted from the caller, present only on the exchange the door built, for a telemetry plugin to parent the exchange span under the remote one, and `source` is the `adapterId` of the source that admitted the exchange (`inline` for a source without one), which on a resumed run's start still names the first admission. `visibility` is the route's [visibility](/docs/reference/operations/visibility) level and `registeredBy` is `{ kind: 'app' }` or `{ kind: 'plugin', plugin }`; the engine stamps both, so a sink can leave plugin or hidden routes out without looking the route up. On `route:exchange:resumed`, `resumerExchangeId` is the exchange that resumed this one: the ingress that presented the resume token, or, for an agent session woken when a parked tool call settled, that call's execution two. Each resume attempt is its own chain, linked to the exchange it revived, so an approval links to the call it answered and the call to the turn it woke. The revived exchange keeps its own correlation and causation ids: it is the same exchange, not a new one. Step and operation events carry no `causationId`; the edge belongs to the exchange.
 
-**Lifecycle guarantee:** every `route:exchange:started` is eventually followed by exactly one of `route:exchange:completed`, `route:exchange:failed`, `route:exchange:dropped`, or `route:exchange:deferred`.
+**Lifecycle guarantee:** every `route:exchange:started` is eventually followed by exactly one of `route:exchange:completed`, `route:exchange:failed`, `route:exchange:refused`, `route:exchange:dropped`, or `route:exchange:deferred`. A listener that cleans up after a run subscribes to all five: `TERMINAL_EXCHANGE_EVENTS` is that list.
+
+```ts
+import { TERMINAL_EXCHANGE_EVENTS, definePlugin } from '@routecraft/routecraft'
+
+export const leases = definePlugin({
+  id: 'acme.leases',
+  bind(c) {
+    for (const event of TERMINAL_EXCHANGE_EVENTS) {
+      c.observe(event, ({ details }) => release(details.exchangeId))
+    }
+  },
+})
+
+declare function release(exchangeId: string): void
+```
 
 The one exception is a [forced shutdown](/docs/reference/configuration#shutdown): when `shutdown.timeout` elapses, in-flight exchanges are abandoned mid-step and emit no terminal event at all. A consumer reconciling starts against terminals should treat a forced shutdown as an expected gap rather than a defect; the warn line the forced stage writes names the routes that were still working.
 
-A deferred exchange runs more than once, and the events say so. Execution one is `started` then `deferred`. When the answer arrives, `resumed` fires, followed by execution two's own `started` and its `completed` / `failed` / `dropped` / `deferred`, the last when the continuation reaches a second `.defer()`. A revival failure that the deferred route re-asks on (an expiry, a continuation that changed under the deferred exchange) is its own `started` plus terminal pair on that route. Every run carries the same `exchangeId` and `correlationId`, which is what lets a consumer stitch them together; `deferralId` identifies the deferral itself.
+A deferred exchange runs more than once, and the events say so. Execution one is `started` then `deferred`. When the answer arrives, `resumed` fires, followed by execution two's own `started` and its `completed` / `failed` / `refused` / `dropped` / `deferred`, the last when the continuation reaches a second `.defer()`. A revival failure that the deferred route re-asks on (an expiry, a continuation that changed under the deferred exchange) is its own `started` plus terminal pair on that route. Every run carries the same `exchangeId` and `correlationId`, which is what lets a consumer stitch them together; `deferralId` identifies the deferral itself.
 
 ### Acts on parked exchanges
 
@@ -154,21 +170,22 @@ A run that completes needs no explanation: its steps show what happened. Every e
 | Exit | On the event | On the span |
 | --- | --- | --- |
 | Dropped | `reason` on `route:exchange:dropped` | `routecraft.drop.reason`, beside `routecraft.dropped` |
-| Failed, a refusal by `.authorize()` included | `error` on `route:exchange:failed` | `routecraft.error` and an error status |
+| Refused | `error` on `route:exchange:refused` | `routecraft.error` and `routecraft.refused`, without an error status |
+| Failed | `error` on `route:exchange:failed` | `routecraft.error` and an error status |
 | Parked | `deferralId` on `route:exchange:deferred` | `routecraft.deferral.id` |
 | Denied after it parked | `reason` on `route:exchange:denied` | `routecraft.deferral.reason`, on a `deferral:denied` span |
 | Expired after it parked | `expiresAt` on `route:exchange:expired` | `routecraft.deferral.outcome`, on a `deferral:expired` span |
 
-Two of these are yours to word. A [`.filter()`](/docs/reference/operations/filter) that returns `false` records only `"filtered"`, so return `{ reason }` when the predicate knows more, and pass one to [`recovery.drop(reason)`](/docs/reference/operations/error):
+Three of these are yours to word: a refusal's reason is what the caller reads, and two are for you. A [`.filter()`](/docs/reference/operations/filter) that returns `false` records only `"filtered"`, so return `outcome.drop(reason)` when the predicate knows more, and pass one to [`outcome.drop(reason)`](/docs/reference/operations/error):
 
 ```ts
-import { craft, direct, noop, recovery } from '@routecraft/routecraft'
+import { craft, direct, noop, outcome } from '@routecraft/routecraft'
 
 craft()
   .id('send-reply')
-  .error(() => recovery.drop('reply could not be classified'))
+  .error(() => outcome.drop('reply could not be classified'))
   .from<{ verdict: string }>(direct())
-  .filter((ex) => ex.body.verdict === 'send' || { reason: 'classified as do-not-send' })
+  .filter((ex) => ex.body.verdict === 'send' || outcome.drop('classified as do-not-send'))
   .to(noop())
 ```
 
@@ -337,14 +354,14 @@ A suppressed duplicate also fires `route:exchange:dropped` with reason `"duplica
 | Event | When it fires | Details |
 | --- | --- | --- |
 | `route:error-handler:invoked` | A handler runs, at any of the three scopes | `{ routeId, exchangeId, correlationId, originalError, failedOperation, scope: "route" \| "step" \| "slot", stepLabel? }` |
-| `route:error-handler:recovered` | Handler returned a value; pipeline continues (step scope), replaces the body, or parks the exchange | Same plus `recoveryStrategy` |
-| `route:error-handler:failed` | Handler itself threw | Same plus `hook?` |
+| `route:error-handler:recovered` | Handler answered. `outcome` says with what: `value`, `drop`, `defer`, `refuse` or `fail` | Same plus `recoveryStrategy` and `outcome` |
+| `route:error-handler:failed` | Handler threw, or returned nothing: it passed the error on | Same plus `hook?` |
 
 `scope` names which ring handled it: `"step"` for a wrapper attached AFTER `.from()`, `"route"` for the catch-all set via `.error()` BEFORE `.from()`, and `"slot"` for a plugin hook in the chain's [`error` slot](/docs/reference/plugins#slots). `stepLabel` is the label of the wrapped step when `scope === "step"`. `recoveryStrategy` is `"step-error-handler"`, `"route-error-handler"` or `"error-slot-hook"`. Subscribe to the exact names and branch on `scope` in the payload.
 
 `hook` appears on a failure at slot scope only, and names which `error` slot hook threw, as the `pluginId/hookId` that `hooks.disable` addresses. It exists because "the handler" is ambiguous there: the slot CONTINUES past a hook that throws, so an operator needs to know which one to fix. At route and step scope there is only one handler to blame, and the field is absent.
 
-A failure at slot scope is also the one case where `route:error-handler:failed` does not imply the exchange failed: the next hook in the slot may still decide. Conversely, once any handler or hook decides, `context:error` and `route:exchange:failed` do not fire at all.
+A failure at slot scope is also the one case where `route:error-handler:failed` does not imply the exchange failed: the next hook in the slot may still decide. A hook that returns nothing, or throws the very error it was given, declined: that is not a failure of the hook. Conversely, once any handler or hook decides, `context:error` and `route:exchange:failed` do not fire at all, except after `outcome.fail()`, which decides that the run failed.
 
 ### Cache wrapper operations
 

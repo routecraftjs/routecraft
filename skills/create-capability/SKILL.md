@@ -190,7 +190,7 @@ Authoring rules to keep in mind:
   - `.enrich(enricher)` -- pull data in; the fetched value replaces the body, or pass an aggregator (`only(...)`, `none()`) to merge or ignore it
   - `.tap(target)` -- fire and forget; do not wait, do not change the body, results discarded
 - **Split or aggregate** belongs together. After `.split()` you can chain operations on each item; close with `.aggregate()` to fan back in
-- **Resilience wrappers** stack outside-in. `.error(handler)` at route scope catches anything that escapes the pipeline; at step scope, attach it to a single step
+- **Resilience wrappers** stack outside-in. `.error(handler)` at route scope hears anything that escapes the pipeline; at step scope, attach it to a single step. One rule at both: return a value to go on, return `outcome.refuse(reason, { kind })`, `drop`, `defer` or `fail` to end the run with that answer, and throw (or return nothing) to pass the error on. `.validate()` only checks; what the caller is told about a failing step is written in `.error()`
 - **Schemas as the contract**: prefer Standard Schema (`@standard-schema/spec`). Zod and Valibot both work because both implement Standard Schema. Use `@routecraft/routecraft`'s helpers in shared code, not Zod directly
 
 ## Project structure: one folder per capability
@@ -248,7 +248,7 @@ describe("my-capability", () => {
 });
 ```
 
-Errors thrown inside handlers are caught at the boundary and surfaced on `t.errors`; do not expect `t.test()` to reject. Full test pattern: https://routecraft.dev/raw/docs/introduction/testing.md
+Errors thrown inside handlers are caught at the boundary and surfaced on `t.errors`; do not expect `t.test()` to reject. A run the route refused is in `t.refusals` instead. Full test pattern: https://routecraft.dev/raw/docs/introduction/testing.md
 
 ## Step 5: verify
 

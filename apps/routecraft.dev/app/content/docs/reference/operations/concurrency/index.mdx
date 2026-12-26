@@ -79,11 +79,11 @@ The slot pool is shared across every exchange on the route, not per exchange, so
 
 ## Interaction with `.error()` and `.retry()`
 
-When the bulkhead rejects (reject mode, or a full `maxQueue`) it throws `RC5026`, which flows to a route-scope `.error()` handler if one is defined, so you can shed load deliberately (for example return a `503`):
+When the bulkhead rejects (reject mode, or a full `maxQueue`) it throws `RC5026`, which flows to a route-scope `.error()` handler if one is defined, so you can tell the caller to come back (a `503` over HTTP):
 
 ```ts skip="fragment: a chain shown without its route"
 .error((err) => {
-  if (err.rc === 'RC5026') throw err // surface backpressure to the caller
+  if (err.rc === 'RC5026') return outcome.refuse('Busy, try again.', { kind: 'unavailable' })
   throw err
 })
 ```

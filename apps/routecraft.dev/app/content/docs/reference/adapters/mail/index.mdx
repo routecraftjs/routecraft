@@ -66,7 +66,7 @@ craft()
   .to(mail({ action: 'move', folder: 'Archive' }))
 ```
 
-The `\Seen` flag is written per-message **after** the handler resolves successfully, so a downstream failure leaves the message un-Seen and it is retried on the next cycle. `limit` combined with IDLE is a latency trap (backlog beyond the limit only drains when new mail arrives) and emits a warning at subscribe time.
+The `\Seen` flag is written per-message **after** the run ended, and only when it is done with the message: it completed, was dropped, was parked, or refused it. A failure leaves the message un-Seen and it is retried on the next cycle, and so does a refusal of kind `rate_limited` or `unavailable`, or a route-level `.throttle()` in reject mode. `limit` combined with IDLE is a latency trap (backlog beyond the limit only drains when new mail arrives) and emits a warning at subscribe time.
 
 **Connection recovery:** every connection-type failure on the source connection (the initial connect at route start, an IDLE drop, a failed fetch in either mode) goes through the same reconnect loop: exponential backoff with full jitter, growing from `reconnect.baseDelay` (default 1s) up to `reconnect.maxDelay` (default 60s), for up to `reconnect.maxAttempts` (default 30) consecutive failed attempts. After a reconnect the folder is drained immediately, so mail that arrived during the outage is delivered without waiting for the next new-arrival notification. Authentication failures never reconnect; they stop the route immediately with `RC5012`.
 
@@ -364,7 +364,7 @@ craft()
     if (s?.address === 'alice@allowed.com' && s.trust === 'verified') {
       return true;
     }
-    return { reason: s?.reason ?? 'no sender info' };
+    return outcome.drop(s?.reason ?? 'no sender info');
   })
   .log('info', 'Done', (ex) => ({ result: ex.body }))
 ```

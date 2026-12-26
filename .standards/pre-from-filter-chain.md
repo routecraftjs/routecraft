@@ -24,8 +24,9 @@ per-position rejection RC codes, why the order is fixed
 authorize vocabulary (`RC5023`, `RC5020` and the delegation codes
 `RC5034`-`RC5038`; full vocabulary in [security.md](./security.md)),
 the combined-wrapper scenarios, and what the chain commits the
-framework to (no reorder API, all wrappers throw on rejection,
-recovery is opt-in per RC code in the `.error()` handler). That
+framework to (no reorder API, all wrappers throw on rejection, the
+answer is opt-in per RC code in the `.error()` handler, and a value
+answered there does not open a gate that refused). That
 page is the source of truth for the chain's observable behaviour;
 do not re-document it here.
 
@@ -108,21 +109,15 @@ and #4 collapse into one step) or as a standalone synthetic input
 step (`buildInputValidationStep`, `operation: "input"`, adapter id
 `routecraft.input`) when it did not. Both paths throw `RC5065`
 through the chain catch boundary, so `.error()` (position #1) can
-observe and recover a validation failure regardless of source
-shape, and the old eager path's `exchange:dropped` emission is
-gone: an unrecovered RC5065 takes the normal
-`step:failed` -> `route:error` / `context:error` /
-`exchange:failed` path.
+observe and answer a validation failure regardless of source
+shape. An RC5065 nobody answers with another ending is the caller's
+own fault: `step:failed`, then `exchange:refused`, and neither
+`route:error` nor `context:error`.
 
-The fold intentionally re-specified cross-route `context:error`
-timing (#447's known constraint): a consumer-side validation
-failure now fires the CONSUMER route's error path first (from its
-own runPipeline catch) and then rejects the producer's
-`.to(direct())` step, which fires the producer's error path too --
-two `context:error` events for one bad message, identical to any
-other consumer-route failure. Previously the eager path emitted
-`exchange:dropped` on the consumer and only the producer fired
-`context:error`. Covered by
+Across a hop the two routes differ: the CONSUMER refused its caller
+and ends as `exchange:refused`, while the producer's `.to(direct())`
+step rejects and the producer fails, so one bad message is one
+`context:error`, on the route that sent it. Covered by
 `packages/routecraft/test/input-chain.bun.test.ts` and the
 cross-route accounting notes in
 `packages/routecraft/test/direct-validation.bun.test.ts`.
@@ -151,7 +146,7 @@ Per-kind reasons are not ceremony. The same position is off for genuinely differ
 
 As declared today, a resume carries `error` (#1), `retry` (#7), `timeout` (#8) and `concurrency` (#8.5); a debounce release and an error-channel re-entry each carry `error` alone.
 
-An **admission** resume carries those four and `authorize` (#2) as well, and it is the only kind that does. It exists because `recovery.defer()` can park a failure raised in the chain ITSELF, above the pipeline, so execution one never finished admitting the exchange: the continuation has to do it. The reason the `resume` column turns `authorize` off does not hold there, because a door's `elevate` hook supplied a LIVE principal, so `RC5043` does not fire and the gate that refused gets to read the lent scope; without it the lend would never be checked against the gate it was lent for. `input` (#4) runs too, rebuilt from `discovery.input`, which the live route still holds. `parse` (#3) does NOT: a source-attached parser arrives per message on the queue envelope and is neither storable with the record nor re-derivable from the route, so an admission park raised while one is pending is refused with `RC5051` rather than resumed against an unparsed body. Every other position keeps the answer it gives an ordinary resume, and for the same reasons: a position that REFUSES work without attempting it must not sit below the store transition. A re-entrant defer site (a defer-capable `.to()` / `.enrich()` step such as the agent step) resumes under the same policy; the only difference is that its continuation begins with the deferring step itself, which re-runs to finish the work it deferred in the middle of. The user-facing per-position table with the reasoning is on the [filter chain page](https://routecraft.dev/docs/advanced/filter-chain); do not re-document it here. The reasons also live beside each entry in the policy record, which is what a maintainer reads first.
+An **admission** resume carries those four and `authorize` (#2) as well, and it is the only kind that does. It exists because `outcome.defer()` can park a failure raised in the chain ITSELF, above the pipeline, so execution one never finished admitting the exchange: the continuation has to do it. The reason the `resume` column turns `authorize` off does not hold there, because a door's `elevate` hook supplied a LIVE principal, so `RC5043` does not fire and the gate that refused gets to read the lent scope; without it the lend would never be checked against the gate it was lent for. `input` (#4) runs too, rebuilt from `discovery.input`, which the live route still holds. `parse` (#3) does NOT: a source-attached parser arrives per message on the queue envelope and is neither storable with the record nor re-derivable from the route, so an admission park raised while one is pending is refused with `RC5051` rather than resumed against an unparsed body. Every other position keeps the answer it gives an ordinary resume, and for the same reasons: a position that REFUSES work without attempting it must not sit below the store transition. A re-entrant defer site (a defer-capable `.to()` / `.enrich()` step such as the agent step) resumes under the same policy; the only difference is that its continuation begins with the deferring step itself, which re-runs to finish the work it deferred in the middle of. The user-facing per-position table with the reasoning is on the [filter chain page](https://routecraft.dev/docs/advanced/filter-chain); do not re-document it here. The reasons also live beside each entry in the policy record, which is what a maintainer reads first.
 
 One caveat belongs here rather than on the docs page, because it is a property of the chain ORDER this standard fixes: `timeout` (#8) wraps `concurrency` (#8.5), so a route declaring both can have a resume's deadline elapse while its continuation is still queued for a slot, failing work that never started. Narrowing that needs the order to differ per kind, which section 2 does not allow.
 

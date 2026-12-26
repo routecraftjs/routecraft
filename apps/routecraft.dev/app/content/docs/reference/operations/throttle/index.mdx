@@ -47,7 +47,7 @@ Invalid options are rejected at build time (`RC5003`).
 
 ## Delay vs reject
 
-By default an over-limit exchange is **delayed** (paced) until a token frees: this smooths bursty traffic into a steady rate and never drops an exchange. Set `mode: 'reject'` to instead **fail fast** -- the exchange throws `RC5013` immediately (emitting `route:throttle:rejected`), which a route-scope `.error()` can catch. Declared before `.from()` on a route an http door serves, the refusal is the caller's: the door answers `429` with `Retry-After`. Declared after `.from()`, it paces an upstream the route calls, and its refusal is the route's failure (a `500`). Reject does not consume a token, and it avoids the unbounded in-flight buffering that delay can accumulate under a source that pulls faster than the rate.
+By default an over-limit exchange is **delayed** (paced) until a token frees: this smooths bursty traffic into a steady rate and never drops an exchange. Set `mode: 'reject'` to instead **fail fast** -- the exchange throws `RC5013` immediately (emitting `route:throttle:rejected`), which a route-scope `.error()` hears. Declared before `.from()`, the refusal is the caller's: the run ends as `route:exchange:refused`, an http door answers `429` with `Retry-After`, and a value `.error()` returns is not used, only an [outcome](/docs/reference/operations/error#outcomes). Declared after `.from()`, it paces an upstream the route calls, and its refusal is the route's failure (a `500`). Reject does not consume a token, and it avoids the unbounded in-flight buffering that delay can accumulate under a source that pulls faster than the rate.
 
 ```ts skip="fragment: httpSource, handler are illustrative"
 craft()

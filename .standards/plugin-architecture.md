@@ -273,18 +273,20 @@ A hook names a slot and a phase, never another plugin.
 | ---------- | -------------------------------------- | ---------------------------------------------- |
 | `observe`  | read                                   | returning anything but `undefined` is `RC1115` |
 | `mutate`   | return a changed exchange              |                                                |
-| `validate` | allow, or refuse with `refuse(reason)` | returning a changed exchange is `RC1115`       |
+| `validate` | allow, or refuse with `outcome.refuse(reason)` | returning a changed exchange is `RC1115`       |
 
 A slot runs observe, then mutate, then validate. A refusal in `exit` stops the
 reply. In the `error` slot `mutate` is the deciding phase: a
-hook answers with a recovery (a body, `recovery.drop`, `recovery.defer`) or
-`undefined` to pass, and the first answer decides. Inside a phase, hooks run in
+hook answers with a value or an outcome, or `undefined` to pass, and the first
+answer decides. It does not hear a refusal the route itself decided; an
+`observe` hook does. Inside a phase, hooks run in
 the order the application lists the plugins.
 
-A refusal throws `RC5068` naming the hook (or, for a route's own `.validate()` step or a plugin step declared `step(fn, { refuses: true })` answering `refuse()`, the step's label), its kind and its reason, which reaches the
-`error` slot like any failure. Those are the three places a refusal is
-written for the caller; a refusal from any other step is an ordinary value
-or failure. A refusal is not retryable, so a refusing step should throw an
+A refusal throws `RC5068` naming the hook (or, for a route's own `.validate()` step or a plugin step declared `step(fn, { refuses: true })` answering `outcome.refuse()`, the step's label), its kind and its reason, which reaches the
+`error` slot like any failure. Those three check. An
+`.error()` handler, or a deciding `error` hook, is the fourth place a refusal
+is written and the only one that may give it a `body` or `headers`; an
+outcome from any other step is `RC5032`. A refusal is not retryable, so a refusing step should throw an
 outage as a plain error, which `.retry()` still retries.
 
 The `step` slot is the one slot inside the pipeline. Its hooks declare `when:
@@ -534,8 +536,8 @@ the values the route held.
 Only the kernel parks or revives. A step asks by declaring it and is handed
 the handle: `DEFERS` (`step(fn, { defers })`) gives it `ctx.defer`, `RESUMES`
 (`step(fn, { resumes: true })`) gives it `ctx.resume`.
-`step(fn, { refuses: true })` is the third declaration: it turns a
-`refuse()` the callback throws or returns into `RC5068`, inside the step, so
+`step(fn, { refuses: true })` is the third declaration: it turns an
+`outcome.refuse()` the callback throws or returns into `RC5068`, inside the step, so
 wrappers around it see the code. `"next-step"` is the shape of `.defer()`: the step always parks and a revival continues after it,
 with the payload validated against the declared `input` before the claim.
 `"this-step"` is the shape of the agent step: it may park, a revival runs it
@@ -684,7 +686,7 @@ The rows the design left open, decided:
 | RC1118 | a `bind` or `start` hook awaited `c.execution.whenStarted()`, which resolves only once every hook returned, so the hook was waiting on itself |
 | RC1119 | a `replaces` that displaces nobody while an installed plugin provides the same `owner.capability` at another version |
 | RC1120 | the command line read a `craft.config` whose default export is not a project, or a `craft run` file that still exports `craftConfig` |
-| RC5068 | a `validate` hook, a route's `.validate()` step or a step declared `refuses: true` refused the exchange with `refuse()`                                                                                                                             |
+| RC5068 | a `validate` hook, a route's `.validate()` step, an `.error()` handler or a step declared `refuses: true` refused the exchange with `outcome.refuse()`                                                                                                                             |
 
 ## Related
 

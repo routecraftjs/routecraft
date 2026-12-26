@@ -8,9 +8,10 @@ title: header
 
 ```ts skip="signature: a type signature, not a statement"
 header(key: string, valueOrFn: HeaderValue | ((exchange: Exchange<Current>) => HeaderValue | Promise<HeaderValue>)): RouteBuilder<Current>
+header(headers: ExchangeHeaders | ((exchange: Exchange<Current>) => ExchangeHeaders | Promise<ExchangeHeaders>)): RouteBuilder<Current>
 ```
 
-Set or override a header on the exchange. The body remains unchanged.
+Set or override one header on the exchange, or several at once. The body remains unchanged.
 
 The framework's own keys are refused at build time with [`RC5003`](/docs/reference/errors#rc-5003): `routecraft.id`, `routecraft.operation`, `routecraft.route`, `routecraft.source`, `routecraft.split_hierarchy`, `routecraft.tags` (add with [`.tag()`](/docs/reference/operations/tag) after `.from()`), the journey ids `routecraft.correlation_id` and `routecraft.causation_id`, and the door marks `routecraft.trace.parent`, `routecraft.journey.joined` and `routecraft.peer.address`. The logger, the lifecycle events and the `event()` guard read the journey ids, so a header write would move them alone; [`.correlate()`](/docs/reference/operations/correlate) re-stamps them together.
 
@@ -29,4 +30,11 @@ The framework's own keys are refused at build time with [`RC5003`](/docs/referen
 
 // Override an existing header later in the chain
 .header('x-env', 'staging')
+
+// Several at once: the answer of an http() route
+.header(httpResponse({ status: 201 }))
+.header((exchange) => httpResponse({
+  status: 201,
+  headers: { location: `/orders/${exchange.body.id}` },
+}))
 ```

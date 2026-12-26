@@ -89,36 +89,31 @@ The examples pass a custom `key`, which `cacheCheck` uses verbatim: the route id
 
 Because `cacheCheck` runs before your pipeline, a route-scope `.cache()` on a route whose pipeline contains `.authenticate()` is refused at build with `RC5003`: a hit would skip authentication.
 
-### Each filter throws on rejection; `.error()` decides what to recover
+### Each filter throws on rejection; `.error()` decides what it means
 
 Filters 2-9 propagate failures upward by throwing. `.error()` is
 the outermost catch:
 
 ```ts skip="fragment: a chain shown without its route"
 .error((err) => {
-  // Deterministic rejections: re-throw so the source can translate
-  // (e.g. HTTP returns 401, 403, or 400). Do not collapse the authorize
-  // codes: each one tells the client something different (see the
-  // authorize() reference).
-  if ([
-    'RC5012', 'RC5015', 'RC5023', 'RC5020',
-    'RC5034', 'RC5035', 'RC5036', 'RC5037', 'RC5038',
-    'RC5065', 'RC5016',
-  ].includes(err.rc)) throw err
-
-  // Backpressure: re-throw so the caller sees it.
-  if (err.rc === 'RC5013') throw err
-
-  // Operational failures: recover with a fallback.
+  // Operational failures: go on with a fallback.
   if (err.rc === 'RC5011') return { fallback: 'timeout', data: stale }
   if (err.rc === 'RC5028') return { fallback: 'cache-down', data: stale }
 
+  // Everything else: not ours to answer.
   throw err
 })
 ```
 
-Without `.error()`, every throw goes to the route's default error
-path (`route:error` + `context:error` + `route:exchange:failed`).
+**A value cannot open a gate.** After a failed `.authorize()`,
+`.input()` or route-level `.throttle()`, a value the handler returns
+is not used and the caller still gets the 401, 403, 400 or 429. So a
+catch-all that returns a fallback is safe. To word such a refusal
+yourself, answer with an [outcome](/docs/reference/operations/error#outcomes).
+
+Without `.error()`, a failure goes to the route's default error
+path (`route:error` + `context:error` + `route:exchange:failed`), and
+a failed gate ends the run as `route:exchange:refused`.
 The route is **not** stopped: the next exchange processes
 normally.
 
@@ -243,9 +238,9 @@ error
        └─ everything below is skipped
 ```
 
-`.error()` catches. If your handler re-throws auth errors (the
-default for most apps), the source translates: HTTP returns 401 /
-403, MCP returns an auth error.
+`.error()` hears it. Unless your handler answers with an outcome, the
+source translates the refusal, whatever value the handler returned:
+HTTP returns 401 / 403, MCP returns an auth error.
 
 ### Cache hit
 

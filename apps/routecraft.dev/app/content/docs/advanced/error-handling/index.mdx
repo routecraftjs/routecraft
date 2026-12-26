@@ -3,10 +3,12 @@ title: Error handling
 ---
 
 <Lead>
-Catch pipeline errors and recover gracefully with `.error()`.
+Decide with `.error()` what an error means for the run, and what the caller is told.
 </Lead>
 
-By default, when a step throws an unhandled error, Routecraft logs it and emits `route:error`, `context:error`, and `route:exchange:failed` events, then moves on so the route keeps running and the next exchange is processed normally. `.error()` extends this behavior with a custom recovery handler.
+By default, when a step throws an unhandled error, Routecraft logs it and emits `route:error`, `context:error`, and `route:exchange:failed` events, then moves on so the route keeps running and the next exchange is processed normally. `.error()` lets you decide instead.
+
+**The rule, at both places it can stand: return a value to go on, return an outcome to end the run, and return nothing, or throw, to pass the error on.**
 
 ## Basic usage
 
@@ -23,7 +25,7 @@ craft()
   .to(processOrder)
 ```
 
-The handler's return value becomes the route's final exchange body. The pipeline does not resume after the handler runs.
+The handler's return value becomes the route's final exchange body, and the run counts as completed. The pipeline does not resume after the handler runs. A handler that only looks, and returns nothing, changes nothing: the run still fails.
 
 ## Parameters
 
@@ -47,7 +49,7 @@ forward(routeId: string, payload: unknown): Promise<unknown>
 | `payload` | Any value; it becomes the target capability's exchange body |
 | **returns** | The final exchange body produced by the target capability's pipeline |
 
-`forward` is async. The error handler waits for the target capability to finish processing and returns whatever that capability produces. This means you can use the target's result as the recovery value for the failed capability.
+`forward` is async. The error handler waits for the target capability to finish processing and returns whatever that capability produces. This means you can use the target's result as the value for the failed capability.
 
 ### `forward` runs as the caller
 
@@ -124,7 +126,7 @@ craft()
   .to(database())
 ```
 
-Reads as: "if `http(...)` throws, swallow it and continue to `database` with `{ fallback: true, reason: ... }` as the body". Subsequent steps see the recovery as if the step had succeeded.
+Reads as: "if `http(...)` throws, continue to `database` with `{ fallback: true, reason: ... }` as the body". Subsequent steps see the recovery as if the step had succeeded.
 
 The handler signature is identical to the route-scope form: `(error, exchange, forward) => unknown | Promise<unknown>`.
 
@@ -143,41 +145,90 @@ craft()
   .to(database())
 ```
 
-The step handler recovers `http` failures silently. If it ever throws, the route handler takes over and forwards to `catch-all-errors`.
+The step handler answers `http` failures and the route goes on. If it throws, or returns nothing, the route handler takes over and forwards to `catch-all-errors`.
 
 ### Cascade rule
 
-When a step handler itself throws, the wrapper rethrows. The route handler (when set) catches it; otherwise the default path fires (`route:error`, `context:error`, `route:exchange:failed`). The route is NOT stopped.
+When a step handler throws, or returns nothing, the error passes on. The route handler (when set) hears it; otherwise the default path fires (`route:error`, `context:error`, `route:exchange:failed`). The route is NOT stopped.
 
 ### Scope only the next step
 
-A wrapper attaches to exactly one step. `.error(h).transform(a).transform(b)` does NOT cover `b` (or the `to()` after it); only `a`. Add another `.error(...)` before each step you want to wrap.
+A wrapper attaches to exactly one step. `.error(h).transform(a).transform(b)` does NOT cover `b` (or the `to()` after it); only `a`. Add another `.error(...)` before each step you want to wrap. Directly before `.choice()` it does not build: put it on the step in the branch, or before `.from()`.
 
-## Drop or rethrow instead of recovering
+## End the run with an outcome \{#outcomes}
 
-A handler does not have to produce a body. Return one of the `recovery` directives to say what should happen to the exchange instead:
+A handler does not have to produce a body. It can say how the run ends:
 
-```ts skip="fragment: isTransient is illustrative"
-import { recovery } from '@routecraft/routecraft'
+```ts skip="fragment: NotFound, Duplicate, NeedsApproval and OutOfStock are illustrative"
+import { outcome } from '@routecraft/routecraft'
 
-.error((error) =>
-  isTransient(error) ? recovery.rethrow() : recovery.drop('poison message'),
+.error((error) => {
+  if (error instanceof NotFound) return outcome.refuse('No such file', { kind: 'not_found' })
+  if (error instanceof Duplicate) return outcome.drop('seen before')
+  if (error instanceof NeedsApproval) return outcome.defer({ ttl: '4h', message: 'Waiting for approval.' })
+  throw error
+})
+```
+
+| You decide | Write | Who is it about |
+|---|---|---|
+| here is another result | the value itself | nobody: the run goes on |
+| we will not do this one | `outcome.drop(reason)` | nobody is wrong; the reason is for operators |
+| it has to wait | `outcome.defer({ ... })` | the caller gets the waiting result |
+| the caller must do something | `outcome.refuse(reason, { kind })` | the caller, who reads the reason |
+| we broke, with a body of our own | `outcome.fail({ body })` | us; no later handler is asked |
+| not mine to decide | `throw error`, or return nothing | the next handler, and with none left us |
+
+It means the same on the route and on a step. On a step, an outcome ends the whole run and the route's own handler is not asked.
+
+### What each door answers \{#what-each-door-answers}
+
+You write one outcome. Every door gives it in its own terms:
+
+| | completed | dropped | deferred | refused | failed |
+|---|---|---|---|---|---|
+| `http()` | 200, 204 without a body | 204, or 200 when the drop carries a body | 202 | the status of the kind, with the reason | 500, fixed text |
+| MCP, an agent's tool call | the result | a tool error, "declined" | the waiting result | a tool error with the reason | a tool error with the code |
+| ops dispatch | 200 | 200, `dropped` | 202 | the status of the kind | 500 with the code |
+| ACP | the result | an error, "declined" | the waiting result | `-32602` or `-32001` | `-32603` |
+| `craft run`, exit code | 0 | 1 | 0 | 2 or 4 | 1 |
+| `direct()` | the value | throws [`RC5031`](/docs/reference/errors#rc-5031) | the waiting value | throws, read it with `refusedBy()` | throws |
+| `mail()` | message done | message done | message done | message done; `rate_limited` and `unavailable` are tried again | tried again |
+| `timer()`, `cron()` | next run | next run | next run | next run | next run |
+
+The kinds and their HTTP statuses: `invalid` 400, `unauthenticated` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `gone` 410, `rate_limited` 429, `unavailable` 503.
+
+### Another status, header or body
+
+Every ending takes `headers`, and `httpResponse()` writes the ones `http()` reads. All but `defer` take a `body`:
+
+```ts skip="fragment: a chain shown without its route"
+.error(() =>
+  outcome.refuse('invalid_grant', {
+    kind: 'invalid',
+    body: { error: 'invalid_grant' },
+    headers: httpResponse({ status: 400 }),
+  }),
 )
 ```
 
-- **`recovery.drop(reason)`** discards the exchange, the way a `.filter()` does. `route:exchange:dropped` fires with your reason, and nothing downstream runs.
-- **`recovery.rethrow()`** declines to recover and propagates the original error, exactly as if the handler had thrown it.
+A run that completes sets its status in the route instead: `.header(httpResponse({ status: 201 }))`. A status set that way does not count for a run that ends another way.
 
-Both work at route scope and at step scope.
+### What a handler does not decide
 
-## When the error handler itself throws
+- **The route's own refusal.** A check that returned `outcome.refuse()` has decided already, so `.error()` is not asked.
+- **A closed gate.** After a failed `.authorize()`, `.input()` or route-level `.throttle()` a returned value is not used: the caller still gets the 401, 403, 400 or 429. An outcome is, so you can word the refusal yourself.
 
-If a route-scope `.error()` handler throws, the context takes over:
+The details are in the [`.error()` reference](/docs/reference/operations/error).
 
-1. The handler's error is logged
-2. `route:error-handler:failed` fires, so you can tell a handler failure from a step failure
+## When the error handler throws
+
+If a route-scope `.error()` handler throws, the [`error` slot](/docs/advanced/plugins#the-error-slot) is asked, and with nobody left there the context takes over:
+
+1. The error is logged
+2. `route:error-handler:failed` fires
 3. `route:error` and `context:error` fire, as on the default no-handler path
-4. `route:exchange:failed` fires with the handler's error
+4. `route:exchange:failed` fires with the error the handler threw, or the original one when it returned nothing
 5. The route stays alive and processes the next message normally
 
 A step-scope handler that throws passes its error outward instead, as described in the [cascade rule](#cascade-rule).
@@ -191,15 +242,15 @@ When `.error()` is defined, the handler lifecycle emits its own events:
 | Event | When |
 |-------|------|
 | `route:error-handler:invoked` | Error handler is called |
-| `route:error-handler:recovered` | Handler returned successfully |
-| `route:error-handler:failed` | Handler itself threw |
+| `route:error-handler:recovered` | Handler answered. `outcome` on the event says with what: `value`, `drop`, `defer`, `refuse` or `fail` |
+| `route:error-handler:failed` | Handler passed the error on, or threw |
 
 The event names are fixed; the route identity travels in the payload. Every payload carries `routeId`, `exchangeId`, `correlationId`, `originalError`, `failedOperation`, and `scope` (`"route"` or `"step"`, plus `stepLabel` at step scope).
 
 The two outcomes differ in what else fires alongside them:
 
-- **Successful recovery:** `invoked` and `recovered` fire, and at route scope `route:error:caught` fires as well. The default failure set (`route:error`, `context:error`, `route:exchange:failed`) does **not** fire, because the exchange was recovered.
-- **Handler failure:** `invoked` and `failed` fire, and then the error takes the normal failure path, so the full default set (`route:error`, `context:error`, `route:exchange:failed`) fires as well (see "When the error handler itself throws" above).
+- **The handler answers:** `invoked` and `recovered` fire, and at route scope a value or a drop fires `route:error:caught` as well. The run then ends as what was answered: `completed`, `dropped`, `deferred` or `refused`. The default failure set (`route:error`, `context:error`, `route:exchange:failed`) fires only after `outcome.fail()`.
+- **The handler passes the error on, or throws:** `invoked` and `failed` fire, and then the error takes the normal failure path, so the full default set (`route:error`, `context:error`, `route:exchange:failed`) fires as well (see "When the error handler throws" above).
 
 ### Subscribing to events
 
@@ -226,7 +277,7 @@ const { context } = await new ContextBuilder()
   .build()
 ```
 
-For a catch-all, subscribe to `context:error`. It fires for unhandled errors and for handler failures, but only when nothing DECIDED the failure. A step `.error()` wrapper, a route [`.error()`](/docs/reference/operations/error) and a plugin hook in the chain's [`error` slot](/docs/advanced/plugins#the-error-slot) all resolve the exchange when they recover or drop it, and the route handler and the slot hook also when they park it (a step wrapper that answers `recovery.defer()` is refused with `RC5051`). Neither `context:error` nor `route:exchange:failed` fires for a failure any of them resolved. Count on this as "every failure" only where none of the three is in play.
+For a catch-all, subscribe to `context:error`. It fires for unhandled errors and for handler failures, but only when nothing DECIDED the failure. A step `.error()` wrapper, a route [`.error()`](/docs/reference/operations/error) and a plugin hook in the chain's [`error` slot](/docs/advanced/plugins#the-error-slot) all decide it when they return a value or an outcome other than `outcome.fail()`. A route that refuses its caller does not fire it either: that is `route:exchange:refused`. Neither `context:error` nor `route:exchange:failed` fires for a failure any of them resolved. Count on this as "every failure" only where none of the three is in play.
 
 ```ts skip="fragment: context is the one built above"
 context.on('context:error', ({ details }) => {

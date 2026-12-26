@@ -46,12 +46,14 @@ A runner handles every arm of `RunnerOutcome`. Switch on `outcome` with no defau
 |---|---|---|
 | `completed` | The route produced `body` | `0` |
 | `deferred` | The route parked the exchange; `deferral` is what resumes it. An outcome, not a fault | `0` |
-| `dropped` | A step, such as a filter or a choice, dropped the exchange; there is no result | `1` |
+| `dropped` | A step, such as a filter or a choice, or `outcome.drop()` dropped the exchange; there is no result | `1` |
 | `usage` | The arguments or stdin were malformed; nothing ran | `2` |
-| `refused` | `.input()`, a validate hook, `.validate()`, a step declared `refuses: true` or the route's own `.throttle()` in reject mode refused the caller | `2` when the input was invalid, otherwise `4` |
+| `refused` | `.input()`, a validate hook, `.validate()`, a step declared `refuses: true`, an `.error()` handler that answered `outcome.refuse()` or the route's own `.throttle()` in reject mode refused the caller | `2` when the input was invalid, otherwise `4` |
 | `failed` | The route ran and failed, a refused `.authorize()` included | `1` |
 
 The exit codes are the CLI's mapping (`EXEC_EXIT` in `packages/cli/src/exec.ts`, shared with `craft exec`, where `3` means no instance could be reached) and are an API for scripts: changing one is a breaking change. Another runner may map differently, but it keeps the four things a caller acts on apart: it worked, you called it wrong, you may not, it broke.
+
+`dropped`, `refused` and `failed` carry `body` when the handler that ended the run wrote one. It is the route's answer to its caller: print it where a result goes, and keep the exit code.
 
 A `refused` outcome carries a `CallerRefusal`. A runner renders that and nothing else about the error, under the rules for every door in [Error and Logging Policy](./error-and-logging-policy.md).
 

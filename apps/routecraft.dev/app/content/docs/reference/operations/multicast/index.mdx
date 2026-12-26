@@ -24,7 +24,7 @@ Fan the exchange out to multiple independent paths in parallel. Each path is eit
 **Semantics:**
 
 - **Parallel-wait.** All paths run concurrently and the step waits for every one to settle, joined with `Promise.allSettled`. The original exchange continues downstream unchanged once every path has settled.
-- **Error isolation.** A path that throws fires its own clone's error events (`route:error` / `context:error` / `route:exchange:failed`) but does not fail the route or its sibling paths.
+- **Error isolation.** A path that throws fires its own clone's error events (`route:error` / `context:error` / `route:exchange:failed`) but does not fail the route or its sibling paths. An [outcome](/docs/reference/operations/error#outcomes) on a path ends that path only.
 - **Independent halt.** A path that ends in `b.halt()` only stops itself; the other paths and the original exchange are unaffected.
 - **Deep copy.** Each path mutates an independent `structuredClone` of the body, so a path-side mutation can never race the original or a sibling.
 - **No fire-and-forget.** Fire-and-forget is intentionally not offered here; use `tap` (already fire-and-forget) for that.

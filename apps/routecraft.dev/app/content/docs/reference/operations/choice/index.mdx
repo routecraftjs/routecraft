@@ -34,6 +34,8 @@ import { when, otherwise } from "@routecraft/routecraft";
 .to(audit); // runs for urgent and review; skipped for otherwise (halted)
 ```
 
+A wrapper such as `.error()` or `.retry()` goes on a step inside a branch, or before `.from()`. Directly before `.choice()` it would cover none of the branches, so the build refuses it with [`RC5003`](/docs/reference/errors#rc-5003).
+
 Each branch is a path: either a bare destination or a sub-pipeline callback `(b) => b...`. Sub-pipeline branches support the full set of pipeline operations available on the main route: `to()`, `transform()`, `enrich()`, `filter()`, `header()`, `tap()`, `process()`, `validate()`, plus the sugar methods `log()`, `map()`, and `schema()`. The only path-specific op is `halt()`, which short-circuits convergence. Route-level operations (`id`, `batch`, `error`, `from`, `split`, `aggregate`, `choice`, `build`) are deliberately not exposed inside branches because they either configure the route itself or fan out in ways that break the "branch converges" model.
 
 ## Branch output types
