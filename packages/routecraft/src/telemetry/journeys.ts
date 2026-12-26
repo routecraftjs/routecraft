@@ -106,7 +106,12 @@ async function loadJourney(
     for (const { at, row, ...columns } of slice) {
       const latest = toExchangeRecord(columns);
       const held = folded.get(latest.id);
-      folded.set(latest.id, { first: held?.first ?? latest, latest });
+      folded.set(
+        latest.id,
+        held !== undefined && precedesEnd(latest, held.latest)
+          ? { first: latest, latest: held.latest }
+          : { first: held?.first ?? latest, latest },
+      );
       after = { at, row };
     }
     if (slice.length < asked) break;
@@ -144,6 +149,19 @@ const RUNNING: ReadonlySet<TelemetryJourneyExchangeStatus> = new Set([
   "resumed",
   "deferred",
 ]);
+
+/**
+ * Whether `row` was written before `ended`, whatever their places say. A run
+ * that parks in one context and ends in another has a row in each, and the
+ * clock of the first may have run ahead; a run that ended never parks again.
+ */
+export function precedesEnd(
+  row: Pick<TelemetryExchangeRecord, "status">,
+  ended: Pick<TelemetryExchangeRecord, "status">,
+): boolean {
+  return row.status === "deferred" && !RUNNING.has(ended.status);
+}
+
 const FAILED: ReadonlySet<TelemetryJourneyExchangeStatus> = new Set([
   "failed",
   "refused",

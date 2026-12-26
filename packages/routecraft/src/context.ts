@@ -2110,6 +2110,9 @@ export class CraftContext {
     // already passed.
     this.enablement.stop();
     this.emit("context:stopping", { reason: undefined });
+    // Asked for by an event handler, the event above waits for that handler,
+    // and closing the intakes first would unsubscribe the routes it is for.
+    if (this.events.isDelivering) await Promise.resolve();
 
     // Stage one closes intake, never the execution signal: an exchange
     // already in the pipeline runs to its end or to the shutdown deadline.

@@ -6,6 +6,8 @@ import { Database } from "bun:sqlite";
 import { testContext } from "@routecraft/testing";
 import {
   craft,
+  direct,
+  event,
   noop,
   openTelemetryReader,
   simple,
@@ -386,6 +388,48 @@ describe("lists of a store whose clock was set back", () => {
   });
 
   /**
+   * @case A run that parked in one context and ended in another
+   * @preconditions The clock of the first context ran ahead, so its deferred row has the later place
+   * @expectedResult The exchange and its journey read as completed, and started when the run was parked
+   */
+  test("reads a resumed run as ended, whichever clock ran ahead", async () => {
+    const connection = await SqliteConnection.open({ dbPath });
+    const insert = connection!.db.prepare(
+      `INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at)
+       VALUES ('x', 'r', ?, 'x', ?, ?)`,
+    );
+    insert.run("ahead", "deferred", new Date(START + 60_000).toISOString());
+    insert.run("right", "completed", new Date(START).toISOString());
+    connection!.close();
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchange("x")?.status).toBe("completed");
+    const journey = await reader.journey("x");
+    expect(journey?.status).toBe("completed");
+    expect(journey?.root.startedAt).toBe(
+      new Date(START + 60_000).toISOString(),
+    );
+  });
+
+  /**
+   * @case A resumed run that parks again in a third context
+   * @preconditions A row that was cut off while resumed, and a later deferred one
+   * @expectedResult The exchange reads as deferred: only an ended run outranks a parked one
+   */
+  test("reads a run that parked again as deferred", async () => {
+    const connection = await SqliteConnection.open({ dbPath });
+    const insert = connection!.db.prepare(
+      `INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at)
+       VALUES ('x', 'r', ?, 'x', ?, ?)`,
+    );
+    insert.run("second", "resumed", new Date(START).toISOString());
+    insert.run("third", "deferred", new Date(START + 60_000).toISOString());
+    connection!.close();
+    reader = await openTelemetryReader({ dbPath });
+    expect(reader.exchange("x")?.status).toBe("deferred");
+    expect((await reader.journey("x"))?.status).toBe("running");
+  });
+
+  /**
    * @case The walk of a list in order
    * @preconditions The store's own index on the rows whose sort key lies beyond their time
    * @expectedResult Only the third step is in it, so an ordinary store keeps it empty
@@ -400,5 +444,43 @@ describe("lists of a store whose clock was set back", () => {
       .all();
     db.close();
     expect(rows).toEqual([{ id: "x3" }]);
+  });
+});
+
+describe("stopping from an event handler", () => {
+  /**
+   * @case A handler that stops the context when a run fails
+   * @preconditions A route on `context:stopping`, and a handler on `route:exchange:failed` that calls `stop()`
+   * @expectedResult The route still runs: its event is delivered before its intake closes
+   */
+  test("delivers context:stopping to the routes that watch it", async () => {
+    const seen: string[] = [];
+    const t = await testContext()
+      .routes([
+        craft()
+          .id("watch")
+          .from(event("context:stopping"))
+          .process((exchange) => {
+            seen.push(exchange.body._event);
+            return exchange;
+          })
+          .to(noop()),
+        craft()
+          .id("fails")
+          .from(direct())
+          .process(() => {
+            throw new Error("fails");
+          })
+          .to(noop()),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    let stopped: Promise<unknown> | undefined;
+    t.ctx.on("route:exchange:failed", () => {
+      stopped = t.ctx.stop();
+    });
+    await t.client.sendDirect("fails", {}).catch(() => undefined);
+    await stopped;
+    expect(seen).toEqual(["context:stopping"]);
   });
 });

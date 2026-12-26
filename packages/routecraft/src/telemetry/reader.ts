@@ -32,7 +32,12 @@ import type {
   TelemetryJourneyDetail,
   TelemetryJourneyQuery,
 } from "./journey-types.ts";
-import { readJourney, readJourneys, type JourneyStore } from "./journeys.ts";
+import {
+  precedesEnd,
+  readJourney,
+  readJourneys,
+  type JourneyStore,
+} from "./journeys.ts";
 import type { TelemetryPage } from "./page.ts";
 import { isoTime, pageLimit, positiveInt, zonedMs } from "./query-values.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
@@ -693,20 +698,26 @@ export class SqliteTelemetryReader implements TelemetryReader {
 
   exchange(id: string, contextId?: string): TelemetryExchangeRecord | null {
     if (!this.shape.exchanges) return null;
-    const row = (
-      contextId === undefined
-        ? this.statement(
-            "exchange",
-            `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?
-             ORDER BY ${sortKeyOf("exchanges", this.shape.sortKeys.exchanges)} DESC LIMIT 1`,
-          ).get(id)
-        : this.statement(
-            "exchangeInContext",
-            `SELECT ${exchangeColumns(this.shape)} FROM exchanges
-             WHERE id = ? AND context_id = ?`,
-          ).get(id, contextId)
-    ) as ExchangeRow | undefined;
-    return row ? toExchangeRecord(row) : null;
+    if (contextId !== undefined) {
+      const row = this.statement(
+        "exchangeInContext",
+        `SELECT ${exchangeColumns(this.shape)} FROM exchanges
+         WHERE id = ? AND context_id = ?`,
+      ).get(id, contextId) as ExchangeRow | undefined;
+      return row ? toExchangeRecord(row) : null;
+    }
+    const rows = this.statement(
+      "exchange",
+      `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?
+       ORDER BY ${sortKeyOf("exchanges", this.shape.sortKeys.exchanges)}`,
+    ).all(id) as ExchangeRow[];
+    return rows
+      .map(toExchangeRecord)
+      .reduce<TelemetryExchangeRecord | null>(
+        (latest, row) =>
+          latest !== null && precedesEnd(row, latest) ? latest : row,
+        null,
+      );
   }
 
   steps(exchangeId: string, contextId?: string): TelemetryStep[] {

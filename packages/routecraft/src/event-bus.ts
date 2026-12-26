@@ -12,7 +12,7 @@ import type {
 import { isThenable } from "./shared/thenable.ts";
 import { CREDENTIAL_HEADERS } from "./shared/credential-headers.ts";
 import { snapshotOf } from "./event-snapshot.ts";
-import { ContextOrder } from "./order.ts";
+import { ContextOrder, SORT_KEY, type Sorted } from "./order.ts";
 
 /** The exchange an event names, as the bus copies it for a snapshot. */
 type EventExchange = Parameters<typeof snapshotOf>[0];
@@ -171,6 +171,11 @@ export class EventBus {
     };
   }
 
+  /** Whether a handler is running now, so that an emit waits its turn. */
+  get isDelivering(): boolean {
+    return this.delivering;
+  }
+
   /** Who holds a live subscription made with `{ snapshots: true }`. */
   snapshotReaders(): string[] {
     const readers = new Set<string>();
@@ -294,13 +299,15 @@ export class EventBus {
     const event = name as K;
     const details = given as EventDetailsMap[K];
     const exactSet = this.handlers.get(event);
-    const payloadOf = (given: EventDetailsMap[K]): EventPayload<K> => ({
+    const payloadOf = (
+      given: EventDetailsMap[K],
+    ): EventPayload<K> & Sorted => ({
       ts,
       contextId: this.contextId,
       seq,
       details: given,
       _event: event,
-      _sortKey: sortKey,
+      [SORT_KEY]: sortKey,
     });
     let plain: EventPayload<K> | undefined;
     let snapshotted: EventPayload<K> | undefined;

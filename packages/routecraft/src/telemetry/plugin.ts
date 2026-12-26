@@ -30,7 +30,7 @@ import type {
   TelemetrySqliteOptions,
 } from "./types.ts";
 import { LOG_SINK } from "../log-tap.ts";
-import type { Stamp } from "../order.ts";
+import { SORT_KEY, type Sorted, type Stamp } from "../order.ts";
 import {
   isThreshold,
   THRESHOLDS,
@@ -641,13 +641,14 @@ class TelemetryRun {
     this.unsubscribers.push(
       ctx.observe(
         "*",
-        ((payload: {
-          ts: string;
-          contextId: string;
-          details: unknown;
-          _event?: string;
-          _sortKey?: string;
-        }) => {
+        ((
+          payload: {
+            ts: string;
+            contextId: string;
+            details: unknown;
+            _event?: string;
+          } & Sorted,
+        ) => {
           if (!this.eventWriter) return;
           const d = payload.details as Record<string, unknown> | null;
           const exchangeId =
@@ -672,8 +673,8 @@ class TelemetryRun {
               : undefined;
           const event: BufferedEvent = {
             timestamp: payload.ts,
-            ...(payload._sortKey !== undefined
-              ? { sortKey: payload._sortKey }
+            ...(payload[SORT_KEY] !== undefined
+              ? { sortKey: payload[SORT_KEY] }
               : {}),
             contextId: payload.contextId,
             eventName: payload._event ?? extractEventName(payload),
@@ -1038,19 +1039,20 @@ class TelemetryRun {
   private subscribeExchangeLifecycle(ctx: PluginContext): void {
     // Exchange started
     this.unsubscribers.push(
-      ctx.observe("route:exchange:started", ((payload: {
-        ts: string;
-        contextId: string;
-        details: {
-          routeId: string;
-          exchangeId: string;
-          correlationId: string;
-          causationId?: string;
-          remoteParent?: string;
-          principal?: PrincipalRef;
-        };
-        _sortKey?: string;
-      }) => {
+      ctx.observe("route:exchange:started", ((
+        payload: {
+          ts: string;
+          contextId: string;
+          details: {
+            routeId: string;
+            exchangeId: string;
+            correlationId: string;
+            causationId?: string;
+            remoteParent?: string;
+            principal?: PrincipalRef;
+          };
+        } & Sorted,
+      ) => {
         const {
           routeId,
           exchangeId,
@@ -1071,7 +1073,7 @@ class TelemetryRun {
           payload.ts,
           causationId,
           callerOf(principal),
-          payload._sortKey,
+          payload[SORT_KEY],
         );
 
         // OTel
