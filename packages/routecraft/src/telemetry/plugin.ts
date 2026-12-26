@@ -24,13 +24,14 @@ import type { EventName, EventHandler, ExchangeSnapshot } from "../types.ts";
 import type {
   TelemetryExclude,
   TelemetryOptions,
-  TelemetryEvent,
   TelemetryLogOptions,
   TelemetryRetention,
   TelemetrySnapshotOptions,
   TelemetrySqliteOptions,
 } from "./types.ts";
 import { LOG_SINK } from "../log-tap.ts";
+import type { ImmediateSubscription } from "../event-bus.ts";
+import { SORT_KEY, type Sorted, type Stamp } from "../order.ts";
 import {
   isThreshold,
   THRESHOLDS,
@@ -67,7 +68,10 @@ import {
 import type { PrincipalRef } from "../kernel/continuation/types.ts";
 import { rcCodeOf } from "../brand.ts";
 import { LRUCache } from "lru-cache";
-import { SqliteEventWriter } from "./sqlite-event-writer.ts";
+import {
+  type BufferedEvent,
+  SqliteEventWriter,
+} from "./sqlite-event-writer.ts";
 import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
 import { METER, MeterRecorder, type Counter, type Histogram } from "./meter.ts";
 import { QUIET_TAGS } from "../plugins/ops/tag.ts";
@@ -426,7 +430,7 @@ class TelemetryRun {
     });
 
     ctx.provide(LOG_SINK, {
-      open: (redact) => this.openLogSink(ctx, redact),
+      open: (redact, stamp) => this.openLogSink(ctx, redact, stamp),
     });
 
     // -- Subscribe to events --
@@ -577,11 +581,11 @@ class TelemetryRun {
    */
   private excludesExchange(
     exchangeId: string,
-    details: Record<string, unknown> | null,
+    details: { readonly routeId?: unknown } | null,
   ): boolean {
     if (!this.exclude) return false;
     if (this.excludedExchanges.has(exchangeId)) return true;
-    if (!this.isExcluded(details?.["routeId"])) return false;
+    if (!this.isExcluded(details?.routeId)) return false;
     this.excludedExchanges.add(exchangeId);
     if (this.excludedExchanges.size > EXCLUDED_EXCHANGES_HELD) {
       const oldest = this.excludedExchanges.values().next().value;
@@ -596,6 +600,7 @@ class TelemetryRun {
   private openLogSink(
     ctx: PluginContext,
     loggerRedact: readonly string[] | undefined,
+    stamp: () => Stamp,
   ): Logger | undefined {
     const { level, redact } = this.logs;
     const { connection, meter } = this;
@@ -623,7 +628,11 @@ class TelemetryRun {
         isExchangeExcluded: (id) => this.excludedExchanges.has(id),
         spanOf: (id) => this.liveSpans.get(id)?.spanContext(),
       },
-      lineSerializer(level, [...(loggerRedact ?? []), ...(redact ?? [])]),
+      lineSerializer(
+        level,
+        [...(loggerRedact ?? []), ...(redact ?? [])],
+        stamp,
+      ),
     );
   }
 
@@ -633,12 +642,14 @@ class TelemetryRun {
     this.unsubscribers.push(
       ctx.observe(
         "*",
-        ((payload: {
-          ts: string;
-          contextId: string;
-          details: unknown;
-          _event?: string;
-        }) => {
+        ((
+          payload: {
+            ts: string;
+            contextId: string;
+            details: unknown;
+            _event?: string;
+          } & Sorted,
+        ) => {
           if (!this.eventWriter) return;
           const d = payload.details as Record<string, unknown> | null;
           const exchangeId =
@@ -661,8 +672,11 @@ class TelemetryRun {
             d && typeof d["causationId"] === "string"
               ? d["causationId"]
               : undefined;
-          const event: TelemetryEvent = {
+          const event: BufferedEvent = {
             timestamp: payload.ts,
+            ...(payload[SORT_KEY] !== undefined
+              ? { sortKey: payload[SORT_KEY] }
+              : {}),
             contextId: payload.contextId,
             eventName: payload._event ?? extractEventName(payload),
             // The subscription is made without snapshots when capture is off;
@@ -794,6 +808,48 @@ class TelemetryRun {
       body,
       truncated,
       capturedAt,
+    );
+  }
+
+  /**
+   * Judge whether each exchange is excluded, and start its span. Told at
+   * once: the exchange can log, or call out, before an event emitted from a
+   * handler has had its turn.
+   */
+  private observeStarts(ctx: PluginContext): () => void {
+    const immediate: ImmediateSubscription = { immediate: true };
+    return ctx.observe(
+      "route:exchange:started",
+      ({ contextId, details }) => {
+        const {
+          routeId,
+          exchangeId,
+          correlationId,
+          causationId,
+          remoteParent,
+        } = details;
+        this.excludesExchange(exchangeId, details);
+        if (!this.tracer) return;
+        const span = this.tracer.startSpan(
+          `exchange:${exchangeId}`,
+          {
+            attributes: {
+              [ATTR.SPAN_KIND]: SPAN_KIND.EXCHANGE,
+              [ATTR.ROUTE_ID]: routeId,
+              [ATTR.EXCHANGE_ID]: exchangeId,
+              [ATTR.CORRELATION_ID]: correlationId,
+              ...(causationId !== undefined
+                ? { [ATTR.CAUSATION_ID]: causationId }
+                : {}),
+              [ATTR.CONTEXT_ID]: contextId,
+            },
+          },
+          this.parentOf(contextId, causationId, remoteParent),
+        );
+        this.exchangeSpans.set(`${exchangeId}:${contextId}`, span);
+        this.liveSpans.set(exchangeId, span);
+      },
+      immediate,
     );
   }
 
@@ -1026,29 +1082,21 @@ class TelemetryRun {
   private subscribeExchangeLifecycle(ctx: PluginContext): void {
     // Exchange started
     this.unsubscribers.push(
-      ctx.observe("route:exchange:started", ((payload: {
-        ts: string;
-        contextId: string;
-        details: {
-          routeId: string;
-          exchangeId: string;
-          correlationId: string;
-          causationId?: string;
-          remoteParent?: string;
-          principal?: PrincipalRef;
-        };
-      }) => {
-        const {
-          routeId,
-          exchangeId,
-          correlationId,
-          causationId,
-          remoteParent,
-          principal,
-        } = payload.details;
-        const key = `${exchangeId}:${payload.contextId}`;
-
-        // SQLite
+      ctx.observe("route:exchange:started", ((
+        payload: {
+          ts: string;
+          contextId: string;
+          details: {
+            routeId: string;
+            exchangeId: string;
+            correlationId: string;
+            causationId?: string;
+            principal?: PrincipalRef;
+          };
+        } & Sorted,
+      ) => {
+        const { routeId, exchangeId, correlationId, causationId, principal } =
+          payload.details;
         this.connection?.markLive(payload.contextId);
         this.sinkFor(payload)?.writeExchange(
           exchangeId,
@@ -1058,31 +1106,12 @@ class TelemetryRun {
           payload.ts,
           causationId,
           callerOf(principal),
+          payload[SORT_KEY],
         );
-
-        // OTel
-        if (this.tracer) {
-          const span = this.tracer.startSpan(
-            `exchange:${exchangeId}`,
-            {
-              attributes: {
-                [ATTR.SPAN_KIND]: SPAN_KIND.EXCHANGE,
-                [ATTR.ROUTE_ID]: routeId,
-                [ATTR.EXCHANGE_ID]: exchangeId,
-                [ATTR.CORRELATION_ID]: correlationId,
-                ...(causationId !== undefined
-                  ? { [ATTR.CAUSATION_ID]: causationId }
-                  : {}),
-                [ATTR.CONTEXT_ID]: payload.contextId,
-              },
-            },
-            this.parentOf(payload.contextId, causationId, remoteParent),
-          );
-          this.exchangeSpans.set(key, span);
-          this.liveSpans.set(exchangeId, span);
-        }
       }) as EventHandler<EventName>),
     );
+
+    this.unsubscribers.push(this.observeStarts(ctx));
 
     // Exchange re-stamped by `.correlate()`: the row and the span follow it.
     this.unsubscribers.push(

@@ -1,4 +1,3 @@
-import type { SqliteDatabase } from "../shared/sqlite/types.ts";
 import {
   cursorScope,
   decodeCursor,
@@ -11,7 +10,7 @@ import {
   oneOf,
   toExchangeRecord,
   type ExchangeRow,
-  type ExchangeShape,
+  type ExchangeStore,
 } from "./exchange-rows.ts";
 import type { TelemetryExchangeRecord } from "./exchange-types.ts";
 import {
@@ -24,6 +23,7 @@ import {
   type TelemetryJourneyRoute,
   type TelemetryJourneyStatus,
 } from "./journey-types.ts";
+import { sortKeyEnd, sortKeyOf } from "./sort-key.ts";
 import type { TelemetryPage } from "./page.ts";
 import { pageLimit } from "./query-values.ts";
 import {
@@ -39,9 +39,7 @@ import {
 const SCAN_ROWS = 1_000;
 
 /** The store as a read of its journeys needs it. */
-export interface JourneyStore {
-  readonly db: SqliteDatabase;
-  readonly shape: ExchangeShape;
+export interface JourneyStore extends ExchangeStore {
   /**
    * Whether a context is running; undefined when this process cannot tell,
    * so an unfinished run is taken to be alive.
@@ -51,7 +49,7 @@ export interface JourneyStore {
   readonly closed: () => boolean;
 }
 
-/** An exchange row by its place in the list: newest first, `row` breaking a tie. */
+/** An exchange row by its sort key: newest first, `row` breaking a tie. */
 interface Candidate {
   readonly at: string;
   readonly row: number;
@@ -88,10 +86,11 @@ async function loadJourney(
   correlationId: string,
   turn: Turn,
 ): Promise<LoadedJourney | "closed" | null> {
+  const sortKey = sortKeyOf("exchanges", store.shape.sortKeys.exchanges);
   const rows = store.db.prepare(
-    `SELECT rowid AS row, ${exchangeColumns(store.shape)} FROM exchanges
-     WHERE correlation_id = ? AND started_at >= ? AND (started_at, rowid) > (?, ?)
-     ORDER BY started_at, rowid LIMIT ?`,
+    `SELECT rowid AS row, ${sortKey} AS at, ${exchangeColumns(store.shape)} FROM exchanges
+     WHERE correlation_id = ? AND ${sortKey} >= ? AND (${sortKey}, rowid) > (?, ?)
+     ORDER BY ${sortKey}, rowid LIMIT ?`,
   );
   const folded = new Map<string, Folded>();
   const size = new SliceSize();
@@ -101,14 +100,20 @@ async function loadJourney(
     const slice = size.run(
       (limit) =>
         rows.all(correlationId, after.at, after.at, after.row, limit) as Array<
-          ExchangeRow & { readonly row: number }
+          ExchangeRow & Position
         >,
     );
-    for (const { row, ...columns } of slice) {
-      const latest = toExchangeRecord(columns);
-      const held = folded.get(latest.id);
-      folded.set(latest.id, { first: held?.first ?? latest, latest });
-      after = { at: latest.startedAt, row };
+    for (const { at, row, ...columns } of slice) {
+      const record = toExchangeRecord(columns);
+      const { first, latest } = folded.get(record.id) ?? {
+        first: record,
+        latest: record,
+      };
+      folded.set(record.id, {
+        first: isLaterRun(record, first) ? first : record,
+        latest: isLaterRun(record, latest) ? record : latest,
+      });
+      after = { at, row };
     }
     if (slice.length < asked) break;
     await turn.yieldWhenDue();
@@ -145,6 +150,27 @@ const RUNNING: ReadonlySet<TelemetryJourneyExchangeStatus> = new Set([
   "resumed",
   "deferred",
 ]);
+
+/**
+ * Whether `row` is of a later run than `held`, where one exchange has a row
+ * in each context it ran in. What the rows say comes first: a parked or
+ * resumed run came before the one that ended, and a resumed one before any
+ * other. Then their times decide, not their places in a list, which the
+ * latest time a context had seen can move.
+ */
+export function isLaterRun(
+  row: Pick<TelemetryExchangeRecord, "status" | "startedAt">,
+  held: Pick<TelemetryExchangeRecord, "status" | "startedAt">,
+): boolean {
+  const stage = stageOf(row) - stageOf(held);
+  return stage === 0 ? row.startedAt >= held.startedAt : stage > 0;
+}
+
+function stageOf({ status }: Pick<TelemetryExchangeRecord, "status">): number {
+  if (status === "resumed") return 0;
+  return RUNNING.has(status) ? 1 : 2;
+}
+
 const FAILED: ReadonlySet<TelemetryJourneyExchangeStatus> = new Set([
   "failed",
   "refused",
@@ -237,12 +263,14 @@ export async function readJourneys(
       ? undefined
       : oneOf("status", query.status, TELEMETRY_JOURNEY_STATUSES);
   const scope = journeyScope(query);
-  const start = startOf(query, scope);
+  const start = startOf(store, query, scope);
   const next = candidates(store, query.correlationIds, start);
+  const sortKey = sortKeyOf("exchanges", store.shape.sortKeys.exchanges);
   const newer = store.db.prepare(
     `SELECT 1 FROM exchanges
-     WHERE correlation_id = ? AND started_at < ? AND started_at >= ?
-       AND (started_at, rowid) > (?, ?) LIMIT 1`,
+     WHERE correlation_id = ? AND ${sortKey} >= ?
+       AND (${sortKey}, rowid) > (?, ?)
+       AND +started_at < ? AND +started_at >= ? AND +rowid <= ? LIMIT 1`,
   );
 
   const turn = new Turn();
@@ -260,7 +288,10 @@ export async function readJourneys(
       // A row newer than this one put the journey on an earlier page.
       if (
         !met.has(correlationId) &&
-        !newer.get(correlationId, start.to, at.at, at.at, at.row)
+        !newer.get(
+          ...[correlationId, at.at, at.at, at.row],
+          ...[start.to, start.from, start.lastRow],
+        )
       ) {
         const journey = await loadJourney(store, correlationId, turn);
         if (journey === "closed") return { items, next: cursorAt(before) };
@@ -280,43 +311,51 @@ export async function readJourneys(
   }
 
   function cursorAt({ at, row }: Position): string {
-    return encodeCursor(JSON.stringify([start.from, start.to, at, row]), scope);
+    return encodeCursor(
+      JSON.stringify([start.from, start.to, start.lastRow, at, row]),
+      scope,
+    );
   }
 }
 
 /** Reads the exchanges below a position, newest first; empty at the end of the range. */
 function candidates(
-  { db }: JourneyStore,
+  { db, shape }: JourneyStore,
   correlationIds: readonly string[] | undefined,
-  { from, to }: Start,
+  { from, to, lastRow }: Start,
 ): (below: Position) => readonly Candidate[] {
+  const sortKey = sortKeyOf("exchanges", shape.sortKeys.exchanges);
   if (correlationIds !== undefined) {
     const newest = db.prepare(
-      `SELECT started_at AS at, rowid AS row, correlation_id AS correlationId
+      `SELECT ${sortKey} AS at, rowid AS row, correlation_id AS correlationId
        FROM exchanges WHERE rowid IN (
          SELECT (SELECT rowid FROM exchanges
-                 WHERE correlation_id = value AND started_at >= ? AND started_at < ?
-                 ORDER BY started_at DESC, rowid DESC LIMIT 1)
+                 WHERE correlation_id = value AND +started_at >= ? AND +started_at < ?
+                   AND +rowid <= ?
+                 ORDER BY ${sortKey} DESC, rowid DESC LIMIT 1)
          FROM json_each(?))
-         AND (started_at, rowid) < (?, ?)
-       ORDER BY started_at DESC, rowid DESC LIMIT ${SCAN_ROWS}`,
+         AND (${sortKey}, rowid) < (?, ?)
+       ORDER BY ${sortKey} DESC, rowid DESC LIMIT ${SCAN_ROWS}`,
     );
     const ids = JSON.stringify(correlationIds);
-    return ({ at, row }) => newest.all(from, to, ids, at, row) as Candidate[];
+    return ({ at, row }) =>
+      newest.all(from, to, lastRow, ids, at, row) as Candidate[];
   }
   const rows = db.prepare(
-    `SELECT started_at AS at, rowid AS row, correlation_id AS correlationId
+    `SELECT ${sortKey} AS at, rowid AS row, correlation_id AS correlationId
      FROM exchanges
-     WHERE started_at >= ? AND started_at <= ? AND (started_at, rowid) < (?, ?)
-     ORDER BY started_at DESC, rowid DESC LIMIT ${SCAN_ROWS}`,
+     WHERE ${sortKey} >= ? AND ${sortKey} <= ? AND (${sortKey}, rowid) < (?, ?)
+       AND +started_at >= ? AND +started_at < ? AND +rowid <= ?
+     ORDER BY ${sortKey} DESC, rowid DESC LIMIT ${SCAN_ROWS}`,
   );
-  return ({ at, row }) => rows.all(from, at, at, row) as Candidate[];
+  return ({ at, row }) =>
+    rows.all(from, at, at, row, from, to, lastRow) as Candidate[];
 }
 
 /** The result set a journey cursor pages. */
 function journeyScope(query: TelemetryJourneyQuery): CursorScope {
   return cursorScope(
-    "telemetry.journeys",
+    "telemetry.journeys@2",
     query.status === undefined ? undefined : JSON.stringify(query.status),
     query.from,
     query.to,
@@ -330,6 +369,11 @@ function journeyScope(query: TelemetryJourneyQuery): CursorScope {
 interface Start {
   readonly from: string;
   readonly to: string;
+  /**
+   * The last row there was at the first page. A row written since can belong
+   * anywhere in the list, and would hide its journey from the pages to come.
+   */
+  readonly lastRow: number;
   readonly position: Position;
 }
 
@@ -339,10 +383,18 @@ interface Start {
  *
  * @throws RC5059 when the cursor is malformed or from another query
  */
-function startOf(query: TelemetryJourneyQuery, scope: CursorScope): Start {
+function startOf(
+  { db, shape }: JourneyStore,
+  query: TelemetryJourneyQuery,
+  scope: CursorScope,
+): Start {
   if (query.cursor === undefined) {
     const range = readRange(query, query.correlationIds !== undefined);
-    return { ...range, position: { at: range.to, row: 0 } };
+    const at = sortKeyEnd(db, "exchanges", shape.sortKeys.exchanges, range);
+    const { lastRow } = db
+      .prepare("SELECT COALESCE(MAX(rowid), 0) AS lastRow FROM exchanges")
+      .get() as { lastRow: number };
+    return { ...range, lastRow, position: { at, row: 0 } };
   }
   let key: unknown;
   try {
@@ -351,15 +403,21 @@ function startOf(query: TelemetryJourneyQuery, scope: CursorScope): Start {
     if (error instanceof SyntaxError) malformedCursor();
     throw error;
   }
-  if (!Array.isArray(key) || key.length !== 4) malformedCursor();
-  const [from, to, at, row] = key as unknown[];
+  if (!Array.isArray(key) || key.length !== 5) malformedCursor();
+  const [from, to, lastRow, at, row] = key as unknown[];
   if (
     typeof from !== "string" ||
     typeof to !== "string" ||
     typeof at !== "string" ||
+    !Number.isInteger(lastRow) ||
     !Number.isInteger(row)
   ) {
     malformedCursor();
   }
-  return { from, to, position: { at, row: row as number } };
+  return {
+    from,
+    to,
+    lastRow: lastRow as number,
+    position: { at, row: row as number },
+  };
 }

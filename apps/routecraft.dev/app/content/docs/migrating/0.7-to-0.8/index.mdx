@@ -718,6 +718,12 @@ The store's exchange row gains the caller (`principal`), the exchange's `tags`, 
 
 The store also keeps the application's log lines from `info` up, for 14 days, whatever level the logger prints. An application with a logger of its own repeats the paths that logger redacts in `telemetry.sqlite.logs.redact`, since they cannot be read; `logs: { level: 'silent' }` stores no lines. While lines are stored, `isLevelEnabled('info')` answers `true` on a logger that prints `warn`. See [log lines](/docs/introduction/monitoring#log-lines).
 
+### Lists are in the order things happened
+
+`records()`, `exchanges()` and `journeys()` order the rows of one context by the order they were written in, no longer by the clock alone. The first open by a writer adds a `sort_key` column to `events`, `logs` and `exchanges` and replaces the indexes these lists use, which takes about two seconds for a store of 500 MB and makes the file about a fifth larger. A cursor from before the upgrade is refused with [`RC5059`](/docs/reference/errors#rc-5059), so start again from the first page.
+
+An event emitted from inside an event handler is now delivered after the current one, where 0.7 delivered it at once, in the middle. A handler that emitted and then read what another handler had done with it has to wait for that event instead. One such burst holds at most 10,000 events; the rest is dropped with an error in the log. See [event payload](/docs/reference/events#event-payload).
+
 ## 30. HTTP routes match by specificity \{#30-http-specificity}
 
 An `http()` request that several routes on one mount match, with the same method, goes to the most specific pattern: a literal segment beats a `:param`, which beats a `*rest` segment. 0.7 sent it to the route registered first, so `/orders/:id` registered before `/orders/new` took `GET /orders/new`; 0.8 sends it to `/orders/new`. A project whose routes never overlap is unaffected.

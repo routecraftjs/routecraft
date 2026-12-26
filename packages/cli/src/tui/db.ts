@@ -403,27 +403,9 @@ export class TelemetryDb {
     }
     if (meta.length === 0) return [];
 
-    // One id can hold a row per context after a restart, so read pages
-    // until every id has its newest row rather than stopping at a row count.
-    const foundById = new Map<string, TelemetryExchangeRecord>();
-    const ids = meta.map((m) => m.exchangeId);
-    let cursor: string | undefined;
-    do {
-      const page = this.reader.exchanges({
-        ids,
-        limit: ids.length,
-        total: false,
-        ...cursorOf(cursor),
-      });
-      for (const row of page.items) {
-        if (!foundById.has(row.id)) foundById.set(row.id, row);
-      }
-      cursor = page.next;
-    } while (cursor !== undefined && foundById.size < ids.length);
-
     return meta.map(
       (m) =>
-        foundById.get(m.exchangeId) ?? {
+        this.reader.exchange(m.exchangeId) ?? {
           id: m.exchangeId,
           routeId: m.routeId,
           contextId: "",

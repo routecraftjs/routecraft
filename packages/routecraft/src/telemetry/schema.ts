@@ -1,4 +1,5 @@
 import { TERMINAL_EXCHANGE_EVENTS } from "../exchange.ts";
+import { movedBackIndex, sortKeyOf } from "./sort-key.ts";
 import type { DeferralOutcome } from "../kernel/continuation/types.ts";
 
 /**
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS events (
   exchange_id TEXT,
   correlation_id TEXT,
   causation_id TEXT,
+  sort_key TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 )`;
 
@@ -60,6 +62,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   error_code TEXT,
   error_step INTEGER,
   error_attempt INTEGER,
+  sort_key TEXT,
   PRIMARY KEY (id, context_id)
 )`;
 
@@ -71,13 +74,26 @@ CREATE INDEX IF NOT EXISTS idx_events_event_name ON events(event_name)`;
 export const CREATE_EVENTS_CONTEXT_ID_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_events_context_id ON events(context_id)`;
 
+/** What the lists of each table are ordered by. */
+const EXCHANGE_ORDER = sortKeyOf("exchanges");
+const EVENT_ORDER = sortKeyOf("events");
+const LOG_ORDER = sortKeyOf("logs");
+
 /**
- * Index on exchanges by status and start, for the newest of one status. It
- * carries the route so the counts per route read no row, and replaces an
- * earlier index on the status alone.
+ * Index on exchanges in list order. It carries the start, which a time range
+ * is checked against.
+ */
+export const CREATE_EXCHANGES_ORDER_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_exchanges_order ON exchanges(${EXCHANGE_ORDER}, started_at)`;
+
+/**
+ * Index on exchanges by status in list order, for the newest of one status.
+ * It carries the route so the counts per route read no row, and replaces two
+ * earlier indexes.
  */
 export const CREATE_EXCHANGES_STATUS_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_status_started ON exchanges(status, started_at, route_id);
+CREATE INDEX IF NOT EXISTS idx_exchanges_status_order ON exchanges(status, ${EXCHANGE_ORDER}, route_id, started_at);
+DROP INDEX IF EXISTS idx_exchanges_status_started;
 DROP INDEX IF EXISTS idx_exchanges_status`;
 
 /** Index on exchanges.started_at for time-bucketed queries. */
@@ -85,21 +101,24 @@ export const CREATE_EXCHANGES_STARTED_AT_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_started_at ON exchanges(started_at)`;
 
 /**
- * Index on exchanges by route and start. It carries the status, so a route's
- * failures are found without reading its other rows, and replaces two earlier
+ * Indexes on exchanges by route. In list order it carries the status and the
+ * start, so a route's failures in a time range are found without reading its
+ * other rows; by start it serves a route's traffic. They replace two earlier
  * indexes that led with the route.
  */
-export const CREATE_EXCHANGES_ROUTE_STARTED_INDEX = `
+export const CREATE_EXCHANGES_ROUTE_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_exchanges_route_order ON exchanges(route_id, ${EXCHANGE_ORDER}, status, started_at);
 CREATE INDEX IF NOT EXISTS idx_exchanges_route_started_status ON exchanges(route_id, started_at, status);
 DROP INDEX IF EXISTS idx_exchanges_route_started;
 DROP INDEX IF EXISTS idx_exchanges_route_id`;
 
 /**
- * Index on exchanges by correlation id and start, for reading a journey in
- * order. It replaces an earlier index on the id alone.
+ * Index on exchanges by correlation id, for reading a journey in order. It
+ * replaces two earlier indexes.
  */
 export const CREATE_EXCHANGES_CORRELATION_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_journey ON exchanges(correlation_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_exchanges_journey_order ON exchanges(correlation_id, ${EXCHANGE_ORDER});
+DROP INDEX IF EXISTS idx_exchanges_journey;
 DROP INDEX IF EXISTS idx_exchanges_correlation_id`;
 
 /**
@@ -128,12 +147,17 @@ export const CREATE_EVENTS_EXCHANGE_ID_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_events_trace ON events(exchange_id, context_id, timestamp);
 DROP INDEX IF EXISTS idx_events_exchange_id`;
 
+/** Index on events in list order. */
+export const CREATE_EVENTS_ORDER_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_events_order ON events(${EVENT_ORDER})`;
+
 /**
- * Index on events by correlation id and time, for reading a journey in order.
- * It replaces an earlier index on the id alone.
+ * Index on events by correlation id, for reading a journey in order. It
+ * replaces two earlier indexes.
  */
 export const CREATE_EVENTS_CORRELATION_ID_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_events_journey ON events(correlation_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_events_journey_order ON events(correlation_id, ${EVENT_ORDER});
+DROP INDEX IF EXISTS idx_events_journey;
 DROP INDEX IF EXISTS idx_events_correlation_id`;
 
 /** Create the exchange_snapshots table for storing exchange headers and body. */
@@ -166,20 +190,27 @@ CREATE TABLE IF NOT EXISTS logs (
   exchange_id TEXT,
   correlation_id TEXT,
   trace_id TEXT,
-  span_id TEXT
+  span_id TEXT,
+  sort_key TEXT
 )`;
 
-/** Index on logs.timestamp, for time-range reads and age retention. */
+/** Index on logs.timestamp, for age retention. */
 export const CREATE_LOGS_TIMESTAMP_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs(timestamp)`;
 
-/** Index on logs by exchange and time, for the lines of one exchange. */
-export const CREATE_LOGS_EXCHANGE_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_logs_exchange_id ON logs(exchange_id, timestamp) WHERE exchange_id IS NOT NULL`;
+/** Index on logs in list order. */
+export const CREATE_LOGS_ORDER_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_logs_order ON logs(${LOG_ORDER})`;
 
-/** Index on logs by correlation id and time, for the lines of one journey. */
+/** Index on the lines of one exchange in list order; it replaces one by time. */
+export const CREATE_LOGS_EXCHANGE_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_logs_exchange_order ON logs(exchange_id, ${LOG_ORDER}) WHERE exchange_id IS NOT NULL;
+DROP INDEX IF EXISTS idx_logs_exchange_id`;
+
+/** Index on the lines of one journey in list order; it replaces one by time. */
 export const CREATE_LOGS_CORRELATION_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_logs_correlation_id ON logs(correlation_id, timestamp) WHERE correlation_id IS NOT NULL`;
+CREATE INDEX IF NOT EXISTS idx_logs_journey_order ON logs(correlation_id, ${LOG_ORDER}) WHERE correlation_id IS NOT NULL;
+DROP INDEX IF EXISTS idx_logs_correlation_id`;
 
 /**
  * Create the rollups table: one row per instrument, label set, resolution
@@ -216,13 +247,13 @@ export const CREATE_EVENTS_TIMESTAMP_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp)`;
 
 /**
- * An index for one filter whose column can be empty: in time order, with the
- * status, over the rows that have a value. It replaces an earlier index
- * without the time.
+ * An index for one filter whose column can be empty: in list order, with the
+ * status, over the rows that have a value. It replaces two earlier indexes.
  */
 const sparseIndex = (name: string, column: string): string => `
-CREATE INDEX IF NOT EXISTS idx_exchanges_${name}_started ON exchanges(${column}, started_at, status)
+CREATE INDEX IF NOT EXISTS idx_exchanges_${name}_order ON exchanges(${column}, ${EXCHANGE_ORDER}, status)
   WHERE ${column} IS NOT NULL;
+DROP INDEX IF EXISTS idx_exchanges_${name}_started;
 DROP INDEX IF EXISTS idx_exchanges_${name}`;
 
 /** Index for the principal filter. */
@@ -233,11 +264,12 @@ export const CREATE_EXCHANGES_PRINCIPAL_INDEX = sparseIndex(
 
 /**
  * Index for one person's runs on one route. The principal index serves the
- * person alone: it reads their runs on every route in time order.
+ * person alone: it reads their runs on every route in list order.
  */
 export const CREATE_EXCHANGES_PRINCIPAL_ROUTE_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_exchanges_principal_route_started ON exchanges(principal_subject, route_id, started_at, status)
-  WHERE principal_subject IS NOT NULL`;
+CREATE INDEX IF NOT EXISTS idx_exchanges_principal_route_order ON exchanges(principal_subject, route_id, ${EXCHANGE_ORDER}, status)
+  WHERE principal_subject IS NOT NULL;
+DROP INDEX IF EXISTS idx_exchanges_principal_route_started`;
 
 /** Index for the actor filter. */
 export const CREATE_EXCHANGES_ACTOR_INDEX = sparseIndex(
@@ -409,6 +441,9 @@ export const ADDED_COLUMNS: ReadonlyArray<{
   },
   { table: "exchanges", column: "error_step", definition: "INTEGER" },
   { table: "exchanges", column: "error_attempt", definition: "INTEGER" },
+  { table: "events", column: "sort_key", definition: "TEXT" },
+  { table: "logs", column: "sort_key", definition: "TEXT" },
+  { table: "exchanges", column: "sort_key", definition: "TEXT" },
 ];
 
 /** DDL that depends on an added column, run after the columns are in place. */
@@ -423,6 +458,17 @@ export const POST_MIGRATION_DDL = [
   CREATE_EXCHANGES_ERROR_CODE_INDEX,
   CREATE_EXCHANGES_DEFERRAL_INDEX,
   CREATE_SNAPSHOTS_CAPTURED_INDEX,
+  CREATE_EXCHANGES_ORDER_INDEX,
+  CREATE_EXCHANGES_STATUS_INDEX,
+  CREATE_EXCHANGES_ROUTE_INDEX,
+  CREATE_EXCHANGES_CORRELATION_INDEX,
+  CREATE_EVENTS_ORDER_INDEX,
+  CREATE_LOGS_ORDER_INDEX,
+  CREATE_LOGS_EXCHANGE_INDEX,
+  CREATE_LOGS_CORRELATION_INDEX,
+  movedBackIndex("events"),
+  movedBackIndex("logs"),
+  movedBackIndex("exchanges"),
 ] as const;
 
 /** All DDL statements in execution order. */
@@ -433,10 +479,7 @@ export const ALL_DDL = [
   CREATE_EVENTS_EVENT_NAME_INDEX,
   CREATE_EVENTS_CONTEXT_ID_INDEX,
   CREATE_EVENTS_TIMESTAMP_INDEX,
-  CREATE_EXCHANGES_STATUS_INDEX,
   CREATE_EXCHANGES_STARTED_AT_INDEX,
-  CREATE_EXCHANGES_ROUTE_STARTED_INDEX,
-  CREATE_EXCHANGES_CORRELATION_INDEX,
   CREATE_EXCHANGE_SNAPSHOTS_TABLE,
   CREATE_EXCHANGE_TAGS_TABLE,
   CREATE_EXCHANGE_TAGS_EXCHANGE_INDEX,
@@ -444,6 +487,4 @@ export const ALL_DDL = [
   CREATE_ROLLUPS_AGE_INDEX,
   CREATE_LOGS_TABLE,
   CREATE_LOGS_TIMESTAMP_INDEX,
-  CREATE_LOGS_EXCHANGE_INDEX,
-  CREATE_LOGS_CORRELATION_INDEX,
 ] as const;

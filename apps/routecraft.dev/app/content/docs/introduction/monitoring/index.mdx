@@ -185,6 +185,8 @@ Lines are written in the background, up to a second after they are logged. A lin
 
 `openTelemetryReader()` opens the store read-only and answers typed queries; it never creates the file, a table or an index, and works on a store an earlier version wrote. Lists come in pages: pass `next` back as `cursor` for the following page, under the same filter; a cursor replayed under another filter, or a garbled one, is refused with `RC5059`, and a missing file is `RC5014`. The first page of `exchanges()` also counts every match as `total`, which on a large store is nearly all that page costs; `total: false` leaves it out. Inside the application the telemetry plugin provides the same queries through the `TELEMETRY` port, without `close`, since the plugin owns the connection; its `reader` is `undefined` while the SQLite sink is off.
 
+`records()`, `exchanges()` and `journeys()` list what one context wrote in the order it happened, also when several rows share a millisecond or the clock was set back in between. Each row still shows the time the clock gave, and `from` and `to` select by that time. Rows of different contexts are placed by the latest time their context had seen, which is the time they show unless its clock was set back: until the clock catches up, the rows of that context stand above newer rows of a context started since. Rows an earlier version wrote are placed by their time.
+
 ```ts
 import { openTelemetryReader } from '@routecraft/routecraft'
 

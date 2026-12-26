@@ -16,6 +16,7 @@ import {
   parseSearch,
   type SearchTerm,
 } from "./record-search.ts";
+import { sortKeyEnd, sortKeyOf, type SortKeyShape } from "./sort-key.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 import {
   betweenSlices,
@@ -35,10 +36,13 @@ const FAILED_EVENT_SQL =
 type RecordKind = TelemetryRecord["kind"];
 
 /** Where the read of one table stands: every row sorting below it is unread. */
-type Position = readonly [timestamp: string, id: number];
+type Position = readonly [sortKey: string, id: number];
 
 /** Sorts before every stored row, so nothing is unread. */
 const END: Position = ["", 0];
+
+const tableOf = (kind: RecordKind): "logs" | "events" =>
+  kind === "log" ? "logs" : "events";
 
 /** The store as a read of its records needs it. */
 export interface RecordStore {
@@ -47,6 +51,7 @@ export interface RecordStore {
   readonly kinds: readonly RecordKind[];
   /** The event's id column, or the expression that reads it from an old store. */
   readonly eventIdColumn: (id: "exchange" | "correlation") => string;
+  readonly sortKeys: SortKeyShape;
   /** Whether the connection was closed while the read let other work run. */
   readonly closed: () => boolean;
 }
@@ -54,7 +59,15 @@ export interface RecordStore {
 interface Filter {
   readonly query: TelemetryRecordQuery;
   readonly terms: readonly SearchTerm[];
+  /** The time range, `to` exclusive. */
   readonly from: string;
+  readonly to: string;
+}
+
+/** A matching record and its place in the list. */
+interface Found {
+  readonly record: TelemetryRecord;
+  readonly position: Position;
 }
 
 interface StoredRecord extends Omit<
@@ -63,6 +76,7 @@ interface StoredRecord extends Omit<
 > {
   readonly level: LogLevel | null;
   readonly text: string;
+  readonly sortKey: string;
 }
 
 interface Condition {
@@ -73,7 +87,7 @@ interface Condition {
 /**
  * What a slice scans: the rows of any of these conditions, each answered by
  * an index of its own. A journey is two of them, because no single index
- * orders `exchange = ? OR correlation = ?` by time.
+ * orders `exchange = ? OR correlation = ?` in list order.
  */
 function scanBranches(
   { query }: Filter,
@@ -98,10 +112,12 @@ function scanBranches(
  */
 function rowConditions(
   kind: RecordKind,
-  { query, terms }: Filter,
+  { query, terms, from, to }: Filter,
 ): Condition[] {
   const isLog = kind === "log";
-  const conditions: Condition[] = [];
+  const conditions: Condition[] = [
+    { sql: "+timestamp >= ? AND +timestamp < ?", params: [from, to] },
+  ];
   if (query.level !== undefined) {
     const lowest = SEVERITY_NUMBERS[query.level];
     if (isLog) {
@@ -147,7 +163,7 @@ function rowConditions(
  */
 class RecordSource {
   /** Matching records read and not yet handed out. */
-  readonly #found: TelemetryRecord[] = [];
+  readonly #found: Found[] = [];
   readonly #edge: (position: Position, rows: number) => Position;
   readonly #scan: (from: Position, below: Position) => StoredRecord[];
   readonly #filter: Filter;
@@ -169,10 +185,10 @@ class RecordSource {
       : store.eventIdColumn("correlation");
     const branches = scanBranches(filter, exchange, correlation);
     const matched = rowConditions(kind, filter);
-    const table = isLog ? "logs" : "events";
-    const range =
-      "timestamp >= ? AND timestamp <= ? AND (timestamp, id) < (?, ?)";
-    const newestFirst = "ORDER BY timestamp DESC, id DESC";
+    const table = tableOf(kind);
+    const sortKey = sortKeyOf(table, store.sortKeys[table]);
+    const range = `${sortKey} >= ? AND ${sortKey} <= ? AND (${sortKey}, id) < (?, ?)`;
+    const newestFirst = "ORDER BY sortKey DESC, id DESC";
     const columns = isLog
       ? `severity_text AS level, body, attributes AS text, route_id AS routeId,
          trace_id AS traceId, span_id AS spanId`
@@ -182,39 +198,41 @@ class RecordSource {
     const edge = store.db.prepare(
       `${branches
         .map(
-          ({ sql }) => `SELECT * FROM (SELECT timestamp, id FROM ${table}
+          ({
+            sql,
+          }) => `SELECT * FROM (SELECT ${sortKey} AS sortKey, id FROM ${table}
          WHERE ${range}${sql} ${newestFirst} LIMIT ?)`,
         )
         .join(" UNION ")} ${newestFirst} LIMIT 1 OFFSET ?`,
     );
-    this.#edge = ([timestamp, id], rows) => {
+    this.#edge = ([below, id], rows) => {
       const row = edge.get(
         ...branches.flatMap(({ params }) => [
-          ...[filter.from, timestamp, timestamp, id],
+          ...[filter.from, below, below, id],
           ...params,
           rows,
         ]),
         rows - 1,
-      ) as { timestamp: string; id: number } | null | undefined;
-      return row ? [row.timestamp, row.id] : END;
+      ) as { sortKey: string; id: number } | null | undefined;
+      return row ? [row.sortKey, row.id] : END;
     };
     const scan = store.db.prepare(
-      `SELECT id, timestamp, context_id AS contextId, ${exchange} AS exchangeId,
+      `SELECT ${sortKey} AS sortKey, id, timestamp, context_id AS contextId, ${exchange} AS exchangeId,
          ${correlation} AS correlationId, ${columns}
        FROM ${table}
        WHERE id IN (${branches
          .map(
            ({ sql }) => `SELECT id FROM ${table}
-         WHERE ${range} AND (timestamp, id) >= (?, ?)${sql}`,
+         WHERE ${range} AND (${sortKey}, id) >= (?, ?)${sql}`,
          )
          .join(" UNION ")})${matched.map(({ sql }) => ` AND ${sql}`).join("")}
        ${newestFirst}`,
     );
-    this.#scan = (from, [timestamp, id]) =>
+    this.#scan = (from, [below, id]) =>
       scan.all(
         ...branches.flatMap(({ params }) => [
           from[0] > filter.from ? from[0] : filter.from,
-          ...[timestamp, timestamp, id, ...from],
+          ...[below, below, id, ...from],
           ...params,
         ]),
         ...matched.flatMap(({ params }) => params),
@@ -224,7 +242,7 @@ class RecordSource {
   /** The newest place an unread or a held record can be. */
   get head(): Position {
     const next = this.#found[0];
-    return next === undefined ? this.#position : [next.timestamp, next.id];
+    return next === undefined ? this.#position : next.position;
   }
 
   /** Whether the newest record is known, or there is none left. */
@@ -239,11 +257,13 @@ class RecordSource {
   /** Where a later read continues without missing a held record. */
   get resumeAt(): Position {
     const next = this.#found[0];
-    return next === undefined ? this.#position : [next.timestamp, next.id + 1];
+    if (next === undefined) return this.#position;
+    const [sortKey, id] = next.position;
+    return [sortKey, id + 1];
   }
 
   take(): TelemetryRecord | undefined {
-    return this.#found.shift();
+    return this.#found.shift()?.record;
   }
 
   /** Scan the next rows and keep the matching ones. */
@@ -256,17 +276,22 @@ class RecordSource {
     // The edge is found first and the scan bounded by it, so a row written
     // between the two statements cannot fall outside both slices.
     const edge = this.#edge(below, rows);
-    for (const row of this.#scan(edge, below)) {
+    for (const { sortKey, ...row } of this.#scan(edge, below)) {
       const record = recordOf(this.kind, row);
       const { routeId } = this.#filter.query;
       if (routeId !== undefined && record.routeId !== routeId) continue;
-      if (matchesSearch(record, this.#filter.terms)) this.#found.push(record);
+      if (matchesSearch(record, this.#filter.terms)) {
+        this.#found.push({ record, position: [sortKey, row.id] });
+      }
     }
     this.#position = edge;
   }
 }
 
-function recordOf(kind: RecordKind, row: StoredRecord): TelemetryRecord {
+function recordOf(
+  kind: RecordKind,
+  row: Omit<StoredRecord, "sortKey">,
+): TelemetryRecord {
   const { level: stored, text, ...rest } = row;
   const attributes = attributesOf(text);
   const level: LogLevel =
@@ -306,14 +331,17 @@ function routeOf(details: Record<string, unknown>): string | null {
   return typeof named === "string" ? named : null;
 }
 
-/** Whether `a` comes before `b` in the list: newer, else a log line before an event. */
+/**
+ * Whether `a` comes before `b` in the list: newer, else a log line before an
+ * event. Only rows without a sort key of their own can stand level.
+ */
 function precedes(a: RecordSource, b: RecordSource): boolean {
   const [newer, older] = [a.head[0], b.head[0]];
   return newer === older ? a.kind === "log" : newer > older;
 }
 
 /**
- * Read a page of log lines and events merged by time.
+ * Read a page of log lines and events merged in the order they happened.
  *
  * @throws RC5059 when the search or the cursor is not valid
  * @throws RC5003 when a time or the level is not valid
@@ -335,8 +363,8 @@ export async function readRecords(
   }
   const terms = parseSearch(query.search ?? "");
   const scope = recordScope(query);
-  const start = startOf(query, scope);
-  const filter: Filter = { query, terms, from: start.from };
+  const start = startOf(store, query, scope);
+  const filter: Filter = { query, terms, from: start.from, to: start.to };
   const sources = store.kinds
     .filter((kind) => query.kind === undefined || query.kind === kind)
     .map((kind) => new RecordSource(store, kind, filter, start[kind]));
@@ -362,14 +390,14 @@ export async function readRecords(
   if (sources.every((source) => source.done)) return { items };
   const resumeAt = (kind: RecordKind): Position =>
     sources.find((source) => source.kind === kind)?.resumeAt ?? END;
-  const key = [start.from, ...resumeAt("log"), ...resumeAt("event")];
+  const key = [start.from, start.to, ...resumeAt("log"), ...resumeAt("event")];
   return { items, next: encodeCursor(JSON.stringify(key), scope) };
 }
 
 /** The result set a record cursor pages. */
 function recordScope(query: TelemetryRecordQuery): CursorScope {
   return cursorScope(
-    "telemetry.records",
+    "telemetry.records@2",
     query.search,
     query.kind,
     query.level,
@@ -381,22 +409,31 @@ function recordScope(query: TelemetryRecordQuery): CursorScope {
   );
 }
 
-/** Where a read begins in each table, and the oldest time it goes back to. */
-type Start = Readonly<Record<RecordKind, Position>> & { readonly from: string };
+/** Where a read begins in each table, and its time range. */
+type Start = Readonly<Record<RecordKind, Position>> &
+  Pick<Filter, "from" | "to">;
 
 /**
- * A cursor carries the start of the first page's range, so a default range
- * does not move while its pages are read.
+ * A cursor carries the first page's range, so a default range does not move while its pages are read.
  *
  * @throws RC5059 when the cursor is malformed or from another query
  */
-function startOf(query: TelemetryRecordQuery, scope: CursorScope): Start {
+function startOf(
+  { db, kinds, sortKeys }: RecordStore,
+  query: TelemetryRecordQuery,
+  scope: CursorScope,
+): Start {
   if (query.cursor === undefined) {
-    const { from, to } = readRange(
+    const range = readRange(
       query,
       query.exchangeId !== undefined || query.correlationId !== undefined,
     );
-    return { from, log: [to, 0], event: [to, 0] };
+    const end = (kind: RecordKind): Position => {
+      if (!kinds.includes(kind)) return END;
+      const table = tableOf(kind);
+      return [sortKeyEnd(db, table, sortKeys[table], range), 0];
+    };
+    return { ...range, log: end("log"), event: end("event") };
   }
   let key: unknown;
   try {
@@ -405,22 +442,24 @@ function startOf(query: TelemetryRecordQuery, scope: CursorScope): Start {
     if (error instanceof SyntaxError) malformedCursor();
     throw error;
   }
-  if (!Array.isArray(key) || key.length !== 5) malformedCursor();
-  const [from, logTime, logId, eventTime, eventId] = key as unknown[];
+  if (!Array.isArray(key) || key.length !== 6) malformedCursor();
+  const [from, to, logKey, logId, eventKey, eventId] = key as unknown[];
   if (
     typeof from !== "string" ||
-    typeof logTime !== "string" ||
-    typeof eventTime !== "string" ||
+    typeof to !== "string" ||
+    typeof logKey !== "string" ||
+    typeof eventKey !== "string" ||
     !Number.isInteger(logId) ||
     !Number.isInteger(eventId)
   ) {
     malformedCursor();
   }
-  const position = (timestamp: string, id: number): Position =>
-    timestamp === "" ? END : [timestamp, id];
+  const position = (sortKey: string, id: number): Position =>
+    sortKey === "" ? END : [sortKey, id];
   return {
     from,
-    log: position(logTime, logId as number),
-    event: position(eventTime, eventId as number),
+    to,
+    log: position(logKey, logId as number),
+    event: position(eventKey, eventId as number),
   };
 }
