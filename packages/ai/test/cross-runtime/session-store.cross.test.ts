@@ -1,7 +1,11 @@
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  resolveSqliteDriver,
+  type SqliteDatabaseConstructor,
+} from "@routecraft/routecraft";
 import { SqliteSessionStore } from "../../src/agent/session/index.ts";
 
 /**
@@ -128,5 +132,57 @@ describe("agent session store (cross-runtime)", () => {
     const closed = await SqliteSessionStore.open({ path: ":memory:" });
     await closed.close();
     await expect(closed.get(key)).rejects.toThrow(/closed/i);
+  });
+
+  /**
+   * @case A removed conversation is gone from the disk
+   * @preconditions A record that holds a known word, removed with the store still open; then the same word in the freed pages of a file at schema version 2, which did not overwrite its deletes, opened first on a full disk
+   * @expectedResult None of the files holds the word after the removal; the full disk fails the open with AI1012, and the next open removes the word
+   */
+  test("a removed record leaves no trace in the files", async () => {
+    const path = join(scratch, "erase.db");
+    const word = "erase-me-";
+    const hits = (): number =>
+      [path, `${path}-wal`]
+        .filter((file) => existsSync(file))
+        .reduce(
+          (sum, file) =>
+            sum + readFileSync(file, "latin1").split(word).length - 1,
+          0,
+        );
+    store = await SqliteSessionStore.open({ path });
+    await store.create(key, { text: word.repeat(2_000) });
+    expect(hits()).toBeGreaterThan(0);
+    await store.remove(key);
+    expect(hits()).toBe(0);
+
+    await store.create(key, { text: word.repeat(2_000) });
+    await store.close();
+    const { Database } = await resolveSqliteDriver("test");
+    const older = new Database(path);
+    older.exec("PRAGMA secure_delete = OFF");
+    older.exec("DELETE FROM agent_sessions");
+    older.exec("PRAGMA user_version = 2");
+    older.close();
+    expect(hits()).toBeGreaterThan(0);
+
+    const load = async (): Promise<SqliteDatabaseConstructor> =>
+      class {
+        constructor(file: string) {
+          const db = new Database(file);
+          const exec = db.exec.bind(db);
+          db.exec = (sql: string) => {
+            if (sql === "VACUUM") throw new Error("database or disk is full");
+            return exec(sql);
+          };
+          return db;
+        }
+      } as unknown as SqliteDatabaseConstructor;
+    await expect(
+      SqliteSessionStore.open({ path, loaders: { bun: load, node: load } }),
+    ).rejects.toMatchObject({ rc: "AI1012" });
+
+    store = await SqliteSessionStore.open({ path });
+    expect(hits()).toBe(0);
   });
 });

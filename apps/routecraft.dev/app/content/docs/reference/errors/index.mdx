@@ -785,7 +785,7 @@ Distinct from RC5023 (a self-asserted plain object) because the fix differs: re-
 Deferral store operation failed
 
 **Why it happens**  
-The deferral store could not complete a read or write. The common causes are a duplicate deferral id (a bug in id derivation, since ids are minted one per defer), a store file that is unwritable or out of disk, and a store file written by a newer Routecraft build than the one now running.
+The deferral store could not complete a read or write. The common causes are a duplicate deferral id (a bug in id derivation, since ids are minted one per defer), a store file that is unwritable or out of disk, and a store file written by a newer Routecraft build than the one now running. The first start after an upgrade can also raise it, when the file has to be rewritten once and another process holds it or there is not enough free space beside it or in the temporary directory: the file is then left as it was.
 
 **Suggestion**  
 Read the message, which names which of those it was. A schema-version mismatch means you have downgraded: run the newer build, or point `deferral.store.path` at a fresh file.
@@ -1255,7 +1255,7 @@ A tool called `ctx.defer()` inside an agent dispatched with `session`. A session
 Agent session store failed
 
 **Why it happens**  
-The store that holds agent session records, chosen by [`sessions: { store }`](/docs/reference/configuration#sessions) and the SQLite file at `.routecraft/sessions.db` by default, could not be opened, migrated, read or written. An explicitly configured path that cannot be opened raises it at startup; the default path raises it on the first session written. A store that is busy under another writer answers it too, and that call can be retried.
+The store that holds agent session records, chosen by [`sessions: { store }`](/docs/reference/configuration#sessions) and the SQLite file at `.routecraft/sessions.db` by default, could not be opened, migrated, read or written. An explicitly configured path that cannot be opened raises it at startup; the default path raises it on the first session written. A store that is busy under another writer answers it too, and that call can be retried. So does the one-time rewrite after an upgrade, when another process holds the file, or there is not enough free space beside it or in the temporary directory.
 
 **Suggestion**  
 - Check the path and the permissions on its directory, and that one process at a time holds the file.

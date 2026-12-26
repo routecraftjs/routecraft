@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { assertBetterSqliteRuns } from "../src/shared/sqlite/driver.ts";
+import {
+  assertBetterSqliteLoads,
+  assertBetterSqliteRuns,
+  type SqliteDatabaseConstructor,
+} from "../src/shared/sqlite/driver.ts";
 
 describe("assertBetterSqliteRuns", () => {
   /**
@@ -43,5 +47,39 @@ describe("assertBetterSqliteRuns", () => {
         assertBetterSqliteRuns("deferral store (sqlite)", version, "9"),
       ).not.toThrow();
     }
+  });
+});
+
+describe("assertBetterSqliteLoads", () => {
+  /**
+   * @case better-sqlite3 is installed without a native binary this Node can load
+   * @preconditions A constructor that throws as the package does when its binary is absent, and one that opens
+   * @expectedResult RC5017 naming the consumer and the install script, with the package's error as cause, so the stores treat it as a missing driver; the one that opens is closed again and passes
+   */
+  test("refuses a package that cannot open a database", () => {
+    const reason = new Error("Could not locate the bindings file.");
+    const broken = class {
+      constructor() {
+        throw reason;
+      }
+    } as unknown as SqliteDatabaseConstructor;
+    let caught: unknown;
+    try {
+      assertBetterSqliteLoads("deferral store (sqlite)", broken);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ rc: "RC5017", cause: reason });
+    expect((caught as Error).message).toContain("deferral store (sqlite)");
+    expect((caught as Error).message).toContain("install script");
+
+    let closed = 0;
+    const working = class {
+      close() {
+        closed++;
+      }
+    } as unknown as SqliteDatabaseConstructor;
+    assertBetterSqliteLoads("deferral store (sqlite)", working);
+    expect(closed).toBe(1);
   });
 });

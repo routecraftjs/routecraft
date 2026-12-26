@@ -1,9 +1,9 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import {
+  type ResolvedSqliteDriver,
   type SqliteDriverLoaders,
   resolveSqliteDriver,
 } from "../shared/sqlite/driver.ts";
+import { openSqliteStore, type SqliteStore } from "../shared/sqlite/store.ts";
 import type { SqliteDatabase } from "../shared/sqlite/types.ts";
 import { resolveDatabasePath } from "../shared/sqlite/database.ts";
 import {
@@ -27,8 +27,6 @@ export const DEFAULT_TELEMETRY_DB_PATH = ".routecraft/telemetry.db";
 export interface SqliteConnectionOptions {
   /** Path to the SQLite database file. */
   dbPath?: string;
-  /** Enable WAL mode (defaults to `true`). */
-  walMode?: boolean;
   /**
    * How long rows are kept, in milliseconds, per kind; absent or `0` keeps
    * that kind for good. Removing an exchange removes its events and
@@ -54,9 +52,6 @@ export interface RetentionMs {
  * missing `better-sqlite3` reads which feature asked for it.
  */
 const SQLITE_CONSUMER = "telemetry (sqlite)";
-
-/** How long a write waits on another connection's lock. */
-const BUSY_TIMEOUT_MS = 5_000;
 
 /**
  * Rows, exchanges or traces one prune statement takes before it yields the
@@ -123,12 +118,15 @@ export class SqliteConnection {
   /** The contexts this connection marked, released from {@link live} on close. */
   private readonly marked = new Set<string>();
 
+  /** Whether the running pass took anything out of the file. */
+  private removed = false;
+
   private constructor(
-    db: TelemetryDatabase,
+    private readonly store: SqliteStore<TelemetryDatabase>,
     dbPath: string,
     logger?: Pick<Logger, "warn">,
   ) {
-    this.db = db;
+    this.db = store.db;
     this.logger = logger;
     this.dbPath = dbPath;
     let shared = LIVE_CONTEXTS.get(dbPath);
@@ -160,12 +158,10 @@ export class SqliteConnection {
   ): Promise<SqliteConnection | null> {
     const dbPathRaw = options?.dbPath ?? DEFAULT_TELEMETRY_DB_PATH;
     const dbPath = resolveDatabasePath(dbPathRaw);
-    const walMode = options?.walMode !== false;
 
-    let Database: TelemetryDatabaseConstructor;
+    let driver: ResolvedSqliteDriver;
     try {
-      const driver = await resolveSqliteDriver(SQLITE_CONSUMER, loaders);
-      Database = driver.Database as TelemetryDatabaseConstructor;
+      driver = await resolveSqliteDriver(SQLITE_CONSUMER, loaders);
     } catch (err) {
       // Loud on both arms. Under Node the cause is a missing
       // `better-sqlite3` (RC5017 carries the install hint); under Bun a
@@ -179,38 +175,22 @@ export class SqliteConnection {
       return null;
     }
 
-    let db: TelemetryDatabase | undefined;
     try {
-      mkdirSync(dirname(dbPath), { recursive: true });
-
-      db = new Database(dbPath);
-
-      if (walMode) {
-        db.exec("PRAGMA journal_mode = WAL");
-      }
-      // A second process migrating or pruning the same file waits for the
-      // lock instead of losing its sink.
-      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-
-      for (const ddl of ALL_DDL) {
-        db.exec(ddl);
-      }
-      addMissingColumns(db);
-      for (const ddl of POST_MIGRATION_DDL) {
-        db.exec(ddl);
-      }
-
-      const conn = new SqliteConnection(db, dbPath, logger);
+      const store = await openSqliteStore<TelemetryDatabase>({
+        driver,
+        path: dbPath,
+        schema: (db) => {
+          for (const ddl of ALL_DDL) db.exec(ddl);
+          addMissingColumns(db);
+          for (const ddl of POST_MIGRATION_DDL) db.exec(ddl);
+        },
+        logger,
+      });
+      const conn = new SqliteConnection(store, dbPath, logger);
       conn.startPruning(options?.retention ?? {});
       return conn;
     } catch (err) {
       logger?.warn({ err }, "Failed to open telemetry SQLite database");
-      try {
-        db?.close();
-      } catch {
-        // The open already failed and was reported; a close that fails too
-        // has nothing to add.
-      }
       return null;
     }
   }
@@ -365,6 +345,11 @@ export class SqliteConnection {
       }
       this.logger?.warn({ err }, "Telemetry retention prune failed");
     }
+    // Once a pass, not once a batch: emptying the log waits for the disk.
+    if (this.removed) {
+      this.removed = false;
+      void this.store.erase();
+    }
   }
 
   private *pruneExchanges(cutoff: string): Generator<void, void> {
@@ -396,6 +381,7 @@ export class SqliteConnection {
          DELETE FROM exchanges WHERE (id, context_id) IN (${batch});`,
       );
       this.db.exec("COMMIT");
+      if (n > 0) this.removed = true;
       if (n < PRUNE_BATCH || reached === null) return;
       start = reached;
       yield;
@@ -447,6 +433,7 @@ export class SqliteConnection {
            SELECT exchange_id, context_id FROM prune_traces)`,
       );
       this.db.exec("COMMIT");
+      if (n > 0) this.removed = true;
       if (n < PRUNE_BATCH || reached === null) return;
       start = reached;
       yield;
@@ -475,6 +462,7 @@ export class SqliteConnection {
       const last = rows.at(-1);
       if (last === undefined) return;
       remove.run(JSON.stringify(rows.map(({ id }) => id)));
+      this.removed = true;
       if (rows.length < PRUNE_BATCH) return;
       start = last.timestamp;
       yield;
@@ -531,7 +519,10 @@ export class SqliteConnection {
         reached = id;
         if (performance.now() >= until) break;
       }
-      if (writing) this.db.exec("COMMIT");
+      if (writing) {
+        this.db.exec("COMMIT");
+        this.removed = true;
+      }
       this.stripped = reached;
       if (fresh) return;
       yield;
@@ -549,6 +540,7 @@ export class SqliteConnection {
       remove.run(...params);
       const { n } = changed.get() as { n: number };
       this.db.exec("COMMIT");
+      if (n > 0) this.removed = true;
       if (n < PRUNE_BATCH) return;
       yield;
     }
@@ -576,7 +568,7 @@ export class SqliteConnection {
     }
     clearTimeout(this.pruneRest);
     try {
-      this.db.close();
+      this.store.close();
     } catch {
       // Ignore close errors during teardown
     }
@@ -601,11 +593,6 @@ interface TelemetryDatabase extends SqliteDatabase {
   transaction<T>(fn: (...args: T[]) => void): (...args: T[]) => void;
 }
 
-type TelemetryDatabaseConstructor = new (
-  filename: string,
-  options?: { readonly?: boolean; create?: boolean },
-) => TelemetryDatabase;
-
 export type { TelemetryDatabase };
 
 /**
@@ -613,7 +600,7 @@ export type { TelemetryDatabase };
  * telemetry database an earlier version created keeps working. The table
  * and column names come from that constant, never from input.
  */
-function addMissingColumns(db: TelemetryDatabase): void {
+function addMissingColumns(db: SqliteDatabase): void {
   // One write transaction around the check and the add: two processes
   // opening the same file would otherwise both see a column missing, and the
   // second ALTER would fail with a duplicate column and lose its sink.

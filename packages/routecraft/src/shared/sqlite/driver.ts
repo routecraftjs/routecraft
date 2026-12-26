@@ -119,8 +119,10 @@ export function defaultLoaders(consumer: string): SqliteDriverLoaders {
         installedBetterSqliteVersion(),
         process.versions["napi"],
       );
-      const ctor = (mod as { default?: unknown }).default ?? mod;
-      return ctor as SqliteDatabaseConstructor;
+      const ctor = ((mod as { default?: unknown }).default ??
+        mod) as SqliteDatabaseConstructor;
+      assertBetterSqliteLoads(consumer, ctor);
+      return ctor;
     },
   };
 }
@@ -154,6 +156,31 @@ export function assertBetterSqliteRuns(
       "it needs Node 22.14 or later. Upgrade Node, or install better-sqlite3 12: " +
       "bun add better-sqlite3@12 (or npm install better-sqlite3@12).",
   });
+}
+
+/**
+ * Refuse a `better-sqlite3` whose native binary is missing or was built for
+ * another Node. The package imports without it and fails at the first
+ * database, where a store would report a file it cannot use.
+ *
+ * @param consumer - The subsystem asking, named in the error.
+ * @param Database - The constructor the package exports.
+ * @throws RC5017 when a database in memory cannot be opened.
+ * @internal
+ */
+export function assertBetterSqliteLoads(
+  consumer: string,
+  Database: SqliteDatabaseConstructor,
+): void {
+  try {
+    new Database(":memory:").close();
+  } catch (cause) {
+    throw rcError("RC5017", cause, {
+      message:
+        `${consumer} cannot load better-sqlite3: its native binary is missing or was built for another Node. ` +
+        "Reinstall it and let its install script run.",
+    });
+  }
 }
 
 function installedBetterSqliteVersion(): string {

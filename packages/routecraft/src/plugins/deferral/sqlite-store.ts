@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import { rcError } from "../../error.ts";
 import { isRoutecraftError } from "../../brand.ts";
 import { stepStateFingerprint } from "../../kernel/continuation/hash.ts";
@@ -19,10 +17,16 @@ import {
 import {
   describeSqliteFile,
   isSqliteBusy,
-  migrateSqlite,
   resolveDatabasePath,
+  REWRITE_ADVICE,
   SQLITE_APPLICATION_IDS,
+  type SqliteSchema,
 } from "../../shared/sqlite/database.ts";
+import {
+  openSqliteStore,
+  type SqliteStore,
+} from "../../shared/sqlite/store.ts";
+import type { Logger } from "../../logger.ts";
 import {
   claimIsOutstanding,
   claimResultOf,
@@ -63,19 +67,13 @@ export const DEFAULT_DEFERRAL_DB_PATH = ".routecraft/deferrals.db";
  * Names this subsystem in the absent-peer error, so a Node deployment
  * missing `better-sqlite3` reads which feature asked for it.
  */
-const SQLITE_CONSUMER = "deferral store (sqlite)";
+export const DEFERRAL_SQLITE_CONSUMER = "deferral store (sqlite)";
 
 /**
  * Schema version this build writes. Bumped whenever
  * {@link MIGRATIONS} grows an entry.
  */
-const SCHEMA_VERSION = 5;
-
-/**
- * How long a writer waits for a competing write lock before giving up.
- * Set explicitly because the two drivers ship different defaults.
- */
-const BUSY_TIMEOUT_MS = 5_000;
+const SCHEMA_VERSION = 6;
 
 /**
  * The resumable compare, spelled once. `resumable()` in `types.ts` is the
@@ -187,6 +185,9 @@ const MIGRATIONS: ReadonlyArray<string> = [
   // Version 5: listByDeadline's order, with and without a route filter.
   `CREATE INDEX IF NOT EXISTS deferrals_deadline ON deferrals (state, expires_at, id);
    CREATE INDEX IF NOT EXISTS deferrals_deadline_route ON deferrals (route_id, state, expires_at, id);`,
+  // Version 6: no change to the schema. It marks a file whose deletes were
+  // always overwritten; see `erasesFrom`.
+  `SELECT 1;`,
 ];
 
 /**
@@ -205,6 +206,7 @@ const MIGRATIONS: ReadonlyArray<string> = [
  * migrated.
  */
 export class SqliteDeferralStore implements DeferralStore {
+  readonly #store: SqliteStore;
   readonly #db: SqliteDatabase;
 
   /** Which driver backs this store. Surfaced for logging and tests. */
@@ -213,10 +215,11 @@ export class SqliteDeferralStore implements DeferralStore {
   #closed = false;
 
   private constructor(
-    db: SqliteDatabase,
+    store: SqliteStore,
     driver: ResolvedSqliteDriver["name"],
   ) {
-    this.#db = db;
+    this.#store = store;
+    this.#db = store.db;
     this.driver = driver;
   }
 
@@ -229,29 +232,37 @@ export class SqliteDeferralStore implements DeferralStore {
    *   which is useful for exercising the sqlite code paths in tests without
    *   touching disk.
    * @param options.loaders - Driver loader injection point for tests.
+   * @param options.logger - Told when a lock keeps the store waiting.
    * @throws RC5017 under Node when `better-sqlite3` is not installed.
+   * @throws RC5044 when the file cannot be opened, rewritten or migrated.
    */
   static async open(options: {
     path: string;
     loaders?: SqliteDriverLoaders;
+    logger?: Pick<Logger, "warn">;
   }): Promise<SqliteDeferralStore> {
-    const driver = await resolveSqliteDriver(SQLITE_CONSUMER, options.loaders);
+    const driver = await resolveSqliteDriver(
+      DEFERRAL_SQLITE_CONSUMER,
+      options.loaders,
+    );
     const path = resolveDatabasePath(options.path);
-    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-
-    const db = new driver.Database(path);
     try {
-      initialise(db);
+      const store = await openSqliteStore({
+        driver,
+        path,
+        schema: SCHEMA,
+        logger: options.logger,
+      });
+      store.db.exec("PRAGMA foreign_keys = ON");
+      return new SqliteDeferralStore(store, driver.name);
     } catch (cause) {
-      // No store owns the handle yet, and an unclosed one leaves the file locked.
-      try {
-        db.close();
-      } catch {
-        // Already unusable; the original cause is what matters.
-      }
-      throw cause;
+      if (isRoutecraftError(cause)) throw cause;
+      throw rcError("RC5044", cause, {
+        message: isSqliteBusy(cause)
+          ? `The deferral store at "${path}" is locked by another process.`
+          : `The deferral store at "${path}" could not be opened. Give the process a file it can write at deferral.store.path, or set deferral.store to "memory" when nothing has to survive a restart.`,
+      });
     }
-    return new SqliteDeferralStore(db, driver.name);
   }
 
   async create(record: NewDeferral): Promise<void> {
@@ -694,7 +705,7 @@ export class SqliteDeferralStore implements DeferralStore {
   }
 
   async purgeSettled(before: Date): Promise<number> {
-    return guard("purge settled deferrals", () => {
+    const purged = guard("purge settled deferrals", () => {
       this.#db
         .prepare(
           `DELETE FROM deferrals
@@ -708,12 +719,14 @@ export class SqliteDeferralStore implements DeferralStore {
         }
       ).changed;
     });
+    if (purged > 0) await this.#store.erase();
+    return purged;
   }
 
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#db.close();
+    this.#store.close();
   }
 
   /**
@@ -781,53 +794,34 @@ function listFilter(query: Pick<DeferralListQuery, "state" | "routeId">): {
   return { where, params };
 }
 
-/**
- * Configure the connection and bring its schema up to date. Split out of
- * `open` so a failure here can be caught while the handle is still in
- * scope and closed.
- *
- * @internal
- */
-function initialise(db: SqliteDatabase): void {
-  // WAL lets the sweeper read while a resume writes. Harmless on
-  // `:memory:`, where SQLite ignores the journal mode change.
-  db.exec("PRAGMA journal_mode = WAL");
-  // better-sqlite3 defaults busy_timeout to 5s, bun:sqlite to 0.
-  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-  db.exec("PRAGMA foreign_keys = ON");
-  migrate(db);
-}
-
-/**
- * Apply outstanding migrations, mapping a refusal onto the store's own
- * code. The transaction and the version handling are shared with every
- * other sqlite store in the repository.
- *
- * @internal
- */
-function migrate(db: SqliteDatabase): void {
-  migrateSqlite(db, {
-    schemaVersion: SCHEMA_VERSION,
-    migrations: MIGRATIONS,
-    applicationId: SQLITE_APPLICATION_IDS.deferral,
-    identityTable: "deferrals",
-    onFailure: (failure) => {
-      if (failure.kind === "foreign") {
-        return rcError("RC5044", undefined, {
-          message: `This file is not a deferral store; ${describeSqliteFile(failure)}. Point deferral.store.path at its own file: every store keeps one, and they cannot share. A 0.7.0 canary's own database also arrives here when its configured path was carried over unchanged, because the store's identity moved with the rename: delete that file or name a new path, since canary records are not carried into the release.`,
-        });
-      }
-      if (failure.kind === "downgrade") {
-        return rcError("RC5044", undefined, {
-          message: `Deferral store schema version ${failure.current} is newer than this build understands (${SCHEMA_VERSION}). Run the newer Routecraft build, or point deferral.store.path at a fresh file.`,
-        });
-      }
-      return rcError("RC5044", failure.cause, {
-        message: "Failed to migrate the deferral store schema.",
+/** The store's schema, with a refusal mapped onto the store's own code. */
+const SCHEMA: SqliteSchema = {
+  schemaVersion: SCHEMA_VERSION,
+  migrations: MIGRATIONS,
+  applicationId: SQLITE_APPLICATION_IDS.deferral,
+  identityTable: "deferrals",
+  erasesFrom: 6,
+  onFailure: (failure) => {
+    if (failure.kind === "foreign") {
+      return rcError("RC5044", undefined, {
+        message: `This file is not a deferral store; ${describeSqliteFile(failure)}. Point deferral.store.path at its own file: every store keeps one, and they cannot share. A 0.7.0 canary's own database also arrives here when its configured path was carried over unchanged, because the store's identity moved with the rename: delete that file or name a new path, since canary records are not carried into the release.`,
       });
-    },
-  });
-}
+    }
+    if (failure.kind === "downgrade") {
+      return rcError("RC5044", undefined, {
+        message: `Deferral store schema version ${failure.current} is newer than this build understands (${SCHEMA_VERSION}). Run the newer Routecraft build, or point deferral.store.path at a fresh file.`,
+      });
+    }
+    if (failure.kind === "rewrite") {
+      return rcError("RC5044", failure.cause, {
+        message: `The deferral store is from an earlier version and could not be rewritten. ${REWRITE_ADVICE}`,
+      });
+    }
+    return rcError("RC5044", failure.cause, {
+      message: "Failed to migrate the deferral store schema.",
+    });
+  },
+};
 
 /**
  * Run a store operation, mapping any driver or decode failure onto the

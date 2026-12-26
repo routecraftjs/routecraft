@@ -1,17 +1,19 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import {
   isRoutecraftError,
   describeSqliteFile,
   isSqliteBusy,
-  migrateSqlite,
+  openSqliteStore,
+  REWRITE_ADVICE,
   SQLITE_APPLICATION_IDS,
   rcError,
   resolveDatabasePath,
   resolveSqliteDriver,
   type ResolvedSqliteDriver,
   type SqliteDatabase,
+  type Logger,
   type SqliteDriverLoaders,
+  type SqliteMigrationFailure,
+  type SqliteStore,
 } from "@routecraft/routecraft";
 import type { AgentSessionKey } from "./types.ts";
 import type { SessionCasResult, SessionStore, StoredSession } from "./port.ts";
@@ -29,8 +31,7 @@ export const DEFAULT_SESSION_DB_PATH = ".routecraft/sessions.db";
 /** Names this subsystem in the absent-peer error under Node. */
 export const SESSION_SQLITE_CONSUMER = "agent session store (sqlite)";
 
-const SCHEMA_VERSION = 2;
-const BUSY_TIMEOUT_MS = 5_000;
+const SCHEMA_VERSION = 3;
 
 /**
  * Forward-only migrations from `PRAGMA user_version`; index `n` migrates
@@ -66,6 +67,9 @@ const MIGRATIONS: ReadonlyArray<string> = [
      record     TEXT    NOT NULL,
      updated_at INTEGER NOT NULL
    );`,
+  // Version 3: no change to the schema. It marks a file whose deletes were
+  // always overwritten; see `erasesFrom`.
+  `SELECT 1;`,
 ];
 
 /**
@@ -79,6 +83,7 @@ const MIGRATIONS: ReadonlyArray<string> = [
  * because a store is only usable once its schema has been migrated.
  */
 export class SqliteSessionStore implements SessionStore {
+  readonly #store: SqliteStore;
   readonly #db: SqliteDatabase;
 
   /** Which driver backs this store, for the startup log line and tests. */
@@ -87,10 +92,11 @@ export class SqliteSessionStore implements SessionStore {
   #closed = false;
 
   private constructor(
-    db: SqliteDatabase,
+    store: SqliteStore,
     driver: ResolvedSqliteDriver["name"],
   ) {
-    this.#db = db;
+    this.#store = store;
+    this.#db = store.db;
     this.driver = driver;
   }
 
@@ -102,43 +108,41 @@ export class SqliteSessionStore implements SessionStore {
    *   working directory. `":memory:"` opens a private in-process database
    *   for exercising the sqlite paths in tests without touching disk.
    * @param options.loaders - Driver loader injection point for tests.
+   * @param options.logger - Told when a lock keeps the store waiting.
    * @throws RC5017 under Node when `better-sqlite3` is not installed.
    * @throws AI1012 when the file cannot be opened or migrated.
    */
   static async open(options: {
     path: string;
     loaders?: SqliteDriverLoaders;
+    logger?: Pick<Logger, "warn">;
   }): Promise<SqliteSessionStore> {
     const driver = await resolveSqliteDriver(
       SESSION_SQLITE_CONSUMER,
       options.loaders,
     );
     const path = resolveDatabasePath(options.path);
-    let db: SqliteDatabase;
     try {
-      if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-      db = new driver.Database(path);
+      const store = await openSqliteStore({
+        driver,
+        path,
+        schema: {
+          schemaVersion: SCHEMA_VERSION,
+          migrations: MIGRATIONS,
+          applicationId: SQLITE_APPLICATION_IDS.session,
+          identityTable: "agent_sessions",
+          erasesFrom: 3,
+          onFailure: (failure) => refusalOf(failure, path),
+        },
+        logger: options.logger,
+      });
+      return new SqliteSessionStore(store, driver.name);
     } catch (cause) {
+      if (isRoutecraftError(cause)) throw cause;
       throw rcError("AI1012", cause, {
         message: `The agent session store at "${path}" could not be opened.`,
       });
     }
-    try {
-      initialise(db, path);
-    } catch (cause) {
-      // The handle exists but no store owns it yet, so nothing else would
-      // ever close it; release it before the error propagates.
-      try {
-        db.close();
-      } catch {
-        // Already unusable; the original cause is what matters.
-      }
-      if (isRoutecraftError(cause)) throw cause;
-      throw rcError("AI1012", cause, {
-        message: `The agent session store at "${path}" could not be migrated to schema version ${SCHEMA_VERSION}.`,
-      });
-    }
-    return new SqliteSessionStore(db, driver.name);
   }
 
   async get(key: AgentSessionKey): Promise<StoredSession | undefined> {
@@ -212,12 +216,13 @@ export class SqliteSessionStore implements SessionStore {
     this.guard("write", () =>
       this.#db.prepare("DELETE FROM agent_sessions WHERE session = ?").run(key),
     );
+    await this.#store.erase();
   }
 
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#db.close();
+    this.#store.close();
   }
 
   /**
@@ -242,34 +247,25 @@ export class SqliteSessionStore implements SessionStore {
   }
 }
 
-function initialise(db: SqliteDatabase, path: string): void {
-  // WAL lets a reader (the ops listing) proceed under a writer.
-  db.exec("PRAGMA journal_mode = WAL");
-  // Set explicitly because the drivers disagree: better-sqlite3 defaults to
-  // 5s, bun:sqlite to 0, so without it a second writer fails instantly on
-  // one runtime and waits on the other.
-  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-  migrateSqlite(db, {
-    schemaVersion: SCHEMA_VERSION,
-    migrations: MIGRATIONS,
-    applicationId: SQLITE_APPLICATION_IDS.session,
-    identityTable: "agent_sessions",
-    onFailure: (failure) => {
-      if (failure.kind === "foreign") {
-        return rcError("AI1012", undefined, {
-          message: `The file at "${path}" is not an agent session store; ${describeSqliteFile(failure)}. Point sessions.store at its own file: every store keeps one, and they cannot share.`,
-        });
-      }
-      if (failure.kind === "downgrade") {
-        return rcError("AI1012", undefined, {
-          message: `The agent session store at "${path}" is on schema version ${failure.current}, newer than this build understands (${SCHEMA_VERSION}). Run the newer Routecraft build, or point sessions.store at a fresh file.`,
-        });
-      }
+function refusalOf(failure: SqliteMigrationFailure, path: string): Error {
+  switch (failure.kind) {
+    case "foreign":
+      return rcError("AI1012", undefined, {
+        message: `The file at "${path}" is not an agent session store; ${describeSqliteFile(failure)}. Point sessions.store at its own file: every store keeps one, and they cannot share.`,
+      });
+    case "downgrade":
+      return rcError("AI1012", undefined, {
+        message: `The agent session store at "${path}" is on schema version ${failure.current}, newer than this build understands (${SCHEMA_VERSION}). Run the newer Routecraft build, or point sessions.store at a fresh file.`,
+      });
+    case "rewrite":
+      return rcError("AI1012", failure.cause, {
+        message: `The agent session store at "${path}" is from an earlier version and could not be rewritten. ${REWRITE_ADVICE}`,
+      });
+    case "migrate":
       return rcError("AI1012", failure.cause, {
         message: `The agent session store at "${path}" could not be migrated to schema version ${SCHEMA_VERSION}.`,
       });
-    },
-  });
+  }
 }
 
 function messageOf(cause: unknown): string {

@@ -20,8 +20,12 @@ import { MemoryDeferralStore } from "./memory-store.ts";
 import {
   DEFAULT_DEFERRAL_DB_PATH,
   SqliteDeferralStore,
+  DEFERRAL_SQLITE_CONSUMER,
 } from "./sqlite-store.ts";
-import type { SqliteDriverLoaders } from "../../shared/sqlite/driver.ts";
+import {
+  resolveSqliteDriver,
+  type SqliteDriverLoaders,
+} from "../../shared/sqlite/driver.ts";
 import {
   claimDatabasePath,
   releaseClaimant,
@@ -203,10 +207,11 @@ export interface DeferralTestSeams {
  * - An explicitly configured path that cannot be opened FAILS. Silently
  *   degrading a deployment that named a volume would turn "we survive
  *   restarts" into "we lost the approvals" with no signal.
- * - An unconfigured context that cannot open the default path falls back to
- *   memory with a `warn` line naming the reason, because the most likely
- *   cause is a Node install without `better-sqlite3`, and that should not
- *   stop a context whose routes may never defer at all.
+ * - An unconfigured context without a SQLite driver falls back to memory
+ *   with a `warn` line, because a Node install without `better-sqlite3`
+ *   should not stop a context whose routes may never defer at all. A
+ *   default file that cannot be used FAILS too: it may hold approvals
+ *   people still wait for, and memory would start without them.
  *
  * @param host - Whose logger reports the outcome, and the scope a store's
  *   file claim is held under: the plugin context, or a context in a test
@@ -322,15 +327,7 @@ export async function createDeferralRuntime(
   });
 
   try {
-    const store = await SqliteDeferralStore.open({
-      path,
-      ...(config.loaders ? { loaders: config.loaders } : {}),
-    });
-    host.logger.debug(
-      { backend: "sqlite", driver: store.driver, path },
-      "Deferral store opened",
-    );
-    return runtime(store, "sqlite", true, path);
+    await resolveSqliteDriver(DEFERRAL_SQLITE_CONSUMER, config.loaders);
   } catch (err) {
     if (explicit) throw err;
     // Nothing opened the file, so nothing may go on holding it: this
@@ -343,6 +340,16 @@ export async function createDeferralRuntime(
     );
     return runtime(new MemoryDeferralStore(), "memory", true);
   }
+  const store = await SqliteDeferralStore.open({
+    path,
+    logger: host.logger,
+    ...(config.loaders ? { loaders: config.loaders } : {}),
+  });
+  host.logger.debug(
+    { backend: "sqlite", driver: store.driver, path },
+    "Deferral store opened",
+  );
+  return runtime(store, "sqlite", true, path);
 }
 
 /**

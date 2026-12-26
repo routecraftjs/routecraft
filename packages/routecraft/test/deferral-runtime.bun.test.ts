@@ -6,7 +6,7 @@ import {
   expect,
   test,
 } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { testContext } from "@routecraft/testing";
@@ -26,6 +26,7 @@ import {
   createDeferralRuntime,
   type ResolvedDeferral,
 } from "../src/plugins/deferral/public.ts";
+import { DEFAULT_DEFERRAL_DB_PATH } from "../src/plugins/deferral/sqlite-store.ts";
 import type { SqliteDriverLoaders } from "../src/shared/sqlite/driver.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "rc-deferral-runtime-"));
@@ -222,6 +223,29 @@ describe("deferral runtime resolution", () => {
     const message = warnings.at(-1) ?? "";
     expect(message).toMatch(/will NOT survive a restart/);
     expect(message).toMatch(/better-sqlite3/);
+  });
+
+  /**
+   * @case The default store file is there and cannot be used
+   * @preconditions No store configured, and a file of another application at the default path
+   * @expectedResult Startup fails with the store's RC5044: only a missing driver degrades to memory, since the file may hold approvals people still wait for
+   */
+  test("fails rather than degrading when the default file is unusable", async () => {
+    const cwd = process.cwd();
+    const dir = mkdtempSync(join(scratch, "cwd-"));
+    mkdirSync(join(dir, ".routecraft"));
+    const { Database } = await import("bun:sqlite");
+    const theirs = new Database(join(dir, DEFAULT_DEFERRAL_DB_PATH));
+    theirs.exec("CREATE TABLE theirs (id TEXT)");
+    theirs.close();
+    process.chdir(dir);
+    try {
+      await expect(
+        createDeferralRuntime(new CraftContext(), { ...SECRET }),
+      ).rejects.toThrow(expect.objectContaining({ rc: "RC5044" }));
+    } finally {
+      process.chdir(cwd);
+    }
   });
 
   /**

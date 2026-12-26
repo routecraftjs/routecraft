@@ -116,9 +116,11 @@ export interface SqliteMigrationFailure {
    * `foreign` is a file belonging to a different store, which is a
    * configuration mistake rather than a version problem; `downgrade` is a
    * file written by a newer build of THIS store, which no migration can
-   * repair; `migrate` is a statement that failed.
+   * repair; `rewrite` is an older file that could not be rewritten, for
+   * want of disk space or of a moment without other connections;
+   * `migrate` is a statement that failed.
    */
-  readonly kind: "foreign" | "downgrade" | "migrate";
+  readonly kind: "foreign" | "downgrade" | "rewrite" | "migrate";
   readonly cause: unknown;
   /** The version the file is on. */
   readonly current: number;
@@ -134,6 +136,113 @@ export interface SqliteMigrationFailure {
   readonly applicationId: number;
 }
 
+/** What an operator does about a file that could not be rewritten. */
+export const REWRITE_ADVICE =
+  "It needs free space of the size of the file beside it, and as much again in the temporary directory (SQLITE_TMPDIR names another one), and no other process that holds the file locked. The file is unchanged; start again once that is so.";
+
+/** The versioned schema of one store. */
+export interface SqliteSchema {
+  /** The version this build understands. */
+  readonly schemaVersion: number;
+  /**
+   * Forward-only statements; index `n` migrates version `n` to `n + 1`, so
+   * a fresh file runs them all.
+   */
+  readonly migrations: ReadonlyArray<string>;
+  /** This store's identity, stamped into `PRAGMA application_id` on adoption. */
+  readonly applicationId: SqliteApplicationId;
+  /**
+   * A table this store's schema always has, used to adopt files written
+   * before stamping existed.
+   */
+  readonly identityTable: string;
+  /**
+   * The first version whose deletes were always overwritten. A file below
+   * it is rewritten before it is migrated, since it can still hold the text
+   * of rows deleted long ago. Absent, no file ever needs it.
+   */
+  readonly erasesFrom?: number;
+  /**
+   * Builds the store's own error for a failure. The returned error is
+   * thrown as it is, so each store keeps its code.
+   */
+  readonly onFailure: (failure: SqliteMigrationFailure) => Error;
+}
+
+/** What a file says about itself, and why this store may not have it. */
+interface SqliteFileState {
+  readonly current: number;
+  readonly stamped: number;
+  readonly refused: SqliteMigrationFailure | undefined;
+}
+
+/**
+ * Check that the file is this store's own. A store adopts a file only when
+ * the file is empty, or already carries this store's identity, or predates
+ * stamping and holds this store's own table. Anything else is refused as
+ * `foreign`, because two stores sharing one path is a configuration mistake
+ * that no migration can resolve.
+ */
+function inspectFile(
+  db: SqliteDatabase,
+  {
+    schemaVersion,
+    applicationId,
+    identityTable,
+  }: Pick<SqliteSchema, "schemaVersion" | "applicationId" | "identityTable">,
+): SqliteFileState {
+  const pragma = (name: string): number =>
+    (
+      db.prepare(`PRAGMA ${name}`).get() as Record<string, number> | undefined
+    )?.[name] ?? 0;
+  const current = pragma("user_version");
+  const stamped = pragma("application_id");
+  const tables = tablesIn(db);
+  const refuse = (kind: "foreign" | "downgrade"): SqliteFileState => ({
+    current,
+    stamped,
+    refused: {
+      kind,
+      cause: undefined,
+      current,
+      tables,
+      applicationId: stamped,
+    },
+  });
+  // Ownership is settled before the version is looked at. A file
+  // belonging to another store is on ITS version line, so reporting that
+  // number as a downgrade tells the reader to find a newer build of a
+  // store that will never open this file.
+  if (stamped !== 0 && stamped !== applicationId) return refuse("foreign");
+  // An unstamped file predates stamping, so its schema is the only
+  // evidence. A file with none at all is ours to claim; one already
+  // carrying our table is ours to adopt; anything else is not.
+  //
+  // Emptiness is decided over every schema object rather than over
+  // tables, because a file holding only views, indexes or triggers has no
+  // tables and still belongs to somebody. The table subset stays the
+  // evidence for ownership, since identityTable is a table.
+  if (stamped === 0 && !schemaIsEmpty(db) && !tables.includes(identityTable)) {
+    return refuse("foreign");
+  }
+  if (current > schemaVersion) return refuse("downgrade");
+  return { current, stamped, refused: undefined };
+}
+
+/**
+ * Whether the file is this store's own and from before its deletes were
+ * overwritten. False for one that {@link migrateSqlite} refuses.
+ */
+export function needsRewrite(
+  db: SqliteDatabase,
+  schema: SqliteSchema,
+): boolean {
+  const { current, refused } = inspectFile(db, schema);
+  return (
+    refused === undefined && current > 0 && current < (schema.erasesFrom ?? 0)
+  );
+}
+
 /**
  * Bring a database's schema up to date from `PRAGMA user_version`, inside
  * one transaction so an interrupted upgrade leaves the file on its previous
@@ -141,102 +250,28 @@ export interface SqliteMigrationFailure {
  *
  * The version is read INSIDE the write transaction. Two processes starting
  * against one file would otherwise both read version 0, both try to create
- * the tables, and the loser fail on an existing table, which for a store
- * that falls back to memory means losing durability at exactly the moment
- * a deployment restarts.
+ * the tables, and the loser fail its start on an existing table.
  *
- * Before any of that, the file is checked to be this store's own. A store
- * adopts a file only when the file is empty, or already carries this
- * store's identity, or predates stamping and holds this store's own table.
- * Anything else is refused as `foreign`, because two stores sharing one
- * path is a configuration mistake that no migration can resolve.
+ * Before any of that, the file is checked to be this store's own; one that
+ * is not, or that a newer build wrote, is refused.
  *
- * @param options.schemaVersion - The version this build understands.
- * @param options.migrations - Forward-only statements; index `n` migrates
- *   version `n` to `n + 1`, so a fresh file runs them all.
- * @param options.applicationId - This store's identity, stamped into
- *   `PRAGMA application_id` on adoption.
- * @param options.identityTable - A table this store's schema always has,
- *   used to adopt files written before stamping existed.
- * @param options.onFailure - Builds the store's own error for a failure.
- *   The returned error is thrown as it is, so each store keeps its code.
+ * A lock is thrown as the driver reports it, so the caller can try again.
  */
-export function migrateSqlite(
-  db: SqliteDatabase,
-  options: {
-    schemaVersion: number;
-    migrations: ReadonlyArray<string>;
-    applicationId: SqliteApplicationId;
-    identityTable: string;
-    onFailure: (failure: SqliteMigrationFailure) => Error;
-  },
-): void {
-  const { schemaVersion, migrations, applicationId, identityTable, onFailure } =
-    options;
+export function migrateSqlite(db: SqliteDatabase, schema: SqliteSchema): void {
+  const { schemaVersion, migrations, applicationId, onFailure } = schema;
   let current = 0;
-  // The downgrade error is built inside the transaction and rethrown
-  // unwrapped by the catch below, which cannot otherwise tell it from a
-  // statement that failed.
+  // Built inside the transaction and rethrown unwrapped by the catch below,
+  // which cannot otherwise tell it from a statement that failed.
   let refusal: Error | undefined;
   try {
     db.exec("BEGIN IMMEDIATE");
-    const row = db.prepare("PRAGMA user_version").get() as
-      { user_version?: number } | undefined;
-    current = row?.user_version ?? 0;
-    const tables = tablesIn(db);
-    const empty = schemaIsEmpty(db);
-    const stamped =
-      (
-        db.prepare("PRAGMA application_id").get() as
-          { application_id?: number } | undefined
-      )?.application_id ?? 0;
-    // Ownership is settled before the version is looked at. A file
-    // belonging to another store is on ITS version line, so reporting that
-    // number as a downgrade tells the reader to find a newer build of a
-    // store that will never open this file.
-    if (stamped !== 0 && stamped !== applicationId) {
-      refusal = onFailure({
-        kind: "foreign",
-        cause: undefined,
-        current,
-        tables,
-        applicationId: stamped,
-      });
+    const file = inspectFile(db, schema);
+    current = file.current;
+    if (file.refused !== undefined) {
+      refusal = onFailure(file.refused);
       throw refusal;
     }
-    // An unstamped file predates stamping, so its schema is the only
-    // evidence. A file with none at all is ours to claim; one already
-    // carrying our table is ours to adopt; anything else is not.
-    //
-    // Emptiness is decided over every schema object rather than over
-    // tables, because a file holding only views, indexes or triggers has no
-    // tables and still belongs to somebody. The table subset stays the
-    // evidence for ownership, since identityTable is a table.
-    if (stamped === 0 && !empty && !tables.includes(identityTable)) {
-      refusal = onFailure({
-        kind: "foreign",
-        cause: undefined,
-        current,
-        tables,
-        applicationId: 0,
-      });
-      throw refusal;
-    }
-    // The downgrade guard has to run BEFORE the up-to-date check, not
-    // after: a file written by a newer build satisfies both conditions, so
-    // ordering it second made it unreachable and turned a rollback into a
-    // misleading write failure on first use.
-    if (current > schemaVersion) {
-      refusal = onFailure({
-        kind: "downgrade",
-        cause: undefined,
-        current,
-        tables,
-        applicationId: stamped,
-      });
-      throw refusal;
-    }
-    if (stamped !== applicationId) {
+    if (file.stamped !== applicationId) {
       // Interpolated rather than bound: PRAGMA takes no parameters. The
       // value is a module constant, never user input.
       db.exec(`PRAGMA application_id = ${applicationId}`);
@@ -259,6 +294,7 @@ export function migrateSqlite(
       // BEGIN itself failed; there is no transaction to roll back.
     }
     if (refusal !== undefined && cause === refusal) throw refusal;
+    if (isSqliteBusy(cause)) throw cause;
     throw onFailure({
       kind: "migrate",
       cause,

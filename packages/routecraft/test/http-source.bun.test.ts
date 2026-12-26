@@ -1,4 +1,5 @@
 import { describe, test, expect, afterEach } from "bun:test";
+import { gc } from "bun";
 import { testContext, type TestContext } from "@routecraft/testing";
 import { z } from "zod";
 import { parseRequestBody } from "../src/plugins/http/body-parser.ts";
@@ -1410,7 +1411,7 @@ describe("HTTP Source Adapter", () => {
   /**
    * @case A body sent in tiny chunks costs its size in memory, not its chunk count
    * @preconditions 4,000,000 chunks of one byte, under the cap; longer than the first buffer, so it grows on the way
-   * @expectedResult The bytes come back in order and the process grew by less than 200 MB, which leaves room for the runtime's own garbage; holding every chunk took over 400 MB
+   * @expectedResult The bytes come back in order and the process grew by less than 200 MB, measured after a collection; holding every chunk took over 400 MB
    */
   test("a body of one-byte chunks is held as one buffer", async () => {
     const size = 4_000_000;
@@ -1428,6 +1429,8 @@ describe("HTTP Source Adapter", () => {
               controller.enqueue(new Uint8Array([sent % 251]));
               sent += 1;
               if (sent % 100_000 === 0) {
+                // Otherwise the peak measures when the runtime last collected.
+                gc(true);
                 peak = Math.max(peak, process.memoryUsage().rss);
               }
             },

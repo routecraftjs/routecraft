@@ -44,8 +44,9 @@ What changed between Routecraft 0.7 and 0.8, and how to update.
 33. **Mail connections are encrypted.** `secure: false` without STARTTLS is refused before the login; `requireTLS: false` allows it for a local test server. [Section 33](#33-mail-tls).
 34. **Challenge helpers take a resource, not a request URL.** `bearerChallenge({ requestUrl })` is `bearerChallenge({ resourceUrl })`, and `@routecraft/routecraft` and `@routecraft/ai` upgrade together. [Section 34](#34-resource-url).
 35. **A run ends in one language.** `recovery` and `{ reason }` are `outcome`, an `.error()` that returns nothing passes the error on, a dropped HTTP request answers 204, a refused run is `route:exchange:refused`, and `respond({ finished })` is `respond({ settled })`. [Section 35](#35-outcomes).
+36. **SQLite stores overwrite what they delete.** The first open on 0.8.0 rewrites the session and deferral files, which takes free disk of up to twice each file; and a default deferral file that cannot be used fails the start, where it fell back to memory. `migrateSqlite` is replaced by `openSqliteStore()`. [Section 36](#36-sqlite-erase).
 
-Projects that write no plugin of their own typically need sections 2, 17, 19 and 35 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install one of the optional peers it lists, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing, and section 28 if anything parses `/health`, serves `/ready` beside ops, calls `registerOpsResource()`, or provides the `OPS` or `HTTP` port, section 29 if the project sets `maxExchanges` or `maxEvents` or reads the telemetry store, section 30 if two `http()` routes on one mount match the same path, section 32 if a route reads `sender.trust` or `sender.reason` on mail, section 33 if a mail connection sets `secure: false`, and section 34 if the project runs behind a proxy that terminates TLS or a custom mount builds its own challenge. [Section 36](#36-what-is-new-in-080) lists what is new, for context.
+Projects that write no plugin of their own typically need sections 2, 17, 19 and 35 and nothing else, section 6 if they supply their own `DeferralStore`, section 7 if an agent declares its own `user` for editor turns, section 8 if they call or proxy an MCP client, section 9 if they read IMAP flags, section 10 if they set the correlation id themselves or group `event()` routes' work by it, section 11 if they import `agentBrowser()`, section 12 if they read `craft run`'s stdout or `RUNNER_ARGV`, section 13 if they install one of the optional peers it lists, section 14 if they subscribe to `plugin:mcp:tool:called` and read `details.args`, section 15 if an MCP client is reached over plain `http`, section 16 if an approval can be parked across the upgrade, section 18 if a route defers or resumes, section 20 if a subscriber reads `details.exchange` or `details._snapshot`, section 21 if a route dispatches an inline agent or calls a remote MCP tool by URL, section 22 if a route splits and aggregates, section 23 if a route calls a model, section 24 if a script reads `craft exec`'s exit code, and section 25 if code catches a `TypeError` from `mcpPlugin()` or `llmPlugin()` or matches a filesystem adapter's error message, section 26 if the project configures `remotes`, section 27 if a route declares `direct({ internal: true })` or reads plugin routes from the ops listing, and section 28 if anything parses `/health`, serves `/ready` beside ops, calls `registerOpsResource()`, or provides the `OPS` or `HTTP` port, section 29 if the project sets `maxExchanges` or `maxEvents` or reads the telemetry store, section 30 if two `http()` routes on one mount match the same path, section 32 if a route reads `sender.trust` or `sender.reason` on mail, section 33 if a mail connection sets `secure: false`, and section 34 if the project runs behind a proxy that terminates TLS or a custom mount builds its own challenge, and section 36 before you upgrade an application with a large session or deferral store or one that calls `migrateSqlite`. [Section 37](#37-what-is-new-in-080) lists what is new, for context.
 
 ---
 
@@ -85,7 +86,7 @@ export const audit = definePlugin({
 | `apply(ctx)` | `bind(c)` |
 | `teardown(ctx, info)` | `stop(c, info)`; or register releases with `c.onDispose(fn)` |
 | `TeardownInfo` | `StopInfo` |
-| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 36](#36-what-is-new-in-080)) |
+| `ctx.registerHandler(handler)` and the `handlers` config key (#818) | a hook in the `error` slot: `hooks: { error: { id, phase: 'mutate', run } }`, with `mayDefer: true` when it may park ([section 37](#37-what-is-new-in-080)) |
 | `route:error-handler:*` events with `scope: "context"` and `handlerIndex` | `scope: "slot"` and `hook` (the `pluginId/hookId`), `recoveryStrategy: "error-slot-hook"` |
 | `ctx.on(event, handler)` | `c.observe(event, handler)` |
 | `ctx.emit(event, details)` | `c.emit(event, details)` |
@@ -168,7 +169,7 @@ The internal `RouteDefinition` fields `preParseFilters`, `postParseFilters` and 
 
 ## 6. A custom `DeferralStore` fences its claims \{#6-deferral-store}
 
-A store supplied through `deferral: { store }` implements a claim with an identity, so a claimant that outlived its lease cannot renew or finalize the claim that replaced it. The shipped backends migrate themselves (the SQLite file moves to schema version 5 on open); a store of your own changes six members:
+A store supplied through `deferral: { store }` implements a claim with an identity, so a claimant that outlived its lease cannot renew or finalize the claim that replaced it. The shipped backends migrate themselves (the SQLite file moves to schema version 6 on open); a store of your own changes six members:
 
 | 0.7 | 0.8 |
 |-----|-----|
@@ -863,7 +864,24 @@ A wrapper of your own that runs the step behind it hands on every `StepOutcome` 
 
 **In tests**, a caller the route turned away is in `t.refusals` and no longer in `t.errors`.
 
-## 36. What is new in 0.8.0 \{#36-what-is-new-in-080}
+## 36. SQLite stores overwrite what they delete \{#36-sqlite-erase}
+
+A row deleted from a SQLite file stays readable in it, in the freed pages and in the write-ahead log, until something else happens to be written there. The session, deferral and telemetry stores now overwrite what they delete, as the credential store already did, so a removed conversation or a payload past its age no longer waits in the file for something to land on it. SQLite can still leave a [short piece of a row](/docs/reference/configuration#sessions) in a page it reorganised earlier, until the file is rewritten.
+
+**Two files are rewritten once.** `deferrals.db` and `sessions.db` can still hold text that 0.7 deleted, so each is rewritten the first time 0.8.0 opens it: at the start, or for the default session file when the first conversation is read or written.
+
+- **Stop every 0.7 process first.** One that still runs is not detected: the new one waits, for up to two minutes, only while the other is writing, and what the old one deletes afterwards stays readable in the file.
+- **Leave room.** It takes free space of the size of the file beside it, and as much again in the temporary directory; `SQLITE_TMPDIR` names another one. A 600 MB file took a little over two seconds on a fast disk.
+- **A rewrite that fails leaves the file as it was.** The start fails with `RC5044`, or with `AI1012` for a session file you configured. For the default session file the application starts, logs the error, and every conversation fails with `AI1012` until there is room.
+- **An older build refuses the file afterwards**, as after any schema change. Take a copy first if you may have to go back.
+
+**Telemetry is not rewritten**, because its file is often large and most of what 0.7 left in it is overwritten as the store is used. To be rid of it at once, stop the application and run `sqlite3 .routecraft/telemetry.db "PRAGMA secure_delete = ON; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"`.
+
+**A default deferral file that cannot be used fails the start.** Without `deferral.store`, an application fell back to memory for any failure, and started without the approvals people were still waiting for. It now does so only when the SQLite driver is missing or cannot load. On a read-only disk, set `deferral: { store: 'memory' }`.
+
+**`migrateSqlite` is no longer exported.** A store of your own opens its file with `openSqliteStore({ driver, path, schema })`, which runs the migrations; `schema` takes the fields `migrateSqlite` took.
+
+## 37. What is new in 0.8.0 \{#37-what-is-new-in-080}
 
 - **Your own answer on every ending.** `outcome.refuse`, `drop` and `fail` take a `body` and `headers`, `outcome.defer` takes `headers` and `details`, and `httpResponse({ status, headers })` writes what `http()` reads. `.header()` takes several headers at once, so `.header(httpResponse({ status: 201 }))` sets a status. See [`.error()`](/docs/reference/operations/error#outcomes).
 - **`refusedBy(error)`** reads the refusal of a route you called, to pass it on or to answer it.

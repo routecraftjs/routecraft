@@ -120,7 +120,10 @@ export async function createSessionStore(
     }
     const path = pathOf(chosen);
     claimSessionPath(host, path);
-    return announce(host, await openSqlite(path, config.loaders, configured));
+    return announce(
+      host,
+      await openSqlite(path, config.loaders, configured, host.logger),
+    );
   }
   if (chosen === "memory") {
     releaseClaimant({ scope: host, claimant: SESSION_CLAIMANT });
@@ -132,7 +135,10 @@ export async function createSessionStore(
   if (chosen !== undefined) {
     const path = pathOf(chosen);
     claimSessionPath(host, path);
-    return announce(host, await openSqlite(path, config.loaders, configured));
+    return announce(
+      host,
+      await openSqlite(path, config.loaders, configured, host.logger),
+    );
   }
 
   try {
@@ -155,7 +161,11 @@ export async function createSessionStore(
   return announce(
     host,
     resolved(
-      new LazySqliteSessionStore(DEFAULT_SESSION_DB_PATH, config.loaders),
+      new LazySqliteSessionStore(
+        DEFAULT_SESSION_DB_PATH,
+        config.loaders,
+        host.logger,
+      ),
       "sqlite",
       true,
       configured,
@@ -230,9 +240,11 @@ async function openSqlite(
   path: string,
   loaders: SqliteDriverLoaders | undefined,
   configured: boolean,
+  logger: Logger,
 ): Promise<ResolvedSessionStore> {
   const store = await SqliteSessionStore.open({
     path,
+    logger,
     ...(loaders ? { loaders } : {}),
   });
   return resolved(store, "sqlite", true, configured, store.driver);
@@ -339,6 +351,7 @@ export class LazySqliteSessionStore implements SessionStore {
   constructor(
     private readonly path: string,
     private readonly loaders?: SqliteDriverLoaders,
+    private readonly logger?: Logger,
   ) {}
 
   async get(key: AgentSessionKey): Promise<StoredSession | undefined> {
@@ -378,6 +391,7 @@ export class LazySqliteSessionStore implements SessionStore {
   private open(): Promise<SqliteSessionStore> {
     this.#opened ??= SqliteSessionStore.open({
       path: this.path,
+      ...(this.logger ? { logger: this.logger } : {}),
       ...(this.loaders ? { loaders: this.loaders } : {}),
     }).catch((err: unknown) => {
       // A failed open is not the store's state; the next write tries again.
