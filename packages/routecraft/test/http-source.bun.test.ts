@@ -1,4 +1,5 @@
 import { describe, test, expect, afterEach } from "bun:test";
+import { gc } from "bun";
 import { testContext, type TestContext } from "@routecraft/testing";
 import { z } from "zod";
 import { parseRequestBody } from "../src/plugins/http/body-parser.ts";
@@ -1429,7 +1430,7 @@ describe("HTTP Source Adapter", () => {
               sent += 1;
               if (sent % 100_000 === 0) {
                 // Otherwise the peak measures when the runtime last collected.
-                Bun.gc(true);
+                gc(true);
                 peak = Math.max(peak, process.memoryUsage().rss);
               }
             },
