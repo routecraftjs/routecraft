@@ -490,6 +490,47 @@ describe("lists of a store whose clock was set back", () => {
   });
 
   /**
+   * @case An excluded event() route logs through the context in its first step
+   * @preconditions The line names only its exchange, and is written before the start of that exchange has had its turn
+   * @expectedResult The line is not stored
+   */
+  test("leaves out a line of an excluded route an event started", async () => {
+    const lines: string[] = [];
+    const t = await testContext()
+      .with({
+        plugins: [
+          telemetryPlugin({
+            sqlite: { dbPath, exclude: { tags: ["hidden"] } },
+          }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("watch")
+          .tag("hidden")
+          .from(event("route:exchange:completed"))
+          .process((exchange) => {
+            t.ctx.logger.warn({ exchangeId: exchange.id }, "hidden line");
+            lines.push(exchange.id);
+            return exchange;
+          })
+          .to(noop()),
+        craft().id("runs").from(direct()).to(noop()),
+      ])
+      .build();
+    try {
+      await t.startAndWaitReady();
+      await t.client.sendDirect("runs", {});
+    } finally {
+      await t.stop();
+    }
+    expect(lines).toHaveLength(1);
+    reader = await openTelemetryReader({ dbPath });
+    const { items } = await reader.records({ limit: 1_000 });
+    expect(items.map(({ body }) => body)).not.toContain("hidden line");
+  });
+
+  /**
    * @case The walk of a list in order
    * @preconditions The store's own index on the rows whose sort key lies beyond their time
    * @expectedResult Only the third step is in it, so an ordinary store keeps it empty

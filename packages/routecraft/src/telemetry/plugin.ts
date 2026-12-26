@@ -581,11 +581,11 @@ class TelemetryRun {
    */
   private excludesExchange(
     exchangeId: string,
-    details: Record<string, unknown> | null,
+    details: { readonly routeId?: unknown } | null,
   ): boolean {
     if (!this.exclude) return false;
     if (this.excludedExchanges.has(exchangeId)) return true;
-    if (!this.isExcluded(details?.["routeId"])) return false;
+    if (!this.isExcluded(details?.routeId)) return false;
     this.excludedExchanges.add(exchangeId);
     if (this.excludedExchanges.size > EXCLUDED_EXCHANGES_HELD) {
       const oldest = this.excludedExchanges.values().next().value;
@@ -812,10 +812,11 @@ class TelemetryRun {
   }
 
   /**
-   * Start a span for each exchange. Told at once: the exchange can log, or
-   * call out, before an event emitted from a handler has had its turn.
+   * Judge whether each exchange is excluded, and start its span. Told at
+   * once: the exchange can log, or call out, before an event emitted from a
+   * handler has had its turn.
    */
-  private observeSpanStarts(ctx: PluginContext, tracer: Tracer): () => void {
+  private observeStarts(ctx: PluginContext): () => void {
     const immediate: ImmediateSubscription = { immediate: true };
     return ctx.observe(
       "route:exchange:started",
@@ -827,7 +828,9 @@ class TelemetryRun {
           causationId,
           remoteParent,
         } = details;
-        const span = tracer.startSpan(
+        this.excludesExchange(exchangeId, details);
+        if (!this.tracer) return;
+        const span = this.tracer.startSpan(
           `exchange:${exchangeId}`,
           {
             attributes: {
@@ -1108,9 +1111,7 @@ class TelemetryRun {
       }) as EventHandler<EventName>),
     );
 
-    if (this.tracer) {
-      this.unsubscribers.push(this.observeSpanStarts(ctx, this.tracer));
-    }
+    this.unsubscribers.push(this.observeStarts(ctx));
 
     // Exchange re-stamped by `.correlate()`: the row and the span follow it.
     this.unsubscribers.push(
