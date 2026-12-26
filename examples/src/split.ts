@@ -1,4 +1,4 @@
-import { craft, simple, direct, recovery } from "@routecraft/routecraft";
+import { craft, simple, direct, outcome } from "@routecraft/routecraft";
 import { z } from "zod";
 
 const OrderItemSchema = z.object({
@@ -22,7 +22,7 @@ const priceCheck = craft()
   .input({ body: OrderItemSchema })
   .from(direct())
   .filter((ex) => {
-    if (ex.body.quantity > 100) return { reason: "quantity exceeds limit" };
+    if (ex.body.quantity > 100) return outcome.drop("quantity exceeds limit");
     return true;
   })
   .transform<PricedItem>((item) => {
@@ -38,7 +38,7 @@ const priceCheck = craft()
 const processOrder = craft()
   .id("process-order")
   // An item whose pricing fails is left out; unhandled, it would fail the aggregate.
-  .error(() => recovery.drop("price check failed"))
+  .error(() => outcome.drop("price check failed"))
   .from(
     simple({
       orderId: "ORD-2026-001",

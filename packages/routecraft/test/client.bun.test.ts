@@ -4,7 +4,7 @@ import {
   craft,
   direct,
   noop,
-  recovery,
+  outcome,
   DefaultExchange,
   type Exchange,
 } from "@routecraft/routecraft";
@@ -86,7 +86,7 @@ describe("CraftClient", () => {
 
   /**
    * @case sendDirect rejects with RC5031 when the route drops the exchange
-   * @preconditions Direct route whose .error() handler returns recovery.drop()
+   * @preconditions Direct route whose .error() handler returns outcome.drop()
    * @expectedResult The promise rejects with RC5031 instead of resolving with
    *                 the caller's own request body
    */
@@ -95,7 +95,7 @@ describe("CraftClient", () => {
       .routes(
         craft()
           .id("drops-request")
-          .error(() => recovery.drop("poison"))
+          .error(() => outcome.drop("poison"))
           .from(direct())
           .transform(() => {
             throw new Error("boom");

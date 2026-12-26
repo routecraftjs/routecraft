@@ -12,7 +12,7 @@
 import type { AdoptedTraceHeaders } from "../../trace-context.ts";
 import { HeadersKeys } from "../../exchange";
 import type { ExchangeHeaders } from "../../exchange";
-import { rcCodeOf } from "../../brand";
+import { dropOf } from "../../pipeline/settlement.ts";
 import type { Principal } from "../../principal";
 import type { Capability } from "../../capabilities";
 import type { RouteDefinitionView } from "../../kernel/plugin.ts";
@@ -182,10 +182,12 @@ export function createManagementApi(host: ManagementHost): ManagementApi {
         // A drop is a terminal outcome, not a fault: a filter said no and
         // there is no response body. Reporting it as a failure would tell
         // an operator to go looking for a broken step.
-        if (rcCodeOf(error) === "RC5031") {
+        const drop = dropOf(error, id);
+        if (drop !== undefined) {
           return {
             outcome: "dropped",
             message: (error as Error).message,
+            ...(drop.body !== undefined ? { body: drop.body } : {}),
           };
         }
         throw error;

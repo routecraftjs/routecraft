@@ -5,7 +5,12 @@ import {
 } from "./kernel/continuation/identity.ts";
 import { ENRICH_MERGE_TYPE } from "./brand.ts";
 import type { Adapter, Step } from "./types.ts";
-import type { Exchange, HeaderValue, HeaderLiteral } from "./exchange.ts";
+import type {
+  Exchange,
+  ExchangeHeaders,
+  HeaderValue,
+  HeaderLiteral,
+} from "./exchange.ts";
 import {
   type Destination,
   type SendContext,
@@ -75,13 +80,17 @@ import {
   type LogStepBindings,
   type LogStepLevel,
 } from "./operations/log.ts";
-import { HeaderStep } from "./operations/header.ts";
+import { HeaderStep, HeadersStep } from "./operations/header.ts";
 import { TagStep, tagNames } from "./operations/tag.ts";
 import {
   CorrelateStep,
   type CallableCorrelator,
 } from "./operations/correlate.ts";
-import type { ErrorHandler, Tag } from "./route.ts";
+import type { ErrorHandler, RouteErrorOptions, Tag } from "./route.ts";
+import {
+  RENAMED_TO_INPUT,
+  rejectStaleOptions,
+} from "./shared/stale-options.ts";
 import {
   BUILDER_KIND,
   BUILDER_STATE,
@@ -561,17 +570,22 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
   /**
    * Attach an error handler to the next step. When the wrapped step
    * throws, the handler runs with `(err, exchange, forward)` (same
-   * shape as the route-level handler), its return value replaces
-   * `exchange.body`, and the pipeline continues with the next step.
+   * shape as the route-level handler) and what it returns decides:
+   *
+   * - a value replaces `exchange.body` and the next step runs;
+   * - `outcome.drop()`, `outcome.refuse()` or `outcome.fail()` ends the run
+   *   there, and no outer handler is asked;
+   * - `outcome.defer()` parks the exchange at this step, which runs again on
+   *   resume; `options.input` is what the resume payload must satisfy;
+   * - nothing, or a throw, passes the error on.
    *
    * On `RouteBuilder`, this method is dual-mode: when called BEFORE
    * `.from()` it stages a route-level catch-all (existing behaviour);
    * when called AFTER `.from()` it wraps the next step. On
    * `PathBuilder`, it is always step-scope.
    *
-   * If the handler itself throws, the wrapper rethrows so the
-   * route-level handler (when set) catches it; otherwise the route's
-   * default error path fires (`route:error`, `context:error`,
+   * An error that is passed on reaches the route-level handler when one is
+   * set; otherwise the route's default error path fires (`route:error`, `context:error`,
    * `route:exchange:failed`). The route is NOT stopped.
    *
    * Stacks left-to-right: `.error(h1).error(h2).to(dest)` produces
@@ -580,9 +594,10 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    *
    * wrapper pattern (see `.standards/resilience-wrappers.md`).
    */
-  error(handler: ErrorHandler): this {
+  error(handler: ErrorHandler, options: RouteErrorOptions = {}): this {
+    rejectStaleOptions(options, "error(handler, ...)", RENAMED_TO_INPUT);
     this.pendingStepWrappers.push(
-      (inner) => new ErrorWrapperStep(inner, handler),
+      (inner) => new ErrorWrapperStep(inner, handler, options),
     );
     return this;
   }
@@ -988,18 +1003,32 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    * @param key - Header key to set (e.g. `x-request-id`, `routecraft.custom`)
    * @param valueOrFn - Static value or a function returning the value from the exchange
    * @returns This builder (same subclass, same body type)
+   *
+   * @example Several at once, such as the ones `httpResponse()` makes
+   * ```ts
+   * .header(httpResponse({ status: 201 }))
+   * ```
    */
   header(
     key: string,
     valueOrFn:
       | HeaderLiteral
       | ((exchange: ExchangeOf<S>) => HeaderValue | Promise<HeaderValue>),
+  ): this;
+  header(headers: ExchangeHeaders): this;
+  header(
+    keyOrHeaders: string | ExchangeHeaders,
+    valueOrFn?:
+      | HeaderLiteral
+      | ((exchange: ExchangeOf<S>) => HeaderValue | Promise<HeaderValue>),
   ): this {
     this.pushStep(
-      new HeaderStep<S["body"]>(
-        key,
-        valueOrFn as ConstructorParameters<typeof HeaderStep<S["body"]>>[1],
-      ),
+      typeof keyOrHeaders === "string"
+        ? new HeaderStep<S["body"]>(
+            keyOrHeaders,
+            valueOrFn as ConstructorParameters<typeof HeaderStep<S["body"]>>[1],
+          )
+        : new HeadersStep(keyOrHeaders),
     );
     return this;
   }
@@ -1222,10 +1251,10 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    * or the default error path handles it. For Standard Schema, prefer the
    * `.schema()` sugar or pass the `schema()` factory.
    *
-   * A validator that returns or throws `refuse(reason, { kind })` refuses
-   * the caller: the run fails with `RC5068` bound to this route, and a door
-   * that dispatched it answers with the kind and the reason, as it does a
-   * validate hook's refusal. A plain throw stays the instance's failure and
+   * A validator that returns or throws `outcome.refuse(reason, { kind })`
+   * refuses the caller: the run ends as refused, and the door that
+   * dispatched it answers with the kind and the reason, as it does a
+   * validate hook's refusal. `.error()` is not asked, since nothing failed. A plain throw stays the instance's failure and
    * reaches a caller as at most its code.
    *
    * @example
@@ -1235,7 +1264,7 @@ export abstract class StepBuilderBase<S extends BuilderState = BuilderState> {
    *   .validate((exchange) =>
    *     exchange.body.existing === undefined
    *       ? exchange.body
-   *       : refuse("A page with this title already exists.", { kind: "conflict" }),
+   *       : outcome.refuse("A page with this title already exists.", { kind: "conflict" }),
    *   )
    *   .to(writePage);
    * ```

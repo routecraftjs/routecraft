@@ -8,7 +8,7 @@ import {
   http,
   isHookRefusal,
   noop,
-  refuse,
+  outcome,
   step,
   type Body,
   type CraftConfig,
@@ -51,9 +51,9 @@ function guardPlugin(
             if (verdict === "ok") return exchange.body;
             if (verdict === "throw-plain") throw new Unreachable("down");
             if (verdict === "return") {
-              return refuse("Returned refusal.", { kind: "forbidden" });
+              return outcome.refuse("Returned refusal.", { kind: "forbidden" });
             }
-            throw refuse(`Refused as ${verdict}.`, { kind: verdict });
+            throw outcome.refuse(`Refused as ${verdict}.`, { kind: verdict });
           },
           { refuses: true },
         ),
@@ -76,8 +76,8 @@ describe("a plugin step that refuses the caller", () => {
   });
 
   /**
-   * @case A refuses step throws refuse() with a kind
-   * @preconditions A project installing the guard plugin; route "send" calls .guard(), which throws refuse(reason, { kind: "unauthenticated" })
+   * @case A refuses step throws outcome.refuse() with a kind
+   * @preconditions A project installing the guard plugin; route "send" calls .guard(), which throws outcome.refuse(reason, { kind: "unauthenticated" })
    * @expectedResult RC5068 whose bound detail has origin "step", the method name as the hook, slot "pipeline", the route id, the kind and the reason; callerRefusalOf classifies it for "send" only
    */
   test("raises RC5068 named after the step for a thrown refusal", async () => {
@@ -112,8 +112,8 @@ describe("a plugin step that refuses the caller", () => {
   });
 
   /**
-   * @case A refuses step returns refuse()
-   * @preconditions The guard step returns refuse(reason, { kind: "forbidden" }); a later step records the body it receives
+   * @case A refuses step returns outcome.refuse()
+   * @preconditions The guard step returns outcome.refuse(reason, { kind: "forbidden" }); a later step records the body it receives
    * @expectedResult RC5068 classified as forbidden with the reason, and the refusal never reaches the next step as the body
    */
   test("raises RC5068 for a returned refusal and never passes it on", async () => {
@@ -148,20 +148,20 @@ describe("a plugin step that refuses the caller", () => {
   });
 
   /**
-   * @case A step without refuses: true throws or returns refuse()
-   * @preconditions Two plugin steps built with step() and no refuses option: one throws refuse(), one returns it
-   * @expectedResult Both behave as before the option existed: the thrown one fails as the instance's (callerRefusalOf undefined), the returned one becomes the body
+   * @case A step without refuses: true throws or returns outcome.refuse()
+   * @preconditions Two plugin steps built with step() and no refuses option: one throws outcome.refuse(), one returns it
+   * @expectedResult Both fail as the instance's (callerRefusalOf undefined), with an error naming the step: an ending an operation does not take is never thrown on as a refusal and never becomes the body
    */
-  test("leaves a refusal from an undeclared step as any other value", async () => {
+  test("treats a refusal from an undeclared step as a mistake in it", async () => {
     const plain = definePlugin({
       id: "test.plain",
       steps: {
         throwing: () =>
           step<Body, Body>(() => {
-            throw refuse("Not declared.");
+            throw outcome.refuse("Not declared.");
           }),
         returning: () =>
-          step<Body, unknown>(() => refuse("Not declared either.")),
+          step<Body, unknown>(() => outcome.refuse("Not declared either.")),
       },
     });
     const project = defineProject({ plugins: [plain] });
@@ -174,14 +174,15 @@ describe("a plugin step that refuses the caller", () => {
       .build();
     await t.startAndWaitReady();
 
-    const error = await failure(t.client.sendDirect("thrown", {}));
-    expect(error.rc).not.toBe("RC5068");
-    expect(callerRefusalOf(error, origin("thrown"))).toBeUndefined();
-
-    const body = (await t.client.sendDirect("returned", {})) as {
-      reason?: string;
-    };
-    expect(body.reason).toBe("Not declared either.");
+    for (const [route, label] of [
+      ["thrown", "throwing"],
+      ["returned", "returning"],
+    ] as const) {
+      const error = await failure(t.client.sendDirect(route, {}));
+      expect(error.rc).not.toBe("RC5068");
+      expect(callerRefusalOf(error, origin(route))).toBeUndefined();
+      expect(error.message).toContain(label);
+    }
   });
 
   /**
@@ -269,9 +270,9 @@ describe("a plugin step that refuses the caller", () => {
   /**
    * @case A refuses step's refusal and the route's own error handler
    * @preconditions Route "send" with .error() recording the error's code, then a guard step that refuses
-   * @expectedResult The handler hears RC5068, as it hears any failure
+   * @expectedResult The handler is not asked, because a refusal is the route's decision and not an error, and the caller reads the refusal
    */
-  test("reaches the route's error handler", async () => {
+  test("is not put to the route's error handler", async () => {
     const { plugin } = guardPlugin(() => "forbidden");
     const project = defineProject({ plugins: [plugin] });
     const heard: unknown[] = [];
@@ -292,9 +293,10 @@ describe("a plugin step that refuses the caller", () => {
       .build();
     await t.startAndWaitReady();
 
-    await t.client.sendDirect("send", {});
+    const error = await failure(t.client.sendDirect("send", {}));
 
-    expect(heard).toEqual(["RC5068"]);
+    expect(heard).toEqual([]);
+    expect(callerRefusalOf(error, origin("send"))?.kind).toBe("refused");
   });
 
   /**
@@ -305,7 +307,7 @@ describe("a plugin step that refuses the caller", () => {
   test("names an unlabelled step 'step'", async () => {
     const bare = step<unknown, unknown>(
       () => {
-        throw refuse("No.");
+        throw outcome.refuse("No.");
       },
       { refuses: true },
     );
@@ -327,7 +329,7 @@ describe("a plugin step that refuses the caller", () => {
   test("types a refusing step", () => {
     const refusing = step<{ id: string }, { id: string }>(
       (exchange) =>
-        exchange.body.id === "" ? refuse("No id.") : exchange.body,
+        exchange.body.id === "" ? outcome.refuse("No id.") : exchange.body,
       { refuses: true },
     );
     expectTypeOf(refusing).toEqualTypeOf<
@@ -335,7 +337,8 @@ describe("a plugin step that refuses the caller", () => {
     >();
 
     const deferring = step<{ id: string }, { id: string }>(
-      (exchange) => (exchange.body.id === "" ? refuse("No.") : exchange.body),
+      (exchange) =>
+        exchange.body.id === "" ? outcome.refuse("No.") : exchange.body,
       { refuses: true, defers: { revival: "this-step" } },
     );
     expectTypeOf(deferring).toEqualTypeOf<
@@ -344,7 +347,7 @@ describe("a plugin step that refuses the caller", () => {
 
     const typeOnly = () => {
       // @ts-expect-error without refuses: true a refusal is not an Out
-      step<{ id: string }, { id: string }>(() => refuse("No."));
+      step<{ id: string }, { id: string }>(() => outcome.refuse("No."));
       step<unknown, unknown>(
         {
           operation: OperationType.PROCESS,

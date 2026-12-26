@@ -66,7 +66,6 @@ import {
 } from "./sqlite-processor.ts";
 import type { PrincipalRef } from "../kernel/continuation/types.ts";
 import { rcCodeOf } from "../brand.ts";
-import { refusedExchangeOf } from "../authorization-refusal.ts";
 import { LRUCache } from "lru-cache";
 import { SqliteEventWriter } from "./sqlite-event-writer.ts";
 import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
@@ -1168,84 +1167,85 @@ class TelemetryRun {
       ),
     );
 
-    // Exchange failed
-    this.unsubscribers.push(
-      ctx.observe(
-        "route:exchange:failed",
-        ((payload: {
-          ts: string;
-          contextId: string;
-          details: {
-            exchangeId: string;
-            duration: number;
-            routeId: string;
-            error: unknown;
-            principal?: PrincipalRef;
-            tags?: readonly string[];
-            _snapshot?: { exchange: ExchangeSnapshot };
-          };
-        }) => {
-          const { exchangeId, duration, error, principal, tags } =
-            payload.details;
-          const exchange = this.exchangeCopy(payload.details);
-          const key = `${exchangeId}:${payload.contextId}`;
-          const errorStr =
-            error instanceof Error ? error.message : String(error);
-          const progress = this.progress.get(key);
-          this.progress.delete(key);
-          const code = rcCodeOf(error);
-          this.measureEnd(
-            payload,
-            refusedExchangeOf(error) === exchangeId ? "refused" : "failed",
-            duration,
-            code,
-          );
+    // Exchange failed, or refused its caller
+    for (const status of ["failed", "refused"] as const) {
+      this.unsubscribers.push(
+        ctx.observe(
+          `route:exchange:${status}`,
+          ((payload: {
+            ts: string;
+            contextId: string;
+            details: {
+              exchangeId: string;
+              duration: number;
+              routeId: string;
+              error: unknown;
+              principal?: PrincipalRef;
+              tags?: readonly string[];
+              _snapshot?: { exchange: ExchangeSnapshot };
+            };
+          }) => {
+            const { exchangeId, duration, error, principal, tags } =
+              payload.details;
+            const exchange = this.exchangeCopy(payload.details);
+            const key = `${exchangeId}:${payload.contextId}`;
+            const errorStr =
+              error instanceof Error ? error.message : String(error);
+            const progress = this.progress.get(key);
+            this.progress.delete(key);
+            const code = rcCodeOf(error);
+            this.measureEnd(payload, status, duration, code);
 
-          // SQLite
-          this.sinkFor(payload)?.failExchange(
-            exchangeId,
-            payload.contextId,
-            payload.ts,
-            duration,
-            {
-              message: errorStr,
-              ...(code !== undefined ? { code } : {}),
-              ...(progress?.failedStep !== undefined
-                ? { step: progress.failedStep }
-                : {}),
-              attempt: progress?.failedAttempt ?? progress?.routeAttempt ?? 1,
-              refused: refusedExchangeOf(error) === exchangeId,
-            },
-            callerOf(principal),
-            tags,
-          );
-
-          // Snapshot
-          if (exchange && this.sinkFor(payload)) {
-            this.captureExchangeSnapshot(
-              exchange,
+            // SQLite
+            this.sinkFor(payload)?.failExchange(
+              exchangeId,
               payload.contextId,
               payload.ts,
+              duration,
+              {
+                message: errorStr,
+                ...(code !== undefined ? { code } : {}),
+                ...(progress?.failedStep !== undefined
+                  ? { step: progress.failedStep }
+                  : {}),
+                attempt: progress?.failedAttempt ?? progress?.routeAttempt ?? 1,
+                refused: status === "refused",
+              },
+              callerOf(principal),
+              tags,
             );
-          }
 
-          // OTel
-          const span = this.exchangeSpans.get(key);
-          if (span) {
-            span.setAttribute(ATTR.DURATION_MS, duration);
-            span.setAttribute(ATTR.ERROR, errorStr);
-            span.setStatus({
-              code: SpanStatusCode.ERROR,
-              message: errorStr,
-            });
-            span.end();
-            this.exchangeSpans.delete(key);
-            this.liveSpans.delete(exchangeId);
-          }
-        }) as EventHandler<EventName>,
-        { snapshots: this.captureSnapshots },
-      ),
-    );
+            // Snapshot
+            if (exchange && this.sinkFor(payload)) {
+              this.captureExchangeSnapshot(
+                exchange,
+                payload.contextId,
+                payload.ts,
+              );
+            }
+
+            // OTel
+            const span = this.exchangeSpans.get(key);
+            if (span) {
+              span.setAttribute(ATTR.DURATION_MS, duration);
+              span.setAttribute(ATTR.ERROR, errorStr);
+              // A rejected caller is an answer, not a fault of the instance.
+              if (status === "refused") span.setAttribute(ATTR.REFUSED, true);
+              else {
+                span.setStatus({
+                  code: SpanStatusCode.ERROR,
+                  message: errorStr,
+                });
+              }
+              span.end();
+              this.exchangeSpans.delete(key);
+              this.liveSpans.delete(exchangeId);
+            }
+          }) as EventHandler<EventName>,
+          { snapshots: this.captureSnapshots },
+        ),
+      );
+    }
 
     // Exchange dropped
     this.unsubscribers.push(

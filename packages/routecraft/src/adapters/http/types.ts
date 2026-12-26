@@ -1,6 +1,7 @@
 import type { Duration } from "../../shared/duration.ts";
 import type { TraceContextMode } from "../../trace-context.ts";
 import type { Exchange } from "../../exchange";
+import type { RunSettlement } from "../../pipeline/settlement.ts";
 import type {
   OAuthValidatorAuthOptions,
   Principal,
@@ -533,16 +534,16 @@ export interface HttpRespondContext {
   /** The request, as the route sees it. */
   request: HttpRespondRequest;
   /**
-   * The pipeline, already running. Awaiting it answers with the finished
-   * exchange in hand, which is what the framework does when no responder is
-   * configured. Returning without touching it answers now and leaves the
-   * pipeline running detached.
+   * How the run ends. It is already running: awaiting this answers with the
+   * ending in hand, which is what the framework does when no responder is
+   * configured, and returning without touching it answers now and leaves the
+   * run detached.
    *
-   * Rejections are already claimed by the framework, so ignoring this
-   * promise is safe: a failure reaches the route's `.error()` handler and the
-   * error events either way. Await it only to read the result.
+   * It never rejects. Read `ending` to tell a result from a drop, a
+   * deferral, a refusal or a failure, and return `undefined` for the ones
+   * the framework should answer.
    */
-  finished: Promise<Exchange>;
+  settled: Promise<RunSettlement>;
 }
 
 /**
@@ -558,16 +559,21 @@ export interface HttpRespondContext {
  * whether the caller waits:
  *
  * A descriptor is sent as soon as it is returned. Returning `undefined`
- * defers to the pipeline instead: the dispatcher waits for `finished` and
+ * defers to the pipeline instead: the dispatcher waits for `settled` and
  * answers with its result, exactly as when the option is absent. So one
  * responder can decide per request.
  *
  * ```ts
- * // Acknowledge a webhook, then process. `finished` is never touched.
+ * // Acknowledge a webhook, then process. `settled` is never touched.
  * respond: () => ({ status: 202 })
  *
- * // Answer with something derived from the finished pipeline.
- * respond: async ({ finished }) => ({ status: 200, body: (await finished).body })
+ * // Choose the answer of a result; the framework answers every other ending.
+ * respond: async ({ settled }) => {
+ *   const run = await settled;
+ *   return run.ending === "completed"
+ *     ? { status: 200, body: run.body }
+ *     : undefined;
+ * }
  *
  * // Answer a status ping at once; let a real delivery take the normal path.
  * respond: ({ request }) =>
@@ -651,6 +657,23 @@ export interface HttpServerOptions {
    */
   queryAsBody?: boolean;
   /**
+   * Answers to document in `/openapi.json`, by status (`"201"`) or status
+   * class (`"4XX"`). The document already lists what the route's own
+   * definition says it can answer; an `.error()` handler and a responder are
+   * functions, so what they decide is written here. An entry replaces the
+   * derived one with the same key. It documents only: nothing is enforced.
+   *
+   * @example
+   * ```ts
+   * http({
+   *   path: "/orders",
+   *   method: "POST",
+   *   responses: { "409": { description: "The order already exists" } },
+   * })
+   * ```
+   */
+  responses?: HttpResponseDocs;
+  /**
    * Declarative webhook-signature verification. When set, the plugin
    * verifies the raw request bytes against the configured header before
    * any route step runs; a missing, invalid, or expired signature returns
@@ -707,7 +730,7 @@ export interface HttpServerOptions {
    *   or a file descriptor.
    * - **`/openapi.json` advertises only the rejection codes** for a route with
    *   a responder, because the document cannot know what a function returns.
-   *   A route wanting documented success codes omits the option.
+   *   Name the others in `responses`.
    * - **Two combinations are refused outright** (`RC5003`, at subscribe): a
    *   responder alongside `.batch()`, because a buffered message is not
    *   in-flight work and an answer would outlive the delivery; and, at
@@ -746,6 +769,11 @@ export interface HttpServerOptions {
  * mapping in this doc comment.
  */
 export type HttpRequestBody = unknown;
+
+/** Documented answers by status (`"201"`) or status class (`"4XX"`). */
+export type HttpResponseDocs = Readonly<
+  Record<string, { readonly description: string }>
+>;
 
 /**
  * Hint shape for influencing the response. Populated by writing the matching

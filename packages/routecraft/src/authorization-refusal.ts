@@ -1,3 +1,4 @@
+import { bindRefusal } from "./kernel/run-refusal.ts";
 import { rcCodeOf } from "./brand.ts";
 import type { RoutecraftError } from "./error.ts";
 import { HeadersKeys, type Exchange } from "./exchange.ts";
@@ -82,11 +83,6 @@ export interface InsufficientAuthority extends Error {
  */
 interface RefusalOrigin {
   routeId: string | undefined;
-  /**
-   * The exchange the gate ran on. A route that calls itself has two
-   * exchanges with one route id, and only the inner one was refused.
-   */
-  exchangeId: string | undefined;
   principal: Principal | undefined;
   /**
    * The scope detail as the gate raised it, for an `RC5038`. Read in place
@@ -123,12 +119,16 @@ export function refusal(
   const exchangeId = (exchange as { id?: unknown }).id;
   refusals.set(error, {
     routeId: typeof routeId === "string" ? routeId : undefined,
-    exchangeId: typeof exchangeId === "string" ? exchangeId : undefined,
     principal: headers?.[HeadersKeys.AUTH_PRINCIPAL] as Principal | undefined,
     missing:
       rcCodeOf(error) === "RC5038"
         ? missingOf((error as { cause?: unknown }).cause)
         : undefined,
+  });
+  bindRefusal(error, {
+    routeId: typeof routeId === "string" ? routeId : undefined,
+    exchangeId: typeof exchangeId === "string" ? exchangeId : undefined,
+    by: "gate",
   });
   return error;
 }
@@ -162,22 +162,6 @@ export function isAuthorizationRefusal(
     caller === undefined ||
     (origin.routeId === caller.routeId && origin.principal === caller.principal)
   );
-}
-
-/**
- * The exchange whose route's own gate raised `error`, or `undefined` when no
- * `authorize()` gate raised it. A store recording a run uses it to tell a
- * caller refused at this exchange's door from a refusal that surfaced from
- * a route it called, itself included, which is the instance's fault.
- *
- * @param error - Any thrown value
- * @returns The refused exchange's id, when one was bound
- *
- * @internal
- */
-export function refusedExchangeOf(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null) return undefined;
-  return refusals.get(error)?.exchangeId;
 }
 
 /**

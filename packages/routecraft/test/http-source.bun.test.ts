@@ -997,7 +997,7 @@ describe("HTTP Source Adapter", () => {
       headers: { authorization: `Bearer ${makeJwt({ sub: "user-42" })}` },
     });
     expect(res.status).toBe(500);
-    expect(t.errors.map((error) => error.rc)).toContain("RC5012");
+    expect(t.refusals.map((error) => error.rc)).toContain("RC5012");
   });
 
   /**
@@ -1043,7 +1043,7 @@ describe("HTTP Source Adapter", () => {
     const res = await fetch(`http://127.0.0.1:${bound.port}/internal`);
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "internal server error" });
-    expect(t.errors.map((error) => error.rc)).toContain("RC5038");
+    expect(t.refusals.map((error) => error.rc)).toContain("RC5038");
   });
 
   /**

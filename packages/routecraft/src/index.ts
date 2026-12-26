@@ -44,6 +44,7 @@ export type {
 
 export {
   DefaultExchange,
+  TERMINAL_EXCHANGE_EVENTS,
   type Exchange,
   type ExchangeHeaders,
   deferralOf,
@@ -112,8 +113,6 @@ export {
 export { directPlugin } from "./plugins/direct/index.ts";
 export {
   isHookRefusal,
-  refuse,
-  REFUSAL_KINDS,
   SLOTS,
   type ErrorHook,
   type ErrorHookInfo,
@@ -127,8 +126,6 @@ export {
   type ObserveHook,
   type Phase,
   type PointDeclaration,
-  type Refusal,
-  type RefusalKind,
   type RouteHookView,
   type RunKind,
   type Slot,
@@ -316,14 +313,30 @@ export { standardSchemaFromJsonSchema } from "./shared/standard-schema.ts";
 export { type DirectConfig } from "./adapters/direct/types.ts";
 
 export {
-  recovery,
-  type Recovery,
-  type RecoveryDefer,
-  type RecoveryDrop,
-  type RecoveryRethrow,
-  type ErrorPathDeferRequest,
-  isRecovery,
-} from "./recovery.ts";
+  outcome,
+  isOutcome,
+  REFUSAL_KINDS,
+  type EndingAnswer,
+  type Outcome,
+  type OutcomeDefer,
+  type OutcomeDeferRequest,
+  type OutcomeDrop,
+  type OutcomeFail,
+  type OutcomeValue,
+  type Refusal,
+  type RefusalAnswer,
+  type RefusalKind,
+} from "./kernel/outcome.ts";
+export {
+  refusedBy,
+  settlementOf,
+  type RouteRefusal,
+  type RunSettlement,
+} from "./pipeline/settlement.ts";
+export {
+  httpResponse,
+  type HttpResponseOptions,
+} from "./adapters/http/response-headers.ts";
 
 export {
   DefaultRoute,
@@ -394,7 +407,7 @@ export {
   type Validated,
 } from "./operations/validate.ts";
 
-export { type Filter, type FilterDropResult } from "./operations/filter.ts";
+export { type Filter } from "./operations/filter.ts";
 
 export { SampleStep, type SampleOptions } from "./operations/sample.ts";
 
@@ -768,6 +781,7 @@ export {
   type HttpResponseHeaders,
   type QueryParams,
   type HttpServerOptions,
+  type HttpResponseDocs,
   type HttpPluginOptions,
   type HttpRequestBody,
   type HttpResponseHint,

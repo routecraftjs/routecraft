@@ -8,6 +8,7 @@ import {
   principalOf,
   HeadersKeys,
 } from "../exchange.ts";
+import { refusalFor } from "../kernel/hooks.ts";
 import { wrapperEventScope } from "./event-scope.ts";
 import { rcError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
@@ -441,6 +442,15 @@ class CacheLoaderDrop extends Error {
   }
 }
 
+/** Carries an ending of the leader's step out of the loader, to it and to every waiter. */
+class CacheLoaderEnding extends Error {
+  constructor(
+    readonly ending: Extract<StepOutcome, { kind: "refuse" | "fail" | "park" }>,
+  ) {
+    super("routecraft.cache.ending");
+  }
+}
+
 /**
  * Step-scope `.cache()` wrapper. On a cache hit, replaces
  * `exchange.body` with the cached value and skips the wrapped step. On
@@ -650,6 +660,13 @@ export function cacheStepRun(options: BoundCacheOptions): CacheStep {
             const outcome = await run.attempt();
             // A genuine drop is signalled by the drop outcome, never by an
             // undefined body: `transform(() => undefined)` is a value.
+            if (
+              outcome.kind === "refuse" ||
+              outcome.kind === "fail" ||
+              outcome.kind === "park"
+            ) {
+              throw new CacheLoaderEnding(outcome);
+            }
             if (outcome.kind === "drop" || isDropped(exchange)) {
               throw new CacheLoaderDrop();
             }
@@ -677,6 +694,17 @@ export function cacheStepRun(options: BoundCacheOptions): CacheStep {
           markDropped(exchange);
           run.emit("route:cache:miss", { ...scoped, key, dropped: true });
           return { kind: "drop" };
+        }
+        if (err instanceof CacheLoaderEnding) {
+          run.emit("route:cache:miss", { ...scoped, key, dropped: true });
+          const { ending } = err;
+          return ending.kind === "refuse"
+            ? {
+                ...ending,
+                exchange,
+                error: refusalFor(ending.error, exchange.id),
+              }
+            : { ...ending, exchange };
         }
         // `"get"`: the provider read threw before the inner ran; `"inner"`:
         // the wrapped step threw; `"set"`: the inner succeeded and the

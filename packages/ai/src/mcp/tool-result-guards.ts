@@ -1,5 +1,4 @@
 import {
-  isDropped,
   isDeferred,
   rcError,
   deferredSchema,
@@ -7,6 +6,7 @@ import {
   wasOutputValidated,
   type Exchange,
   type OutputValidationFailure,
+  type RoutecraftError,
 } from "@routecraft/routecraft";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { McpLocalToolEntry } from "./types.ts";
@@ -43,7 +43,7 @@ export function advertisedOutputArms(
 }
 
 /**
- * Refuse to answer with a result the route never produced.
+ * The error for a tool whose route dropped the exchange: there is no result.
  *
  * A dropped exchange resolves with the body it came in with, so returning it
  * hands the caller its own request back as if the tool had answered.
@@ -51,15 +51,8 @@ export function advertisedOutputArms(
  * MCP declines with AI2002, the same contract in the protocol's vocabulary.
  * Applies whether or not the tool declares an output: an echoed request is not
  * a result under any schema.
- *
- * @returns The decline error when the exchange was dropped, otherwise undefined
  */
-export function declinedError(
-  entry: McpLocalToolEntry,
-  exchange: Exchange,
-): Error | undefined {
-  if (!isDropped(exchange)) return undefined;
-
+export function declinedError(entry: McpLocalToolEntry): RoutecraftError {
   return rcError("AI2002", undefined, {
     message: `MCP tool "${entry.endpoint}" declined the request and produced no result`,
   });

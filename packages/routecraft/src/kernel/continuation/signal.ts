@@ -1,6 +1,10 @@
 import { BRAND, isBranded, setBrand } from "../../brand.ts";
 import type { Exchange } from "../../exchange.ts";
 import type { Adapter, Step, StepContext, StepOutcome } from "../../types.ts";
+import { raisedHookRefusalOf } from "../hooks.ts";
+import { misplacedOutcome, withoutStrayOutcome } from "../misplaced-outcome.ts";
+import { isOutcome } from "../outcome.ts";
+import { isOwnDecision } from "../run-refusal.ts";
 import type { DeferTicket } from "./sites.ts";
 
 /**
@@ -37,15 +41,17 @@ export function isDeferSignal(value: unknown): value is DeferSignal {
 }
 
 /**
- * Run a step, turning a deferral it raised through `ctx.defer()` into the
- * `defer` outcome.
+ * Run a step, turning a deferral it raised through `ctx.defer()` and a
+ * refusal of this exchange into the outcomes they are.
  *
- * A step-scope wrapper runs its inner step through here, and the pipeline
- * executor does the same conversion inline. That is what keeps a wrapper
- * honest: a `.retry()` that saw the rejection would run the step again and
- * charge the work twice, so by the time a wrapper sees anything the
- * deferral is an outcome it passes through.
+ * The executor and every step-scope wrapper run a step through here. That is
+ * what keeps a wrapper honest: a `.retry()` that saw the rejection would run
+ * the step again and charge the work twice, and an `.error()` handler that
+ * saw a refusal could turn it into a success, so by the time a wrapper sees
+ * anything the decision is an outcome it passes through.
  *
+ * @throws RC5032 when the step answered with an outcome that has no meaning
+ *   there
  * @internal
  */
 export async function executeStep(
@@ -54,11 +60,41 @@ export async function executeStep(
   ctx: StepContext,
 ): Promise<StepOutcome> {
   try {
-    return await step.execute(exchange, ctx);
+    return withoutStrayOutcome(step, await step.execute(exchange, ctx));
   } catch (err) {
     if (isDeferSignal(err)) {
       return { kind: "defer", exchange, request: err.ticket };
     }
+    if (isOwnDecision(err, exchange.id)) {
+      return refused(exchange, err);
+    }
+    if (isOutcome(err)) {
+      throw misplacedOutcome(`The ${step.label ?? step.operation} step`, err);
+    }
     throw err;
   }
+}
+
+/**
+ * The outcome of a step that refused the caller, with the kind and reason on
+ * its metadata, so `route:step:completed` says which check refused and why.
+ *
+ * @internal
+ */
+export function refused(exchange: Exchange, error: Error): StepOutcome {
+  const detail = raisedHookRefusalOf(error);
+  return {
+    kind: "refuse",
+    exchange,
+    error,
+    ...(detail !== undefined
+      ? {
+          metadata: {
+            outcome: "refused",
+            kind: detail.kind,
+            reason: detail.reason,
+          },
+        }
+      : {}),
+  };
 }

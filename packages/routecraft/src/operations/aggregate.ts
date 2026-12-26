@@ -16,6 +16,8 @@ import {
   DefaultExchange,
   emitExchangeCompleted,
 } from "../exchange.ts";
+import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
+import { isOutcome } from "../kernel/outcome.ts";
 import { operationEventScope } from "./event-scope.ts";
 import { rcError, type RoutecraftError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
@@ -165,9 +167,10 @@ export function joinFailure(failures: readonly FailedChild[]): RoutecraftError {
  * ```ts
  * craft()
  *   .id("fan")
- *   .error((error) =>
- *     failedChildrenOf(error) ? { partial: true } : recovery.rethrow(),
- *   )
+ *   .error((error) => {
+ *     if (failedChildrenOf(error)) return { partial: true };
+ *     throw error;
+ *   })
  * ```
  */
 export function failedChildrenOf(
@@ -210,6 +213,15 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
     return { kind: "routecraft.aggregate", options: { adapter: this.adapter } };
   }
 
+  /** Runs the aggregator. An outcome it returns has no body to go on with. */
+  private async combine(group: Exchange<T>[]): Promise<AggregateResult<R>> {
+    const aggregated = await this.adapter.aggregate(group);
+    if (isOutcome(aggregated)) {
+      throw misplacedOutcome("The aggregate step", aggregated);
+    }
+    return aggregated;
+  }
+
   async execute(exchange: Exchange<T>, ctx: StepContext): Promise<StepOutcome> {
     const { context, routeId, correlationId } = operationEventScope(exchange);
     const stepStartTime = Date.now();
@@ -238,9 +250,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
 
     // If there's no split hierarchy, just aggregate the single exchange
     if (!splitHierarchy) {
-      const aggregated = await Promise.resolve(
-        this.adapter.aggregate([exchange]),
-      );
+      const aggregated = await this.combine([exchange]);
       const next = DefaultExchange.rewrap<R>(exchange, {
         body: aggregated.body,
         headers: aggregated.headers ?? exchange.headers,
@@ -281,9 +291,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
 
     let aggregated: AggregateResult<R>;
     try {
-      aggregated = await Promise.resolve(
-        this.adapter.aggregate(aggregationGroup as Exchange<T>[]),
-      );
+      aggregated = await this.combine(aggregationGroup as Exchange<T>[]);
     } finally {
       // Clean up the stored parent reference even on error
       if (currentGroupId) {

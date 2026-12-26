@@ -485,6 +485,7 @@ export function bindSurfaceLifecycle(
   for (const ended of [
     "route:exchange:completed",
     "route:exchange:failed",
+    "route:exchange:refused",
     "route:exchange:dropped",
   ] as const) {
     c.observe(ended, ({ details }) => {

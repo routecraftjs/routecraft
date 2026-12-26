@@ -5,7 +5,7 @@ import {
   direct,
   factoryArgs,
   MemoryDeferralStore,
-  refuse,
+  outcome,
   tagAdapter,
   type Destination,
   type Exchange,
@@ -54,7 +54,7 @@ function policy(seen: StepView[]): StepHook[] {
       run: (_ex, info) => {
         if (info.step.adapterId !== "acme.mailbox") return undefined;
         if (info.step.args?.[0] === "blocked@example.com") {
-          return refuse("This address may not receive mail");
+          return outcome.refuse("This address may not receive mail");
         }
         if (info.resumed) return undefined;
         return info.defer?.({ ttl: "1h" });

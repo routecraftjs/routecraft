@@ -6,7 +6,7 @@ import {
   direct,
   noop,
   rcCodeOf,
-  recovery,
+  outcome,
 } from "../src/index.ts";
 
 describe("an error hook that parks without declaring it", () => {
@@ -18,7 +18,7 @@ describe("an error hook that parks without declaring it", () => {
   });
 
   /**
-   * @case An error slot mutate hook answers recovery.defer() without mayDefer: true, in an application with a deferral runtime
+   * @case An error slot mutate hook answers outcome.defer() without mayDefer: true, in an application with a deferral runtime
    * @preconditions deferral configured; the route's step throws
    * @expectedResult The answer is refused as the hook breaking its contract (RC1115): the exchange is not parked, the hook is reported failed, and the caller gets the original failure
    */
@@ -31,7 +31,7 @@ describe("an error hook that parks without declaring it", () => {
         error: {
           id: "park",
           phase: "mutate",
-          run: () => recovery.defer({ ttl: "1h" }),
+          run: () => outcome.defer({ ttl: "1h" }),
         },
       },
     });

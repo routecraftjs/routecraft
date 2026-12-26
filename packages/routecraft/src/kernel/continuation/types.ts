@@ -1,5 +1,5 @@
 import { HeadersKeys } from "../../exchange.ts";
-import type { RefusalKind } from "../refusal.ts";
+import type { RefusalKind } from "../outcome.ts";
 /**
  * Whether a deferred exchange is still waiting or has settled.
  *
@@ -330,14 +330,16 @@ export const MAX_STORED_MESSAGE = 1024;
  */
 export interface SerializedOutcome {
   /**
-   * How execution two ended. `deferred` is the two-stage-approval case:
+   * How execution two ended. `refused` is the route's own decision about
+   * the resumed work, with why on `error.refusal`; it is not a failure of
+   * the instance and there is nothing to retry. `deferred` is the two-stage-approval case:
    * the continuation reached ANOTHER `.defer()` and deferred again, so the
    * work is neither finished nor failed. It is recorded distinctly because
    * calling it `completed` would tell a receipt, a dashboard, and every
    * duplicate resume that the work finished while it is still waiting on
    * the next resume.
    */
-  readonly status: "completed" | "failed" | "dropped" | "deferred";
+  readonly status: "completed" | "failed" | "refused" | "dropped" | "deferred";
   /**
    * Terminal body on a completed run. On a resume acknowledgment it is live:
    * a `Date` is a `Date` and bytes are the `Buffer` or `Uint8Array` they
@@ -348,16 +350,17 @@ export interface SerializedOutcome {
    */
   readonly body?: unknown;
   /**
-   * Error code and message on a failed run. The stack is deliberately not
-   * persisted, and the message is cut to {@link MAX_STORED_MESSAGE}
+   * Error code and message on a failed or refused run. The stack is
+   * deliberately not persisted, and the message is cut to
+   * {@link MAX_STORED_MESSAGE}
    * characters (code points, so at most twice that in UTF-16 units) before
    * it is recorded, so a cause that interpolates an upstream response cannot
    * grow the store by its size.
    *
-   * `refusal` is set only when the deferred route itself refused the
-   * exchange (a validate hook, a `.validate()` step or a step declared
-   * `refuses: true`): the reason written for the refused party, cut the same
-   * way, and its kind. The message carries operator text and may name an
+   * `refusal` is set exactly when `status` is `refused`: the deferred route
+   * itself refused the exchange, by a check or by an `outcome.refuse()` of
+   * an error handler. It holds the reason written for the refused party, cut
+   * the same way, and its kind. The message carries operator text and may name an
    * upstream, so this is the field to answer that party from.
    */
   readonly error?: {

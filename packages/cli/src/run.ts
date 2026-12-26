@@ -25,7 +25,12 @@ import {
 import { MODULE_EXTENSIONS, displayPath, findConfigFile } from "./project.js";
 import { messageOf } from "./util.js";
 import { dispatchResult, EXEC_EXIT, type ExecResult } from "./exec.js";
-import { renderArgvHelp, renderArgvRoutes, renderRefusal } from "./format.js";
+import {
+  asRaw,
+  renderArgvHelp,
+  renderArgvRoutes,
+  renderRefusal,
+} from "./format.js";
 import {
   resolveSettings,
   SettingsError,
@@ -446,12 +451,20 @@ function renderOutcome(
         (refusal.kind === "refused" && refusal.as === "invalid");
       return {
         code: invalid ? EXEC_EXIT.usage : EXEC_EXIT.refused,
-        error: renderRefusal(refusal),
+        error: prescribedText(outcome) ?? renderRefusal(refusal),
       };
     }
     case "failed":
-      return { code: EXEC_EXIT.failed, error: outcome.message };
+      return {
+        code: EXEC_EXIT.failed,
+        error: prescribedText(outcome) ?? outcome.message,
+      };
   }
+}
+
+/** What the route wrote for this ending, in place of the runner's own text. */
+function prescribedText(outcome: { body?: unknown }): string | undefined {
+  return outcome.body === undefined ? undefined : asRaw(outcome.body);
 }
 
 /**

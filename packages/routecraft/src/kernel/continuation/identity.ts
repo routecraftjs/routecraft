@@ -695,3 +695,26 @@ export function encodeStepsCanonical(
     ),
   );
 }
+
+/**
+ * The resume schema each `.error()` around a step declares, outermost first;
+ * `undefined` for one that declares none. Read off the wrappers' identities,
+ * so the resume door and the digest see the same schema.
+ *
+ * @internal
+ */
+export function errorInputsOf(
+  step: Step<Adapter>,
+): (StandardSchemaV1 | undefined)[] {
+  const inputs: (StandardSchemaV1 | undefined)[] = [];
+  let current: Step<Adapter> & StampedStep = step;
+  for (;;) {
+    const wrapper = current[WRAPPER_IDENTITY]?.call(current);
+    if (wrapper === undefined) return inputs;
+    if (wrapper.kind === "routecraft.error") {
+      const { input } = wrapper.options as { input?: StandardSchemaV1 };
+      inputs.push(input);
+    }
+    current = wrapper.inner;
+  }
+}

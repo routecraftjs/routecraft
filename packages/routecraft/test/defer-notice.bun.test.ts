@@ -6,7 +6,7 @@ import {
   definePlugin,
   direct,
   noop,
-  recovery,
+  outcome,
   rcCodeOf,
   type AnyRouteBuilder,
   type Plugin,
@@ -46,10 +46,10 @@ const WAYS: Record<
       }),
     ],
   }),
-  "recovery.defer()": (notice) => ({
+  "outcome.defer()": (notice) => ({
     route: craft()
       .id("work")
-      .error(() => recovery.defer(notice))
+      .error(() => outcome.defer(notice))
       .from(direct())
       .process(() => {
         throw new Error("vendor is down");

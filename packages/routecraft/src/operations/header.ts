@@ -2,6 +2,7 @@ import { IDENTITY, type Identity } from "../kernel/continuation/identity.ts";
 import type { Adapter, Step, StepOutcome } from "../types.ts";
 import {
   type Exchange,
+  type ExchangeHeaders,
   OperationType,
   type HeaderValue,
   type HeaderLiteral,
@@ -44,13 +45,7 @@ export class HeaderStep<T = unknown> implements Step<HeaderSetter<T>> {
     key: string,
     setterOrValue: CallableHeaderSetter<T> | HeaderLiteral,
   ) {
-    const suggestion = engineOwnedHeaderSuggestion(key);
-    if (suggestion !== undefined) {
-      throw rcError("RC5003", undefined, {
-        message: `.header() cannot set "${key}": this header is framework-owned and maintained by the engine.`,
-        suggestion,
-      });
-    }
+    refuseEngineOwned(key);
 
     const set: CallableHeaderSetter<T> =
       typeof setterOrValue === "function"
@@ -76,4 +71,40 @@ export class HeaderStep<T = unknown> implements Step<HeaderSetter<T>> {
     });
     return { kind: "continue", exchange: next };
   }
+}
+
+/** Step that sets several fixed headers at once: `.header(headers)`. */
+export class HeadersStep implements Step<Adapter> {
+  operation: OperationType = OperationType.HEADER;
+  readonly adapter: Adapter;
+  readonly #headers: ExchangeHeaders;
+
+  constructor(headers: ExchangeHeaders) {
+    Object.keys(headers).forEach(refuseEngineOwned);
+    this.#headers = { ...headers };
+    this.adapter = {};
+  }
+
+  /** @internal */
+  [IDENTITY](): Identity {
+    return { kind: "routecraft.headers", options: this.#headers };
+  }
+
+  async execute(exchange: Exchange): Promise<StepOutcome> {
+    return {
+      kind: "continue",
+      exchange: DefaultExchange.rewrap(exchange, {
+        headers: { ...exchange.headers, ...this.#headers },
+      }),
+    };
+  }
+}
+
+function refuseEngineOwned(key: string): void {
+  const suggestion = engineOwnedHeaderSuggestion(key);
+  if (suggestion === undefined) return;
+  throw rcError("RC5003", undefined, {
+    message: `.header() cannot set "${key}": this header is framework-owned and maintained by the engine.`,
+    suggestion,
+  });
 }

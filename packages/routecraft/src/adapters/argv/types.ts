@@ -53,12 +53,15 @@ export interface ArgvRouteHelp {
  *   acknowledgement a caller resumes it with.
  * - `dropped`: the route dropped the exchange; there is no result.
  * - `usage`: the command line itself was wrong; nothing ran.
- * - `refused`: the route's `.input()`, a validate hook, or its `.validate()`
- *   step refused what the caller sent or who the caller is, or its
+ * - `refused`: the route's `.input()`, a check or an `outcome.refuse()`
+ *   refused what the caller sent or who the caller is, or its
  *   `.throttle()` refused another call for now. The door admits
  *   no principal, so an `.authorize()` refusal is `failed`, even of a
  *   plugin-supplied one.
  * - `failed`: the route ran and failed.
+ *
+ * `body` on a drop, a refusal or a failure is what the route prescribed with
+ * `outcome.drop()`, `refuse()` or `fail()`: print it in place of the text.
  *
  * The first three arms match the ops dispatch outcome, spelled out because
  * a core type may not import from a plugin.
@@ -66,7 +69,7 @@ export interface ArgvRouteHelp {
 export type RunnerOutcome =
   | { outcome: "completed"; body: unknown }
   | { outcome: "deferred"; deferral: Deferred }
-  | { outcome: "dropped"; message: string }
+  | { outcome: "dropped"; message: string; body?: unknown }
   | { outcome: "usage"; message: string }
-  | { outcome: "refused"; refusal: CallerRefusal }
-  | { outcome: "failed"; message: string };
+  | { outcome: "refused"; refusal: CallerRefusal; body?: unknown }
+  | { outcome: "failed"; message: string; body?: unknown };

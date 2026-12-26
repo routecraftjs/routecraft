@@ -548,6 +548,7 @@ export function buildThrottleCheckStep(
         ) {
           bindRateLimit(error, {
             routeId: scope.routeId,
+            exchangeId: exchange.id,
             retryAfterMs: rejectedAfterMs,
           });
         }

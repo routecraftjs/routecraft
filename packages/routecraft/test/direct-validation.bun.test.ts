@@ -91,7 +91,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
       expect(consumer).not.toHaveBeenCalled();
     });
@@ -122,7 +123,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -151,7 +153,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -335,7 +338,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
       expect(t.errors[0].cause).toBeDefined();
     });
@@ -394,7 +398,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].meta.message).toContain("my-special-endpoint");
     });
 
@@ -461,7 +466,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -784,7 +790,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -814,7 +821,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -840,7 +848,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -897,7 +906,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -1070,7 +1080,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -1099,7 +1110,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
       expect(t.errors[0].meta.message).toContain("Body validation failed");
     });
@@ -1165,7 +1177,8 @@ describe("Direct adapter validation", () => {
 
       await t.test();
       expect(producerTap).toHaveBeenCalledTimes(1);
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
     });
 
     /**
@@ -1240,7 +1253,7 @@ describe("Direct adapter validation", () => {
     /**
      * @case Producer observes the consumer's validation failure
      * @preconditions Producer sends, consumer fails validation
-     * @expectedResult The consumer's RC5065 rejects the producer's send too, so both routes fail (same contract as any other consumer-route failure)
+     * @expectedResult The consumer's RC5065 rejects the producer's send: the consumer refused, and the producer, whose call got no result, failed
      */
     test("producer observes the consumer's validation failure", async () => {
       t = await testContext()
@@ -1258,7 +1271,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
     });
 
     /**
@@ -1282,7 +1296,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(t.errors[0].rc).toBe("RC5065");
     });
 
@@ -1314,7 +1329,8 @@ describe("Direct adapter validation", () => {
         .build();
 
       await t.test();
-      expect(t.errors).toHaveLength(2);
+      expect(t.refusals).toHaveLength(1);
+      expect(t.errors).toHaveLength(1);
       expect(otherConsumer).toHaveBeenCalledTimes(1);
     });
   });

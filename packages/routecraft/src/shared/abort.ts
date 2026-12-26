@@ -53,7 +53,7 @@ export const HOOK_ABORTED: unique symbol = Symbol("routecraft.hook.aborted");
  *
  * The framework awaits application code in several places where an unsettled
  * hook would hold the step, and the step holds `drain()`: the resume door's
- * `authorize` and `elevate`, and the notification a `recovery.defer()`
+ * `authorize` and `elevate`, and the notification a `outcome.defer()`
  * directive carries. Each needs its own error code, log line and refusal
  * vocabulary, and none of them needs its own listener lifecycle, so that part
  * lives here once.

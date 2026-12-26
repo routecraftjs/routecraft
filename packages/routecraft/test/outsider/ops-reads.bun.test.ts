@@ -143,7 +143,7 @@ describe("outsider: a route scope refusal is counted", () => {
   /**
    * @case An http() route's authorize() refuses an authenticated caller for a missing scope
    * @preconditions A walled default server with a jwt validator and a route requiring scope orders:write
-   * @expectedResult 403, and one auth:rejected with reason insufficient_scope, scheme bearer and source http; a caller holding the scope emits none; a route that answers 202 before its pipeline runs still reports the refusal once the pipeline refuses, and a responder that defers to the pipeline, or awaits it and rethrows its refusal, reports it exactly once
+   * @expectedResult 403, and one auth:rejected with reason insufficient_scope, scheme bearer and source http; a caller holding the scope emits none; a route that answers 202 before its pipeline runs still reports the refusal once the pipeline refuses, and a responder that defers to the pipeline, or awaits it and leaves its refusal to the framework, reports it exactly once
    */
   test("emits auth:rejected with insufficient_scope", async () => {
     const booted = await bootServer((builder) =>
@@ -193,9 +193,11 @@ describe("outsider: a route scope refusal is counted", () => {
               http({
                 path: "/orders/awaiting",
                 method: "POST",
-                respond: async ({ finished }) => {
-                  await finished;
-                  return { status: 201 };
+                respond: async ({ settled }) => {
+                  const run = await settled;
+                  return run.ending === "completed"
+                    ? { status: 201 }
+                    : undefined;
                 },
               }),
             )

@@ -467,9 +467,9 @@ describe("JSONL Adapter", () => {
     });
 
     /**
-     * @case Input validation failure on a parsed body emits exchange:failed once (no duplicate started/dropped)
+     * @case Input validation failure on a parsed body emits exchange:refused once (no duplicate started/dropped)
      * @preconditions Chunked JSONL with parsed body that violates schema
-     * @expectedResult Exactly one exchange:started, one exchange:failed (RC5065), zero exchange:dropped per bad item
+     * @expectedResult Exactly one exchange:started, one exchange:refused (RC5065), zero exchange:dropped per bad item
      */
     test("input validation failure inside parse step emits clean lifecycle (no duplicate started/dropped)", async () => {
       const filePath = path.join(tmpDir, "schema-fail.jsonl");
@@ -483,7 +483,7 @@ describe("JSONL Adapter", () => {
 
       const s = spy();
       const started: string[] = [];
-      const failed: { error: { rc?: string } }[] = [];
+      const refused: { error: { rc?: string } }[] = [];
       const dropped: { reason: string }[] = [];
 
       t = await testContext()
@@ -503,9 +503,9 @@ describe("JSONL Adapter", () => {
         }) as never,
       );
       t.ctx.on(
-        "route:exchange:failed" as never,
+        "route:exchange:refused" as never,
         ((payload: { details: { error: { rc?: string } } }) => {
-          failed.push({ error: payload.details.error });
+          refused.push({ error: payload.details.error });
         }) as never,
       );
       t.ctx.on(
@@ -521,9 +521,9 @@ describe("JSONL Adapter", () => {
       // Two lines processed: one bad (validation fails), one good.
       // Each line gets exactly one exchange:started.
       expect(started).toHaveLength(2);
-      // The bad line fails with RC5065; no spurious exchange:dropped fired.
-      expect(failed).toHaveLength(1);
-      expect(failed[0].error.rc).toBe("RC5065");
+      // The bad line is refused with RC5065; no spurious exchange:dropped fired.
+      expect(refused).toHaveLength(1);
+      expect(refused[0].error.rc).toBe("RC5065");
       expect(dropped).toHaveLength(0);
       // The good line still reaches the destination.
       expect(s.received).toHaveLength(1);

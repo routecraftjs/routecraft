@@ -427,6 +427,7 @@ export class DispatchStep<In = unknown> implements Step<DispatchAdapter> {
         const result = await ctx.runPath({
           steps: this.#targets[targetIndex].steps,
           exchange: cloneExchange(exchange, context, route),
+          signal: ctx.signal,
         });
         // An abort-truncated run (a route-scope timeout abandoned this
         // attempt; the nested pipeline scheduled nothing) is neither success
@@ -469,6 +470,7 @@ export class DispatchStep<In = unknown> implements Step<DispatchAdapter> {
     await ctx.runPath({
       steps: this.#targets[targetIndex].steps,
       exchange: cloneExchange(exchange, context, route),
+      signal: ctx.signal,
     });
     return { kind: "continue", exchange };
   }

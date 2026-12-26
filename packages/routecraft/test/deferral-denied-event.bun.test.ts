@@ -6,7 +6,7 @@ import {
   craft,
   direct,
   noop,
-  recovery,
+  outcome,
   type CraftConfig,
   type Deferred,
   type EventDetailsMap,
@@ -37,7 +37,7 @@ describe("route:exchange:denied", () => {
 
   /**
    * @case A park whose notify hook fails is denied, and the denial is announced
-   * @preconditions A route whose .error() parks with recovery.defer({ notify }) and whose notify throws, so the record is denied claim-first; a later replay of the token that was issued
+   * @preconditions A route whose .error() parks with outcome.defer({ notify }) and whose notify throws, so the record is denied claim-first; a later replay of the token that was issued
    * @expectedResult The failing call reads RC5067; route:exchange:denied fires exactly once, carrying the deferral id, the deferred exchange's ids and the recorded reason; the replay reads RC5050 rather than resuming, and emits nothing more
    */
   test("a failed notify announces its denial once", async () => {
@@ -52,7 +52,7 @@ describe("route:exchange:denied", () => {
         craft()
           .id("work")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: (ack) => {
                 issued = ack;

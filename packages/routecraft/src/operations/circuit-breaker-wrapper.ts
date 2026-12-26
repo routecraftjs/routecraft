@@ -369,6 +369,14 @@ export class CircuitBreakerController extends RouteScopedController<CircuitBreak
     this.stateFor(route).recordSuccess(probe, hooks);
   }
 
+  releaseProbe(
+    route: RouteKey | undefined,
+    probe: boolean,
+    hooks: CircuitBreakerHooks,
+  ): void {
+    this.stateFor(route).recordFailure(Date.now(), probe, false, hooks);
+  }
+
   recordFailure(
     route: RouteKey | undefined,
     error: Error,
@@ -525,6 +533,21 @@ export async function executeWithCircuitBreaker(
   if (!decision.admitted) return onOpen();
   try {
     const outcome = await run();
+    if (outcome.kind === "refuse") {
+      // The protected work was never tried: neither verdict, but the probe slot is freed.
+      controller.releaseProbe(route, decision.probe, hooks);
+      return outcome;
+    }
+    if (outcome.kind === "fail") {
+      controller.recordFailure(
+        route,
+        outcome.error,
+        decision.probe,
+        hooks,
+        logger,
+      );
+      return outcome;
+    }
     controller.recordSuccess(route, decision.probe, hooks);
     return outcome;
   } catch (err) {

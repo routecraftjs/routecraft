@@ -10,7 +10,7 @@ import {
   noop,
   otherwise,
   rcCodeOf,
-  refuse,
+  outcome,
   tagAdapter,
   type Destination,
   type Exchange,
@@ -125,7 +125,7 @@ describe("step hooks", () => {
             run: (_ex, info) =>
               (info.step.args as readonly string[] | undefined)?.[0] ===
               "blocked"
-                ? refuse("Destination not allowed")
+                ? outcome.refuse("Destination not allowed")
                 : undefined,
           }),
         ],
@@ -166,7 +166,7 @@ describe("step hooks", () => {
             phase: "validate",
             run: (ex) =>
               "secret" in (ex.body as object)
-                ? refuse("Result not allowed")
+                ? outcome.refuse("Result not allowed")
                 : undefined,
           }),
         ],
@@ -299,7 +299,7 @@ describe("step hooks", () => {
                 decisions.push(info.resumed.input);
                 return (info.resumed.input as { approved: boolean }).approved
                   ? undefined
-                  : refuse("Not approved");
+                  : outcome.refuse("Not approved");
               }
               return info.defer?.({ ttl: "1h" });
             },
@@ -750,7 +750,7 @@ describe("step hooks", () => {
             run: (_ex, info) =>
               (info.routeId === "fan" && info.step.operation === "split") ||
               (info.routeId === "join" && info.step.operation === "aggregate")
-                ? refuse("No")
+                ? outcome.refuse("No")
                 : undefined,
           }),
         ],
@@ -844,7 +844,7 @@ describe("step hooks", () => {
             phase: "validate",
             run: (_ex, info) =>
               info.routeId === "fan" && info.step.operation === "split"
-                ? refuse("No")
+                ? outcome.refuse("No")
                 : undefined,
           }),
         ],
@@ -905,7 +905,7 @@ describe("step hooks", () => {
                 if (info.resumed) {
                   return (info.resumed.input as { approved: boolean }).approved
                     ? undefined
-                    : refuse("Not approved");
+                    : outcome.refuse("Not approved");
                 }
                 return info.defer?.({ ttl: "1h" });
               },
@@ -931,7 +931,7 @@ describe("step hooks", () => {
     })) as { continuation: { status: string; error?: { rc?: string } } };
 
     expect(flaky).toBe(2);
-    expect(ack.continuation.status).toBe("failed");
+    expect(ack.continuation.status).toBe("refused");
     expect(sent).toEqual([]);
   });
 });
@@ -961,7 +961,7 @@ describe("exit validate", () => {
                 phase: "validate",
                 run: (ex) =>
                   "email" in (ex.body as object)
-                    ? refuse("Reply not allowed")
+                    ? outcome.refuse("Reply not allowed")
                     : undefined,
               },
             },
@@ -999,7 +999,7 @@ describe("exit validate", () => {
                 phase: "validate",
                 run: (ex) =>
                   "email" in (ex.body as object)
-                    ? refuse("Reply not allowed")
+                    ? outcome.refuse("Reply not allowed")
                     : undefined,
               },
             },

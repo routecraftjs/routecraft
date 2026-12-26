@@ -257,6 +257,10 @@ class DedupeState {
         forRoute(routeId, ({ details }) => this.release(details.exchangeId)),
       ),
       context.on(
+        "route:exchange:refused",
+        forRoute(routeId, ({ details }) => this.release(details.exchangeId)),
+      ),
+      context.on(
         "route:exchange:failed",
         forRoute(routeId, ({ details }) => this.release(details.exchangeId)),
       ),

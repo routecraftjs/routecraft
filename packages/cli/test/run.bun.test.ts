@@ -454,6 +454,54 @@ describe("CLI run command", () => {
     });
 
     /**
+     * @case The exit code follows how the run ended
+     * @preconditions An argv() route whose step throws, and an .error() per ending
+     * @expectedResult 0 for a value, 1 for a drop and a failure, 2 for a refusal of the input and 4 for any other; a body the route wrote is what is printed, and the reason of a refusal otherwise
+     */
+    test.each([
+      [`"fallback"`, 0, "fallback"],
+      [`outcome.drop("duplicate")`, 1, "dropped"],
+      [
+        `outcome.refuse("Name a board.", { kind: "invalid" })`,
+        2,
+        "Name a board.",
+      ],
+      [
+        `outcome.refuse("The month is closed.", { kind: "conflict" })`,
+        4,
+        "The month is closed.",
+      ],
+      [
+        `outcome.refuse("closed", { kind: "conflict", body: "Come back in May." })`,
+        4,
+        "Come back in May.",
+      ],
+      [`outcome.fail({ body: "The bank is down." })`, 1, "The bank is down."],
+      [`undefined`, 1, "boom"],
+    ])("ends by %s with exit code %i", async (answer, code, printed) => {
+      await writeFile(
+        "ending.ts",
+        `
+        import { craft, argv, noop, outcome } from "@routecraft/routecraft";
+        export default craft()
+          .id("ending")
+          .error(() => ${answer})
+          .from(argv())
+          .process(() => { throw new Error("boom"); })
+          .to(noop());
+      `,
+      );
+      const res = await runModule.runCommand(
+        "ending.ts",
+        ["--id=1", "--format", "raw"],
+        isolated(),
+      );
+      if (!("reply" in res)) throw new Error("expected a reply");
+      expect(res.reply.code).toBe(code);
+      expect(JSON.stringify(res.reply)).toContain(printed);
+    });
+
+    /**
      * @case An .input() failure exits 2 with the schema message
      * @preconditions The required id field is missing
      * @expectedResult Exit 2 with the failing path in the message

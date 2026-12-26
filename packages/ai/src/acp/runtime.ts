@@ -18,6 +18,7 @@
 import { randomUUID } from "node:crypto";
 import {
   HeadersKeys,
+  isDeferred,
   rcCodeOf,
   rcError,
   type EventPayload,
@@ -374,11 +375,21 @@ export class AcpRuntime {
     };
     try {
       // The turn route is ACP's own, built to end in the agent's result.
-      const result = (await this.plugin.execution.deliver(
+      const reply = await this.plugin.execution.deliver(
         `${ACP_ROUTE_PREFIX}${agent}`,
         message,
         headers,
-      )) as AgentResult;
+      );
+      // A hook parked the turn: the person reads what it waits for.
+      if (isDeferred(reply)) {
+        const text = reply.message ?? "This turn waits for an answer.";
+        await updates.push({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text },
+        });
+        return { text };
+      }
+      const result = reply as AgentResult;
       // A turn that ran with a delta listener has already said its reply
       // (the run hands the listener the whole text). One that ran on
       // another route's continuation, with no listener, has said nothing,

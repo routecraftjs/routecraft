@@ -118,6 +118,7 @@ export type {
   HttpRespondRequest,
   HttpResponseBodyMode,
   HttpResponseDescriptor,
+  HttpResponseDocs,
   HttpResponseHeaders,
   QueryParams,
   HttpClientOptions,

@@ -19,6 +19,7 @@ import {
   type Authority,
   rcError,
   requireWebIngress,
+  settlementOf,
   type CallerRefusalOrigin,
   type ProtectedResourceMetadata,
 } from "@routecraft/routecraft";
@@ -2252,6 +2253,13 @@ export class McpServer {
     // for a proxied one. What a refusal is classified against.
     let routeId = toolName;
     let closeHop: (() => void) | undefined;
+    // What the route's refusal or failure answers in place of our own text.
+    let prescribed: unknown;
+    const originOf = (): CallerRefusalOrigin => ({
+      routeId,
+      principal: admitted,
+      credentialCouldHelp: this.acceptsCredentials && admitted === undefined,
+    });
     try {
       // Normalize args once (the SDK may pass a parsed object or a raw JSON
       // string). MCP tool arguments are always a JSON object; a primitive,
@@ -2314,16 +2322,22 @@ export class McpServer {
         _snapshot: { args: structuredClone(body) },
       });
 
-      const resultExchange = await entry.handler({
-        body,
-        headers: headers as ExchangeHeaders,
-      });
-
+      const settlement = await settlementOf(
+        entry.handler({ body, headers: headers as ExchangeHeaders }),
+        originOf(),
+      );
+      if (settlement.ending === "refused" || settlement.ending === "failed") {
+        prescribed = settlement.body;
+        throw settlement.error;
+      }
+      const resultExchange = settlement.exchange;
       // A decline is the route's answer, not a failure, so it returns here
       // rather than throwing into the catch below.
-      const declined = declinedError(entry, resultExchange);
-      if (declined) {
-        return this.declineToolCall(toolName, declined, provenance);
+      if (settlement.ending === "dropped") {
+        return withPrescribed(
+          this.declineToolCall(toolName, declinedError(entry), provenance),
+          settlement.body,
+        );
       }
 
       // Publishes what the schema accepted, not what the handler offered:
@@ -2337,7 +2351,7 @@ export class McpServer {
       const resultText =
         typeof publishedBody === "string"
           ? publishedBody
-          : JSON.stringify(publishedBody);
+          : (JSON.stringify(publishedBody) as string | undefined);
 
       // A deferred run is neither finished nor failed: reporting it as
       // `completed` would publish a false receipt to every dashboard, the
@@ -2376,7 +2390,9 @@ export class McpServer {
       const content =
         unaltered?.content !== undefined
           ? unaltered.content
-          : [{ type: "text", text: resultText }];
+          : resultText === undefined
+            ? []
+            : [{ type: "text", text: resultText }];
       const result: McpToolCallResult = { content };
       if (advertisedOutputSchema !== undefined) {
         result.structuredContent =
@@ -2389,11 +2405,7 @@ export class McpServer {
       }
       return result;
     } catch (error) {
-      const origin: CallerRefusalOrigin = {
-        routeId,
-        principal: admitted,
-        credentialCouldHelp: this.acceptsCredentials && admitted === undefined,
-      };
+      const origin = originOf();
       const logMsg = toolErrorLogMessage(error);
       // A refusal the caller caused is answered, not an instance fault, and route.runSteps already logged it.
       const classified = callerRefusalOf(error, origin);
@@ -2432,13 +2444,26 @@ export class McpServer {
           signIn,
         };
       }
-      return toolErrorResult(
-        toolFailureText(toolName, error, refusal, origin.routeId),
+      return withPrescribed(
+        toolErrorResult(
+          toolFailureText(toolName, error, refusal, origin.routeId),
+        ),
+        prescribed,
       );
     } finally {
       closeHop?.();
     }
   }
+}
+
+/** A tool error whose text is the payload the route prescribed, when it did. */
+function withPrescribed(
+  result: McpToolCallResult,
+  body: unknown,
+): McpToolCallResult {
+  if (body === undefined) return result;
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return { ...result, content: [{ type: "text", text }] };
 }
 
 /** A `_meta` value kept only when it is a string. */

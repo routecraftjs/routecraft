@@ -1,3 +1,5 @@
+import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { EndingAnswer, OutcomeDefer } from "./kernel/outcome.ts";
 import type { Exchange, ExchangeHeaders } from "./exchange.ts";
 import type { OperationType } from "./exchange.ts";
 import type { CraftContext } from "./context.ts";
@@ -76,7 +78,20 @@ export function getAdapterLabel(
   if (adapter.adapterId) return adapter.adapterId.split(".").pop();
   const name = (adapter as { constructor?: { name?: string } }).constructor
     ?.name;
-  return name === "Object" ? "inline" : name;
+  return name === "Object" ? (functionNameOf(adapter) ?? "inline") : name;
+}
+
+/**
+ * The name of the one function a step was handed (`.validate(titleIsFree)`),
+ * or `undefined` for an anonymous one, whose inferred name is only its key.
+ */
+function functionNameOf(adapter: Adapter): string | undefined {
+  const members = Object.entries(adapter).filter(
+    (entry) => typeof entry[1] === "function",
+  );
+  if (members.length !== 1) return undefined;
+  const [key, fn] = members[0] as [string, { name: string }];
+  return fn.name === "" || fn.name === key ? undefined : fn.name;
 }
 
 export interface Step<T extends Adapter> {
@@ -197,6 +212,14 @@ export function extractOutcomeMetadata(
  *   defer step can produce a coherent `request`, so a custom step
  *   returning this kind without one is rejected with `RC5032` rather than
  *   silently dropping the exchange.
+ * - `refuse`: the exchange's own route refused its caller; `error` is the
+ *   `RC5068` a door maps. Raised by returning `outcome.refuse()` from a check
+ *   or a handler, never by hand: an error the framework did not raise for
+ *   this exchange is `RC5032`.
+ * - `fail`: a step-scope `.error()` handler ended the run with
+ *   `outcome.fail()`. No outer handler is asked.
+ * - `park`: a step-scope `.error()` handler answered `outcome.defer()`; the
+ *   exchange parks at this step, which runs again on resume.
  *
  * The union is OPEN across minor releases: new kinds may be added as the
  * engine grows (the executor exhaustively handles every kind it ships
@@ -209,7 +232,22 @@ export type StepOutcome =
   | { kind: "drop"; metadata?: StepOutcomeMetadata }
   | { kind: "branch"; exchange: Exchange; steps: Step<Adapter>[] }
   | { kind: "fanOut"; exchanges: Exchange[] }
-  | { kind: "defer"; exchange: Exchange; request: DeferTicket };
+  | { kind: "defer"; exchange: Exchange; request: DeferTicket }
+  | {
+      kind: "refuse";
+      exchange: Exchange;
+      error: Error;
+      metadata?: StepOutcomeMetadata;
+    }
+  | { kind: "fail"; exchange: Exchange; error: Error; answer?: EndingAnswer }
+  | {
+      kind: "park";
+      exchange: Exchange;
+      directive: OutcomeDefer;
+      error: Error;
+      /** What the resume payload must satisfy: the handler's `{ input }`. */
+      input?: StandardSchemaV1;
+    };
 
 /** What step code learns about the route it runs on. */
 export interface StepRouteView {
@@ -343,7 +381,12 @@ export interface StepContext extends StepSignalContext {
    * cannot reorder or corrupt the parent's scheduling.
    */
   runPaths(
-    runs: ReadonlyArray<{ steps: Step<Adapter>[]; exchange: Exchange }>,
+    runs: ReadonlyArray<{
+      steps: Step<Adapter>[];
+      exchange: Exchange;
+      /** The step's own `signal`, so a deadline on the step stops the path. */
+      signal?: AbortSignal | undefined;
+    }>,
   ): Promise<void>;
 
   /**
@@ -355,7 +398,12 @@ export interface StepContext extends StepSignalContext {
    * fires that exchange's default error events (the caller's route-scope
    * `.error()` handler does NOT run for it) and never rejects this call.
    */
-  runPath(run: { steps: Step<Adapter>[]; exchange: Exchange }): Promise<{
+  runPath(run: {
+    steps: Step<Adapter>[];
+    exchange: Exchange;
+    /** The step's own `signal`, so a deadline on the step stops the path. */
+    signal?: AbortSignal | undefined;
+  }): Promise<{
     failed: boolean;
     dropped: boolean;
     error?: unknown;
@@ -796,6 +844,13 @@ export interface EventDetailsMap {
       principal?: PrincipalRef;
       tags?: readonly string[];
     };
+  "route:exchange:refused": ExchangeLifecycle &
+    ExchangeSnapshotEnvelope & {
+      duration: number;
+      error: unknown;
+      principal?: PrincipalRef;
+      tags?: readonly string[];
+    };
   "route:exchange:dropped": ExchangeLifecycle &
     ExchangeSnapshotEnvelope & {
       reason: string;
@@ -1143,6 +1198,8 @@ export interface EventDetailsMap {
     originalError: unknown;
     failedOperation: string;
     recoveryStrategy: string;
+    /** What the handler answered: a value, or one of the four endings. */
+    outcome: "value" | "drop" | "defer" | "refuse" | "fail";
     scope?: ErrorHandlerScope;
     stepLabel?: string;
   };

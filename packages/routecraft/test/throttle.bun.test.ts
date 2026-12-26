@@ -277,7 +277,7 @@ describe("Throttle wrapper (.throttle())", () => {
    * @preconditions Route with .throttle({ rate: 1, mode: "reject" }) staged before .from() over three concurrent exchanges
    * @expectedResult One exchange is admitted (scope "route"); the other two are rejected with RC5013 and emit route:throttle:rejected with scope "route"
    */
-  test("route-scope .throttle() reject mode fails over-limit exchanges", async () => {
+  test("route-scope .throttle() reject mode refuses over-limit exchanges", async () => {
     const s = spy();
     const rejected: { scope: string }[] = [];
 
@@ -297,8 +297,8 @@ describe("Throttle wrapper (.throttle())", () => {
     await t.test();
 
     expect(s.received).toHaveLength(1);
-    expect(t.errors).toHaveLength(2);
-    expect(t.errors.every((e) => e.rc === "RC5013")).toBe(true);
+    expect(t.refusals).toHaveLength(2);
+    expect(t.refusals.every((e) => e.rc === "RC5013")).toBe(true);
     expect(rejected).toHaveLength(2);
     expect(rejected.every((r) => r.scope === "route")).toBe(true);
   });
@@ -517,7 +517,7 @@ describe("Throttle wrapper (.throttle())", () => {
    * @preconditions .throttle({ rate: 1, mode: "reject" }) over three concurrent exchanges
    * @expectedResult The first is admitted; the other two are rejected (RC5013 on the error path) and emit route:throttle:rejected with a retryAfterMs hint
    */
-  test("reject mode fails over-limit exchanges with RC5013", async () => {
+  test("reject mode refuses over-limit exchanges with RC5013", async () => {
     const s = spy();
     const rejected: { retryAfterMs: number }[] = [];
 

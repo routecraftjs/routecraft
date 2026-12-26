@@ -6,7 +6,8 @@ import {
   isAuthorizationRefusal,
 } from "../authorization-refusal.ts";
 import type { Principal } from "../principal.ts";
-import { raisedHookRefusalOf, type RefusalKind } from "../kernel/hooks.ts";
+import { raisedHookRefusalOf } from "../kernel/hooks.ts";
+import type { RefusalKind } from "../kernel/outcome.ts";
 import { MAX_WIRE_ISSUES, raisedInputValidationOf } from "./validation.ts";
 import { clipText } from "../shared/text.ts";
 import { raisedRateLimitOf } from "./rate-limit-refusal.ts";
@@ -88,7 +89,7 @@ export function wireIssues(
  *   suffices.
  * - `refused`: a plugin's validate hook, the route's own `.validate()`
  *   step, or a plugin step declared `refuses: true`, refused the exchange
- *   on the dispatched route with `refuse()`.
+ *   on the dispatched route with `outcome.refuse()`.
  *   `as` is the refuser's own say over the answer and `reason` its words
  *   for the caller, clipped like a schema issue. The hook or step and the
  *   slot stay in the log: naming them would tell a prober which check it
@@ -158,11 +159,10 @@ export interface CallerRefusalOrigin {
  *   one a step built by hand is that step's failure whatever shape it gave
  *   it, and one naming another route came up through `direct()`, so none of
  *   them is the caller's. The issues the door sends are the snapshot's.
- * - `RC5068` maps only when the kernel raised it for a validate hook, the
- *   `.validate()` step raised it for a `refuse()` its validator answered,
- *   or a `step()` declared `refuses: true` raised it for a `refuse()` its
- *   callback threw or returned, each binding a snapshot naming the dispatched route, for the
- *   same reasons.
+ * - `RC5068` maps only when the kernel raised it for an `outcome.refuse()`
+ *   of a validate hook, a `.validate()` step, a step declared
+ *   `refuses: true` or an error handler, each binding a snapshot naming the
+ *   dispatched route, for the same reasons.
  *   A refusal as `unauthenticated` on a door that reads no credential
  *   is answered as `forbidden`: a challenge would send the caller after a
  *   credential the door never reads.

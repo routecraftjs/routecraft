@@ -110,7 +110,7 @@ describe("authorize() validator", () => {
   /**
    * @case Validator throws RC5012 when no principal is attached to the exchange
    * @preconditions Route uses .validate(authorize()) but never sets ex.auth.principal
-   * @expectedResult exchange:failed event fires with an RC5012-coded error and the destination is skipped
+   * @expectedResult exchange:refused event fires with an RC5012-coded error and the destination is skipped
    */
   test("rejects with RC5012 when no principal is present", async () => {
     const s = spy<string>();
@@ -122,7 +122,7 @@ describe("authorize() validator", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -136,7 +136,7 @@ describe("authorize() validator", () => {
   /**
    * @case Validator throws RC5015 when the principal is missing a required role
    * @preconditions Principal has roles ["user"] but authorize() requires ["admin"]
-   * @expectedResult exchange:failed fires with RC5015 mentioning the missing role
+   * @expectedResult exchange:refused fires with RC5015 mentioning the missing role
    */
   test("rejects with RC5015 when a required role is missing", async () => {
     const s = spy<string>();
@@ -159,7 +159,7 @@ describe("authorize() validator", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -174,7 +174,7 @@ describe("authorize() validator", () => {
   /**
    * @case All required roles must be present (AND-combined)
    * @preconditions Principal has ["admin"] but authorize() requires ["admin", "billing"]
-   * @expectedResult exchange:failed fires with RC5015 listing the still-missing role
+   * @expectedResult exchange:refused fires with RC5015 listing the still-missing role
    */
   test("requires every listed role (AND)", async () => {
     const s = spy<string>();
@@ -197,7 +197,7 @@ describe("authorize() validator", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -218,7 +218,7 @@ describe("authorize() validator", () => {
   /**
    * @case Required scopes are AND-combined and rejection cites the missing scope
    * @preconditions Principal has scope "read" but authorize() requires ["read", "write"]
-   * @expectedResult exchange:failed fires with RC5038 (recoverable insufficiency, not RC5015) mentioning "write"
+   * @expectedResult exchange:refused fires with RC5038 (recoverable insufficiency, not RC5015) mentioning "write"
    */
   test("rejects with RC5038 when a required scope is missing", async () => {
     const s = spy<string>();
@@ -241,7 +241,7 @@ describe("authorize() validator", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -255,7 +255,7 @@ describe("authorize() validator", () => {
   /**
    * @case Custom predicate runs after role/scope checks and can reject
    * @preconditions Predicate returns false even though principal is otherwise valid
-   * @expectedResult exchange:failed fires with RC5015
+   * @expectedResult exchange:refused fires with RC5015
    */
   test("rejects when custom predicate returns false", async () => {
     const s = spy<string>();
@@ -282,7 +282,7 @@ describe("authorize() validator", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -331,7 +331,7 @@ describe(".authorize() route-only method", () => {
   /**
    * @case Pre-from .authorize() rejects when the source emits no principal
    * @preconditions Source emits no principal; pre-from .authorize() with no options
-   * @expectedResult exchange:failed fires RC5012 and the destination is skipped
+   * @expectedResult exchange:refused fires RC5012 and the destination is skipped
    */
   test("pre-from .authorize() rejects with RC5012 when source emits no principal", async () => {
     const s = spy<string>();
@@ -347,7 +347,7 @@ describe(".authorize() route-only method", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -393,7 +393,7 @@ describe(".authorize() route-only method", () => {
    * @case Stacked .authorize() short-circuits at the first failure
    * @preconditions First .authorize() requires role "admin" (principal lacks it);
    *                second .authorize() has a predicate that would throw if invoked
-   * @expectedResult exchange:failed fires with RC5015 from the first gate;
+   * @expectedResult exchange:refused fires with RC5015 from the first gate;
    *                 the second predicate never runs
    */
   test("stacked .authorize() short-circuits at the first failure", async () => {
@@ -423,7 +423,7 @@ describe(".authorize() route-only method", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -464,13 +464,13 @@ describe(".authorize() route-only method", () => {
   });
 
   /**
-   * @case Route-level .error() handler catches authorization failures
+   * @case Route-level .error() hears an authorization failure, and a value from it does not open the gate
    * @preconditions Pre-from .error() handler is set; pre-from .authorize()
    *                rejects (no principal)
-   * @expectedResult The handler is invoked with an RC5012 error and no
-   *                 exchange:failed event fires (the route is recovered)
+   * @expectedResult The handler is invoked with an RC5012 error, its value is
+   *                 not used, and the run ends as refused
    */
-  test("route-scope .error() handler catches an authorization failure", async () => {
+  test("route-scope .error() handler hears an authorization failure and cannot let the caller in", async () => {
     let handlerInvoked = 0;
     let errorSeen: unknown;
 
@@ -489,7 +489,7 @@ describe(".authorize() route-only method", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -497,7 +497,7 @@ describe(".authorize() route-only method", () => {
 
     expect(handlerInvoked).toBe(1);
     expect(String(errorSeen)).toContain("RC5012");
-    expect(failures).toHaveLength(0);
+    expect(failures).toEqual([errorSeen]);
   });
 });
 
@@ -630,7 +630,7 @@ describe(".authorize() positional rules", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -888,7 +888,7 @@ describe("authorize() expiresAt enforcement", () => {
   /**
    * @case Validator throws RC5020 when principal.expiresAt is in the past
    * @preconditions Principal has expiresAt = now - 60s (mid-pipeline expiry)
-   * @expectedResult exchange:failed fires with RC5020; destination is skipped
+   * @expectedResult exchange:refused fires with RC5020; destination is skipped
    */
   test("rejects with RC5020 when expiresAt has passed", async () => {
     const s = spy<string>();
@@ -911,7 +911,7 @@ describe("authorize() expiresAt enforcement", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -1021,7 +1021,7 @@ describe("authorize() expiresAt enforcement", () => {
       )
       .build();
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
     await t.test();
@@ -1109,7 +1109,7 @@ describe("authorize() expiresAt enforcement", () => {
   /**
    * @case clockToleranceSec still rejects when expiresAt is past the tolerance window
    * @preconditions Principal expiresAt is now - 60s; authorize({ clockToleranceSec: 5 })
-   * @expectedResult exchange:failed fires with RC5020
+   * @expectedResult exchange:refused fires with RC5020
    */
   test("clockToleranceSec still rejects past the tolerance window", async () => {
     const s = spy<string>();
@@ -1132,7 +1132,7 @@ describe("authorize() expiresAt enforcement", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -1169,7 +1169,7 @@ describe("authorize() expiresAt enforcement", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -1207,7 +1207,7 @@ describe("authorize() expiresAt enforcement", () => {
       .build();
 
     const failures: unknown[] = [];
-    t.ctx.on("route:exchange:failed", ((payload: FailedEventDetails) => {
+    t.ctx.on("route:exchange:refused", ((payload: FailedEventDetails) => {
       failures.push(payload.details.error);
     }) as Parameters<typeof t.ctx.on>[1]);
 
@@ -1581,7 +1581,7 @@ describe("isAuthorizationRefusal()", () => {
       .build();
     await t.test();
 
-    const refused = t.errors.find((error) => error.rc === "RC5015");
+    const refused = t.refusals.find((error) => error.rc === "RC5015");
     expect(refused).toBeDefined();
     expect(isAuthorizationRefusal(refused)).toBe(true);
     expect(
@@ -1622,7 +1622,7 @@ describe("isAuthorizationRefusal()", () => {
       .build();
     await t.test();
 
-    const refused = t.errors.find((error) => error.rc === "RC5038");
+    const refused = t.refusals.find((error) => error.rc === "RC5038");
     expect(refused).toBeDefined();
     expect(isAuthorizationRefusal(refused)).toBe(true);
     expect(

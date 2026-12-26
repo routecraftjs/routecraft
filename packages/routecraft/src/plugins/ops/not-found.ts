@@ -1,4 +1,4 @@
-import { refuse } from "../../kernel/refusal.ts";
+import { outcome } from "../../kernel/outcome.ts";
 import type { RouteDefinition } from "../../route.ts";
 import type { OpsRouteStart } from "./route.ts";
 
@@ -25,6 +25,6 @@ export function opsItem<B, T>(
     route.validate(
       async (exchange) =>
         (await read(exchange.body)) ??
-        refuse(`No ${what} with that id.`, { kind: "not_found" }),
+        outcome.refuse(`No ${what} with that id.`, { kind: "not_found" }),
     );
 }

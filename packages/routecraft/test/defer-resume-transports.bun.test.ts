@@ -128,10 +128,9 @@ describe("defer and resume across transports", () => {
     };
     expect(body.status).toBe("deferred");
     expect(body.token).toBeString();
-    // 72h, minus the milliseconds this test took.
-    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(
-      71 * 3600,
-    );
+    // The deadline is not a time to come back at: it is in the body.
+    expect(response.headers.has("retry-after")).toBe(false);
+    expect(Date.parse(body.expiresAt)).toBeGreaterThan(Date.now());
 
     const acknowledgment = (await t.client.sendDirect("answers", {
       token: body.token,

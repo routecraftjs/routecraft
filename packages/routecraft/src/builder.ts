@@ -1157,10 +1157,9 @@ export class RouteBuilder<
    *
    * wrapper pattern. See `.standards/resilience-wrappers.md`.
    *
-   * @param options - Route scope only. `input`: what a resume payload must
-   *   satisfy when the handler parks the exchange with `recovery.defer()`,
-   *   validated at the resume door. A step-scope handler cannot park, so
-   *   declaring one there is `RC5003`.
+   * @param options - `input`: what a resume payload must satisfy when the
+   *   handler parks the exchange with `outcome.defer()`, validated at the
+   *   resume door.
    */
   override error(handler: ErrorHandler, options: RouteErrorOptions = {}): this {
     rejectStaleOptions(options, "error(handler, ...)", RENAMED_TO_INPUT);
@@ -1179,16 +1178,10 @@ export class RouteBuilder<
       };
       return this;
     }
-    if (options.input !== undefined) {
-      throw rcError("RC5003", undefined, {
-        message:
-          "A step-scope .error() cannot park an exchange, so it declares no resume schema. Declare { input } on the route-scope .error() (before .from()), which is where recovery.defer() parks from.",
-      });
-    }
     // Post-`.from()` on the current route: delegate to the base-class
     // step-scope path so the next pushed step is wrapped in
     // `ErrorWrapperStep`.
-    return super.error(handler);
+    return super.error(handler, options);
   }
 
   /**

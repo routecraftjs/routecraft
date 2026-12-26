@@ -12,7 +12,7 @@ import {
   isDeferred,
   noop,
   otherwise,
-  refuse,
+  outcome,
   type ResumeAcknowledgment,
   simple,
   when,
@@ -345,7 +345,7 @@ describe("defer and resume", () => {
           .id("payout")
           .from(direct())
           .defer({ input: Approval })
-          .validate(() => refuse(reason, { kind: "unavailable" }))
+          .validate(() => outcome.refuse(reason, { kind: "unavailable" }))
           .to(noop()),
         craft().id("answers").from(direct()).resume(),
       ])
@@ -358,15 +358,15 @@ describe("defer and resume", () => {
       .lookup(CONTINUATIONS)
       ?.store.get(deferred.deferralId);
 
-    for (const outcome of [
+    for (const ending of [
       ...acks.map((ack) => ack.continuation),
       stored!.continuation!,
     ]) {
-      expect(outcome.status).toBe("failed");
-      expect(outcome.error?.rc).toBe("RC5068");
-      expect(outcome.error?.refusal?.kind).toBe("unavailable");
-      expect(outcome.error?.refusal?.reason).toHaveLength(MAX_STORED_MESSAGE);
-      expect(outcome.error?.refusal?.reason).toStartWith(
+      expect(ending.status).toBe("refused");
+      expect(ending.error?.rc).toBe("RC5068");
+      expect(ending.error?.refusal?.kind).toBe("unavailable");
+      expect(ending.error?.refusal?.reason).toHaveLength(MAX_STORED_MESSAGE);
+      expect(ending.error?.refusal?.reason).toStartWith(
         "The budget is closed.",
       );
     }
@@ -397,7 +397,7 @@ describe("defer and resume", () => {
         craft()
           .id("inner")
           .from(direct())
-          .validate(() => refuse("not for you"))
+          .validate(() => outcome.refuse("not for you"))
           .to(noop()),
         craft().id("answers").from(direct()).resume(),
       ])
@@ -845,7 +845,7 @@ describe("defer and resume", () => {
               (b) => b
                 .defer({ input: Approval })
                 .filter((ex) =>
-                  ex.deferral.input.approved ? true : { reason: "rejected" },
+                  ex.deferral.input.approved ? true : outcome.drop("rejected"),
                 ),
             ),
             otherwise((b) => b),
@@ -901,13 +901,15 @@ describe("defer and resume", () => {
           .choice(
             when<Payout>(
               (ex) => ex.body.amountCents >= 50_000,
-              (b) => b.defer({ input: Approval }).filter((ex) =>
-                ex.deferral.input.approved
-                  ? true
-                  : {
-                      reason: `rejected by ${ex.deferral.resumedBy?.subject ?? "anonymous"}`,
-                    },
-              ),
+              (b) => b
+                .defer({ input: Approval })
+                .filter((ex) =>
+                  ex.deferral.input.approved
+                    ? true
+                    : outcome.drop(
+                        `rejected by ${ex.deferral.resumedBy?.subject ?? "anonymous"}`,
+                      ),
+                ),
             ),
             otherwise((b) => b),
           )
@@ -1065,7 +1067,7 @@ describe("defer and resume", () => {
       input: { approved: true },
     })) as { continuation: { status: string; error?: { rc?: string } } };
 
-    expect(acknowledgment.continuation.status).toBe("failed");
+    expect(acknowledgment.continuation.status).toBe("refused");
     expect(acknowledgment.continuation.error?.rc).toBe("RC5043");
     expect(reached).toHaveLength(0);
   });

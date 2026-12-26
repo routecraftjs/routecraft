@@ -8,6 +8,7 @@
  * naming each one.
  */
 
+import { answerOf } from "../../kernel/run-refusal.ts";
 import { rcCodeOf } from "../../brand.ts";
 import { callerRefusalOf } from "../../pipeline/caller-refusal.ts";
 import { HeadersKeys, principalOf, type Exchange } from "../../exchange.ts";
@@ -155,15 +156,15 @@ export const DISPATCH_RESULT_HEADER = "routecraft.ops.dispatch.result";
 
 /**
  * A dispatch's result: the target's outcome, the dispatch's own refusal of
- * the id, the target's failure that is not the caller's, or the target's
- * refusal of the caller, carried for the door to answer.
+ * the id, the target's failure, or an ending the door answers: the target's
+ * refusal of the caller, or a failure the target prescribed the answer of.
  */
 type DispatchResult =
   | OpsDispatchOutcome
   | OpsDispatchRefusal
   | { outcome: "failed"; code: string | undefined }
   | { outcome: "bad-request"; message: string }
-  | { outcome: "caller-refused"; error: unknown };
+  | { outcome: "door-answers"; error: unknown };
 
 /**
  * The status a dispatch answers with. A deferral is 202, as the `http()`
@@ -171,7 +172,7 @@ type DispatchResult =
  * 200 with the outcome named.
  */
 function dispatchStatus(
-  result: Exclude<DispatchResult, { outcome: "caller-refused" }>,
+  result: Exclude<DispatchResult, { outcome: "door-answers" }>,
 ): number {
   if (result.outcome === "failed") return 500;
   if (result.outcome === "bad-request") return 400;
@@ -182,7 +183,7 @@ function dispatchStatus(
 }
 
 function dispatchBody(
-  result: Exclude<DispatchResult, { outcome: "caller-refused" }>,
+  result: Exclude<DispatchResult, { outcome: "door-answers" }>,
 ): unknown {
   if (result.outcome === "failed") {
     return { error: "dispatch failed", code: result.code };
@@ -201,19 +202,22 @@ function dispatchBody(
 
 /**
  * Answers the dispatch from its finished exchange. The target's refusal of
- * the caller is thrown to the door, which answers it as the target's own
- * door would; the dispatch route's exchange itself completed.
+ * the caller, and a failure the target wrote an answer for, are thrown to
+ * the door, which answers them as the target's own door would; the dispatch
+ * route's exchange itself completed.
  */
 async function respondWithDispatch({
-  finished,
-}: HttpRespondContext): Promise<HttpResponseDescriptor> {
-  const result = (await finished).headers[DISPATCH_RESULT_HEADER] as
+  settled,
+}: HttpRespondContext): Promise<HttpResponseDescriptor | undefined> {
+  const run = await settled;
+  if (run.ending === "refused" || run.ending === "failed") return undefined;
+  const result = run.exchange.headers[DISPATCH_RESULT_HEADER] as
     DispatchResult | undefined;
   // A plugin hook that ends the dispatch route's exchange early skips the step that sets it.
   if (result === undefined) {
     return { status: 500, body: { error: "dispatch failed" } };
   }
-  if (result.outcome === "caller-refused") throw result.error;
+  if (result.outcome === "door-answers") throw result.error;
   return { status: dispatchStatus(result), body: dispatchBody(result) };
 }
 
@@ -277,9 +281,9 @@ async function dispatchResultOf(
       principal,
       credentialCouldHelp: credentialConfigured && principal === undefined,
     });
-    return refusal === undefined
+    return refusal === undefined && answerOf(error, id) === undefined
       ? { outcome: "failed", code: rcCodeOf(error) }
-      : { outcome: "caller-refused", error };
+      : { outcome: "door-answers", error };
   }
 }
 

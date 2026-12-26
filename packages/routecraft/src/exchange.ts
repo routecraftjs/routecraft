@@ -5,11 +5,12 @@ import { INTERNALS_KEY, BRAND, setBrand, setInternals } from "./brand.ts";
 // cycle exchange -> context -> route -> wrapper -> exchange and leaves
 // OperationType uninitialised for ESM loaders that evaluate the cycle in
 // that order (vite/vitest; bun's loader happens to tolerate it).
+import type { EndingAnswer } from "./kernel/outcome.ts";
 import type { CraftContext } from "./context.ts";
 import { defaultLogger, scopeBindings, type Logger } from "./logger.ts";
 import { lineageOf } from "./lineage.ts";
 import type { Route } from "./route.ts";
-import type { Adapter, Step } from "./types.ts";
+import type { Adapter, EventName, Step } from "./types.ts";
 import type { OnParseError } from "./adapters/shared/parse.ts";
 import type { Principal } from "./principal.ts";
 import type { DeferRevival } from "./kernel/continuation/handles.ts";
@@ -500,7 +501,7 @@ type ExchangeInternals = {
   startedAt?: number;
   /**
    * Set when an exchange is dropped (filter, choice halt / unmatched,
-   * parse drop, input-validation drop, `recovery.drop()` directives; see
+   * parse drop, input-validation drop, `outcome.drop()` directives; see
    * {@link emitExchangeDropped}). The runtime engine reads this
    * after `runPipeline` completes to skip `route:exchange:completed` emission.
    * Stored on internals so the flag survives `rewrap`: the engine
@@ -569,6 +570,13 @@ type ExchangeInternals = {
    * @internal
    */
   stepHookResume?: { readonly hook: string; readonly input: unknown };
+  /**
+   * How a dropped or parked run ended, for the door that answers it. In this
+   * process only: a second deferral must not carry the first one's answer.
+   *
+   * @internal
+   */
+  ending?: RunEnding;
 };
 
 /**
@@ -797,8 +805,54 @@ export function markDropped(exchange: Exchange): void {
   if (internals) internals.dropped = true;
 }
 
+/** What a dropped or parked exchange tells the door beside its mark. */
+export interface RunEnding {
+  /** Why it was dropped, for operators. */
+  readonly reason?: string;
+  /** What the ending prescribed for the caller. */
+  readonly answer?: EndingAnswer;
+}
+
 /**
- * Emit `route:exchange:started` for an exchange. With its two siblings and
+ * Record how the exchange ended, for the door.
+ *
+ * @internal
+ */
+export function setEnding(exchange: Exchange, ending: RunEnding): void {
+  const internals = internalsOf(exchange);
+  if (internals) internals.ending = ending;
+}
+
+/**
+ * What {@link setEnding} recorded, if anything.
+ *
+ * @internal
+ */
+export function endingOf(exchange: Exchange): RunEnding | undefined {
+  return internalsOf(exchange)?.ending;
+}
+
+/**
+ * The events a run can end with. Every run emits exactly one of them, so a
+ * listener that counts or waits for endings subscribes to all five.
+ *
+ * @example
+ * ```ts
+ * for (const event of TERMINAL_EXCHANGE_EVENTS) {
+ *   context.on(event, () => running.dec());
+ * }
+ * ```
+ */
+export const TERMINAL_EXCHANGE_EVENTS = [
+  "route:exchange:completed",
+  "route:exchange:dropped",
+  "route:exchange:deferred",
+  "route:exchange:refused",
+  "route:exchange:failed",
+] as const satisfies readonly EventName[];
+
+/**
+ * Emit `route:exchange:started` for an exchange. With its siblings and
  * {@link emitExchangeDropped}, the one way a lifecycle event is emitted: the
  * exchange is handed over beside the details, which is what `principal` and
  * the snapshot are built from, so no site can leave it out.
@@ -877,6 +931,31 @@ export function emitExchangeFailed(
   );
 }
 
+/**
+ * Emit `route:exchange:refused`: the exchange's own route refused its caller.
+ *
+ * @internal
+ */
+export function emitExchangeRefused(
+  context: CraftContext | undefined,
+  routeId: string,
+  exchange: Exchange,
+  duration: number,
+  error: unknown,
+): void {
+  context?.emit(
+    "route:exchange:refused",
+    {
+      routeId,
+      exchangeId: exchange.id,
+      correlationId: correlationOf(exchange),
+      duration,
+      error,
+    },
+    exchange,
+  );
+}
+
 function correlationOf(exchange: Exchange): string {
   return exchange.headers[HeadersKeys.CORRELATION_ID] as string;
 }
@@ -905,10 +984,13 @@ export function emitExchangeDropped(
     correlationId: string;
     reason: string;
     exchange: Exchange;
+    /** What an `outcome.drop()` prescribed for the caller. */
+    answer?: EndingAnswer | undefined;
   },
 ): void {
-  const { routeId, correlationId, reason, exchange } = details;
+  const { routeId, correlationId, reason, exchange, answer } = details;
   markDropped(exchange);
+  setEnding(exchange, { reason, ...(answer !== undefined ? { answer } : {}) });
   context?.emit(
     "route:exchange:dropped",
     {

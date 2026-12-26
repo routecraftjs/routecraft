@@ -1,8 +1,14 @@
+import type { CraftContext } from "../../context";
 import { rcError } from "../../error";
+import { OperationType } from "../../exchange";
+import { nestedStepsOf, routeCanDefer } from "../../kernel/continuation/sites";
+import type { RouteDefinition } from "../../route";
+import type { Adapter, Step } from "../../types";
 import type { Source, Subscription } from "../../operations/from";
 import {
   HTTP,
   type HttpMountRuntime,
+  type HttpRouteAnswers,
   type HttpRouteEntry,
 } from "../../plugins/http/registry";
 import {
@@ -15,6 +21,7 @@ import type {
   HttpMethod,
   HttpRequestBody,
   HttpResponder,
+  HttpResponseDocs,
   HttpServerOptions,
 } from "./types";
 
@@ -62,6 +69,48 @@ function assertRespondCallable(options: HttpServerOptions): void {
   }
 }
 
+/** Refuse a documented status no HTTP answer can have. */
+function assertResponseDocs(options: HttpServerOptions): void {
+  for (const status of Object.keys(options.responses ?? {})) {
+    if (/^[1-5](\d\d|XX)$/.test(status)) continue;
+    throw rcError("RC5003", undefined, {
+      message: `http() source: responses has the key "${status}", which is not a status. Use a status such as "409", or a class such as "4XX".`,
+    });
+  }
+}
+
+const DROPPING_OPERATIONS: ReadonlySet<OperationType> = new Set([
+  OperationType.FILTER,
+  OperationType.DEDUPE,
+  OperationType.CHOICE,
+]);
+
+function mayDrop(steps: ReadonlyArray<Step<Adapter>>): boolean {
+  return steps.some(
+    (step) =>
+      DROPPING_OPERATIONS.has(step.operation) ||
+      nestedStepsOf(step).some(
+        (nested) => nested.rejoins === true && mayDrop(nested.steps),
+      ),
+  );
+}
+
+/** What the route's definition says it can answer. */
+function answersOf(
+  definition: RouteDefinition | undefined,
+  context: CraftContext,
+  checksCaller: boolean,
+): HttpRouteAnswers {
+  return {
+    alwaysHasBody: definition?.discovery?.output?.body !== undefined,
+    drops: definition !== undefined && mayDrop(definition.steps),
+    defers: definition !== undefined && routeCanDefer(definition, context),
+    checksInput: definition?.discovery?.input !== undefined,
+    checksCaller,
+    limitsRate: (definition?.throttle?.length ?? 0) > 0,
+  };
+}
+
 /**
  * Join a mount prefix and a mount-relative route path into the full request
  * pattern. `"/"` plus `"/orders"` is `/orders`; `"/api"` plus `"/orders"`
@@ -95,6 +144,7 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
     // method fails here, not as a dead route at subscribe time.
     normalizeMethod(options);
     assertRespondCallable(options);
+    assertResponseDocs(options);
 
     // Auth is mount-owned; the removed per-route auth modes fail loudly so
     // an untyped caller migrating from 0.6 learns the new model instead of
@@ -154,6 +204,9 @@ export class HttpSourceAdapter implements Source<HttpRequestBody> {
       ...(this.options.queryAsBody === true ? { queryAsBody: true } : {}),
       signature: this.options.signature,
       respond: this.options.respond,
+      ...(this.options.responses !== undefined
+        ? { responses: this.options.responses }
+        : {}),
       ...(this.answersFor !== undefined ? { answersFor: this.answersFor } : {}),
       batchRefusal:
         "http() source: respond cannot be combined with a batching route. A batched message waits in the buffer instead of running, so it is not in-flight work and a graceful shutdown discards it, while the responder has already answered. Drop .batch() from this route, or drop respond and let the framework answer with the pipeline's result.",
@@ -180,6 +233,8 @@ export interface HttpEntrySpec {
   readonly queryAsBody?: boolean;
   readonly signature: HttpServerOptions["signature"];
   readonly respond: HttpResponder | undefined;
+  /** See {@link HttpServerOptions.responses}. */
+  readonly responses?: HttpResponseDocs;
   /** Refusal message when a responder meets a batching consumer. */
   readonly batchRefusal: string;
   /** The entry serves pages a browser loads (`site()`). */
@@ -289,6 +344,12 @@ export async function subscribeHttpEntry<T>(
     ...(spec.queryAsBody === true ? { queryAsBody: true } : {}),
     signature: spec.signature,
     respond: spec.respond,
+    answers: answersOf(
+      context.getRouteById(routeId)?.definition,
+      context,
+      requiresPrincipal || mount.walled || spec.signature !== undefined,
+    ),
+    ...(spec.responses !== undefined ? { responses: spec.responses } : {}),
     discovery: meta?.discovery,
     visibility: meta?.visibility ?? "public",
     registeredBy: meta?.registeredBy ?? { kind: "app" },

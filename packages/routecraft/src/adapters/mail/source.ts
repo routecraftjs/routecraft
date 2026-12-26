@@ -1,9 +1,10 @@
 import { isMissingOptionalPeer } from "../shared/optional-peer.ts";
 import type { Source, Subscription } from "../../operations/from.ts";
-import type { Exchange } from "../../exchange.ts";
 import { parseDuration } from "../../shared/duration.ts";
 import { rcError } from "../../error.ts";
 import { isRoutecraftError } from "../../brand.ts";
+import type { RefusalKind } from "../../kernel/outcome.ts";
+import { refusedBy } from "../../pipeline/settlement.ts";
 import type { MailBody, MailMessage, MailServerOptions } from "./types.ts";
 import type { MailClientManager } from "./client-manager.ts";
 import { DEFAULT_ON_PARSE_ERROR, isParseError } from "../shared/parse.ts";
@@ -90,6 +91,27 @@ function throwFailFast(error: unknown): never {
   if (isRoutecraftError(error)) throw error;
   throwMailConnectionError(error, "IMAP");
 }
+
+/** Refusal kinds that ask the sender to try again, so the message stays unread. */
+const COME_BACK_LATER: ReadonlySet<RefusalKind> = new Set([
+  "rate_limited",
+  "unavailable",
+]);
+
+/**
+ * What became of one message. Every ending of the run deals with it but two:
+ * a failure, and a refusal that says to come back later. Those stay unread
+ * and run again on the next cycle.
+ */
+interface Delivered {
+  /** Mark it Seen. */
+  readonly done: boolean;
+  /** The message could not be parsed; stops the source under `"abort"`. */
+  readonly parseFailure?: unknown;
+}
+
+/** Hands one message to the route. Never rejects. */
+type DeliverMail = (message: MailMessage) => Promise<Delivered>;
 
 /**
  * Source adapter that receives email messages from IMAP using IDLE or polling.
@@ -226,7 +248,7 @@ export class MailSourceAdapter implements Source<MailBody> {
     // additionally re-throw out of the source loop.
     const parseFailureMode = resolved.onParseError ?? DEFAULT_ON_PARSE_ERROR;
 
-    const handlerWithHeaders = (message: MailMessage) => {
+    const emit = (message: MailMessage) => {
       // Split the fetched message into payload (body) and envelope (headers)
       // so the route sees the same payload-on-body / envelope-on-headers shape
       // as the HTTP source.
@@ -247,6 +269,21 @@ export class MailSourceAdapter implements Source<MailBody> {
         });
       }
       return sub.emit({ message: body, headers });
+    };
+    const { routeId } = sub.meta;
+    const deliver: DeliverMail = async (message) => {
+      try {
+        await emit(message);
+        return { done: true };
+      } catch (error) {
+        // The same malformed MIME fails forever, so it is done too.
+        if (isParseError(error)) return { done: true, parseFailure: error };
+        const refused = refusedBy(error);
+        return {
+          done:
+            refused?.routeId === routeId && !COME_BACK_LATER.has(refused.kind),
+        };
+      }
     };
 
     try {
@@ -286,7 +323,7 @@ export class MailSourceAdapter implements Source<MailBody> {
           folder,
           usePool,
           markSeenEnabled,
-          handlerWithHeaders,
+          deliver,
           abortController,
           logger,
         );
@@ -299,7 +336,7 @@ export class MailSourceAdapter implements Source<MailBody> {
           folder,
           usePool,
           markSeenEnabled,
-          handlerWithHeaders,
+          deliver,
           abortController,
           logger,
         );
@@ -421,7 +458,7 @@ export class MailSourceAdapter implements Source<MailBody> {
     folder: string,
     usePool: boolean,
     markSeenEnabled: boolean,
-    handler: (message: MailMessage) => Promise<Exchange>,
+    deliver: DeliverMail,
     abortController: AbortController,
     logger?: MailLogger,
   ): Promise<void> {
@@ -471,34 +508,12 @@ export class MailSourceAdapter implements Source<MailBody> {
 
       for (const message of messages) {
         if (abortController.signal.aborted) break;
-        try {
-          // Mark-Seen-on-success covers two parse-failure paths via the
-          // handler resolving cleanly:
-          //   1. 'drop': synthetic parse step emits route:exchange:dropped and
-          //      runPipeline returns without throwing.
-          //   2. 'fail' with a route .error() handler that recovers: catch
-          //      block sets exchange.body and runPipeline returns cleanly.
-          // The catch block below covers the remaining parse-failure paths
-          // ('fail' without handler, 'abort').
-          await handler(message);
-          if (markSeenEnabled) {
-            await markMessagesSeen(client, message.uid, logger);
-          }
-        } catch (err) {
-          // A parse failure (RC5016) is permanent: retrying will hit the
-          // same malformed MIME forever. Mark Seen so the message exits
-          // the unread set, then re-evaluate based on the configured mode.
-          if (isParseError(err)) {
-            if (markSeenEnabled) {
-              await markMessagesSeen(client, message.uid, logger);
-            }
-            // 'abort': rethrow so the source dies (`context:error` fires).
-            // The per-message `route:exchange:failed` already fired from the
-            // synthetic parse step.
-            if (onParseError === "abort") throw err;
-          }
-          // Non-parse handler errors are treated as transient and left
-          // un-Seen for retry on the next cycle.
+        const { done, parseFailure } = await deliver(message);
+        if (done && markSeenEnabled) {
+          await markMessagesSeen(client, message.uid, logger);
+        }
+        if (parseFailure !== undefined && onParseError === "abort") {
+          throw parseFailure;
         }
       }
 
@@ -516,7 +531,7 @@ export class MailSourceAdapter implements Source<MailBody> {
     folder: string,
     usePool: boolean,
     markSeenEnabled: boolean,
-    handler: (message: MailMessage) => Promise<Exchange>,
+    deliver: DeliverMail,
     abortController: AbortController,
     logger?: MailLogger,
   ): Promise<void> {
@@ -539,7 +554,7 @@ export class MailSourceAdapter implements Source<MailBody> {
             options,
             folder,
             markSeenEnabled,
-            handler,
+            deliver,
             abortController,
             logger,
           );
@@ -589,15 +604,14 @@ export class MailSourceAdapter implements Source<MailBody> {
 
   /**
    * Fetch matching messages once and deliver each to the handler.
-   * Marks each message Seen only after the handler resolves successfully,
-   * so a handler failure leaves the message in the pool for retry.
+   * See {@link Delivered} for which messages are marked Seen.
    */
   private async drainOnce(
     clientRef: { current: ImapClient | null },
     options: MailServerOptions,
     folder: string,
     markSeenEnabled: boolean,
-    handler: (message: MailMessage) => Promise<Exchange>,
+    deliver: DeliverMail,
     abortController: AbortController,
     logger?: MailLogger,
   ): Promise<void> {
@@ -608,23 +622,12 @@ export class MailSourceAdapter implements Source<MailBody> {
     const messages = await fetchMessages(client, options, folder, logger);
     for (const message of messages) {
       if (abortController.signal.aborted) return;
-      try {
-        await handler(message);
-        if (markSeenEnabled) {
-          await markMessagesSeen(client, message.uid, logger);
-        }
-      } catch (err) {
-        // RC5016 is a permanent MIME parse failure; mark Seen so we don't
-        // re-fetch the same malformed message forever, and rethrow when
-        // the configured mode is `'abort'` so the source dies.
-        if (isParseError(err)) {
-          if (markSeenEnabled) {
-            await markMessagesSeen(client, message.uid, logger);
-          }
-          if (onParseError === "abort") throw err;
-        }
-        // Non-parse handler errors are treated as transient and left
-        // un-Seen for retry on the next cycle.
+      const { done, parseFailure } = await deliver(message);
+      if (done && markSeenEnabled) {
+        await markMessagesSeen(client, message.uid, logger);
+      }
+      if (parseFailure !== undefined && onParseError === "abort") {
+        throw parseFailure;
       }
     }
   }

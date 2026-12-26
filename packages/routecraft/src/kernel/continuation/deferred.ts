@@ -23,6 +23,8 @@ export interface Deferred extends DeferNotice {
   readonly status: "deferred";
   /** The deferred exchange's deferral id. */
   readonly deferralId: string;
+  /** What the route told the caller about the wait. */
+  readonly details?: Readonly<Record<string, unknown>>;
   /** Signed, single-use token that resumes it. */
   readonly token: string;
   /**
@@ -90,6 +92,10 @@ export const DEFERRED_JSON_SCHEMA = {
       type: "string",
       description: "Where a person can follow it up.",
     },
+    details: {
+      type: "object",
+      description: "What the route tells the caller about the wait.",
+    },
     deferralId: { type: "string" },
     token: { type: "string" },
     input: {
@@ -130,7 +136,8 @@ export const deferredSchema: StandardSchemaV1<unknown, Deferred> = {
         ["message", "url", "expiresAt"].every((key) => {
           const field = (value as Record<string, unknown>)[key];
           return field === undefined || typeof field === "string";
-        })
+        }) &&
+        isDetails((value as { details?: unknown }).details)
       ) {
         return { value: value as Deferred };
       }
@@ -151,3 +158,10 @@ export const deferredSchema: StandardSchemaV1<unknown, Deferred> = {
     },
   } as StandardSchemaV1<unknown, Deferred>["~standard"],
 };
+
+function isDetails(details: unknown): boolean {
+  return (
+    details === undefined ||
+    (typeof details === "object" && details !== null && !Array.isArray(details))
+  );
+}

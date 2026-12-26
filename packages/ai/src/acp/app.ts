@@ -44,8 +44,9 @@ import type {
   StopReason,
 } from "@agentclientprotocol/sdk";
 import {
-  callerRefusalOf,
+  settlementOf,
   rcCodeOf,
+  type RunSettlement,
   type Principal,
 } from "@routecraft/routecraft";
 import { version as PACKAGE_VERSION } from "../../package.json";
@@ -70,6 +71,8 @@ import type { AcpPluginOptions } from "./types.ts";
 
 /** JSON-RPC invalid params, which is how this mount refuses a bad request. */
 const INVALID_PARAMS = -32602;
+/** JSON-RPC internal error: the instance failed, and the log says how. */
+const INTERNAL_ERROR = -32603;
 /**
  * A refusal of the caller's request that is not a parameter fault: the
  * turn route's own `authorize()`, or a plugin's validate hook. Application
@@ -397,7 +400,7 @@ export class AcpConnection implements AgentSurfaceConnection {
    * on the turn route (its `.input()`, a validate hook, `authorize()`)
    * answers `-32602` for input the route cannot act on and `-32001` for the
    * rest, carrying the code, the kind and the reason the refusal wrote for
-   * the caller. Anything else (a failed turn, a store outage) answers
+   * the caller. A turn a hook dropped answers `-32001` "declined". Anything else (a failed turn, a store outage) answers
    * `-32603` carrying the RC code when there is one and nothing else: the
    * message names hosts, paths and upstream text, and stays in the log.
    * Without this the SDK would put the message in the error's `data`.
@@ -416,7 +419,15 @@ export class AcpConnection implements AgentSurfaceConnection {
       return await run();
     } catch (err: unknown) {
       if (isOwnRefusal(err)) throw err;
-      const refused = this.refusalOf(err);
+      const settlement = await this.settlementOf(err);
+      const prescribed =
+        settlement === undefined || settlement.ending === "deferred"
+          ? undefined
+          : settlement.body;
+      const refused =
+        settlement?.ending === "refused"
+          ? this.refusalAnswer(settlement)
+          : undefined;
       if (refused !== undefined) {
         this.runtime.plugin.logger.debug(
           { method, session, connectionId: this.id, code: rcCodeOf(err) },
@@ -424,21 +435,47 @@ export class AcpConnection implements AgentSurfaceConnection {
         );
         throw refused;
       }
-      this.logFailure(method, session, err);
       const code = rcCodeOf(err);
-      throw this.sdk.RequestError.internalError(
+      if (settlement?.ending === "dropped") {
+        this.runtime.plugin.logger.debug(
+          { method, session, connectionId: this.id },
+          "ACP request declined: the turn was dropped",
+        );
+        throw this.requestError(REFUSED, "declined", { code }, prescribed);
+      }
+      this.logFailure(method, session, err);
+      throw this.requestError(
+        INTERNAL_ERROR,
+        "Internal error",
         code === undefined ? undefined : { code },
+        prescribed,
       );
     }
   }
 
   /**
-   * The JSON-RPC answer for a turn-route failure the caller caused, or
-   * `undefined` for one the instance owns. The turn route is the agent's
-   * own; a refusal raised on a route the agent called as a tool never
-   * reaches here, because the tool bridge answers it to the model.
+   * The answer a route prescribed takes the place of ours: text as the
+   * message, anything else as the data. The code stays, so a prescribed
+   * answer never changes which ending the client sees.
    */
-  private refusalOf(err: unknown): Error | undefined {
+  private requestError(
+    code: number,
+    message: string,
+    data: unknown,
+    prescribed: unknown,
+  ): Error {
+    return typeof prescribed === "string"
+      ? new this.sdk.RequestError(code, prescribed, data)
+      : new this.sdk.RequestError(code, message, prescribed ?? data);
+  }
+
+  /**
+   * How the turn route ended, or `undefined` when no agent can be named. The
+   * turn route is the agent's own; a refusal raised on a route the agent
+   * called as a tool never reaches here, because the tool bridge answers it
+   * to the model.
+   */
+  private async settlementOf(err: unknown): Promise<RunSettlement | undefined> {
     let agent: string;
     try {
       agent = this.requestedAgent ?? this.runtime.defaultAgent();
@@ -446,28 +483,37 @@ export class AcpConnection implements AgentSurfaceConnection {
       // No agent to attribute the turn route to: the failure stays the instance's.
       return undefined;
     }
-    const refusal = callerRefusalOf(err, {
+    return settlementOf(Promise.reject(err), {
       routeId: `${ACP_ROUTE_PREFIX}${agent}`,
       principal: this.principal,
       credentialCouldHelp: false,
     });
-    if (refusal === undefined) return undefined;
-    const code = rcCodeOf(err);
+  }
+
+  /** The JSON-RPC answer for a turn the caller's own request made impossible. */
+  private refusalAnswer({
+    error,
+    refusal,
+    body,
+  }: Extract<RunSettlement, { ending: "refused" }>): Error {
+    const code = rcCodeOf(error);
     if (refusal.kind === "input") {
-      return new this.sdk.RequestError(
+      return this.requestError(
         INVALID_PARAMS,
         "The request's payload was refused by the route's schema",
         { code, kind: "input", in: refusal.in, issues: refusal.issues },
+        body,
       );
     }
     if (refusal.kind === "refused" && refusal.as === "invalid") {
-      return new this.sdk.RequestError(INVALID_PARAMS, refusal.reason, {
-        code,
-        kind: refusal.as,
-        reason: refusal.reason,
-      });
+      return this.requestError(
+        INVALID_PARAMS,
+        refusal.reason,
+        { code, kind: refusal.as, reason: refusal.reason },
+        body,
+      );
     }
-    return new this.sdk.RequestError(
+    return this.requestError(
       REFUSED,
       refusal.kind === "refused" ? refusal.reason : "The request was refused",
       {
@@ -475,6 +521,7 @@ export class AcpConnection implements AgentSurfaceConnection {
         kind: refusal.kind === "refused" ? refusal.as : refusal.kind,
         ...(refusal.kind === "refused" ? { reason: refusal.reason } : {}),
       },
+      body,
     );
   }
 

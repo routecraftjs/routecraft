@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { craft, direct, noop, recovery } from "@routecraft/routecraft";
+import { craft, direct, noop, outcome } from "@routecraft/routecraft";
 import { testContext, type TestContext } from "@routecraft/testing";
 import { surface } from "../src/index.ts";
 import { registerSurface } from "../src/surface/index.ts";
@@ -155,7 +155,7 @@ describe("the surface checks what the editor answers", () => {
           .from(direct())
           .error((err) => {
             caught.push(err as { rc?: string; cause?: unknown });
-            return recovery.drop("malformed");
+            return outcome.drop("malformed");
           })
           .enrich(surface("fs/read_text_file", () => ({ path: "/a.ts" })))
           .to(noop()),

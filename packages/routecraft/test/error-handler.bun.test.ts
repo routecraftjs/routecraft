@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { testContext, spy, type TestContext } from "@routecraft/testing";
-import { craft, simple, direct, recovery } from "@routecraft/routecraft";
+import { craft, simple, direct, outcome } from "@routecraft/routecraft";
 
 describe("Error handler (.error())", () => {
   let t: TestContext;
@@ -271,7 +271,7 @@ describe("Error handler (.error())", () => {
   });
 });
 
-describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
+describe("Endings (outcome.drop / passing the error on)", () => {
   let t: TestContext;
 
   afterEach(async () => {
@@ -279,8 +279,8 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
   });
 
   /**
-   * @case Route-scope handler returns recovery.drop(reason)
-   * @preconditions Route with .error() returning recovery.drop("poison") and a throwing step
+   * @case Route-scope handler returns outcome.drop(reason)
+   * @preconditions Route with .error() returning outcome.drop("poison") and a throwing step
    * @expectedResult exchange:dropped fires with the given reason and error-handler:recovered fires; neither exchange:failed nor exchange:completed fire
    */
   test("route-scope drop discards the exchange with the given reason", async () => {
@@ -307,7 +307,7 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
       .routes(
         craft()
           .id("route-scope-drop")
-          .error(() => recovery.drop("poison"))
+          .error(() => outcome.drop("poison"))
           .from(simple("input"))
           .transform(() => {
             throw new Error("boom");
@@ -330,7 +330,7 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
   /**
    * @case Route-scope drop of a split CHILD resolves only that child
    * @preconditions Route splits into children; one child throws and the
-   *                route-scope handler returns recovery.drop()
+   *                route-scope handler returns outcome.drop()
    * @expectedResult The child is dropped; the PARENT exchange still emits
    *                 route:exchange:completed (the run is not marked dropped)
    */
@@ -353,7 +353,7 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
       .routes(
         craft()
           .id("split-child-drop")
-          .error(() => recovery.drop("bad child"))
+          .error(() => outcome.drop("bad child"))
           .from(simple([1, 2]))
           .split()
           .transform((n: unknown) => {
@@ -421,8 +421,8 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
   });
 
   /**
-   * @case Route-scope handler returns recovery.rethrow()
-   * @preconditions Route with .error() returning recovery.rethrow() and a step throwing "original"
+   * @case Route-scope handler throws the error again
+   * @preconditions Route with .error() that throws the error again and a step throwing "original"
    * @expectedResult Behaves exactly like the handler throwing the original error: error-handler:failed, route:error, context:error, and exchange:failed fire with the original error
    */
   test("route-scope rethrow propagates the original error", async () => {
@@ -446,7 +446,9 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
       .routes(
         craft()
           .id("route-scope-rethrow")
-          .error(() => recovery.rethrow())
+          .error((error) => {
+            throw error;
+          })
           .from(simple("input"))
           .transform(() => {
             throw new Error("original");
@@ -464,7 +466,7 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
   });
 
   /**
-   * @case Step-scope handler returns recovery.drop(reason)
+   * @case Step-scope handler returns outcome.drop(reason)
    * @preconditions Route with a post-from .error() wrapping a throwing step, followed by more steps
    * @expectedResult The exchange is dropped with the given reason; subsequent steps never run; neither exchange:failed nor exchange:completed fire
    */
@@ -489,7 +491,7 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
         craft()
           .id("step-scope-drop")
           .from(simple("input"))
-          .error(() => recovery.drop("step-poison"))
+          .error(() => outcome.drop("step-poison"))
           .transform(() => {
             throw new Error("boom");
           })
@@ -509,8 +511,8 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
   });
 
   /**
-   * @case Step-scope handler returns recovery.rethrow() with a route-scope handler present
-   * @preconditions Post-from .error() returning recovery.rethrow() around a throwing step; route-scope .error() that recovers
+   * @case Step-scope handler throws the error again with a route-scope handler present
+   * @preconditions Post-from .error() that throws the error again around a throwing step; route-scope .error() that recovers
    * @expectedResult The step-scope handler declines (error-handler:failed with scope "step"); the route-scope handler receives the original error and recovers (scope "route")
    */
   test("step-scope rethrow cascades to the route-scope handler", async () => {
@@ -532,7 +534,9 @@ describe("Recovery directives (recovery.drop / recovery.rethrow)", () => {
             return "route-recovered";
           })
           .from(simple("input"))
-          .error(() => recovery.rethrow())
+          .error((error) => {
+            throw error;
+          })
           .transform(() => {
             throw new Error("original");
           }),

@@ -19,7 +19,7 @@ import {
   direct,
   http,
   noop,
-  recovery,
+  outcome,
   simple,
   telemetryPlugin,
   type CraftConfig,
@@ -367,7 +367,7 @@ describe("Telemetry: causation", () => {
         craft()
           .id("span-denied")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: () => {
                 throw new Error("the mail server said no");
@@ -456,7 +456,7 @@ describe("Telemetry: causation", () => {
         craft()
           .id("span-race")
           .error(() =>
-            recovery.defer({
+            outcome.defer({
               ttl: "1h",
               notify: async (ack) => {
                 await t!.client.sendDirect("race-answers", {

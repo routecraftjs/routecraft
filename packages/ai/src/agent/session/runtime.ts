@@ -21,6 +21,7 @@ import {
   type OpsPage,
   type Logger,
   type Principal,
+  refusedBy,
   type RevivalOptions,
   type SubscribeOptions,
 } from "@routecraft/routecraft";
@@ -365,7 +366,7 @@ export class AgentSessionRuntime {
       this.resumedRuns.set(details.exchangeId, details.deferralId);
     });
     // The handle and the session are read off the exchange's headers, and a
-    // completed run's result off its body, so these three take snapshots.
+    // completed run's result off its body, so these four take snapshots.
     const snapshots = { snapshots: true };
     this.host.observe(
       "route:exchange:completed",
@@ -382,6 +383,19 @@ export class AgentSessionRuntime {
         this.settleResumed(details.exchangeId, details._snapshot, () => ({
           status: "failed",
           error: errorOf(details.error),
+        }));
+      },
+      snapshots,
+    );
+    this.host.observe(
+      "route:exchange:refused",
+      ({ details }) => {
+        this.settleResumed(details.exchangeId, details._snapshot, () => ({
+          status: "failed",
+          error: {
+            ...errorOf(details.error),
+            message: refusedBy(details.error)?.reason ?? "refused by the route",
+          },
         }));
       },
       snapshots,
@@ -2576,12 +2590,16 @@ function parkVerdict(
     case "completed":
       return outcomeOfResult(run.body);
     case "failed":
+    case "refused":
       return {
         status: "failed",
         error: {
           ...(run.error?.rc !== undefined ? { rc: run.error.rc } : {}),
           name: run.error?.rc !== undefined ? "RoutecraftError" : "Error",
-          message: run.error?.message ?? "the continuation failed",
+          message:
+            run.error?.refusal?.reason ??
+            run.error?.message ??
+            "the continuation failed",
         },
       };
     case "dropped":

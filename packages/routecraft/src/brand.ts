@@ -21,7 +21,7 @@ export const BRAND = {
   // Envelope brands: value objects (not class instances) marked with
   // `[brand]: true` so they survive crossing duplicate package copies.
   SplitChild: Symbol.for("routecraft.split.child"),
-  Recovery: Symbol.for("routecraft.recovery"),
+  Outcome: Symbol.for("routecraft.outcome"),
   /**
    * RESERVED for the adapter-sandbox `Secret` wrapper (#526). Nothing
    * brands it yet. The deferral serializer already refuses a value
@@ -94,7 +94,7 @@ export function setInternals<K extends symbol, V>(
  * Shared brand predicate: true when `obj` is an object carrying
  * `[key]: true`. The single implementation of the cross-instance
  * identity check; all guards in this module and the envelope guards
- * (`isSplitChild`, `isRecovery`) go through it so any future hardening
+ * (`isSplitChild`, `isOutcome`) go through it so any future hardening
  * of the check lands once.
  *
  * @internal

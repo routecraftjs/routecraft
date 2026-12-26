@@ -90,6 +90,7 @@ export class MulticastStep<In = unknown> implements Step<MulticastAdapter> {
           this.paths.map((steps) => ({
             steps,
             exchange: cloneExchange(exchange, context, route),
+            signal: ctx.signal,
           })),
         );
       }
