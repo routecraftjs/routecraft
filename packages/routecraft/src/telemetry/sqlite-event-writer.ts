@@ -9,6 +9,12 @@ import type { TelemetryEvent } from "./types.ts";
  */
 const MAX_BUFFERED_EVENTS = 10_000;
 
+/** An event on its way to the store. */
+export interface BufferedEvent extends TelemetryEvent {
+  /** The event's place in the order lists are sorted by. */
+  readonly sortKey?: string;
+}
+
 /**
  * Buffered batch writer for the SQLite `events` table.
  *
@@ -23,8 +29,8 @@ export class SqliteEventWriter {
   private readonly batchSize: number;
   private readonly flushIntervalMs: number;
   private readonly insertStmt: { run(...params: unknown[]): unknown };
-  private readonly insertManyTxn: (events: TelemetryEvent[]) => void;
-  private buffer: TelemetryEvent[] = [];
+  private readonly insertManyTxn: (events: BufferedEvent[]) => void;
+  private buffer: BufferedEvent[] = [];
   private flushTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
@@ -37,11 +43,11 @@ export class SqliteEventWriter {
     this.flushIntervalMs = flushIntervalMs;
 
     this.insertStmt = connection.db.prepare(
-      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id, correlation_id, causation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id, correlation_id, causation_id, sort_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     );
 
     this.insertManyTxn = connection.db.transaction(
-      (events: TelemetryEvent[]) => {
+      (events: BufferedEvent[]) => {
         for (const event of events) {
           this.insertStmt.run(
             event.timestamp,
@@ -51,6 +57,7 @@ export class SqliteEventWriter {
             event.exchangeId ?? null,
             event.correlationId ?? null,
             event.causationId ?? null,
+            event.sortKey ?? null,
           );
         }
       },
@@ -69,7 +76,7 @@ export class SqliteEventWriter {
     }
   }
 
-  write(event: TelemetryEvent): void {
+  write(event: BufferedEvent): void {
     this.buffer.push(event);
     if (this.buffer.length >= this.batchSize) {
       this.flush();

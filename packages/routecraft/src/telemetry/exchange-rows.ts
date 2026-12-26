@@ -8,6 +8,7 @@ import {
   type TelemetryExchangeRecord,
 } from "./exchange-types.ts";
 import { isoTime } from "./query-values.ts";
+import { sortKeyEnd, sortKeyOf, type SortKeyShape } from "./sort-key.ts";
 import { betweenSlices, readerClosed, readRange, SliceSize } from "./slices.ts";
 
 /** Which later columns and tables the store's exchanges have; an older store lacks some. */
@@ -17,6 +18,13 @@ export interface ExchangeShape {
   readonly exchangeCaller: boolean;
   readonly exchangeClient: boolean;
   readonly exchangeTags: boolean;
+  readonly sortKeys: SortKeyShape;
+}
+
+/** The store as a read of its exchanges needs it. */
+export interface ExchangeStore {
+  readonly db: SqliteDatabase;
+  readonly shape: ExchangeShape;
 }
 
 /** An exchange row as SQL returns it, before the caller is nested. */
@@ -131,10 +139,12 @@ export interface ExchangeWhere {
  * statement over the whole table. With `sliced` it is looked up for each row,
  * for a statement that is already bound to a slice of time.
  *
- * @throws RC5003 when a state or a time is not valid
+ * The time range is left out; see {@link startedWithin}.
+ *
+ * @throws RC5003 when a state is not valid
  */
 export function exchangeWhere(
-  filter: TelemetryExchangeFilter,
+  filter: Omit<TelemetryExchangeFilter, "from" | "to">,
   shape: ExchangeShape,
   sliced = false,
 ): ExchangeWhere | undefined {
@@ -171,10 +181,6 @@ export function exchangeWhere(
       ...statuses,
     );
   }
-  if (filter.from !== undefined) {
-    add("started_at >= ?", isoTime(filter.from, "from"));
-  }
-  if (filter.to !== undefined) add("started_at < ?", isoTime(filter.to, "to"));
   if (filter.correlationId !== undefined) {
     add(
       `${column("correlationId", "correlation_id")} = ?`,
@@ -232,6 +238,37 @@ export function exchangeWhere(
 }
 
 /**
+ * The time range of a filter as SQL conditions. It is checked on the start
+ * and bounds the sort key too, which is what the indexes are ordered by.
+ *
+ * @throws RC5003 when a time is not valid
+ */
+export function startedWithin(
+  { db, shape }: ExchangeStore,
+  filter: Pick<TelemetryExchangeFilter, "from" | "to">,
+): Pick<ExchangeWhere, "where" | "params"> {
+  const stored = shape.sortKeys.exchanges;
+  const sortKey = sortKeyOf("exchanges", stored);
+  const where: string[] = [];
+  const params: string[] = [];
+  const from =
+    filter.from === undefined ? undefined : isoTime(filter.from, "from");
+  if (from !== undefined) {
+    where.push("+started_at >= ?", `${sortKey} >= ?`);
+    params.push(from, from);
+  }
+  if (filter.to !== undefined) {
+    const to = isoTime(filter.to, "to");
+    where.push("+started_at < ?", `${sortKey} < ?`);
+    params.push(
+      to,
+      sortKeyEnd(db, "exchanges", stored, { from: from ?? "", to }),
+    );
+  }
+  return { where, params };
+}
+
+/**
  * A filter that takes one value or several, as a list.
  *
  * @throws RC5003 when a value is not one of the known ones
@@ -250,6 +287,8 @@ export function oneOf<T extends string>(
   }
   return values;
 }
+
+const NO_RANGE = { where: [], params: [] } as const;
 
 /** What each group reads, given the columns the store has. */
 function groupColumns(
@@ -297,11 +336,7 @@ function byText(a: string | null, b: string | null): number {
  * @throws RC5010 when the reader is closed before the count is complete
  */
 export async function countExchanges(
-  store: {
-    readonly db: SqliteDatabase;
-    readonly shape: ExchangeShape;
-    readonly closed: () => boolean;
-  },
+  store: ExchangeStore & { readonly closed: () => boolean },
   filter: TelemetryExchangeFilter,
   by: TelemetryExchangeGroup,
 ): Promise<TelemetryExchangeCount[]> {
@@ -311,7 +346,10 @@ export async function countExchanges(
   const range = readRange(filter, named);
   const matched = exchangeWhere(filter, shape, true);
   if (matched === undefined) return [];
-  const { where, params } = matched;
+  // Read in slices, the slices bound the range.
+  const within = named ? startedWithin(store, filter) : NO_RANGE;
+  const where = [...matched.where, ...within.where];
+  const params = [...matched.params, ...within.params];
   const select = `SELECT ${value} AS value, ${issuer ?? "NULL"} AS issuer, COUNT(*) AS n`;
   const and = where.map((sql) => ` AND ${sql}`).join("");
   type Group = { value: string | null; issuer: string | null; n: number };
@@ -332,18 +370,19 @@ export async function countExchanges(
         .all(...params) as Group[],
     );
   } else {
-    const slice =
-      "started_at >= ? AND started_at <= ? AND (started_at, rowid) < (?, ?)";
+    const sortKey = sortKeyOf("exchanges", shape.sortKeys.exchanges);
+    const slice = `${sortKey} >= ? AND ${sortKey} <= ? AND (${sortKey}, rowid) < (?, ?)`;
     const edgeOf = db.prepare(
-      `SELECT started_at AS at, rowid AS row FROM exchanges WHERE ${slice}
-       ORDER BY started_at DESC, rowid DESC LIMIT 1 OFFSET ?`,
+      `SELECT ${sortKey} AS at, rowid AS row FROM exchanges WHERE ${slice}
+       ORDER BY ${sortKey} DESC, rowid DESC LIMIT 1 OFFSET ?`,
     );
     const count = db.prepare(
       `${select} FROM exchanges
-       WHERE ${slice} AND (started_at, rowid) >= (?, ?)${and} GROUP BY 1, 2`,
+       WHERE ${slice} AND (${sortKey}, rowid) >= (?, ?)
+         AND +started_at >= ? AND +started_at < ?${and} GROUP BY 1, 2`,
     );
     const size = new SliceSize();
-    let at = range.to;
+    let at = sortKeyEnd(db, "exchanges", shape.sortKeys.exchanges, range);
     let row = 0;
     for (;;) {
       const edge = size.run((rows) => {
@@ -353,6 +392,7 @@ export async function countExchanges(
         addUp(
           count.all(
             ...[last.at, at, at, row, last.at, last.row],
+            ...[range.from, range.to],
             ...params,
           ) as Group[],
         );

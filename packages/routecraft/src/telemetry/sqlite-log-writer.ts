@@ -35,8 +35,8 @@ export class SqliteLogWriter {
   ) {
     const statement = connection.db.prepare(
       `INSERT INTO logs (timestamp, severity_number, severity_text, body, attributes,
-         context_id, route_id, exchange_id, correlation_id, trace_id, span_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         context_id, route_id, exchange_id, correlation_id, trace_id, span_id, sort_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.insert = connection.db.transaction((rows: LogRow[]) => {
       for (const row of rows) {
@@ -52,6 +52,7 @@ export class SqliteLogWriter {
           row.correlationId,
           row.traceId,
           row.spanId,
+          row.sortKey,
         );
       }
     });

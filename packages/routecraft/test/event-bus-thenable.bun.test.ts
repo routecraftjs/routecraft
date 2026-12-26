@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { EventBus } from "../src/event-bus.ts";
+import { ContextOrder } from "../src/order.ts";
 
 /**
  * An event handler may return any thenable, not only a `Promise`. The bus
@@ -25,7 +26,11 @@ describe("EventBus with a thenable handler result", () => {
    */
   test("does not report a returned bare thenable as a throw", async () => {
     const messages: string[] = [];
-    const bus = new EventBus("test", collectingLogger(messages));
+    const bus = new EventBus(
+      "test",
+      collectingLogger(messages),
+      new ContextOrder(),
+    );
 
     bus.on(
       "context:error" as never,
@@ -46,7 +51,11 @@ describe("EventBus with a thenable handler result", () => {
    */
   test("still catches a bare thenable that rejects", async () => {
     const messages: string[] = [];
-    const bus = new EventBus("test", collectingLogger(messages));
+    const bus = new EventBus(
+      "test",
+      collectingLogger(messages),
+      new ContextOrder(),
+    );
 
     bus.on(
       "context:error" as never,

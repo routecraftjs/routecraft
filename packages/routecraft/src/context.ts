@@ -53,6 +53,7 @@ import {
   type ApplicationKey,
 } from "./kernel/application.ts";
 import { EventBus } from "./event-bus.ts";
+import { ContextOrder } from "./order.ts";
 import { CraftClient } from "./client.ts";
 import {
   PluginHost,
@@ -478,6 +479,9 @@ export class CraftContext {
   /** Copies this context's lines to the plugin that provides {@link LOG_SINK}, when one is installed. */
   private readonly logTap: LogTap | undefined;
 
+  /** Numbers and orders this context's events and log lines. */
+  private readonly order = new ContextOrder();
+
   /** Event bus backing on/once/emit (see event-bus.ts) */
   private readonly events: EventBus;
 
@@ -555,7 +559,7 @@ export class CraftContext {
     this.logger = (this.logTap?.logger ?? this.rootLogger).child(
       childBindings(this),
     );
-    this.events = new EventBus(this.contextId, this.logger);
+    this.events = new EventBus(this.contextId, this.logger, this.order);
     warnAboutKernelCopies(this.logger);
     if (config) {
       // Initialize store from config
@@ -651,7 +655,7 @@ export class CraftContext {
             this.logTap?.attach(
               host
                 .lookup(LOG_SINK)
-                ?.open(redactPathsOf(this.rootLogger))
+                ?.open(redactPathsOf(this.rootLogger), () => this.order.log())
                 ?.child(boundFieldsOf(this.rootLogger)),
             );
           }
@@ -2106,6 +2110,9 @@ export class CraftContext {
     // already passed.
     this.enablement.stop();
     this.emit("context:stopping", { reason: undefined });
+    // Asked for by an event handler, the event above waits for that handler,
+    // and closing the intakes first would unsubscribe the routes it is for.
+    if (this.events.isDelivering) await Promise.resolve();
 
     // Stage one closes intake, never the execution signal: an exchange
     // already in the pipeline runs to its end or to the shutdown deadline.
