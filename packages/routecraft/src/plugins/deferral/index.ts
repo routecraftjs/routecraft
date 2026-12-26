@@ -27,6 +27,7 @@ import {
   releaseClaimant,
 } from "../../shared/sqlite/claims.ts";
 import { rcError } from "../../error.ts";
+import { rcCodeOf } from "../../brand.ts";
 import { DEFERRAL_SECRET_ENV, resolveSigningSecret } from "./tokens.ts";
 import type { DeferralStore } from "../../kernel/continuation/types.ts";
 import { type Duration, parseDuration } from "../../shared/duration.ts";
@@ -324,6 +325,7 @@ export async function createDeferralRuntime(
   try {
     const store = await SqliteDeferralStore.open({
       path,
+      logger: host.logger,
       ...(config.loaders ? { loaders: config.loaders } : {}),
     });
     host.logger.debug(
@@ -332,7 +334,9 @@ export async function createDeferralRuntime(
     );
     return runtime(store, "sqlite", true, path);
   } catch (err) {
-    if (explicit) throw err;
+    // Only a missing driver degrades. A file that cannot be used may hold
+    // approvals people still wait for, and memory would start without them.
+    if (explicit || rcCodeOf(err) === "RC5044") throw err;
     // Nothing opened the file, so nothing may go on holding it: this
     // fallback is a deliberate degradation, and a claim left behind would
     // refuse the next store to ask for a path no store is using.

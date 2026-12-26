@@ -960,11 +960,18 @@ export {
   isSqliteBusy,
   migrateSqlite,
   resolveDatabasePath,
+  REWRITE_ADVICE,
   SQLITE_APPLICATION_IDS,
   sqliteApplicationName,
   type SqliteApplicationId,
   type SqliteMigrationFailure,
+  type SqliteSchema,
 } from "./shared/sqlite/database.ts";
+export {
+  openSqliteStore,
+  type SqliteStore,
+  type SqliteStoreOptions,
+} from "./shared/sqlite/store.ts";
 export {
   claimDatabasePath,
   releaseClaimant,

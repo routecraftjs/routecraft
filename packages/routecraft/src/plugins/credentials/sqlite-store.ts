@@ -11,12 +11,15 @@ import {
 import {
   describeSqliteFile,
   isSqliteBusy,
-  migrateSqlite,
   resolveDatabasePath,
   sqliteChanges,
   sqliteWriteTransaction,
   SQLITE_APPLICATION_IDS,
 } from "../../shared/sqlite/database.ts";
+import {
+  openSqliteStore,
+  type SqliteStore,
+} from "../../shared/sqlite/store.ts";
 import { CREDENTIALS_KEY_ENV, type CredentialSealer } from "./seal.ts";
 import type {
   CredentialRecord,
@@ -30,7 +33,6 @@ export const DEFAULT_CREDENTIALS_DB_PATH = ".routecraft/credentials.db";
 
 const SQLITE_CONSUMER = "credential store (sqlite)";
 const SCHEMA_VERSION = 3;
-const BUSY_TIMEOUT_MS = 5_000;
 
 /** Index `n` migrates version `n` to `n + 1`. */
 const MIGRATIONS: ReadonlyArray<string> = [
@@ -77,16 +79,18 @@ interface Row {
  * hold recent writes and would need the same permissions.
  */
 export class SqliteCredentialStore implements CredentialStore {
+  readonly #store: SqliteStore;
   readonly #db: SqliteDatabase;
   readonly #sealer: CredentialSealer | undefined;
   readonly driver: SqliteDriverName;
 
   private constructor(
-    db: SqliteDatabase,
+    store: SqliteStore,
     driver: SqliteDriverName,
     sealer: CredentialSealer | undefined,
   ) {
-    this.#db = db;
+    this.#store = store;
+    this.#db = store.db;
     this.driver = driver;
     this.#sealer = sealer;
   }
@@ -105,62 +109,54 @@ export class SqliteCredentialStore implements CredentialStore {
   }): Promise<SqliteCredentialStore> {
     const driver = await resolveSqliteDriver(SQLITE_CONSUMER, options.loaders);
     const path = resolveDatabasePath(options.path);
-    let db: SqliteDatabase;
+    let file: SqliteStore;
     try {
-      if (path !== ":memory:") prepareFile(path, options.sealer !== undefined);
-      db = new driver.Database(path);
-    } catch (cause) {
-      if (isRoutecraftError(cause)) throw cause;
-      throw rcError("RC5070", cause, {
-        message: `The credential store at ${path} could not be created or opened.`,
-      });
-    }
-    try {
-      db.exec("PRAGMA journal_mode = DELETE");
-      // Without it a replaced or deleted token stays readable in freed pages.
-      db.exec("PRAGMA secure_delete = ON");
-      db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-      migrateSqlite(db, {
-        schemaVersion: SCHEMA_VERSION,
-        migrations: MIGRATIONS,
-        applicationId: SQLITE_APPLICATION_IDS.credentials,
-        identityTable: "credentials",
-        onFailure: (failure) => {
-          if (failure.kind === "foreign") {
-            return rcError("RC5070", undefined, {
-              message: `This file is not a credential store; ${describeSqliteFile(failure)}. Point credentials.store at its own file: every store keeps one, and they cannot share.`,
-            });
+      file = await openSqliteStore({
+        driver,
+        path,
+        journal: "delete",
+        prepareFile: () => {
+          if (path !== ":memory:") {
+            prepareFile(path, options.sealer !== undefined);
           }
-          if (failure.kind === "downgrade") {
-            return rcError("RC5070", undefined, {
-              message: `Credential store schema version ${failure.current} is newer than this build understands (${SCHEMA_VERSION}). Run the newer Routecraft build.`,
+        },
+        schema: {
+          schemaVersion: SCHEMA_VERSION,
+          migrations: MIGRATIONS,
+          applicationId: SQLITE_APPLICATION_IDS.credentials,
+          identityTable: "credentials",
+          onFailure: (failure) => {
+            if (failure.kind === "foreign") {
+              return rcError("RC5070", undefined, {
+                message: `This file is not a credential store; ${describeSqliteFile(failure)}. Point credentials.store at its own file: every store keeps one, and they cannot share.`,
+              });
+            }
+            if (failure.kind === "downgrade") {
+              return rcError("RC5070", undefined, {
+                message: `Credential store schema version ${failure.current} is newer than this build understands (${SCHEMA_VERSION}). Run the newer Routecraft build.`,
+              });
+            }
+            return rcError("RC5070", failure.cause, {
+              message: isSqliteBusy(failure.cause)
+                ? `The credential store at ${path} is locked by another process.`
+                : "Failed to migrate the credential store schema.",
             });
-          }
-          return rcError("RC5070", failure.cause, {
-            message: isSqliteBusy(failure.cause)
-              ? `The credential store at ${path} is locked by another process.`
-              : "Failed to migrate the credential store schema.",
-          });
+          },
         },
       });
     } catch (cause) {
-      try {
-        db.close();
-      } catch {
-        // Already unusable; the original cause is what matters.
-      }
       if (isRoutecraftError(cause)) throw cause;
       throw rcError("RC5070", cause, {
         message: isSqliteBusy(cause)
           ? `The credential store at ${path} is locked by another process.`
-          : `The credential store at ${path} could not be opened.`,
+          : `The credential store at ${path} could not be created or opened.`,
       });
     }
-    const store = new SqliteCredentialStore(db, driver.name, options.sealer);
+    const store = new SqliteCredentialStore(file, driver.name, options.sealer);
     try {
       store.#sealWhatIsPlain();
     } catch (cause) {
-      db.close();
+      file.close();
       throw cause;
     }
     return store;
@@ -285,7 +281,7 @@ export class SqliteCredentialStore implements CredentialStore {
   }
 
   async close(): Promise<void> {
-    this.#db.close();
+    this.#store.close();
   }
 
   #encode(owner: string, value: unknown): string {

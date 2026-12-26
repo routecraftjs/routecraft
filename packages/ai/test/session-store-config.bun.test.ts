@@ -244,7 +244,7 @@ describe("session store resolution", () => {
   /**
    * @case A database written by the prerelease schema opens, migrates, and works
    * @preconditions A file carrying the version 1 table, keyed by (agent, session) with a NOT NULL agent column, and `user_version` still at 1
-   * @expectedResult It comes up at version 2 keyed by the session id alone, and a create and a read both work. Before the version bump this file kept its old table, because `CREATE TABLE IF NOT EXISTS` does not alter one, and the first write failed on the obsolete column
+   * @expectedResult It comes up at version 3 keyed by the session id alone, and a create and a read both work. Before the version bump this file kept its old table, because `CREATE TABLE IF NOT EXISTS` does not alter one, and the first write failed on the obsolete column
    */
   test("a version 1 database migrates to the session-keyed schema", async () => {
     const path = join(scratch, "v1.db");
@@ -275,14 +275,14 @@ describe("session store resolution", () => {
     const row = check.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
-    expect(row.user_version).toBe(2);
+    expect(row.user_version).toBe(3);
     check.close();
   });
 
   /**
    * @case A fresh database lands on the current version, and reopening it migrates nothing
    * @preconditions A path with no file, opened twice
-   * @expectedResult Version 2 both times, and the record written by the first open is still there after the second, so an already-current file is left alone
+   * @expectedResult Version 3 both times, and the record written by the first open is still there after the second, so an already-current file is left alone
    */
   test("a fresh database opens at the current version and stays there", async () => {
     const path = join(scratch, "fresh.db");
@@ -299,7 +299,7 @@ describe("session store resolution", () => {
     const row = check.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
-    expect(row.user_version).toBe(2);
+    expect(row.user_version).toBe(3);
     check.close();
   });
 
