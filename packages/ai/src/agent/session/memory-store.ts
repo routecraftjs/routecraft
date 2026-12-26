@@ -13,6 +13,7 @@ import type { SessionCasResult, SessionStore, StoredSession } from "./port.ts";
  */
 export class MemorySessionStore implements SessionStore {
   readonly #records = new Map<string, StoredSession>();
+  #issued = 0;
 
   async get(key: AgentSessionKey): Promise<StoredSession | undefined> {
     const stored = this.#records.get(key);
@@ -27,7 +28,7 @@ export class MemorySessionStore implements SessionStore {
   ): Promise<SessionCasResult> {
     const id = key;
     if (this.#records.has(id)) return { won: false };
-    this.#records.set(id, { value: clone(value), version: 1 });
+    this.#records.set(id, { value: clone(value), version: ++this.#issued });
     return { won: true };
   }
 
@@ -41,7 +42,7 @@ export class MemorySessionStore implements SessionStore {
     if (!current || current.version !== expectedVersion) return { won: false };
     this.#records.set(id, {
       value: clone(value),
-      version: current.version + 1,
+      version: ++this.#issued,
     });
     return { won: true };
   }
@@ -50,8 +51,19 @@ export class MemorySessionStore implements SessionStore {
     return [...this.#records.keys()].sort(compareCodePoints);
   }
 
-  async remove(key: AgentSessionKey): Promise<void> {
-    this.#records.delete(key);
+  async remove(
+    key: AgentSessionKey,
+    options: { readonly ifVersion?: number } = {},
+  ): Promise<boolean> {
+    const current = this.#records.get(key);
+    if (!current) return false;
+    if (
+      options.ifVersion !== undefined &&
+      current.version !== options.ifVersion
+    ) {
+      return false;
+    }
+    return this.#records.delete(key);
   }
 
   async close(): Promise<void> {

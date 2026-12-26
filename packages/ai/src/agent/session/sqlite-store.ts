@@ -8,6 +8,7 @@ import {
   rcError,
   resolveDatabasePath,
   resolveSqliteDriver,
+  sqliteWriteTransaction,
   type ResolvedSqliteDriver,
   type SqliteDatabase,
   type Logger,
@@ -31,7 +32,7 @@ export const DEFAULT_SESSION_DB_PATH = ".routecraft/sessions.db";
 /** Names this subsystem in the absent-peer error under Node. */
 export const SESSION_SQLITE_CONSUMER = "agent session store (sqlite)";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 /**
  * Forward-only migrations from `PRAGMA user_version`; index `n` migrates
@@ -70,14 +71,21 @@ const MIGRATIONS: ReadonlyArray<string> = [
   // Version 3: no change to the schema. It marks a file whose deletes were
   // always overwritten; see `erasesFrom`.
   `SELECT 1;`,
+  // One counter for the file, so a session that is removed and created again
+  // never comes back at a version somebody still holds.
+  `CREATE TABLE issued_version (
+     id   INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+     last INTEGER NOT NULL
+   );
+   INSERT INTO issued_version (id, last)
+     SELECT 1, COALESCE(MAX(version), 0) FROM agent_sessions;`,
 ];
 
 /**
  * Durable session store on SQLite: `bun:sqlite` under Bun and
  * `better-sqlite3` under Node, one implementation over both. The drivers
- * are synchronous, which is what makes the compare-and-swap atomic here: a
- * single `UPDATE ... WHERE version = ?` changes one row or none, and the
- * driver says which.
+ * are synchronous and every write runs in one write transaction, which is
+ * what makes the compare-and-swap atomic here, across processes too.
  *
  * Open it with {@link SqliteSessionStore.open}; the constructor is private
  * because a store is only usable once its schema has been migrated.
@@ -163,22 +171,18 @@ export class SqliteSessionStore implements SessionStore {
   ): Promise<SessionCasResult> {
     const record = JSON.stringify(value);
     return this.guard("write", () => {
-      try {
+      let won = false;
+      sqliteWriteTransaction(this.#db, () => {
+        if (this.#versionOf(key) !== undefined) return;
         this.#db
           .prepare(
             `INSERT INTO agent_sessions (session, version, record, updated_at)
-             VALUES (?, 1, ?, ?)`,
+             VALUES (?, ?, ?, ?)`,
           )
-          .run(key, record, Date.now());
-        return { won: true };
-      } catch (cause) {
-        // The one failure the contract names an outcome: a first write that
-        // lost to another first writer. Everything else is a store failure.
-        if (/UNIQUE constraint failed/i.test(messageOf(cause))) {
-          return { won: false };
-        }
-        throw cause;
-      }
+          .run(key, this.#nextVersion(), record, Date.now());
+        won = true;
+      });
+      return { won };
     });
   }
 
@@ -189,17 +193,19 @@ export class SqliteSessionStore implements SessionStore {
   ): Promise<SessionCasResult> {
     const record = JSON.stringify(value);
     return this.guard("write", () => {
-      this.#db
-        .prepare(
-          `UPDATE agent_sessions
-             SET version = version + 1, record = ?, updated_at = ?
-           WHERE session = ? AND version = ?`,
-        )
-        .run(record, Date.now(), key, expectedVersion);
-      const changed = this.#db.prepare("SELECT changes() AS changed").get() as {
-        changed: number;
-      };
-      return { won: changed.changed === 1 };
+      let won = false;
+      sqliteWriteTransaction(this.#db, () => {
+        if (this.#versionOf(key) !== expectedVersion) return;
+        this.#db
+          .prepare(
+            `UPDATE agent_sessions
+               SET version = ?, record = ?, updated_at = ?
+             WHERE session = ?`,
+          )
+          .run(this.#nextVersion(), record, Date.now(), key);
+        won = true;
+      });
+      return { won };
     });
   }
 
@@ -212,11 +218,27 @@ export class SqliteSessionStore implements SessionStore {
     return rows.map((row) => row.session);
   }
 
-  async remove(key: AgentSessionKey): Promise<void> {
-    this.guard("write", () =>
-      this.#db.prepare("DELETE FROM agent_sessions WHERE session = ?").run(key),
-    );
-    await this.#store.erase();
+  async remove(
+    key: AgentSessionKey,
+    options: { readonly ifVersion?: number } = {},
+  ): Promise<boolean> {
+    const removed = this.guard("write", () => {
+      let won = false;
+      sqliteWriteTransaction(this.#db, () => {
+        const version = this.#versionOf(key);
+        if (version === undefined) return;
+        if (options.ifVersion !== undefined && version !== options.ifVersion) {
+          return;
+        }
+        this.#db
+          .prepare("DELETE FROM agent_sessions WHERE session = ?")
+          .run(key);
+        won = true;
+      });
+      return won;
+    });
+    if (removed) await this.#store.erase();
+    return removed;
   }
 
   async close(): Promise<void> {
@@ -225,8 +247,27 @@ export class SqliteSessionStore implements SessionStore {
     this.#store.close();
   }
 
+  /** The version a key is stored at. Read inside the transaction that acts on it. */
+  #versionOf(key: AgentSessionKey): number | undefined {
+    const row = this.#db
+      .prepare("SELECT version FROM agent_sessions WHERE session = ?")
+      .get(key) as { version: number } | undefined | null;
+    return row?.version;
+  }
+
+  /** Issue the next version. Only inside a write transaction. */
+  #nextVersion(): number {
+    this.#db
+      .prepare("UPDATE issued_version SET last = last + 1 WHERE id = 1")
+      .run();
+    const row = this.#db
+      .prepare("SELECT last FROM issued_version WHERE id = 1")
+      .get() as { last: number };
+    return row.last;
+  }
+
   /**
-   * Run one statement, turning a driver failure into AI1012 naming the
+   * Run one operation, turning a driver failure into AI1012 naming the
    * operation. A `won: false` is an outcome and passes through untouched.
    */
   private guard<T>(operation: "read" | "write", run: () => T): T {
@@ -266,8 +307,4 @@ function refusalOf(failure: SqliteMigrationFailure, path: string): Error {
         message: `The agent session store at "${path}" could not be migrated to schema version ${SCHEMA_VERSION}.`,
       });
   }
-}
-
-function messageOf(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }

@@ -377,10 +377,13 @@ export class LazySqliteSessionStore implements SessionStore {
     return (await this.reader())?.keys() ?? [];
   }
 
-  async remove(key: AgentSessionKey): Promise<void> {
+  async remove(
+    key: AgentSessionKey,
+    options?: { readonly ifVersion?: number },
+  ): Promise<boolean> {
     // Through the reader, so deleting from a deployment that never wrote a
     // session does not create the database it would delete from.
-    await (await this.reader())?.remove(key);
+    return (await (await this.reader())?.remove(key, options)) ?? false;
   }
 
   async close(): Promise<void> {

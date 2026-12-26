@@ -954,13 +954,16 @@ describe("a message turn overtaken in its own first write", () => {
     const update = AgentSessionStore.prototype.update;
     let slowed = false;
     const slow = spyOn(AgentSessionStore.prototype, "update");
-    slow.mockImplementation(async function (this: AgentSessionStore, ...args) {
+    slow.mockImplementation(async function (
+      this: AgentSessionStore,
+      ...args: Parameters<typeof update>
+    ) {
       if (!slowed) {
         slowed = true;
         await w.opened;
       }
       return update.apply(this, args);
-    });
+    } as typeof update);
     try {
       const m = send("news?");
       await until(() => slowed);

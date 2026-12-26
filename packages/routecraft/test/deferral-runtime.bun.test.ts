@@ -64,7 +64,7 @@ const absentPeerLoaders: SqliteDriverLoaders = {
  */
 function storeWrittenFor07(): DeferralStore {
   const backing = new MemoryDeferralStore();
-  const legacy: Omit<DeferralStore, "renewClaim"> = {
+  const legacy: Omit<DeferralStore, "renewClaim" | "remove"> = {
     create: (record) => backing.create(record),
     get: (id) => backing.get(id),
     markResumed: (id, resumption) => backing.markResumed(id, resumption),

@@ -109,49 +109,67 @@ function contractSuite(name: string, open: () => Promise<SessionStore>): void {
       await store.create(upperBmp, {});
       await store.create("a", {});
       expect(await store.keys()).toEqual(["a", "b", upperBmp, astral, odd]);
-      expect(await store.get(odd)).toEqual({ value: {}, version: 1 });
-      expect(await store.get(astral)).toEqual({ value: {}, version: 1 });
+      expect((await store.get(odd))?.value).toEqual({});
+      expect((await store.get(astral))?.value).toEqual({});
     });
 
     /**
      * @case A removed record is gone from every read
      * @preconditions Two records; one is removed, then removed a second time, then a record that never existed is removed
-     * @expectedResult get() answers undefined for the removed key, keys() no longer lists it and still lists the other, and neither the repeat nor the unknown key is an error
+     * @expectedResult The first remove() answers true; get() answers undefined for the removed key, keys() no longer lists it and still lists the other; the repeat and the unknown key answer false and are not an error
      */
     test("remove drops the record and is idempotent", async () => {
       store = await open();
       await store.create(key, { turns: 1 });
       await store.create("kept", { turns: 2 });
 
-      await store.remove(key);
+      expect(await store.remove(key)).toBe(true);
       expect(await store.get(key)).toBeUndefined();
       expect(await store.keys()).toEqual(["kept"]);
 
-      // A caller deleting what it has already deleted, and one deleting a
-      // conversation that never existed, both succeed: there is nothing to
-      // report and nothing to compare against.
-      await store.remove(key);
-      await store.remove("never-written");
+      expect(await store.remove(key)).toBe(false);
+      expect(await store.remove("never-written")).toBe(false);
       expect(await store.keys()).toEqual(["kept"]);
       expect((await store.get("kept"))!.value).toEqual({ turns: 2 });
     });
 
     /**
-     * @case A key written again after removal starts over
-     * @preconditions A record at version 2, removed, then created again
-     * @expectedResult The new record is at version 1, so a writer still holding the old version cannot land on it
+     * @case A key written again after removal is at a version nobody has seen
+     * @preconditions A record read at version 1, removed, then created again, with nothing else in the store
+     * @expectedResult A replace and a remove that still hold version 1 both lose, and the new record is unharmed
      */
-    test("a key written after removal starts at version 1", async () => {
+    test("a version is never issued twice", async () => {
       store = await open();
       await store.create(key, { turns: 1 });
-      await store.replace(key, 1, { turns: 2 });
+      const { version } = (await store.get(key))!;
       await store.remove(key);
 
       expect(await store.create(key, { turns: 9 })).toEqual({ won: true });
-      expect(await store.get(key)).toEqual({ value: { turns: 9 }, version: 1 });
-      expect(await store.replace(key, 2, { turns: 10 })).toEqual({
+      expect(await store.replace(key, version, { turns: 10 })).toEqual({
         won: false,
       });
+      expect(await store.remove(key, { ifVersion: version })).toBe(false);
+      expect((await store.get(key))?.value).toEqual({ turns: 9 });
+    });
+
+    /**
+     * @case A conditional remove lands only against the version it read
+     * @preconditions A record read once, replaced by another writer, then removed at the version first read and at the current one
+     * @expectedResult The first remove answers false and leaves the record; the second answers true and the key is gone
+     */
+    test("remove compares the version it is given", async () => {
+      store = await open();
+      await store.create(key, { turns: 1 });
+      const { version } = (await store.get(key))!;
+      await store.replace(key, version, { turns: 2 });
+
+      expect(await store.remove(key, { ifVersion: version })).toBe(false);
+      const current = (await store.get(key))!;
+      expect(current.value).toEqual({ turns: 2 });
+      expect(await store.remove(key, { ifVersion: current.version })).toBe(
+        true,
+      );
+      expect(await store.get(key)).toBeUndefined();
     });
 
     /**

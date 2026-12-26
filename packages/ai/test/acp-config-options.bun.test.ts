@@ -85,8 +85,11 @@ class StallingStore implements SessionStore {
   keys(): Promise<string[]> {
     return this.inner.keys();
   }
-  remove(key: string): Promise<void> {
-    return this.inner.remove(key);
+  remove(
+    key: string,
+    options?: { readonly ifVersion?: number },
+  ): Promise<boolean> {
+    return this.inner.remove(key, options);
   }
   close(): Promise<void> {
     return this.inner.close();

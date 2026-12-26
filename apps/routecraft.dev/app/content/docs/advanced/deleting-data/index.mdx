@@ -1,0 +1,76 @@
+---
+title: Deleting data
+---
+
+<Lead>
+An application holds a person's text in more places than one: the conversation, the approvals it waits for, the telemetry, the logs. This page says how to remove a conversation, what goes by itself with age, and which copies neither of them reaches.
+</Lead>
+
+## Remove a conversation
+
+`remove(id)` on the session runtime forgets one [agent session](/docs/reference/adapters/agent#sessions-an-agent-that-remembers). It answers `true` when it removed the conversation and `false` when there was none under that id.
+
+```ts
+import { craft, direct, lookupOf, noop } from '@routecraft/routecraft'
+import { AGENTS } from '@routecraft/ai'
+import { z } from 'zod'
+
+export default craft()
+  .id('forget-conversation')
+  .description('Remove a conversation for good')
+  .input({ body: z.object({ session: z.string() }) })
+  .authorize({ scopes: ['conversations:remove'] })
+  .from(direct())
+  .transform(async ({ session }, ex) => ({
+    removed: (await lookupOf(ex, AGENTS)?.sessions().remove(session)) ?? false,
+  }))
+  .to(noop())
+```
+
+`remove` does not ask whose conversation it is. A route that people call for their own conversations checks that first: `sessions().summary(session, { owner })` answers `undefined` for a conversation that belongs to somebody else.
+
+| Part of the conversation | What happens |
+|--------------------------|--------------|
+| Transcript, inbox, settings, title | Deleted, and overwritten in the file |
+| The turn's own stored continuation | Deleted, and overwritten in the file |
+| An approval a background tool waits for | Denied. The route behind it never continues, a late approval is refused with [`RC5050`](/docs/reference/errors#rc-5050), and [`route:exchange:denied`](/docs/reference/events) carries the reason `agent session removed` |
+| A turn that is running | Finishes and answers its caller. It writes nothing back, and an approval it asks for afterwards is denied |
+| A background tool that is running | Finishes, and its result goes nowhere |
+
+The id can be used again. The next message under it opens a new conversation that shares nothing with the old one, also when a turn of the old one is still running.
+
+A process that dies halfway through a removal can leave an approval waiting with no conversation behind it. The next start denies it. When conversations are kept in memory a start cannot tell a removed one from a lost one, so there it waits until it expires.
+
+## What goes with age
+
+| Data | Kept for |
+|------|----------|
+| Settled approvals and other deferred exchanges, those a removal denied included | [`deferral.retention`](/docs/reference/configuration#deferral), 90 days |
+| Exchanges and their events in telemetry | [`telemetry.sqlite.retention`](/docs/introduction/monitoring), 30 days |
+| Log lines in telemetry | 14 days |
+| Payload snapshots in telemetry | 7 days |
+| Conversations | Until you remove them |
+
+A denied approval stays for its age because it is the record of the route that asked, and because a late click should get an answer. It holds what the tool was called with, which can quote the conversation. Shorten `deferral.retention` if that is too long.
+
+## What a deletion does not reach
+
+Removing a conversation deletes it from the two stores above. These hold copies of their own:
+
+- **Telemetry.** Payload snapshots and log lines of the runs that carried the conversation go by their own age.
+- **Backups and disk snapshots** of any of the files.
+- **Printed logs**, and whatever collects them.
+- **Exporters** such as an OpenTelemetry collector, and the system behind them.
+- **Model providers and tools** the agent sent text to.
+- **What your routes stored**, in a database, a file or a mailbox.
+- **An approval parked by a route while the process died**, before the conversation could name it. The next start denies it, and it then goes by `deferral.retention`.
+- **A piece of a deleted row**, less than one page (4 KB), that SQLite can leave in a page it reorganised earlier. It is rare, and `VACUUM` with the application stopped removes it. See [what a SQLite store overwrites](/docs/reference/configuration#sessions).
+- **Telemetry that 0.7 deleted.** That file is not rewritten on the upgrade. See [the upgrade guide](/docs/migrating/0.7-to-0.8#36-sqlite-erase).
+
+A store of your own decides itself what a deletion leaves behind.
+
+## Related
+
+- [Sessions](/docs/reference/adapters/agent#sessions-an-agent-that-remembers)
+- [Session store](/docs/reference/configuration#sessions)
+- [Monitoring](/docs/introduction/monitoring)

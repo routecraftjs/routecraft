@@ -20,6 +20,7 @@ import {
   resolveDatabasePath,
   REWRITE_ADVICE,
   SQLITE_APPLICATION_IDS,
+  sqliteChanges,
   type SqliteSchema,
 } from "../../shared/sqlite/database.ts";
 import {
@@ -721,6 +722,17 @@ export class SqliteDeferralStore implements DeferralStore {
     });
     if (purged > 0) await this.#store.erase();
     return purged;
+  }
+
+  async remove(id: string): Promise<boolean> {
+    const removed = guard("remove a settled deferral", () => {
+      this.#db
+        .prepare("DELETE FROM deferrals WHERE id = ? AND state = 'settled'")
+        .run(id);
+      return sqliteChanges(this.#db) === 1;
+    });
+    if (removed) await this.#store.erase();
+    return removed;
   }
 
   async close(): Promise<void> {

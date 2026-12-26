@@ -1023,7 +1023,7 @@ Deferral store is missing a contract member
 **Why it happens**  
 The deferral store this context was given does not implement a member of the `DeferralStore` contract. A store supplied through `deferral: { store }` is your own, and one written against an earlier version of the contract can be missing a member added since; the message names it. Two places refuse:
 
-- The deferral plugin, when the application starts, for every member the kernel calls (`renewClaim` is the one a 0.7 store lacks). Starting anyway would lose the first delivery claim to a renewal that throws, and redeliver the re-ask it was guarding.
+- The deferral plugin, when the application starts, for every member the kernel calls (`renewClaim` and `remove` are the ones a 0.7 store lacks). Starting anyway would, for one, lose the first delivery claim to a renewal that throws, and redeliver the re-ask it was guarding.
 - A listing, when asked: `GET /ops/deferrals` for `DeferralStore.list` and `continuations.listByDeadline()` for the method of that name. Nothing else reads them, so a store without them still starts. The listing refuses rather than answering an empty listing, because an empty listing and a listing the store cannot produce look identical to whoever is reading them, and one of them is a lie about what the instance is holding.
 
 **Suggestion**  

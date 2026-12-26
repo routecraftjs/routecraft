@@ -25,6 +25,7 @@ import {
 } from "../src/index.ts";
 import { makeFnHandlerContext } from "../src/fn/handler-context.ts";
 import { MemorySessionStore } from "../src/agent/session/memory-store.ts";
+import { emptyAgentSession } from "../src/agent/session/store.ts";
 import type { McpClientConfig } from "../src/mcp/port.ts";
 import type { McpRawToolResult, McpServerOptions } from "../src/mcp/types.ts";
 import { agentHostOf } from "./helpers/hosts.ts";
@@ -1314,6 +1315,7 @@ describe("an agent's MCP reference to a proxied tool", () => {
     );
     expect(tool.background).toBe(true);
     const session = { id: "s", agent: "bot" };
+    await sessions.create(session.id, emptyAgentSession("s", "bot"));
     const handle = (await tool.handler(
       { id: "7" },
       handlerContext(tool.name, session),

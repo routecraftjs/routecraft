@@ -1154,12 +1154,12 @@ describe("agent sessions", () => {
     await updateRecord(sessions, "done", "max", (r) => ({ ...r, turns: 3 }));
     await updateRecord(sessions, "live", "max", (r) => ({ ...r, turns: 1 }));
 
-    await sessions.remove("done");
+    await sessions.remove("done", () => undefined);
 
     expect(await sessions.load("done")).toBeUndefined();
     expect(await sessions.list()).toEqual(["live"]);
     expect((await sessions.load("live"))?.turns).toBe(1);
-    await sessions.remove("done");
+    await sessions.remove("done", () => undefined);
   });
 
   /**
@@ -1185,7 +1185,7 @@ describe("agent sessions", () => {
     // The hazard is reachable: the record is the only thing naming it.
     expect((await store.get(deferralId))?.state).toBe("waiting");
 
-    await sessions.remove("finished");
+    await sessions.remove("finished", () => undefined);
 
     expect((await store.get(deferralId))?.outcome?.kind).toBe("denied");
     expect(await sessions.load("finished")).toBeUndefined();
@@ -1421,18 +1421,19 @@ describe("agent sessions", () => {
     }));
     const realRelease = sessions.releaseDeferral.bind(sessions);
     sessions.releaseDeferral = async (id, reason) => {
-      await realRelease(id, reason);
+      const denied = await realRelease(id, reason);
       // The window: a turn started here announces its own continuation.
       await updateRecord(sessions, key, "max", (r) => ({
         ...r,
         deferring: { deferralId: "started-under-the-boot", routeId: "chat" },
       }));
+      return denied;
     };
     await new AgentSessionRuntime(sessionHostOf(t.ctx), sessions).driveBoot();
     expect((await sessions.load(key))?.deferring?.deferralId).toBe(
       "started-under-the-boot",
     );
-    expect((await store.get(deferralId))?.outcome?.kind).toBe("denied");
+    expect(await store.get(deferralId)).toBeUndefined();
   });
 
   /**
@@ -1521,7 +1522,7 @@ describe("agent sessions", () => {
     expect((await store.get(deferralId))?.state).toBe("waiting");
     const runtime = new AgentSessionRuntime(sessionHostOf(t.ctx), sessions);
     await runtime.driveBoot();
-    expect((await store.get(deferralId))?.outcome?.kind).toBe("denied");
+    expect(await store.get(deferralId)).toBeUndefined();
     expect((await sessions.load(orphan))?.deferring).toBeUndefined();
     expect((await sessions.load(phantom))?.deferring).toBeUndefined();
   });
@@ -1547,7 +1548,7 @@ describe("agent sessions", () => {
     const realUpdate = sessions.update.bind(sessions);
     sessions.update = async (k, mutate) => {
       const record = await realUpdate(k, mutate);
-      if (record.deferral !== undefined && !posted) {
+      if (record?.deferral !== undefined && !posted) {
         posted = true;
         // The gap: the deferral is written, the turn has not cleared `active`.
         await runtime.post(key, "max", {
@@ -2042,7 +2043,7 @@ describe("agent sessions", () => {
     // Reachable: the parser refuses it, which is what made remove() refuse.
     await expect(sessions.load(poisoned)).rejects.toThrow(/AI1010|shape/);
 
-    await sessions.remove(poisoned);
+    await sessions.remove(poisoned, () => undefined);
     expect(await records.get(poisoned)).toBeUndefined();
     expect(await records.keys()).not.toContain(poisoned);
   });
@@ -2071,7 +2072,7 @@ describe("agent sessions", () => {
       deferring: { deferralId: "deferral-2", routeId: "r" },
     }));
 
-    await sessions.remove(session);
+    await sessions.remove(session, () => undefined);
     expect(released.sort()).toEqual(["deferral-1", "deferral-2"]);
     expect(await records.get(session)).toBeUndefined();
   });
