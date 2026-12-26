@@ -42,6 +42,7 @@ const FULL_SHAPE = {
   exchangeCaller: true,
   exchangeClient: true,
   exchangeTags: true,
+  sortKeys: { events: true, logs: true, exchanges: true },
 };
 
 let testDir: string;
@@ -357,7 +358,7 @@ describe("exchange filters and counts", () => {
     conn = undefined;
     const db = new Database(dbPath);
     db.exec(
-      "DROP TABLE exchange_tags; DROP INDEX idx_exchanges_client_started; ALTER TABLE exchanges DROP COLUMN client_id",
+      "DROP TABLE exchange_tags; DROP INDEX idx_exchanges_client_order; ALTER TABLE exchanges DROP COLUMN client_id",
     );
     db.close();
     reader = await openTelemetryReader({ dbPath });

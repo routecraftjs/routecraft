@@ -24,13 +24,13 @@ import type { EventName, EventHandler, ExchangeSnapshot } from "../types.ts";
 import type {
   TelemetryExclude,
   TelemetryOptions,
-  TelemetryEvent,
   TelemetryLogOptions,
   TelemetryRetention,
   TelemetrySnapshotOptions,
   TelemetrySqliteOptions,
 } from "./types.ts";
 import { LOG_SINK } from "../log-tap.ts";
+import type { Stamp } from "../order.ts";
 import {
   isThreshold,
   THRESHOLDS,
@@ -67,7 +67,10 @@ import {
 import type { PrincipalRef } from "../kernel/continuation/types.ts";
 import { rcCodeOf } from "../brand.ts";
 import { LRUCache } from "lru-cache";
-import { SqliteEventWriter } from "./sqlite-event-writer.ts";
+import {
+  type BufferedEvent,
+  SqliteEventWriter,
+} from "./sqlite-event-writer.ts";
 import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
 import { METER, MeterRecorder, type Counter, type Histogram } from "./meter.ts";
 import { QUIET_TAGS } from "../plugins/ops/tag.ts";
@@ -426,7 +429,7 @@ class TelemetryRun {
     });
 
     ctx.provide(LOG_SINK, {
-      open: (redact) => this.openLogSink(ctx, redact),
+      open: (redact, stamp) => this.openLogSink(ctx, redact, stamp),
     });
 
     // -- Subscribe to events --
@@ -596,6 +599,7 @@ class TelemetryRun {
   private openLogSink(
     ctx: PluginContext,
     loggerRedact: readonly string[] | undefined,
+    stamp: () => Stamp,
   ): Logger | undefined {
     const { level, redact } = this.logs;
     const { connection, meter } = this;
@@ -623,7 +627,11 @@ class TelemetryRun {
         isExchangeExcluded: (id) => this.excludedExchanges.has(id),
         spanOf: (id) => this.liveSpans.get(id)?.spanContext(),
       },
-      lineSerializer(level, [...(loggerRedact ?? []), ...(redact ?? [])]),
+      lineSerializer(
+        level,
+        [...(loggerRedact ?? []), ...(redact ?? [])],
+        stamp,
+      ),
     );
   }
 
@@ -638,6 +646,7 @@ class TelemetryRun {
           contextId: string;
           details: unknown;
           _event?: string;
+          _sortKey?: string;
         }) => {
           if (!this.eventWriter) return;
           const d = payload.details as Record<string, unknown> | null;
@@ -661,8 +670,11 @@ class TelemetryRun {
             d && typeof d["causationId"] === "string"
               ? d["causationId"]
               : undefined;
-          const event: TelemetryEvent = {
+          const event: BufferedEvent = {
             timestamp: payload.ts,
+            ...(payload._sortKey !== undefined
+              ? { sortKey: payload._sortKey }
+              : {}),
             contextId: payload.contextId,
             eventName: payload._event ?? extractEventName(payload),
             // The subscription is made without snapshots when capture is off;
@@ -1037,6 +1049,7 @@ class TelemetryRun {
           remoteParent?: string;
           principal?: PrincipalRef;
         };
+        _sortKey?: string;
       }) => {
         const {
           routeId,
@@ -1058,6 +1071,7 @@ class TelemetryRun {
           payload.ts,
           causationId,
           callerOf(principal),
+          payload._sortKey,
         );
 
         // OTel

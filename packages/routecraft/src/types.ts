@@ -1439,6 +1439,12 @@ export type EventPayload<K extends EventName> = {
   details: EventDetailsMap[K];
   /** The exact event name that was emitted. Set by context.emit(). */
   _event: string;
+  /**
+   * The event's place in a list that merges events, log lines and contexts.
+   *
+   * @internal
+   */
+  _sortKey?: string;
 };
 
 export type EventHandler<K extends EventName> = (

@@ -23,6 +23,8 @@ All events share the same envelope:
 
 `seq` counts every event the context emits, subscribed or not, so `contextId` and `seq` together name one event. A gap between two numbers a subscriber saw is events it did not receive. The [ops event tail](/docs/reference/plugins/opsplugin#tailing-events) uses the pair as its SSE id to resume a dropped connection.
 
+Every subscriber sees a context's events in the order of `seq`, whatever the clock does. An event that a handler emits is delivered after the event being handled has reached all its subscribers, so a handler does not see the effect of its own `emit()` when that call returns. The outermost `emit()` returns once they are all delivered. One such burst holds at most 10,000 events: the rest reaches nobody, whatever the event, and one error in the log says so. That ends a pair of handlers that keep triggering each other; the dropped events show as a gap in `seq`.
+
 An [`event()`](/docs/reference/adapters/event) route is not delivered the events its own exchanges cause, so an observability route cannot feed on itself.
 
 ## Snapshots \{#snapshots}
@@ -46,7 +48,7 @@ ctx.on(
 | The [agent tool and block events](#agent-operations), `plugin:mcp:tool:called` | the tool's `input`, `output`, `error` or `args` |
 | [`route:model:called`](#model-calls) | `modelText`: the `text` and `reasoning` of one model request |
 
-The `exchange` is a frozen copy, made once per event and shared by the subscriptions that read it. It is made when a handler first reads `_snapshot.exchange`, so a subscription that asks for snapshots and reads one exchange in a thousand pays for one copy; for an asynchronous handler it is made before the emit returns, so a read after an `await` still sees the exchange as the event found it. `route:exchange:started` carries no snapshot: the body is copied on the event that ends the exchange. `route:exchange:deferred` carries none either: its body is the acknowledgment, which holds the resume token. A `Map`, a `Set` or a typed array inside the copy cannot be frozen and stays writable; a write to it changes the copy the event's subscribers share, never the exchange.
+The `exchange` is a frozen copy, made once per event and shared by the subscriptions that read it. It is made when a handler first reads `_snapshot.exchange`, so a subscription that asks for snapshots and reads one exchange in a thousand pays for one copy; for an asynchronous handler it is made when the event is delivered to it, so a read after an `await` still sees the exchange as it was then. `route:exchange:started` carries no snapshot: the body is copied on the event that ends the exchange. `route:exchange:deferred` carries none either: its body is the acknowledgment, which holds the resume token. A `Map`, a `Set` or a typed array inside the copy cannot be frozen and stays writable; a write to it changes the copy the event's subscribers share, never the exchange.
 
 What the copy leaves out:
 

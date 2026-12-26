@@ -12,6 +12,7 @@ import type {
 import { isThenable } from "./shared/thenable.ts";
 import { CREDENTIAL_HEADERS } from "./shared/credential-headers.ts";
 import { snapshotOf } from "./event-snapshot.ts";
+import { ContextOrder } from "./order.ts";
 
 /** The exchange an event names, as the bus copies it for a snapshot. */
 type EventExchange = Parameters<typeof snapshotOf>[0];
@@ -25,6 +26,23 @@ interface Subscription {
 /** The handlers of one event name, each with the subscription it was made with. */
 type Subscribers = Map<EventHandler<EventName>, Subscription>;
 
+/** An event that took its place and waits for its handlers. */
+interface Emitted {
+  readonly event: EventName;
+  readonly seq: number;
+  readonly ts: string;
+  readonly sortKey: string;
+  readonly details: EventDetailsMap[EventName];
+  readonly exchange: EventExchange | undefined;
+}
+
+/**
+ * How many events the handlers of one emit may emit in turn. Counted in
+ * total: a handler that answers every event with two more doubles the queue
+ * at every level.
+ */
+const MAX_NESTED_EMITS = 10_000;
+
 /** The reader a subscription made outside a plugin is counted under. */
 export const APPLICATION_READER = "application";
 
@@ -37,6 +55,10 @@ export const APPLICATION_READER = "application";
  * that observe every event. There is no pattern matching: emit is one Map
  * lookup plus the catch-all set, so the per-step hot path stays flat no
  * matter how many subscriptions exist.
+ *
+ * Every handler sees events in the order of their `seq`: what a handler
+ * emits is delivered after the event it is handling has reached everyone,
+ * and before the outermost `emit` returns.
  *
  * The `_snapshot` envelope of an event reaches only a subscription made with
  * `{ snapshots: true }`. The exchange copy inside it is built here, at most
@@ -56,8 +78,14 @@ export class EventBus {
   /** Catch-all handlers subscribed via `"*"` (receive every event) */
   private readonly catchAllHandlers: Subscribers = new Map();
 
-  /** The `seq` of the last event emitted. */
-  private lastSeq = 0;
+  /** Events emitted by a handler, waiting for the current one to be delivered. */
+  private queue: Emitted[] = [];
+
+  /** Whether an `emit` further up the stack is delivering. */
+  private delivering = false;
+
+  /** How many events the outermost emit has queued, dropped ones included. */
+  private nested = 0;
 
   /** Header names left out of every snapshot, lowercased. */
   private secretHeaders: ReadonlySet<string> = new Set(CREDENTIAL_HEADERS);
@@ -65,6 +93,7 @@ export class EventBus {
   constructor(
     private readonly contextId: string,
     private readonly logger: Pick<Logger, "warn" | "error">,
+    private readonly order: ContextOrder,
   ) {}
 
   /** The header names left out of every snapshot, lowercased. */
@@ -202,6 +231,9 @@ export class EventBus {
   /**
    * Emit an event to registered handlers.
    *
+   * Called from inside a handler, it returns at once and the event follows
+   * the one being delivered.
+   *
    * @param event - Event name
    * @param details - Event-specific payload (merged into `EventPayload.details`)
    * @param exchange - The live exchange the event names, copied into
@@ -212,20 +244,63 @@ export class EventBus {
     details: EventDetailsMap[K],
     exchange?: EventExchange,
   ): void {
-    // Taken before the early return, so a gap between two numbers a reader
-    // saw always means events it did not see, never a quiet bus.
-    const seq = ++this.lastSeq;
-    const exactSet = this.handlers.get(event);
-    const exactCount = exactSet ? exactSet.size : 0;
-    if (exactCount === 0 && this.catchAllHandlers.size === 0) return;
+    // Taken before anything can drop the event, so a gap between two numbers
+    // a reader saw always means events it did not see, never a quiet bus.
+    const seq = this.order.nextSeq();
+    if (
+      !this.delivering &&
+      this.catchAllHandlers.size === 0 &&
+      !this.handlers.get(event)?.size
+    ) {
+      return;
+    }
+    if (this.delivering && ++this.nested > MAX_NESTED_EMITS) {
+      if (this.nested === MAX_NESTED_EMITS + 1) {
+        this.logger.error(
+          { event, limit: MAX_NESTED_EMITS },
+          "Event handlers keep emitting events in answer to events; the rest of this burst is dropped. Check for a handler that emits what it subscribes to.",
+        );
+      }
+      return;
+    }
+    const { timestamp: ts, sortKey } = this.order.event(seq);
+    const emitted = { event, seq, ts, sortKey, details, exchange };
+    if (this.delivering) {
+      this.queue.push(emitted);
+      return;
+    }
+    this.delivering = true;
+    try {
+      this.deliver(emitted);
+      // Walked rather than shifted: a shift moves every event behind it.
+      for (let next = 0; next < this.queue.length; next++) {
+        this.deliver(this.queue[next]!);
+      }
+    } finally {
+      if (this.queue.length > 0) this.queue = [];
+      this.nested = 0;
+      this.delivering = false;
+    }
+  }
 
-    const ts = new Date().toISOString();
+  private deliver<K extends EventName>({
+    event: name,
+    seq,
+    ts,
+    sortKey,
+    details: given,
+    exchange,
+  }: Emitted): void {
+    const event = name as K;
+    const details = given as EventDetailsMap[K];
+    const exactSet = this.handlers.get(event);
     const payloadOf = (given: EventDetailsMap[K]): EventPayload<K> => ({
       ts,
       contextId: this.contextId,
       seq,
       details: given,
       _event: event,
+      _sortKey: sortKey,
     });
     let plain: EventPayload<K> | undefined;
     let snapshotted: EventPayload<K> | undefined;

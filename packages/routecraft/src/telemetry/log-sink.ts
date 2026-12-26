@@ -7,6 +7,7 @@ import {
   type LogLevel,
 } from "../logger.ts";
 import { LineFormat } from "../shared/log-line.ts";
+import type { Stamp } from "../order.ts";
 import { Redaction } from "../shared/log-redaction.ts";
 import type { Counter } from "./meter.ts";
 import type { SqliteLogWriter } from "./sqlite-log-writer.ts";
@@ -34,6 +35,7 @@ const MAX_VALUE_LENGTH = 1_024;
 /** One line as the writer buffers it: serialized and redacted, not yet a row. */
 export interface BufferedLog {
   readonly line: string;
+  readonly sortKey: string;
   readonly traceId?: string;
   readonly spanId?: string;
 }
@@ -51,6 +53,7 @@ export interface LogRow {
   readonly correlationId: string | null;
   readonly traceId: string | null;
   readonly spanId: string | null;
+  readonly sortKey: string;
 }
 
 /** The OpenTelemetry severity number of each level. */
@@ -78,6 +81,8 @@ export interface LogSinkHost {
 interface LineSerializer {
   readonly format: LineFormat;
   readonly level: LogLevel;
+  /** Gives a line its time and its place in the order. */
+  readonly stamp: () => Stamp;
 }
 
 /**
@@ -90,13 +95,15 @@ interface LineSerializer {
 export function lineSerializer(
   level: LogLevel,
   redact: readonly string[],
+  stamp: () => Stamp,
 ): LineSerializer {
   return {
     level,
+    stamp,
     format: new LineFormat({
       levelKey: LINE.level,
       timeKey: LINE.timestamp,
-      now: () => `"${new Date().toISOString()}"`,
+      now: () => `"${stamp().timestamp}"`,
       messageKey: LINE.body,
       redaction: new Redaction([...DEFAULT_REDACT, ...redact]),
       strict: true,
@@ -165,7 +172,7 @@ export class LogStoreSink implements Logger {
     return new LogStoreSink(
       this.#host,
       {
-        level: this.#serializer.level,
+        ...this.#serializer,
         format: this.#serializer.format.bind(bindings),
       },
       scopeOf(bindings, this.#scope),
@@ -223,13 +230,20 @@ export class LogStoreSink implements Logger {
         scope = scopeOf(first, scope);
         if (!this.#wants(scope)) return;
       }
-      const line = this.#serializer.format.line(level, first, message);
+      const { timestamp, sortKey } = this.#serializer.stamp();
+      const line = this.#serializer.format.line(
+        level,
+        first,
+        message,
+        `"${timestamp}"`,
+      );
       const span =
         scope.exchangeId === undefined
           ? undefined
           : this.#host.spanOf(scope.exchangeId);
       this.#host.writer.write({
         line: line.length > MAX_LINE_LENGTH ? cutLine(line) : line,
+        sortKey,
         ...(span !== undefined && isSpanContextValid(span)
           ? { traceId: span.traceId, spanId: span.spanId }
           : {}),
@@ -337,5 +351,6 @@ export function rowOf(entry: BufferedLog): LogRow {
     correlationId: textOf(attributes["correlationId"]) ?? null,
     traceId: entry.traceId ?? null,
     spanId: entry.spanId ?? null,
+    sortKey: entry.sortKey,
   };
 }

@@ -383,14 +383,19 @@ describe("telemetry reader never writes", () => {
 
     const schema = schemaOf(dbPath);
     expect(schema).toContain("index:idx_events_trace");
-    expect(schema).toContain("index:idx_events_journey");
+    expect(schema).toContain("index:idx_events_journey_order");
     const check = new Database(dbPath, { readonly: true });
     const columns = (
       check.prepare("PRAGMA table_info(events)").all() as { name: string }[]
     ).map((c) => c.name);
     check.close();
     expect(columns).toEqual(
-      expect.arrayContaining(["exchange_id", "correlation_id", "causation_id"]),
+      expect.arrayContaining([
+        "exchange_id",
+        "correlation_id",
+        "causation_id",
+        "sort_key",
+      ]),
     );
 
     reader = await openTelemetryReader({ dbPath });
@@ -711,11 +716,12 @@ function exchangeIndexes(db: SqliteConnection["db"]): string[] {
   ).map(({ name }) => name);
 }
 
-/** Puts back the indexes an older version made in place of the ones that replaced them. */
+/** Puts the exchanges back as an older version left them: no sort key, and its own indexes. */
 function useOlderIndexes(db: SqliteConnection["db"]): void {
   for (const name of exchangeIndexes(db)) {
-    if (/_started(_status)?$/.test(name)) db.exec(`DROP INDEX ${name}`);
+    if (/_(order|moved_back)$/.test(name)) db.exec(`DROP INDEX ${name}`);
   }
+  db.exec("ALTER TABLE exchanges DROP COLUMN sort_key");
   for (const [name, columns] of Object.entries({
     status: "status",
     route_id: "route_id",
@@ -811,7 +817,7 @@ describe("telemetry reads on a large store", () => {
     /**
      * @case The plans SQLite picks for the reads a screen repeats
      * @preconditions 1,000 exchanges with two events each, with and without statistics; the plans are of the reader's own SQL
-     * @expectedResult An exchange's events come from the exchange index, the newest page walks started_at, and route counts read no exchange row by row
+     * @expectedResult An exchange's events come from the exchange index, the newest page walks the list order, and route counts read no exchange row by row
      */
     test(`reads through indexes ${analyzed ? "with" : "without"} statistics`, async () => {
       const conn = await seed({
@@ -832,16 +838,16 @@ describe("telemetry reads on a large store", () => {
           ),
         ).toContain("idx_events_trace");
         const page = await planOf((r) => r.exchanges(), "FROM exchanges");
-        expect(page).toContain("idx_exchanges_started_at");
+        expect(page).toContain("idx_exchanges_order (");
         expect(page).not.toMatch(/SCAN exchanges(?! USING)/);
         const routes = await planOf((r) => r.routes(), "FROM exchanges");
         expect(routes).toContain("COVERING INDEX idx_exchanges_route");
-        expect(routes).toContain("idx_exchanges_status_started (status<?)");
-        expect(routes).toContain("idx_exchanges_status_started (status>?)");
+        expect(routes).toContain("idx_exchanges_status_order (status<?)");
+        expect(routes).toContain("idx_exchanges_status_order (status>?)");
         expect(routes).not.toMatch(/SCAN exchanges(?! USING COVERING)/);
         const metrics = await planOf((r) => r.metrics(), "completedExchanges");
-        expect(metrics).toContain("idx_exchanges_status_started (status<?)");
-        expect(metrics).toContain("idx_exchanges_status_started (status>?)");
+        expect(metrics).toContain("idx_exchanges_status_order (status<?)");
+        expect(metrics).toContain("idx_exchanges_status_order (status>?)");
       } finally {
         conn.close();
       }
@@ -896,28 +902,28 @@ describe("telemetry reads on a large store", () => {
           planOf((r) => r.exchanges({ ...filter, from }), "FROM exchanges");
         const principal = { subject: "p" };
         for (const [filter, index] of [
-          [{ status: "failed" }, "status_started"],
-          [{ routeId: "a" }, "route_started_status"],
-          [{ errorCode: "RC5001" }, "error_code_started"],
-          [{ principal }, "principal_started"],
-          [{ actor: "a" }, "actor_started"],
-          [{ clientId: "k" }, "client_started"],
+          [{ status: "failed" }, "status_order"],
+          [{ routeId: "a" }, "route_order"],
+          [{ errorCode: "RC5001" }, "error_code_order"],
+          [{ principal }, "principal_order"],
+          [{ actor: "a" }, "actor_order"],
+          [{ clientId: "k" }, "client_order"],
         ] as const) {
           const plan = await page(filter);
           expect(plan).toContain(`INDEX idx_exchanges_${index} (`);
           expect(plan).toContain("LAST 2 TERMS OF ORDER BY");
         }
         for (const [filter, index] of [
-          [{ routeId: "a", status: "failed" }, "route_started_status"],
-          [{ correlationId: "ex-1", status: "completed" }, "journey"],
-          [{ routeId: "a", errorCode: "RC5001" }, "error_code_started"],
-          [{ errorCode: "RC5001", principal }, "error_code_started"],
-          [{ principal, clientId: "k" }, "principal_started"],
-          [{ principal, tag: "t" }, "principal_started"],
-          [{ routeId: "a", principal }, "principal_route_started"],
+          [{ routeId: "a", status: "failed" }, "route_order"],
+          [{ correlationId: "ex-1", status: "completed" }, "journey_order"],
+          [{ routeId: "a", errorCode: "RC5001" }, "error_code_order"],
+          [{ errorCode: "RC5001", principal }, "error_code_order"],
+          [{ principal, clientId: "k" }, "principal_order"],
+          [{ principal, tag: "t" }, "principal_order"],
+          [{ routeId: "a", principal }, "principal_route_order"],
           [
             { routeId: "a", principal, status: "failed" },
-            "principal_route_started",
+            "principal_route_order",
           ],
         ] as const) {
           expect(await page(filter)).toContain(
@@ -925,13 +931,11 @@ describe("telemetry reads on a large store", () => {
           );
         }
         expect(await page({ status: "completed", tag: "t" })).not.toContain(
-          "idx_exchanges_status_started",
+          "idx_exchanges_status_order",
         );
         const two = await page({ status: ["failed", "dropped", "failed"] });
         expect(
-          two.match(
-            /idx_exchanges_status_started \(status=\? AND started_at>\?\)/g,
-          ),
+          two.match(/idx_exchanges_status_order \(status=\? AND <expr>>\?\)/g),
         ).toHaveLength(2);
       } finally {
         conn.close();
@@ -1133,6 +1137,24 @@ describe("telemetry reads on a large store", () => {
       expect(await read(upgraded.db)).toEqual(before);
     } finally {
       upgraded.close();
+    }
+  });
+
+  /**
+   * @case The traffic of one route
+   * @preconditions A store with the writer's own indexes
+   * @expectedResult The time window bounds the search, so the route's older runs are not read
+   */
+  test("bounds a route's traffic by time", async () => {
+    const conn = await seed({ a: { completed: 5 } });
+    try {
+      const plan = await plans(conn.db)(
+        (r) => r.traffic({ routeId: "a" }),
+        "FROM exchanges",
+      );
+      expect(plan).toContain("route_id=? AND started_at>?");
+    } finally {
+      conn.close();
     }
   });
 

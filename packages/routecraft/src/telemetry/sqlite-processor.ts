@@ -165,8 +165,8 @@ export class SqliteSpanProcessor {
 
     this.insertExchangeStmt = connection.db.prepare(
       `INSERT OR IGNORE INTO exchanges (id, route_id, context_id, correlation_id, causation_id, status, started_at,
-         principal_subject, principal_issuer, actor_subject, client_id)
-       VALUES (?, ?, ?, ?, ?, 'started', ?, ?, ?, ?, ?)`,
+         principal_subject, principal_issuer, actor_subject, client_id, sort_key)
+       VALUES (?, ?, ?, ?, ?, 'started', ?, ?, ?, ?, ?, ?)`,
     );
 
     this.updateExchangeCorrelationStmt = connection.db.prepare(
@@ -245,6 +245,7 @@ export class SqliteSpanProcessor {
     startedAt: string,
     causationId?: string,
     caller?: ExchangeCaller,
+    sortKey?: string,
   ): void {
     try {
       this.insertExchangeStmt.run(
@@ -258,6 +259,7 @@ export class SqliteSpanProcessor {
         caller?.issuer ?? null,
         caller?.actor ?? null,
         caller?.client ?? null,
+        sortKey ?? null,
       );
     } catch (err) {
       this.logger?.warn(
