@@ -35,7 +35,7 @@ export default craft()
 | The turn's own stored continuation | Deleted, and overwritten in the file |
 | An approval a background tool waits for | Denied. The route behind it never continues, a late approval is refused with [`RC5050`](/docs/reference/errors#rc-5050), and [`route:exchange:denied`](/docs/reference/events) carries the reason `agent session removed` |
 | A turn that is running | Finishes and answers its caller. It writes nothing back, and an approval it asks for afterwards is denied |
-| A step or route that fails and is [retried](/docs/reference/operations/retry) | Its later attempts answer with an empty reply, and do not send the message again |
+| A step or route that fails and is [retried](/docs/reference/operations/retry) | Its later attempts answer with an empty reply, and do not send the message again. A route that calls this one and retries the call sends a new message, which opens a new conversation |
 | A background tool that is running | Finishes, and its result goes nowhere |
 
 The id can be used again. The next message under it opens a new conversation that shares nothing with the old one, also when a turn of the old one is still running.
@@ -45,7 +45,7 @@ A process that dies halfway through a removal can leave the conversation in plac
 A turn or tool that asked for an approval just as the process died can leave that approval waiting with no conversation behind it. The next start denies it, with two exceptions, because a start cannot tell a removed conversation from a lost one there:
 
 - Conversations are kept in memory.
-- The session store holds no conversation at all, as a new or moved file does.
+- The approval is older than every conversation in the session store, as after a move to a new file.
 
 In both the approval waits until it expires. A session store of your own is taken to keep its conversations across a restart.
 

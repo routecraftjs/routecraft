@@ -892,6 +892,8 @@ A conversation can be [removed](/docs/advanced/deleting-data), and a message tha
 | `create` writes a new key at version 1 | `create` and `replace` write a version the store never issued before, for any key. One counter for the whole store does it, started above the highest version you hold |
 | `remove(key): Promise<void>` | `remove(key, { ifVersion? }): Promise<boolean>`: answers whether it removed a record. With `ifVersion`, only while the stored version is still that one |
 
+A store of your own is taken to keep its sessions across a restart: at the next start, an approval that belongs to a session it no longer holds is denied, unless it is older than every session the store does hold.
+
 The continuation a session stores between turns is deleted once its turn has run, so it no longer shows under `GET /ops/deferrals?state=settled`. Those an earlier version left go after `deferral.retention`.
 
 ## 38. What is new in 0.8.0 \{#38-what-is-new-in-080}

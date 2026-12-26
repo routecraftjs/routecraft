@@ -40,8 +40,8 @@ export interface SessionCasResult {
  * {@link SqliteSessionStore}, and both run the same contract-test suite.
  *
  * A store is taken to keep its sessions across a restart: at boot, an
- * approval asked for by a session it no longer holds is denied. One that
- * holds no session at all is taken for a new store and denies nothing.
+ * approval asked for by a session it no longer holds is denied, unless it is
+ * older than every session the store does hold.
  *
  * The deferred continuation a session stores between turns is not here: it
  * is a deferred exchange and lives in the deferral store with every other

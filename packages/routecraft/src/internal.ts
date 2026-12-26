@@ -43,6 +43,7 @@ export {
   type DeferNotice,
 } from "./kernel/continuation/notice.ts";
 export { clipText } from "./shared/text.ts";
+export { runOf } from "./shared/run-of.ts";
 export {
   principalIdentity,
   type PrincipalIdentity,

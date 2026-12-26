@@ -26,6 +26,7 @@ import {
   type RevivalOptions,
   type SubscribeOptions,
 } from "@routecraft/routecraft";
+import { runOf } from "@routecraft/routecraft/internal";
 import type { LlmPromptPart } from "../../llm/types.ts";
 import { dispatchIdentityFrom } from "../run.ts";
 import { assertOverridesAdvertised } from "../advertised.ts";
@@ -132,6 +133,7 @@ export interface AgentTurnRequest<T = unknown> {
   /**
    * The agent step this dispatch runs, the same object on every attempt.
    * With it a retried step keeps to the record its first attempt wrote to.
+   * One `agent()` value used at two places in a route counts as one step.
    */
   readonly step?: object;
   /**
@@ -247,6 +249,7 @@ interface KeptRequest<T = unknown> {
 
 /** Where an agent step put its caller's message. */
 interface Placed {
+  readonly step: object;
   readonly key: AgentSessionKey;
   readonly record: AgentSessionRecordRef;
 }
@@ -335,14 +338,11 @@ export class AgentSessionRuntime {
     Attempt
   >();
   /**
-   * Where each agent step of a running exchange put its message, by exchange
-   * id. A retry says that message again: it goes to the same record or
-   * nowhere, or it would open a removed conversation again. By id, because a
-   * route-scoped retry runs each attempt on an exchange object of its own.
+   * Where the agent steps of each run put their messages. A retry says a
+   * message again: it goes to the same record or nowhere, or it would open a
+   * removed conversation again.
    */
-  private readonly placed = new BoundedMap<string, Map<object, Placed>>(
-    SESSION_MEMORY_BOUND,
-  );
+  private readonly placed = new WeakMap<object, Placed[]>();
   /** Revivals started by this process and not yet settled. */
   private readonly revivals = new Set<Promise<unknown>>();
   /** Set at teardown, so the boot drive starts no further revival. */
@@ -457,7 +457,6 @@ export class AgentSessionRuntime {
       snapshots,
     );
     this.host.observe("route:exchange:deferred", ({ details }) => {
-      this.placed.delete(details.exchangeId);
       const prior = this.resumedRuns.get(details.exchangeId);
       // Execution one's own terminal event: core runs the notify hook after
       // the store write and before this event, so a fast resume can land
@@ -485,13 +484,12 @@ export class AgentSessionRuntime {
     });
   }
 
-  /** Forget a run that ended, and settle the handle it was resumed for, when there is one. */
+  /** Settle the handle a resumed run's terminal event names, when it names one. */
   private settleResumed(
     exchangeId: string,
     snapshot: ExchangeSnapshotEnvelope["_snapshot"],
     outcome: () => BackgroundRunOutcome,
   ): void {
-    this.placed.delete(exchangeId);
     // The bus copies the exchange when it is read, so only a resumed run
     // pays for one.
     const revived = this.resumedRuns.get(exchangeId);
@@ -762,16 +760,17 @@ export class AgentSessionRuntime {
 
   /** The record an earlier attempt at this step wrote its message to. */
   private placedBy(req: AgentTurnRequest): AgentSessionRecordRef | undefined {
-    if (req.step === undefined) return undefined;
-    const placed = this.placed.get(req.exchange.id)?.get(req.step);
-    return placed?.key === req.key ? placed.record : undefined;
+    return this.placed
+      .get(runOf(req.exchange))
+      ?.find(({ step, key }) => step === req.step && key === req.key)?.record;
   }
 
   private place(req: AgentTurnRequest, record: AgentSessionRecord): void {
-    if (req.step === undefined || req.message === undefined) return;
-    const steps = this.placed.get(req.exchange.id) ?? new Map();
-    steps.set(req.step, { key: req.key, record: { id: record.id } });
-    this.placed.set(req.exchange.id, steps);
+    if (req.step === undefined || this.placedBy(req) !== undefined) return;
+    const run = runOf(req.exchange);
+    const placed = this.placed.get(run) ?? [];
+    placed.push({ step: req.step, key: req.key, record: { id: record.id } });
+    this.placed.set(run, placed);
   }
 
   /**
@@ -1294,11 +1293,15 @@ export class AgentSessionRuntime {
   async driveBoot(): Promise<{ revived: number; lostBackground: number }> {
     let revived = 0;
     let lostBackground = 0;
+    let oldest: string | undefined;
     for (const key of await this.store.list()) {
       // Teardown while the boot is still walking the store: what is not
       // yet driven waits for the next boot, as it did for this one.
       if (this.stopping) break;
       let record = await this.store.load(key);
+      if (record && (oldest === undefined || record.createdAt < oldest)) {
+        oldest = record.createdAt;
+      }
       if (
         record?.deferring !== undefined &&
         record.deferral?.deferralId !== record.deferring.deferralId &&
@@ -1426,7 +1429,7 @@ export class AgentSessionRuntime {
         await this.releaseDeferral(key, next.deferral);
       }
     }
-    await this.denyAbandoned();
+    if (oldest !== undefined) await this.denyAbandoned(new Date(oldest));
     return { revived, lostBackground };
   }
 
@@ -1434,17 +1437,18 @@ export class AgentSessionRuntime {
    * Deny what a removed conversation left waiting: a process that died
    * between storing a deferral and naming it on the record leaves one that
    * nothing points at, and a removal could not find it. Skipped with a
-   * session store that does not outlive the process, and with one that holds
-   * no session at all: a new, moved or lost file looks just like one from
-   * which everything was removed, and its approvals must not be denied.
+   * session store that does not outlive the process.
    *
    * A deferral of a route this application does not have is left for the
    * deployment that owns it, as the expiry sweep leaves it.
+   *
+   * @param since - When the oldest session in the store was opened. A deferral
+   *   from before it is left waiting: a new, moved or lost store looks just
+   *   like one the session was removed from
    */
-  private async denyAbandoned(): Promise<void> {
+  private async denyAbandoned(since: Date): Promise<void> {
     const store = this.host.continuations;
     if (!this.durable || !store.available) return;
-    if ((await this.store.list()).length === 0) return;
     let after: DeferralListCursor | undefined;
     for (;;) {
       const page = await store.list({
@@ -1455,7 +1459,7 @@ export class AgentSessionRuntime {
       for (const { id, routeId, deferredAt } of page) {
         if (this.stopping) return;
         after = { id, deferredAt };
-        if (!this.host.hasRoute(routeId)) continue;
+        if (deferredAt < since || !this.host.hasRoute(routeId)) continue;
         try {
           await this.denyIfAbandoned(id);
         } catch (err: unknown) {
@@ -1937,7 +1941,7 @@ export class AgentSessionRuntime {
         consumed.clear();
         return nothingToRun(req);
       }
-      this.place(req, started);
+      if (incoming !== undefined) this.place(req, started);
       const record: AgentSessionRecordRef = { id: started.id };
       own.record = record;
       // What an append landing on this session while it is idle runs on.

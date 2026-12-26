@@ -69,6 +69,8 @@ let records: MemorySessionStore;
 let token: string | undefined;
 let release: Array<() => void>;
 let approved: number;
+/** Runs of the step after the agent in chat-late-retry. */
+let late: number;
 let acted: string[];
 let denied: Array<EventPayload<"route:exchange:denied">["details"]>;
 /** Whether the session still existed when a denial was announced. */
@@ -156,6 +158,28 @@ async function start(
         .to(noop())
         .build(),
       ...craft()
+        .id("chat-split-retry")
+        .input({ body: Chat })
+        .retry({ maxAttempts: 2, backoff: 0 })
+        .from(direct())
+        .split(({ body }) => [body])
+        .to(agent<Chat>("max", { session: (ex) => ex.body.session }))
+        .aggregate((parts) => parts[0]!)
+        .build(),
+      ...craft()
+        .id("chat-late-retry")
+        .input({ body: Chat })
+        .retry({ maxAttempts: 2, backoff: 0 })
+        .from(direct())
+        .to(agent<Chat>("max", { session: (ex) => ex.body.session }))
+        .process(async (ex) => {
+          late++;
+          if (late > 1) return ex;
+          await new Promise<void>((resolve) => release.push(resolve));
+          throw new Error("the step after the agent failed");
+        })
+        .build(),
+      ...craft()
         .id("chat-route-retry")
         .input({ body: Chat })
         .retry({ maxAttempts: 2, backoff: 0 })
@@ -209,6 +233,7 @@ beforeEach(() => {
   token = undefined;
   release = [];
   approved = 0;
+  late = 0;
   acted = [];
   denied = [];
   presentAtDenial = [];
@@ -505,9 +530,13 @@ describe("a removal that competes", () => {
 });
 
 describe("a failed turn of a removed session", () => {
-  for (const route of ["chat-step-retry", "chat-route-retry"]) {
+  for (const route of [
+    "chat-step-retry",
+    "chat-route-retry",
+    "chat-split-retry",
+  ]) {
     /**
-     * @case The caller's step, or its whole route, is retried after the conversation was removed
+     * @case The caller's step, or its whole route, with and without a split, is retried after the conversation was removed
      * @preconditions A turn held inside a tool call that fails after the removal, on a route with a second attempt
      * @expectedResult The second attempt answers without text, calls no model, and does not open the conversation again
      */
@@ -551,6 +580,32 @@ describe("a failed turn of a removed session", () => {
   }
 
   /**
+   * @case The route is retried after its stored continuation ran, on the same exchange id, and the conversation was then removed
+   * @preconditions A turn that leaves a continuation; a later step of the route held while a post wakes the session and that continuation runs to its end; then the removal, and the later step fails
+   * @expectedResult The second attempt answers without text and does not open the conversation again
+   */
+  test("a continuation that ran meanwhile does not change that", async () => {
+    await start();
+    llm.script.push(ASK, { text: "asked" }, { text: "woken" }, { text: "no" });
+    const reply = send("the old secret", alice, "chat-late-retry");
+    await until(() => release.length === 1);
+    await until(async () => (await record())?.deferral !== undefined);
+    await sessionsOf(t!.ctx).post("s", "max", {
+      kind: "message",
+      content: "ping",
+      by: null,
+    });
+    await until(() => late === 2);
+    await until(async () => !sessionsOf(t!.ctx).isRunning("s"));
+    await sleep(20);
+    await remove();
+    release[0]!();
+
+    expect((await reply).text).toBe("");
+    expect(await record()).toBeUndefined();
+  });
+
+  /**
    * @case A turn fails and its step is retried, with nothing removed
    * @preconditions A step with two attempts whose first model call fails
    * @expectedResult The second attempt answers, in the same conversation
@@ -568,7 +623,7 @@ describe("what a crash leaves", () => {
   /**
    * @case A process died after a removal and before it settled everything
    * @preconditions A parked approval and a stored continuation whose record is gone without either being denied
-   * @expectedResult With another conversation still stored, the boot over a durable session store denies and announces the approval and deletes the continuation. Over a store in memory, in an application without those routes, or over a store that holds no session at all, the boot leaves both waiting
+   * @expectedResult With an older conversation still stored, the boot over a durable session store denies and announces the approval and deletes the continuation. Over a store in memory, in an application without those routes, or over a store that holds no session or only newer ones, as after a move to a new file, the boot leaves both waiting
    */
   test("is denied by the next boot", async () => {
     await start();
@@ -580,7 +635,13 @@ describe("what a crash leaves", () => {
     await new AgentSessionRuntime(host, sessions).driveBoot();
     const elsewhere = { ...host, hasRoute: () => false };
     await new AgentSessionRuntime(host, sessions, true).driveBoot();
-    await records.create("other", emptyAgentSession("other", "max"));
+    await sleep(5);
+    await records.create("newer", emptyAgentSession("newer", "max"));
+    await new AgentSessionRuntime(host, sessions, true).driveBoot();
+    await records.create("older", {
+      ...emptyAgentSession("older", "max"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
     await new AgentSessionRuntime(elsewhere, sessions, true).driveBoot();
     expect((await waiting()).sort()).toEqual(["chat", "park"]);
 
