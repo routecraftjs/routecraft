@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   describe,
   test,
@@ -44,7 +45,7 @@ describe("CLI run command", () => {
     cwd = process.cwd();
     // Use a dir inside the package so that dynamic imports of temp files can
     // resolve workspace packages by climbing up to the root node_modules.
-    dir = join(import.meta.dir, `tmp-${Date.now()}`);
+    dir = join(import.meta.dir, `tmp-${randomUUID()}`);
     await mkdir(dir, { recursive: true });
     process.chdir(dir);
   });
