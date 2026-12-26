@@ -1101,11 +1101,7 @@ export class DefaultRoute implements Route {
         routeId: this.definition.id,
         context: this.context,
         route: this,
-        buildForward: (caller: Exchange) => this.buildForward(caller),
       };
-      if (this.definition.errorHandler) {
-        deps.errorHandler = this.definition.errorHandler;
-      }
       this.cachedValidationDeps = deps;
     }
     return this.cachedValidationDeps;

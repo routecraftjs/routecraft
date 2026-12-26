@@ -11,6 +11,7 @@ import {
   emitExchangeDropped,
 } from "../exchange.ts";
 import {
+  givenBy,
   isOutcome,
   prescribedBy,
   type OutcomeDrop,
@@ -89,7 +90,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
 
     try {
       const drop = dropOf(
-        await askPredicate(() => this.adapter.filter(exchange)),
+        await givenBy(() => this.adapter.filter(exchange)),
         stepLabel,
       );
       const dropReason = drop === true ? "filtered" : drop?.reason;
@@ -154,18 +155,6 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
     }
 
     return { kind: "continue", exchange };
-  }
-}
-
-/** A thrown `outcome.drop()` is the same as a returned one. */
-async function askPredicate(
-  call: () => ReturnType<CallableFilter>,
-): Promise<unknown> {
-  try {
-    return await call();
-  } catch (thrown) {
-    if (isOutcome(thrown)) return thrown;
-    throw thrown;
   }
 }
 

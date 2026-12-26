@@ -44,8 +44,9 @@ export function isDeferSignal(value: unknown): value is DeferSignal {
  * Run a step, turning a deferral it raised through `ctx.defer()` and a
  * refusal of this exchange into the outcomes they are.
  *
- * The executor and every step-scope wrapper run a step through here. That is
- * what keeps a wrapper honest: a `.retry()` that saw the rejection would run
+ * Every step-scope wrapper runs its step through here; the executor reads a
+ * throw with the same {@link outcomeOfThrow}. That keeps a wrapper honest:
+ * a `.retry()` that saw the rejection would run
  * the step again and charge the work twice, and an `.error()` handler that
  * saw a refusal could turn it into a success, so by the time a wrapper sees
  * anything the decision is an outcome it passes through.
@@ -62,17 +63,30 @@ export async function executeStep(
   try {
     return withoutStrayOutcome(step, await step.execute(exchange, ctx));
   } catch (err) {
-    if (isDeferSignal(err)) {
-      return { kind: "defer", exchange, request: err.ticket };
-    }
-    if (isOwnDecision(err, exchange.id)) {
-      return refused(exchange, err);
-    }
-    if (isOutcome(err)) {
-      throw misplacedOutcome(`The ${step.label ?? step.operation} step`, err);
-    }
-    throw err;
+    return outcomeOfThrow(step, exchange, err);
   }
+}
+
+/**
+ * The outcome a step's throw stands for: a deferral it raised, or a refusal
+ * of this exchange. A real failure is thrown on.
+ *
+ * @throws RC5032 when the step threw an outcome that has no meaning there
+ * @internal
+ */
+export function outcomeOfThrow(
+  step: Step<Adapter>,
+  exchange: Exchange,
+  err: unknown,
+): StepOutcome {
+  if (isDeferSignal(err)) {
+    return { kind: "defer", exchange, request: err.ticket };
+  }
+  if (isOwnDecision(err, exchange.id)) return refused(exchange, err);
+  if (isOutcome(err)) {
+    throw misplacedOutcome(`The ${step.label ?? step.operation} step`, err);
+  }
+  throw err;
 }
 
 /**

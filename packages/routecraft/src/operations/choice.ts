@@ -6,7 +6,10 @@ import {
   emitExchangeDropped,
 } from "../exchange.ts";
 import { operationEventScope } from "./event-scope.ts";
+import { rcCodeOf } from "../brand.ts";
 import { rcError } from "../error.ts";
+import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
+import { isOutcome } from "../kernel/outcome.ts";
 import { BUILDER_KIND, COLLECT_STEPS, NESTED_STEPS } from "../dsl-symbol.ts";
 import type { NestedSteps } from "../kernel/continuation/sites.ts";
 import {
@@ -427,6 +430,8 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
       let result: boolean;
       try {
         result = branch.predicate(exchange as Exchange<unknown>);
+        if (isOutcome(result))
+          throw misplacedOutcome("The when() of a choice", result);
       } catch (error: unknown) {
         if (context) {
           context.emit("route:step:failed", {
@@ -438,6 +443,7 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
             error: error instanceof Error ? error.message : String(error),
           });
         }
+        if (rcCodeOf(error) === "RC5032") throw error;
         throw rcError("RC5001", error, {
           message: `choice predicate threw (branch index ${i})`,
         });

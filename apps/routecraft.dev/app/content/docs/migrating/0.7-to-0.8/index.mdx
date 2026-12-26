@@ -838,6 +838,8 @@ respond: async ({ settled }) => {
 | a value from a route's `.error()` replaces a failed `.authorize()`, `.input()` or route-level `.throttle()`: 200 | the refusal stands: 401, 403, 400 or 429 | answer with an outcome |
 | `.error()` hears the route's own `.validate()` refusal | it does not | write the text in the check |
 | a refused run ends as `route:exchange:failed`, with `route:error` and `context:error` | `route:exchange:refused`, and neither of the two | alerts on failures no longer count rejected callers. A listener that cleans up after a run subscribes to `TERMINAL_EXCHANGE_EVENTS` |
+| `continuation.status` of a resumed run that was refused is `failed` | `refused`, with the reason and the kind in `error.refusal` | handle both where you handled `failed` |
+| `.error((error, exchange, forward) => forward(...))` over a target without a result counts as handled | the target's `undefined` passes the error on | `await forward(...)` and return an outcome |
 | a status set before `.defer()` or a drop is part of the answer | it is not | put `headers` on the outcome |
 | a waiting HTTP answer carries `Retry-After`, set to the expiry | it does not: a caller that repeats starts a second run | add your own in `headers` |
 | `.transform()`, `.process()` or another step that returns a refusal hands it on as the body | [`RC5032`](/docs/reference/errors#rc-5032), naming the step | throw in the step and answer in `.error()` |
@@ -849,6 +851,8 @@ respond: async ({ settled }) => {
 | a custom `retryOn` repeats a refusal, and the circuit breaker counts it | a refusal runs once and is not counted | nothing |
 
 A run parked in front of a step whose handler text changes in the rename is refused with [`RC5048`](/docs/reference/errors#rc-5048) on its resume and re-asked, as any 0.7 deferral is once ([section 16](#16-step-identity)).
+
+A wrapper of your own that runs the step behind it hands on every `StepOutcome` it does not handle: `refuse`, `fail` and `park` are new.
 
 **In tests**, a caller the route turned away is in `t.refusals` and no longer in `t.errors`.
 

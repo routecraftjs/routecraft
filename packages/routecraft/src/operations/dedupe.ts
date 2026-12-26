@@ -10,6 +10,7 @@ import {
 import {
   type Exchange,
   OperationType,
+  TERMINAL_EXCHANGE_EVENTS,
   emitExchangeDropped,
   principalOf,
 } from "../exchange.ts";
@@ -164,7 +165,7 @@ function defaultDedupeKey(exchange: Exchange<unknown>): string {
  *
  * - `route:exchange:completed` -> commit (the input was handled cleanly,
  *   so future occurrences are duplicates).
- * - `route:exchange:dropped` / `route:exchange:failed` -> release (the input
+ * - any other ending but `route:exchange:deferred` -> release (the input
  *   was not successfully handled, so a re-send may try again).
  *
  * A key that is reserved OR committed is a duplicate. Reservation gives
@@ -235,7 +236,7 @@ class DedupeState {
    * events exactly once. The reservation pattern needs to know when an
    * exchange finished the whole pipeline, which the exchange-lifecycle
    * events report; `forRoute` scopes them to this route. A clean completion
-   * commits; a failure or a drop releases. Subscriptions are torn down when
+   * commits; a failure, a refusal or a drop releases. Subscriptions are torn down when
    * the route aborts (and the state is re-armed) so they do not accumulate
    * across route restarts on a shared context.
    */
@@ -247,24 +248,19 @@ class DedupeState {
     if (this.#subscribed) return;
     this.#subscribed = true;
 
-    const offs = [
+    // A run that waits keeps its key: its continuation ends under the same exchange id.
+    const offs = TERMINAL_EXCHANGE_EVENTS.filter(
+      (event) => event !== "route:exchange:deferred",
+    ).map((event) =>
       context.on(
-        "route:exchange:completed",
-        forRoute(routeId, ({ details }) => this.commit(details.exchangeId)),
+        event,
+        forRoute(routeId, ({ details }) =>
+          event === "route:exchange:completed"
+            ? this.commit(details.exchangeId)
+            : this.release(details.exchangeId),
+        ),
       ),
-      context.on(
-        "route:exchange:dropped",
-        forRoute(routeId, ({ details }) => this.release(details.exchangeId)),
-      ),
-      context.on(
-        "route:exchange:refused",
-        forRoute(routeId, ({ details }) => this.release(details.exchangeId)),
-      ),
-      context.on(
-        "route:exchange:failed",
-        forRoute(routeId, ({ details }) => this.release(details.exchangeId)),
-      ),
-    ];
+    );
 
     if (route) {
       const cleanup = (): void => {
@@ -315,8 +311,8 @@ export interface DedupeAdapter extends Adapter {
  *
  * Reservation semantics give single-flight behaviour and correct retries:
  * the key is committed only when the exchange completes the route cleanly
- * (`route:exchange:completed`) and released when it fails or is dropped
- * (`route:exchange:failed` / `:dropped`), so an input that was not actually
+ * (`route:exchange:completed`) and released when it fails, is refused or is dropped
+ * (`route:exchange:failed` / `:refused` / `:dropped`), so an input that was not actually
  * handled is not permanently suppressed. State is in-memory and per-route
  * (see {@link DedupeController}); a cross-instance provider is a future
  * addition.

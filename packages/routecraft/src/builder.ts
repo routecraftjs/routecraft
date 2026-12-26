@@ -977,8 +977,9 @@ export class RouteBuilder<
    * Declare input schemas for the next route. The engine validates incoming
    * message bodies and headers against these schemas before any pipeline
    * step runs, so the pipeline never sees an invalid message. A failure
-   * throws `RC5065`, which a route `.error()` handler can recover;
-   * unrecovered, it emits `route:exchange:failed`. Accepts either a bundle
+   * throws `RC5065`: a route `.error()` handler hears it and may answer with
+   * an outcome, never with a value, and the run ends as
+   * `route:exchange:refused` otherwise. Accepts either a bundle
    * (`{ body, headers }`) or a bare Standard Schema as a body-only shorthand.
    *
    * Issue messages are client-facing. The `http()` source and the ops
@@ -1110,25 +1111,19 @@ export class RouteBuilder<
   }
 
   /**
-   * Attach an error handler. Dual-mode based on position relative to
-   * `.from()`:
+   * Attach an error handler, before `.from()` for the whole route or after
+   * it for the next step. One rule at both places:
    *
-   * - **Before `.from()`** (route scope): stages a catch-all for the
-   *   route's pipeline. When any step throws an unhandled error the
-   *   handler runs and the pipeline does NOT resume; the handler's
-   *   return value becomes the route's final exchange body.
-   * - **After `.from()`** (step scope): wraps the immediately next
-   *   step. When that step throws the handler runs, its return value
-   *   replaces `exchange.body`, and the pipeline continues with the
-   *   next step. Subsequent steps see the recovery as if nothing went
-   *   wrong.
+   * - return a value to go on: a step's handler continues with the next
+   *   step, the route's handler makes it the final body;
+   * - return an outcome (`outcome.drop`, `defer`, `refuse`, `fail`) to end
+   *   the run with that answer;
+   * - return nothing, or throw, to pass the error on: from a step to the
+   *   route's handler, from there to the default error path. The route is
+   *   not stopped.
    *
-   * The handler signature is identical in both positions
-   * (`(error, exchange, forward) => unknown`). When a step-scope
-   * handler itself throws, the wrapper rethrows so a route-scope
-   * handler (when set) catches it; otherwise the default error path
-   * fires (`route:error`, `context:error`, `route:exchange:failed`). The
-   * route is NOT stopped.
+   * A value cannot replace a failed `.authorize()`, `.input()` or
+   * route-level `.throttle()`.
    *
    * @param handler - Receives the error, the exchange at the point of
    *   failure, and a `forward` function to delegate to another route

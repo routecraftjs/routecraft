@@ -12,6 +12,7 @@
  */
 import { RoutecraftError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
+import type { Exchange } from "../exchange.ts";
 import type { EndingAnswer } from "./outcome.ts";
 
 /** One run of one route. */
@@ -29,15 +30,16 @@ export interface RunId {
  *   and a value may answer it.
  * - `decision`: a refusal somebody returned. Final: no handler decides it.
  */
-export type RefusalOrigin = "gate" | "payload" | "decision";
+export type RefusedBy = "gate" | "payload" | "decision";
 
 interface BoundRefusal {
   readonly routeId: string | undefined;
   readonly exchangeId: string | undefined;
-  readonly by: RefusalOrigin;
+  readonly by: RefusedBy;
 }
 
 const REFUSALS = new WeakMap<Error, BoundRefusal>();
+const DROPS = new WeakMap<Error, RunId & { readonly exchange: Exchange }>();
 const ANSWERS = new WeakMap<Error, RunId & { readonly answer: EndingAnswer }>();
 
 /** Bind a refusal to the run it stopped. Called where the refusal is raised. */
@@ -49,7 +51,7 @@ export function bindRefusal(error: Error, bound: BoundRefusal): void {
 export function ownRefusalOf(
   error: unknown,
   exchangeId: string,
-): RefusalOrigin | undefined {
+): RefusedBy | undefined {
   const bound = error instanceof Error ? REFUSALS.get(error) : undefined;
   return bound?.exchangeId === exchangeId ? bound.by : undefined;
 }
@@ -71,6 +73,20 @@ export function bindAnswer(
   ANSWERS.set(error, Object.freeze({ ...run, answer }));
 }
 
+/** Bind the run that was dropped to the error its caller is given for it. */
+export function bindDrop(error: Error, run: RunId, exchange: Exchange): void {
+  DROPS.set(error, { ...run, exchange });
+}
+
+/** The dropped run of `routeId` behind `error`, when `error` is what its caller was given. */
+export function droppedRunOf(
+  error: unknown,
+  routeId: string,
+): Exchange | undefined {
+  const bound = error instanceof Error ? DROPS.get(error) : undefined;
+  return bound?.routeId === routeId ? bound.exchange : undefined;
+}
+
 /** The answer the dispatched route prescribed; another route's is not this caller's. */
 export function answerOf(
   error: unknown,
@@ -85,8 +101,8 @@ export function answerOf(
  *
  * A copy whenever the original would say more than that: a handler that
  * answered a gate with `outcome.fail` made it the instance's failure, an
- * answer must not stick to an error object two runs may share, and a refusal
- * or an answer bound by another run of the same route (a route that called
+ * answer must not stick to an error object two runs may share, and a refusal,
+ * a drop or an answer bound by another run of the same route (a route that called
  * itself) is not this caller's. The copy keeps the code, message, cause and
  * stack and carries no binding but the one given.
  */
@@ -96,7 +112,11 @@ export function failureOf(
   decided: { readonly answer?: EndingAnswer | undefined } | undefined,
 ): unknown {
   if (!(error instanceof Error) || !isRoutecraftError(error)) return error;
-  const foreign = [REFUSALS.get(error), ANSWERS.get(error)].some(
+  const foreign = [
+    REFUSALS.get(error),
+    DROPS.get(error),
+    ANSWERS.get(error),
+  ].some(
     (bound) =>
       bound?.routeId === run.routeId && bound.exchangeId !== run.exchangeId,
   );

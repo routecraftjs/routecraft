@@ -173,7 +173,7 @@ export interface OutcomeDeferRequest extends Omit<
 }
 
 /** The parts of an answer that were given, so an absent one stays absent. */
-function answerOf(options: EndingAnswer): EndingAnswer {
+function givenParts(options: EndingAnswer): EndingAnswer {
   return {
     ...(options.body !== undefined ? { body: options.body } : {}),
     ...(options.headers !== undefined ? { headers: options.headers } : {}),
@@ -197,7 +197,7 @@ function refuse(
     outcome: "refuse" as const,
     reason,
     kind: options.kind ?? "forbidden",
-    ...answerOf(options),
+    ...givenParts(options),
   });
 }
 
@@ -252,7 +252,7 @@ export const outcome = {
       [OUTCOME]: true as const,
       outcome: "drop" as const,
       reason,
-      ...answerOf(answer),
+      ...givenParts(answer),
     });
   },
 
@@ -307,7 +307,7 @@ export const outcome = {
     return Object.freeze({
       [OUTCOME]: true as const,
       outcome: "fail" as const,
-      ...answerOf(answer),
+      ...givenParts(answer),
     });
   },
 } as const;
@@ -351,8 +351,23 @@ export function isRefusal(value: unknown): value is Refusal | RefusalAnswer {
  * @internal
  */
 export function prescribedBy(ending: EndingAnswer): EndingAnswer | undefined {
-  const answer = answerOf(ending);
+  const answer = givenParts(ending);
   return answer.body === undefined && answer.headers === undefined
     ? undefined
     : answer;
+}
+
+/**
+ * What an author's function gave: a thrown outcome is the same as a returned
+ * one, so a helper it calls can decide without the function relaying it.
+ *
+ * @internal
+ */
+export async function givenBy(call: () => unknown): Promise<unknown> {
+  try {
+    return await call();
+  } catch (thrown) {
+    if (isOutcome(thrown)) return thrown;
+    throw thrown;
+  }
 }

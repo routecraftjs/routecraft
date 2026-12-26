@@ -420,35 +420,44 @@ export class AcpConnection implements AgentSurfaceConnection {
     } catch (err: unknown) {
       if (isOwnRefusal(err)) throw err;
       const settlement = await this.settlementOf(err);
-      const prescribed =
-        settlement === undefined || settlement.ending === "deferred"
-          ? undefined
-          : settlement.body;
-      const refused =
-        settlement?.ending === "refused"
-          ? this.refusalAnswer(settlement)
-          : undefined;
-      if (refused !== undefined) {
-        this.runtime.plugin.logger.debug(
-          { method, session, connectionId: this.id, code: rcCodeOf(err) },
-          "ACP request refused for the caller's own request",
-        );
-        throw refused;
-      }
       const code = rcCodeOf(err);
-      if (settlement?.ending === "dropped") {
-        this.runtime.plugin.logger.debug(
-          { method, session, connectionId: this.id },
-          "ACP request declined: the turn was dropped",
-        );
-        throw this.requestError(REFUSED, "declined", { code }, prescribed);
+      switch (settlement?.ending) {
+        case "refused": {
+          const refused = this.refusalAnswer(settlement);
+          if (refused === undefined) break;
+          this.runtime.plugin.logger.debug(
+            { method, session, connectionId: this.id, code },
+            "ACP request refused for the caller's own request",
+          );
+          throw refused;
+        }
+        case "dropped":
+          this.runtime.plugin.logger.debug(
+            { method, session, connectionId: this.id },
+            "ACP request declined: the turn was dropped",
+          );
+          throw this.requestError(
+            REFUSED,
+            "declined",
+            { code },
+            settlement.body,
+          );
+        case "failed":
+        case "completed":
+        case "deferred":
+        case undefined:
+          break;
+        default:
+          settlement satisfies never;
       }
       this.logFailure(method, session, err);
       throw this.requestError(
         INTERNAL_ERROR,
         "Internal error",
         code === undefined ? undefined : { code },
-        prescribed,
+        settlement === undefined || settlement.ending === "deferred"
+          ? undefined
+          : settlement.body,
       );
     }
   }

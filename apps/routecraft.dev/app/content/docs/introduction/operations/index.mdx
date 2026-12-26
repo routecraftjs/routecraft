@@ -65,10 +65,10 @@ Multiple wrappers can be stacked. They apply in outside-in order, so the first l
 
 A wrapper on a step behaves the same way whichever wrapper it is:
 
-- **It covers exactly one step.** In `.retry().transform(a).transform(b)` only `a` is retried. Put a wrapper before each step you want covered, or wrap a step that nests others, such as a `.choice()`, to cover the whole block.
+- **It covers exactly one step.** In `.retry().transform(a).transform(b)` only `a` is retried. Put a wrapper before each step you want covered. Directly before a `.choice()` it is refused at build, because it would cover none of the branches: put it on the step inside the branch.
 - **It needs a step after it.** A wrapper left with nothing to wrap, at the end of a capability or just before the next one starts, is refused with `RC2001` when the capability is built, rather than attaching to whatever comes next.
 - **When it gives up, the error moves outward.** A retry that runs out of attempts, a timeout that fires, or a step-scope `.error()` handler that itself throws passes the error to the next wrapper in the stack, then to a capability-level `.error()` if there is one, and otherwise to the default error path (`route:error`, `context:error`, `route:exchange:failed`). The capability keeps running, and the next exchange is processed normally.
-- **A step-scope `.error()` recovers in place.** Its return value replaces the body and the pipeline continues with the next step, as if the wrapped step had succeeded. [Error handling](/docs/advanced/error-handling) covers both scopes.
+- **`.error()` follows one rule.** A returned value replaces the body and the capability goes on with the next step, an [`outcome`](/docs/reference/operations/error) ends the run, and returning nothing or throwing passes the error outward. [Error handling](/docs/advanced/error-handling) covers both scopes.
 
 ### Side effects
 

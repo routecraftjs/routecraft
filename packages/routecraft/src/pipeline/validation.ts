@@ -13,9 +13,9 @@ import {
   rcError,
   type RoutecraftError,
 } from "../error.ts";
-import { bindRefusal, type RefusalOrigin } from "../kernel/run-refusal.ts";
+import { bindRefusal, type RefusedBy } from "../kernel/run-refusal.ts";
 import { isThenable } from "../shared/thenable.ts";
-import type { ErrorHandler, ForwardFn, Route } from "../route.ts";
+import type { Route } from "../route.ts";
 import { announceFailure, decideError, logDecision } from "./error-decision.ts";
 import type { ExecutorDeps } from "./executor.ts";
 import { hasCompleted, type RunResult } from "./run-result.ts";
@@ -30,9 +30,6 @@ export interface ValidationDeps {
   context: CraftContext;
   /** The owning route, surfaced on validation event payloads. */
   route: Route;
-  errorHandler?: ErrorHandler;
-  /** Build a forward callable whose target inherits `caller`'s headers. */
-  buildForward: (caller: Exchange) => ForwardFn;
 }
 
 /**
@@ -324,7 +321,7 @@ const RAISED = new WeakMap<Error, RaisedInputValidation>();
  */
 export function raisedInputValidation<E extends Error>(
   error: E,
-  run: { readonly exchangeId: string | undefined; readonly by: RefusalOrigin },
+  run: { readonly exchangeId: string | undefined; readonly by: RefusedBy },
 ): E {
   if (isInputValidationFailure(error.cause)) {
     const { invalid } = error.cause;
@@ -462,7 +459,7 @@ function outputValidationFailure(
  *
  * Used by the synthetic parse step (input validates the parsed body) and
  * by the standalone synthetic input step for parser-less sources; both
- * paths sit at chain position #4, so `.error()` can recover an RC5065 for
+ * paths sit at chain position #4, so `.error()` hears an RC5065 for
  * every source shape (see #187, #447).
  */
 export async function validateInputOrThrow(

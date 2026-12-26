@@ -2326,19 +2326,28 @@ export class McpServer {
         entry.handler({ body, headers: headers as ExchangeHeaders }),
         originOf(),
       );
-      if (settlement.ending === "refused" || settlement.ending === "failed") {
-        prescribed = settlement.body;
-        throw settlement.error;
+      switch (settlement.ending) {
+        case "refused":
+        case "failed":
+          prescribed = settlement.body;
+          throw settlement.error;
+        // A decline is the route's answer, not a failure, so it returns here
+        // rather than throwing into the catch below.
+        case "dropped":
+          return withPrescribed(
+            this.declineToolCall(toolName, declinedError(entry), provenance),
+            settlement.body,
+          );
+        case "completed":
+        case "deferred":
+          break;
+        default:
+          settlement satisfies never;
+          throw new Error(
+            "A run ended in a way this server has no answer for.",
+          );
       }
       const resultExchange = settlement.exchange;
-      // A decline is the route's answer, not a failure, so it returns here
-      // rather than throwing into the catch below.
-      if (settlement.ending === "dropped") {
-        return withPrescribed(
-          this.declineToolCall(toolName, declinedError(entry), provenance),
-          settlement.body,
-        );
-      }
 
       // Publishes what the schema accepted, not what the handler offered:
       // for a transforming schema those differ, and the client was promised

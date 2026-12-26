@@ -22,21 +22,6 @@ import type { Route } from "../route.ts";
 import type { ErrorHandlerScope } from "../types.ts";
 
 /**
- * Ask an error handler. A thrown outcome is the same as a returned one, so a
- * helper a handler calls can end the run without the handler relaying it.
- *
- * @internal
- */
-export async function askHandler(call: () => unknown): Promise<unknown> {
-  try {
-    return await call();
-  } catch (thrown) {
-    if (isOutcome(thrown)) return thrown;
-    throw thrown;
-  }
-}
-
-/**
  * Whether a handler's result leaves the error to the next one: it returned
  * nothing, or it returned a value for a failed `.input()`, `.authorize()` or
  * route-level `.throttle()`. Those gates guard the steps that make a value
@@ -132,6 +117,19 @@ export interface HandlerAnswer {
   readonly stepLabel?: string;
 }
 
+/** What every `route:error-handler:*` event says about the failure. */
+export function handlerEvent(asked: HandlerAnswer) {
+  return {
+    routeId: asked.routeId,
+    exchangeId: asked.exchange.id,
+    correlationId: asked.correlationId,
+    originalError: asked.originalError,
+    failedOperation: asked.failedOperation,
+    scope: asked.scope,
+    ...(asked.stepLabel !== undefined ? { stepLabel: asked.stepLabel } : {}),
+  };
+}
+
 /**
  * Report that a handler answered the failure, whatever it answered.
  *
@@ -142,18 +140,13 @@ export function reportAnswered(
   outcome: Outcome["outcome"],
   exchangeId = answer.exchange.id,
 ): void {
-  const { context, scope, stepLabel } = answer;
+  const { context, scope } = answer;
   context.emit("route:error-handler:recovered", {
-    routeId: answer.routeId,
+    ...handlerEvent(answer),
     exchangeId,
-    correlationId: answer.correlationId,
-    originalError: answer.originalError,
-    failedOperation: answer.failedOperation,
     recoveryStrategy:
       scope === "slot" ? "error-slot-hook" : `${scope}-error-handler`,
     outcome,
-    scope,
-    ...(stepLabel !== undefined ? { stepLabel } : {}),
   });
 }
 

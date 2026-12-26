@@ -65,7 +65,7 @@ The second part is which failures may also refuse traffic, which is decided by f
 | Route running with nothing to serve (`standby`), such as an [MCP proxy route](/docs/reference/adapters/mcp#proxying-a-remote-server) whose remote tool the client no longer lists | `inactive` | It fails closed. A tool the vendor renamed or retired is a person's fix, not a page. A client that has listed no tools also puts its exact routes on standby, and there the cause can be the upstream, so watch the client's failed listing, which the MCP plugin logs at warn. Listed with `details.reason`, excluded from aggregation, and back to `running` when the target returns (`up`, or `degraded` while a circuit breaker is still open) |
 | Route running normally | `up` | |
 | One-shot finished, or route stopped cleanly | `inactive` | Excluded from aggregation entirely |
-| An exchange failed | no change | A refused caller, a validation error, or a business rule saying no is a healthy route behaving correctly |
+| An exchange failed or was refused | no change | A refused caller, a validation error, or a business rule saying no is a healthy route behaving correctly |
 
 **Disabled is not offline, and neither is failed.** The three are separate readings of separate situations: `failed` is a route that should be running and is not, `offline` is a running deployment having capability taken away from it, and `disabled` is capability that was never configured. Collapsing any pair would either page on a dormant route or stop paging on a derotated one. A disabled route reports its reason in `details.reason`, so an operator reading `/ops` sees
 

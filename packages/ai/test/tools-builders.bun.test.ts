@@ -7,6 +7,7 @@ import {
   isRoutecraftError,
   defaultAuthority,
   noop,
+  outcome,
   type Principal,
 } from "@routecraft/routecraft";
 import { testContext, type TestContext } from "@routecraft/testing";
@@ -120,6 +121,66 @@ describe("tool builders - directTool", () => {
     expect(resolved.input).toBe(inputSchema);
     expect(resolved.tags).toEqual(["read-only"]);
     expect(typeof resolved.handler).toBe("function");
+  });
+
+  /**
+   * @case A route the model called refuses, drops or fails with words for its caller
+   * @preconditions A direct() route whose .error() answers a failure that names a host, called through directTool
+   * @expectedResult The model reads the route's words, and the failure stays as the cause; without words it reads the failure as before
+   */
+  test.each([
+    {
+      name: "refuse",
+      answer: () => outcome.refuse("The month is closed."),
+      told: "The month is closed.",
+    },
+    {
+      name: "refuse with a body",
+      answer: () => outcome.refuse("closed", { body: { month: "closed" } }),
+      told: '{"month":"closed"}',
+    },
+    {
+      name: "drop with a body",
+      answer: () => outcome.drop("duplicate", { body: "Already paid." }),
+      told: "Already paid.",
+    },
+    {
+      name: "fail with a body",
+      answer: () => outcome.fail({ body: "Try again tomorrow." }),
+      told: "Try again tomorrow.",
+    },
+    { name: "nothing", answer: () => undefined, told: "secret-host is down" },
+  ])("directTool tells the model: $name", async ({ answer, told }) => {
+    t = await testContext()
+      .with({ plugins: [agentPlugin({})] })
+      .routes(
+        craft()
+          .id("pay")
+          .description("Pay an invoice.")
+          .input({ body: z.object({}) })
+          .error(answer)
+          .from(direct())
+          .process(() => {
+            throw new Error("secret-host is down");
+          })
+          .to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+    const fn = callable(directTool("pay").resolve(toolHostOf(t.ctx), "pay"));
+
+    const error = await Promise.resolve(
+      fn.handler({}, handled({ abortSignal: new AbortController().signal })),
+    ).then(
+      () => undefined,
+      (thrown: unknown) => thrown as Error,
+    );
+
+    expect(error?.message).toContain(told);
+    if (told !== "secret-host is down") {
+      expect(error?.message).not.toContain("secret-host");
+      expect(error?.cause).toBeInstanceOf(Error);
+    }
   });
 
   /**

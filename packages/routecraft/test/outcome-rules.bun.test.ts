@@ -4,6 +4,7 @@ import { spy, testContext, type TestContext } from "@routecraft/testing";
 import {
   TERMINAL_EXCHANGE_EVENTS,
   craft,
+  definePlugin,
   direct,
   http,
   httpResponse,
@@ -43,9 +44,13 @@ describe("the rules behind the outcomes", () => {
   /** Starts `routes` and records the terminal events per route. */
   async function start(
     routes: Parameters<ReturnType<typeof testContext>["routes"]>[0],
+    config: Parameters<ReturnType<typeof testContext>["with"]>[0] = {},
   ): Promise<{ t: TestContext; ended: string[] }> {
     const ended: string[] = [];
-    t = await testContext().with(deferring()).routes(routes).build();
+    t = await testContext()
+      .with({ ...deferring(), ...config })
+      .routes(routes)
+      .build();
     for (const event of TERMINAL_EXCHANGE_EVENTS) {
       t.ctx.on(event, ({ details }) => {
         const { routeId } = details as { routeId: string };
@@ -93,6 +98,45 @@ describe("the rules behind the outcomes", () => {
       );
       expect(ran.received).toHaveLength(before);
       expect(ended.at(-1)).toBe("gated refused");
+    },
+  );
+
+  /**
+   * @case An error hook answers with a value after the route's handler threw its own error over a gate
+   * @preconditions .error() that throws over an .input() or .authorize() that stops the call, and an error hook returning a value
+   * @expectedResult The gate stays shut: the caller reads a failure, the route's steps never run
+   */
+  test.each(["input", "authorize"] as const)(
+    "a hook's value does not open a gate a handler threw over (%s)",
+    async (gate) => {
+      const ran = spy();
+      const route = craft().id("gated").error(boom);
+      const { t, ended } = await start(
+        (gate === "input"
+          ? route.input({ body: Approval }).from(direct())
+          : route.authorize().from(direct())
+        ).to(ran),
+        {
+          plugins: [
+            definePlugin({
+              id: "test.answers",
+              hooks: {
+                error: {
+                  id: "answers",
+                  phase: "mutate",
+                  run: () => ({ ok: "let in" }),
+                },
+              },
+            }),
+          ],
+        },
+      );
+
+      await rejection(t.client.sendDirect("gated", {}));
+
+      expect(ran.received).toHaveLength(0);
+      expect(ended).toHaveLength(1);
+      expect(ended[0]).not.toBe("gated completed");
     },
   );
 
@@ -273,11 +317,90 @@ describe("the rules behind the outcomes", () => {
   });
 
   /**
+   * @case A step's handler over an attempt its timeout already gave up on
+   * @preconditions A step that rejects when its signal aborts, under .error() that drops, on a route with .timeout() and a catch-all or a .retry()
+   * @expectedResult The step's handler is not asked, and the run ends once, as the route decided
+   */
+  test.each(["catch-all", "retry"] as const)(
+    "an abandoned attempt does not end the run (%s)",
+    async (over) => {
+      let attempts = 0;
+      const late = mock(() => outcome.drop("late"));
+      const route =
+        over === "catch-all"
+          ? craft()
+              .id("work")
+              .error(() => "fallback")
+          : craft()
+              .id("work")
+              .retry({ maxAttempts: 2, backoff: 1, retryOn: () => true });
+      const { t, ended } = await start(
+        route
+          .timeout(20)
+          .from(direct())
+          .error(late)
+          .process((exchange, ctx) => {
+            attempts += 1;
+            if (attempts > 1) return { ...exchange, body: "second" };
+            return new Promise<never>((_, reject) => {
+              ctx?.signal?.addEventListener("abort", () =>
+                reject(new Error("aborted")),
+              );
+            });
+          })
+          .to(noop()),
+      );
+
+      const answer = await t.client.sendDirect("work", {});
+      await sleep(30);
+
+      expect(answer).toBe(over === "catch-all" ? "fallback" : "second");
+      expect(late).not.toHaveBeenCalled();
+      expect(ended).toEqual(["work completed"]);
+    },
+  );
+
+  /**
+   * @case Two calls share one cached step that drops
+   * @preconditions .cache() with one key over a slow .filter() that drops with a reason and an answer, called twice at once
+   * @expectedResult The step runs once, both runs end as dropped, and both events carry the reason
+   */
+  test("a run that waited on a cached drop says it was dropped", async () => {
+    const judged = mock(async () => {
+      await sleep(20);
+      return outcome.drop("seen before", { body: { seen: true } });
+    });
+    const { t, ended } = await start(
+      craft()
+        .id("work")
+        .from(direct())
+        .cache({ key: () => "one" })
+        .filter(judged)
+        .to(noop()),
+    );
+    const reasons: string[] = [];
+    t.ctx.on("route:exchange:dropped", ({ details }) => {
+      reasons.push(details.reason);
+    });
+
+    const errors = await Promise.all([
+      rejection(t.client.sendDirect("work", {})),
+      rejection(t.client.sendDirect("work", {})),
+    ]);
+
+    expect(judged).toHaveBeenCalledTimes(1);
+    expect(errors.map((error) => error.rc)).toEqual(["RC5031", "RC5031"]);
+    expect(ended).toEqual(["work dropped", "work dropped"]);
+    expect(reasons[1]).toBe(reasons[0]!);
+    expect(reasons[0]).toContain("seen before");
+  });
+
+  /**
    * @case An operation that ends no run returns an ending
-   * @preconditions .process(), .transform() and .aggregate() returning outcome.refuse()
+   * @preconditions .process(), .transform(), .aggregate(), .header() and a when() of .choice() returning outcome.refuse()
    * @expectedResult The run fails with an error naming the operation, and the ending never becomes the body
    */
-  test.each(["process", "transform", "aggregate"] as const)(
+  test.each(["process", "transform", "aggregate", "header", "when"] as const)(
     "an ending from .%s() is a mistake, not a body",
     async (operation) => {
       const wrong = () => outcome.refuse("Not here.") as never;
@@ -287,7 +410,11 @@ describe("the rules behind the outcomes", () => {
           ? route.process(wrong)
           : operation === "transform"
             ? route.transform(wrong)
-            : route.split(() => [1, 2]).aggregate(wrong)
+            : operation === "header"
+              ? route.header("x-wrong", wrong)
+              : operation === "when"
+                ? route.choice(when(wrong, (b) => b.to(noop())))
+                : route.split(() => [1, 2]).aggregate(wrong)
         ).to(noop()),
       );
 

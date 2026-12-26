@@ -9,6 +9,8 @@ import {
   DefaultExchange,
 } from "../exchange.ts";
 import { rcError } from "../error.ts";
+import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
+import { isOutcome } from "../kernel/outcome.ts";
 import { engineOwnedHeaderSuggestion } from "../engine-headers.ts";
 
 /**
@@ -66,6 +68,7 @@ export class HeaderStep<T = unknown> implements Step<HeaderSetter<T>> {
 
   async execute(exchange: Exchange<T>): Promise<StepOutcome> {
     const value = await Promise.resolve(this.adapter.set(exchange));
+    if (isOutcome(value)) throw misplacedOutcome("The header step", value);
     const next = DefaultExchange.rewrap<T>(exchange, {
       headers: { ...exchange.headers, [this.adapter.key]: value },
     });

@@ -1043,7 +1043,7 @@ The hook is bounded by the deferring route's abort signal, widened by an enclosi
 Notify by forwarding to a route your application owns rather than calling a mailer inline. The send is then a route like any other: retryable, observable, and testable without the handler, and it runs under the parked exchange's principal because `forward` carries identity by reference. A hook that legitimately takes longer than the route allows needs the route's `.timeout()` widened, not the bound removed.
 
 ## RC5068
-Refused by a validate hook or a step
+Refused by a validate hook, a step or an error handler
 
 **Why it happens**  
 A plugin's `validate` hook returned `outcome.refuse(reason, { kind })` for this exchange, or the route's own `.validate()` validator did, or a plugin step built with `step(fn, { refuses: true })`, or an `.error()` handler. The message names the hook (`pluginId/hookId`) and the slot it ran in, or the step's label, the kind and the reason. The run ends as `route:exchange:refused`. It is a decision, so the route's `.error()` and the deciding hooks of the `error` slot are not asked about it; `observe` hooks hear it.

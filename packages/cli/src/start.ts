@@ -5,6 +5,7 @@ import {
   isProject,
   isRouteBuilder,
   isRouteDefinition,
+  TERMINAL_EXCHANGE_EVENTS,
   defaultLogger,
   mergeProjectConfig,
   rcCodeOf,
@@ -539,11 +540,12 @@ function watchFirstExchange(
           end("disabled");
         }
       }),
-      context.on("route:exchange:completed", finish("completed")),
-      context.on("route:exchange:failed", finish("failed")),
-      context.on("route:exchange:refused", finish("refused")),
-      context.on("route:exchange:dropped", finish("dropped")),
-      context.on("route:exchange:deferred", finish("deferred")),
+      ...TERMINAL_EXCHANGE_EVENTS.map((event) =>
+        context.on(
+          event,
+          finish(event.slice("route:exchange:".length) as ExchangeOutcome),
+        ),
+      ),
     );
   });
 }

@@ -18,6 +18,8 @@ Breaking:
 - A dropped HTTP request answers 204. It answered 200 with the caller's own input.
 - A value from a route's `.error()` or from an error hook no longer opens a gate that refused (`.authorize()`, `.input()`, the route's `.throttle()`): the caller gets 401, 403, 400 or 429.
 - A run its route refused ends as `route:exchange:refused`, not `route:exchange:failed`, and fires neither `route:error` nor `context:error`. `TERMINAL_EXCHANGE_EVENTS` lists every ending. In tests it is in `t.refusals`, not in `t.errors`. A route's own refusal does not reach its `.error()`.
+- `continuation.status` on a resume acknowledgment, and a stored outcome, read `refused` for a run that ended so.
+- An agent whose tool is a route reads the words that route wrote for its caller.
 - `.filter()` takes `outcome.drop(reason)` in place of `{ reason }`.
 - `http({ respond })` receives `settled` in place of `finished`. It never rejects, so a responder reads `ending`.
 - An outcome from a step that may not give one is `RC5032`, where it travelled on as the body.

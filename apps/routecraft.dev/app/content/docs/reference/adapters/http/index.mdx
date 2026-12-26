@@ -740,15 +740,15 @@ Rules enforced at construction (`RC5003` from the `http({...})` call site): `sig
 **Manual verification (escape hatch).** For providers whose scheme is not built in, opt in to the raw bytes and verify in a route step. The check refuses with `.validate()`, so the sender reads a 403 and knows the delivery was not accepted. It does not raise RC5039, and it cannot answer 401: that is for a door that verifies a credential, so use the built-in `signature` option where the provider needs one. A `.filter()` is wrong here: it drops the delivery and answers 204, which the sender reads as accepted.
 
 ```typescript skip="fragment: a chain shown without its route"
-.from(http({ path: '/hooks/custom', method: 'POST', rawBody: true }))
-.validate(signedByProvider)
-
 const signedByProvider = (ex) => {
   const signature = ex.headers['routecraft.http.rawHeaders']?.['x-custom-signature']
   return signature && verifyMySignature(ex.headers['routecraft.http.rawBody']!, signature)
     ? ex.body
     : outcome.refuse('The signature does not match.')
 }
+
+.from(http({ path: '/hooks/custom', method: 'POST', rawBody: true }))
+.validate(signedByProvider)
 ```
 
 RC5039 applies only to the built-in `signature` gate; it is documented on the [errors reference](/docs/reference/errors#rc-5039).

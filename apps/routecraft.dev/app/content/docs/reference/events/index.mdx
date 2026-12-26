@@ -27,7 +27,7 @@ An [`event()`](/docs/reference/adapters/event) route is not delivered the events
 
 ## Snapshots \{#snapshots}
 
-No event hands a subscriber an exchange. An event that names one carries its `exchangeId`, and the lifecycle events (`started`, `completed`, `failed`, `dropped`, `deferred`) carry `principal`, a reference to who the exchange ran as (`{ subject, issuer?, clientId?, actorSubject? }`), never the principal with its claims.
+No event hands a subscriber an exchange. An event that names one carries its `exchangeId`, and the lifecycle events (`started`, `completed`, `failed`, `refused`, `dropped`, `deferred`) carry `principal`, a reference to who the exchange ran as (`{ subject, issuer?, clientId?, actorSubject? }`), never the principal with its claims.
 
 Bodies and headers are in the `_snapshot` envelope, and a subscription receives it only when it asks:
 
@@ -41,7 +41,7 @@ ctx.on(
 
 | Event | `_snapshot` holds |
 | --- | --- |
-| `route:exchange:completed`, `:failed`, `:dropped` | `exchange`: `{ id, headers, body }` as the exchange ended |
+| `route:exchange:completed`, `:failed`, `:refused`, `:dropped` | `exchange`: `{ id, headers, body }` as the exchange ended |
 | `context:error`, `route:error`, `route:error:caught`, `route:step:error` | `exchange`, when the error came from one |
 | The [agent tool and block events](#agent-operations), `plugin:mcp:tool:called` | the tool's `input`, `output`, `error` or `args` |
 | [`route:model:called`](#model-calls) | `modelText`: the `text` and `reasoning` of one model request |
@@ -102,8 +102,8 @@ A capability held back by its [`.enabled()`](/docs/reference/operations/enabled)
 
 `route:source:failed` is the signal to alarm on for a dead channel: unlike `route:stopping`, it never fires for an orderly shutdown. `adapter` is the `adapterId` of the failed source when the adapter declares one (e.g. `routecraft.adapter.mail`).
 
-`route:error` and `route:error:caught` are the two outcomes of the same
-moment, and exactly one of them fires per failure that a route handler heard. `route:error` always
+`route:error` and `route:error:caught` are two outcomes of the same
+moment, and at most one of them fires per failure that a route handler heard. `route:error` always
 fires with `context:error` and `route:exchange:failed`; `route:error:caught`
 fires with `route:error-handler:recovered`. An answer of `outcome.defer()` or `outcome.refuse()` fires neither: the run waits, or its caller was turned away. Use the pair for an error rate
 per capability, and the [error handler operations](#error-handler-operations)

@@ -47,6 +47,7 @@
 
 import {
   HeadersKeys,
+  TERMINAL_EXCHANGE_EVENTS,
   type Exchange,
   type PluginContext,
 } from "@routecraft/routecraft";
@@ -482,12 +483,9 @@ export function bindSurfaceLifecycle(
       details.exchangeId,
     );
   });
-  for (const ended of [
-    "route:exchange:completed",
-    "route:exchange:failed",
-    "route:exchange:refused",
-    "route:exchange:dropped",
-  ] as const) {
+  for (const ended of TERMINAL_EXCHANGE_EVENTS) {
+    // A parked run is not over: its continuation still owns the registrations.
+    if (ended === "route:exchange:deferred") continue;
     c.observe(ended, ({ details }) => {
       // The cleanup first: a cancelled turn's own exchange settling is
       // what releases it, and it must claim its registrations before the

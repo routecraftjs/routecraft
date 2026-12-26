@@ -122,8 +122,8 @@
   {
     "name": "header",
     "category": "Transform",
-    "signature": ".header(name, value)",
-    "description": "Set or override an exchange header."
+    "signature": ".header(name, value) / .header(headers)",
+    "description": "Set or override one exchange header, or several at once."
   },
   {
     "name": "correlate",
@@ -237,7 +237,7 @@
   {
     "name": "defer",
     "category": "Flow Control",
-    "signature": ".defer({ input?, ttl?, meta?, message?, url? })",
+    "signature": ".defer({ input?, ttl?, meta?, message?, url?, details?, headers? })",
     "description": "Defer the exchange durably and answer now; resume later at the next step."
   },
   {

@@ -9,7 +9,7 @@ import type { TelemetryPage } from "./page.ts";
  * - `resumed`, `expired`, `denied`: how a parked run's deferral settled;
  *   a denial carries its reason in `error`. A run resumed in the same
  *   context reads its continuation's outcome instead.
- * - `refused`: the route's own `authorize()` gate refused the caller. A
+ * - `refused`: the route refused its caller, by a gate, a check or `.error()`. A
  *   refusal deeper down, by a route it called, fails this one as `failed`.
  */
 export type TelemetryExchangeStatus =

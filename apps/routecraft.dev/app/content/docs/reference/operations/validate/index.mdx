@@ -33,13 +33,13 @@ import { schema } from '@routecraft/routecraft'
 
 // A rule that needs state: refuse the caller with a reason a door forwards
 import { only, outcome } from '@routecraft/routecraft'
-.enrich(findExistingPage, only((page) => page, "existing"))
-.validate(titleIsFree)
-
 const titleIsFree = (exchange) =>
   exchange.body.existing === undefined
     ? exchange.body
     : outcome.refuse("A page with this title already exists.", { kind: "conflict" })
+
+.enrich(findExistingPage, only((page) => page, "existing"))
+.validate(titleIsFree)
 ```
 
 The kinds a refusal can carry, and the status or error each door renders them as, are listed under [`RC5068`](/docs/reference/errors#rc-5068). A refusal raised inside a nested `direct()` call is that call's failure, never the outer caller's; [pass it on](/docs/reference/operations/error#refused-by) when the caller should read it.

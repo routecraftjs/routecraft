@@ -8,11 +8,11 @@ import {
 import { processError, rcError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
 import type { Identity } from "../kernel/continuation/identity.ts";
-import { isOutcome, prescribedBy } from "../kernel/outcome.ts";
+import { givenBy, isOutcome, prescribedBy } from "../kernel/outcome.ts";
 import {
-  askHandler,
   dropForHandler,
   goOnWith,
+  handlerEvent,
   handlerRefusal,
   passesOn,
   reportAnswered,
@@ -89,7 +89,9 @@ export class ErrorWrapperStep<
     } catch (thrown) {
       // Processed as the route-level handler's error is, so one that
       // branches on `error.rc` works in both.
-      return await this.answer(exchange, processError(thrown));
+      const error = processError(thrown);
+      if (ctx.signal?.aborted) throw error;
+      return await this.answer(exchange, error, ctx.signal);
     }
   }
 
@@ -97,6 +99,7 @@ export class ErrorWrapperStep<
   private async answer(
     exchange: Exchange,
     error: ReturnType<typeof processError>,
+    signal: AbortSignal | undefined,
   ): Promise<StepOutcome> {
     const stepLabel = this.label ?? String(this.operation);
     const route = getExchangeRoute(exchange);
@@ -117,22 +120,14 @@ export class ErrorWrapperStep<
       scope: "step",
       stepLabel,
     };
-    const event = {
-      routeId: asked.routeId,
-      exchangeId: exchange.id,
-      correlationId: asked.correlationId,
-      originalError: error,
-      failedOperation: stepLabel,
-      scope: "step" as const,
-      stepLabel,
-    };
+    const event = handlerEvent(asked);
     context.emit("route:error-handler:invoked", event);
 
     try {
-      const result = await askHandler(() =>
+      const result = await givenBy(() =>
         this.handler(error, exchange, route.getForward(exchange)),
       );
-      if (passesOn(result, error, exchange)) throw error;
+      if (signal?.aborted || passesOn(result, error, exchange)) throw error;
       if (!isOutcome(result) || result.outcome === "value") {
         const next = goOnWith(exchange, result);
         reportAnswered(asked, "value");

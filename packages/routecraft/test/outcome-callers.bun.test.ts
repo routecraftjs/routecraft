@@ -219,4 +219,70 @@ describe("how a run ended, for whoever asks", () => {
     expect(refused.kind).toBe("forbidden");
     expect(refused.refusal).toMatchObject({ reason: "Not yours." });
   });
+
+  /**
+   * @case A route calls itself and the inner run is dropped
+   * @preconditions A direct() route whose first run calls the same route, whose second run drops
+   * @expectedResult The outer run failed: its caller does not read the inner run's drop as its own ending
+   */
+  test("a route that calls itself does not take the inner run's drop", async () => {
+    t = await testContext()
+      .routes(
+        craft()
+          .id("self")
+          .from(direct<{ depth: number }>())
+          .filter((exchange) =>
+            exchange.body.depth === 0
+              ? true
+              : outcome.drop("inner", { body: { from: "inner" } }),
+          )
+          .transform(() => ({ depth: 1 }))
+          .to(direct("self"))
+          .to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+
+    const settled = await settlementOf(
+      t.client.sendDirect("self", { depth: 0 }),
+      { routeId: "self", principal: undefined },
+    );
+
+    expect(settled.ending).toBe("failed");
+  });
+
+  /**
+   * @case One refusal, answered by a handler, ends two runs
+   * @preconditions A step's .error() over a failing step that answers outcome.refuse(), under a cached step two runs share
+   * @expectedResult Both callers are refused, and each error still names the failure the handler answered
+   */
+  test("a refusal two runs share keeps the failure behind it", async () => {
+    t = await testContext()
+      .routes(
+        craft()
+          .id("shared")
+          .from(direct())
+          .cache({ key: () => "one" })
+          .error(() => outcome.refuse("Busy.", { kind: "conflict" }))
+          .process(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            throw new Error("upstream is down");
+          })
+          .to(noop()),
+      )
+      .build();
+    await t.startAndWaitReady();
+
+    const errors = await Promise.all(
+      [1, 2].map(() =>
+        t!.client.sendDirect("shared", {}).catch((error: unknown) => error),
+      ),
+    );
+
+    for (const error of errors) {
+      expect(refusedBy(error)?.reason).toBe("Busy.");
+      const behind = ((error as Error).cause as Error).cause;
+      expect(String(behind)).toContain("upstream is down");
+    }
+  });
 });

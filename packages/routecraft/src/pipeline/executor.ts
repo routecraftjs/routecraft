@@ -28,12 +28,8 @@ import {
   deferWasRaised,
   resumeFnFor,
 } from "../kernel/continuation/handles.ts";
-import { isDeferSignal, refused } from "../kernel/continuation/signal.ts";
-import {
-  misplacedOutcome,
-  withoutStrayOutcome,
-} from "../kernel/misplaced-outcome.ts";
-import { isOutcome } from "../kernel/outcome.ts";
+import { outcomeOfThrow, refused } from "../kernel/continuation/signal.ts";
+import { withoutStrayOutcome } from "../kernel/misplaced-outcome.ts";
 import {
   failureOf,
   isOwnDecision,
@@ -740,19 +736,7 @@ export async function runPipeline(
               await step.execute(entering, perStep),
             );
           } catch (err) {
-            if (isOwnDecision(err, entering.id)) {
-              outcome = refused(entering, err);
-            } else {
-              if (isOutcome(err)) {
-                throw misplacedOutcome(`The ${stepLabel} step`, err);
-              }
-              if (!isDeferSignal(err)) throw err;
-              outcome = {
-                kind: "defer",
-                exchange: entering,
-                request: err.ticket,
-              };
-            }
+            outcome = outcomeOfThrow(step, entering, err);
           }
           if (stepHooks) {
             if (

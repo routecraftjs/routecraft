@@ -81,6 +81,8 @@ function assertResponseDocs(options: HttpServerOptions): void {
 
 const DROPPING_OPERATIONS: ReadonlySet<OperationType> = new Set([
   OperationType.FILTER,
+  OperationType.SAMPLE,
+  OperationType.DEBOUNCE,
   OperationType.DEDUPE,
   OperationType.CHOICE,
 ]);

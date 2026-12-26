@@ -18,7 +18,12 @@ import {
 import { isDeferred, type Deferred } from "../kernel/continuation/deferred.ts";
 import { raisedHookRefusalOf } from "../kernel/hooks.ts";
 import type { RefusalKind } from "../kernel/outcome.ts";
-import { answerOf, refusedRouteOf } from "../kernel/run-refusal.ts";
+import {
+  answerOf,
+  bindDrop,
+  droppedRunOf,
+  refusedRouteOf,
+} from "../kernel/run-refusal.ts";
 import {
   callerRefusalOf,
   wireIssues,
@@ -181,12 +186,13 @@ export function resultOfCall(exchange: Exchange, called: string): unknown {
   const error = rcError("RC5031", undefined, {
     message: `${called} dropped the exchange instead of completing it; there is no result.`,
   });
-  DROPS.set(error, exchange);
+  bindDrop(
+    error,
+    { routeId: routeIdOf(exchange), exchangeId: exchange.id },
+    exchange,
+  );
   throw error;
 }
-
-/** The dropped exchange behind the error its caller was given. */
-const DROPS = new WeakMap<object, Exchange>();
 
 /**
  * How the run of `routeId` ended, when it was dropped and `error` is what its
@@ -199,10 +205,8 @@ export function dropOf(
   error: unknown,
   routeId: string,
 ): Extract<RunSettlement, { ending: "dropped" }> | undefined {
-  const exchange = error instanceof Error ? DROPS.get(error) : undefined;
-  if (exchange === undefined || routeIdOf(exchange) !== routeId) {
-    return undefined;
-  }
+  const exchange = droppedRunOf(error, routeId);
+  if (exchange === undefined) return undefined;
   const settled = settledWith(exchange);
   return settled.ending === "dropped" ? settled : undefined;
 }

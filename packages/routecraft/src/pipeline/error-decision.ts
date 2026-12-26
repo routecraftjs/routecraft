@@ -25,6 +25,7 @@ import {
   type RunKind,
 } from "../kernel/hooks.ts";
 import {
+  givenBy,
   isOutcome,
   prescribedBy,
   type EndingAnswer,
@@ -35,9 +36,9 @@ import { failedChildrenOf } from "../operations/aggregate.ts";
 import type { Adapter, Step } from "../types.ts";
 import type { ExecutorDeps } from "./executor.ts";
 import {
-  askHandler,
   dropForHandler,
   goOnWith,
+  handlerEvent,
   handlerRefusal,
   passesOn,
   reportAnswered,
@@ -126,12 +127,9 @@ async function askRouteHandler(
 ): Promise<ErrorDecision> {
   const { exchange, error, stepLabel } = failure;
   const asked = askedBy(deps, failure, error, "route");
-  deps.context.emit("route:error-handler:invoked", {
-    ...eventOf(asked),
-    scope: "route",
-  });
+  deps.context.emit("route:error-handler:invoked", handlerEvent(asked));
   try {
-    const result = await askHandler(() =>
+    const result = await givenBy(() =>
       handler(error, exchange, deps.buildForward(exchange)),
     );
     if (passesOn(result, error, exchange)) throw error;
@@ -146,9 +144,8 @@ async function askRouteHandler(
       context: "error handler",
     });
     deps.context.emit("route:error-handler:failed", {
-      ...eventOf(asked),
+      ...handlerEvent(asked),
       recoveryStrategy: "route-error-handler",
-      scope: "route",
     });
     return { kind: "unhandled", error: handlerError };
   }
@@ -235,15 +232,11 @@ async function askErrorHooks(
   for (const entry of slot?.decide ?? []) {
     const hook = entry.hook as ErrorHook;
     const asked = askedBy(deps, failure, error, "slot");
-    deps.context.emit("route:error-handler:invoked", {
-      ...eventOf(asked),
-      scope: "slot",
-    });
+    deps.context.emit("route:error-handler:invoked", handlerEvent(asked));
     try {
-      const result = await askHandler(() =>
-        hook.run(error, exchange, slot!.info),
-      );
-      if (passesOn(result, error, exchange)) continue;
+      const result = await givenBy(() => hook.run(error, exchange, slot!.info));
+      // The gate that stopped the run stays shut, whatever the route's handler threw since.
+      if (passesOn(result, failure.error, exchange)) continue;
       if (isOutcome(result) && result.outcome === "defer" && !hook.mayDefer) {
         throw rcError("RC1115", undefined, {
           message: `Error hook ${entry.id} answered outcome.defer() without declaring { mayDefer: true }. The declaration is what lets the application refuse to start without a deferral runtime; add it to the hook.`,
@@ -266,9 +259,8 @@ async function askErrorHooks(
         hookError.meta.message,
       );
       deps.context.emit("route:error-handler:failed", {
-        ...eventOf(asked),
+        ...handlerEvent(asked),
         recoveryStrategy: "error-slot-hook",
-        scope: "slot",
         hook: entry.id,
       });
     }
@@ -291,16 +283,6 @@ function askedBy(
     failedOperation: failure.stepLabel,
     correlationId: exchange.headers[HeadersKeys.CORRELATION_ID] as string,
     scope,
-  };
-}
-
-function eventOf(asked: HandlerAnswer) {
-  return {
-    routeId: asked.routeId,
-    exchangeId: asked.exchange.id,
-    correlationId: asked.correlationId,
-    originalError: asked.originalError,
-    failedOperation: asked.failedOperation,
   };
 }
 

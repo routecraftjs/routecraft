@@ -155,6 +155,7 @@ export function refusalFor(error: Error, exchangeId: string): Error {
     ? error
     : refusalError(refused, error.message, exchangeId, {
         answer: answerOf(error, refused.routeId),
+        cause: (error.cause as Error | undefined)?.cause,
       });
 }
 

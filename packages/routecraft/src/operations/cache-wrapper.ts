@@ -3,6 +3,9 @@ import { type Duration, parseDuration } from "../shared/duration.ts";
 import {
   type Exchange,
   DefaultExchange,
+  emitExchangeDropped,
+  endingOf,
+  getExchangeContext,
   isDropped,
   markDropped,
   principalOf,
@@ -436,7 +439,7 @@ export function assignCacheSites(route: RouteDefinition): {
  * own exchanges accordingly. Internal; never escapes the wrapper.
  */
 class CacheLoaderDrop extends Error {
-  constructor() {
+  constructor(readonly ending: ReturnType<typeof endingOf>) {
     super("routecraft.cache.drop");
     this.name = "CacheLoaderDrop";
   }
@@ -668,7 +671,7 @@ export function cacheStepRun(options: BoundCacheOptions): CacheStep {
               throw new CacheLoaderEnding(outcome);
             }
             if (outcome.kind === "drop" || isDropped(exchange)) {
-              throw new CacheLoaderDrop();
+              throw new CacheLoaderDrop(endingOf(exchange));
             }
             if (
               outcome.kind === "fanOut" ||
@@ -689,10 +692,18 @@ export function cacheStepRun(options: BoundCacheOptions): CacheStep {
         );
       } catch (err) {
         if (err instanceof CacheLoaderDrop) {
-          // Mark this exchange (it may be a waiter whose own inner never
-          // ran) so the template's empty-queue branch forwards a drop.
-          markDropped(exchange);
           run.emit("route:cache:miss", { ...scoped, key, dropped: true });
+          // The step announced the drop of the exchange it ran for; a waiter's is announced here.
+          if (ranInner) markDropped(exchange);
+          else {
+            emitExchangeDropped(getExchangeContext(exchange), {
+              routeId,
+              correlationId,
+              reason: err.ending?.reason ?? "dropped",
+              exchange,
+              answer: err.ending?.answer,
+            });
+          }
           return { kind: "drop" };
         }
         if (err instanceof CacheLoaderEnding) {

@@ -38,7 +38,7 @@ Outside in (position 1 wraps everything below):
 
 <Callout type="note" title="Position #4 (`input`) is a real chain step">
 
-`.input()` validation runs inside the chain at position #4: after auth and parse, before any resilience wrapper, `cacheCheck`, or user step. When the source attaches a parser, the validator runs inside the parse step (input validates the parsed body); otherwise it runs as a standalone synthetic `input` step. Either way a failure throws `RC5065` through the chain's catch boundary, so `.error()` can observe and recover it exactly like an `authorize` or `parse` rejection. An unrecovered failure takes the normal error path (`route:error`, `context:error`, `route:exchange:failed`); it is not a drop.
+`.input()` validation runs inside the chain at position #4: after auth and parse, before any resilience wrapper, `cacheCheck`, or user step. When the source attaches a parser, the validator runs inside the parse step (input validates the parsed body); otherwise it runs as a standalone synthetic `input` step. Either way a failure throws `RC5065` through the chain's catch boundary, so `.error()` hears it like an `authorize` rejection. A handler can answer it with an outcome, never with a value, because nothing behind the gate ran. Otherwise the run ends as `route:exchange:refused`; it is not a drop.
 
 </Callout>
 
@@ -146,12 +146,12 @@ A route-scope `.retry()` applies to execution two, so the steps after a `.defer(
 
 </Callout>
 
-Inside the continuation, step-scope wrappers work normally, and because a wrapper wraps the immediately following step, a nesting operation groups a whole block under one:
+Inside the continuation, step-scope wrappers work normally, on the step that follows them. Inside a `.choice()` they go in the branch:
 
 ```ts skip="fragment: a chain shown without its route"
 .defer({ input: Approval, ttl: '72h' })
-.retry({ maxAttempts: 3 })
 .choice(otherwise((b) => b
+  .retry({ maxAttempts: 3 })
   .transform(executePayout)
   .to(ledger())
 ))
