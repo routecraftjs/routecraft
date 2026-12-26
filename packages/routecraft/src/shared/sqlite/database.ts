@@ -250,9 +250,7 @@ export function needsRewrite(
  *
  * The version is read INSIDE the write transaction. Two processes starting
  * against one file would otherwise both read version 0, both try to create
- * the tables, and the loser fail on an existing table, which for a store
- * that falls back to memory means losing durability at exactly the moment
- * a deployment restarts.
+ * the tables, and the loser fail its start on an existing table.
  *
  * Before any of that, the file is checked to be this store's own; one that
  * is not, or that a newer build wrote, is refused.

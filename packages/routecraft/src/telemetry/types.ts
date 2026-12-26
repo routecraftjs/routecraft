@@ -128,8 +128,7 @@ export interface TelemetrySqliteOptions {
    * `snapshots` may be longer than `exchanges`. `false` keeps that kind
    * for good.
    *
-   * Removed text is no longer readable through Routecraft, but SQLite
-   * overwrites the space it held only when it needs it.
+   * Removed text is overwritten in the file; a backup keeps what it copied.
    *
    * Defaults to 30 days of exchanges and events, 14 days of log lines and
    * 7 days of snapshots.
