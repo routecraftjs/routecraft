@@ -243,7 +243,7 @@ describe("the ops event tail", () => {
 
   /**
    * @case The event tail closes when the credential that admitted it expires
-   * @preconditions events tier gated on a scope; the admitting principal expires one second out
+   * @preconditions events tier gated on a scope; the admitting principal expires one to two seconds out
    * @expectedResult The response body ends on its own, so the most disclosing surface does not serve on lapsed authority
    */
   test("the tail closes when its credential expires", async () => {
@@ -256,7 +256,8 @@ describe("the ops event tail", () => {
                 scheme: "apiKey",
                 subject: "watcher",
                 scopes: ["ops:events"],
-                expiresAt: Math.floor(Date.now() / 1000) + 1,
+                // Rounded down, it could lapse before the route checks it.
+                expiresAt: Math.ceil(Date.now() / 1000) + 1,
               }
             : null,
       }),
