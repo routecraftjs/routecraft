@@ -256,6 +256,7 @@ function createAgentRuntimePlugin(): Plugin {
                 },
                 deferrals: () => c.lookup(CONTINUATIONS),
                 continuations: c.continuations,
+                hasRoute: (routeId) => c.routes.get(routeId) !== undefined,
                 trackTask: (task, route) =>
                   c.execution.trackTask(
                     task,

@@ -183,15 +183,16 @@ export async function applyOutputStage(
     },
     exchange,
   );
+  const ended = endedBy(run, result);
   const decision = await decideError(deps, {
     exchange,
+    ends: ended,
     error,
     stepLabel: "output",
     pendingSourceParse: false,
     admitted: true,
     accept: validate,
   });
-  const ended = endedBy(run, result);
   const duration = elapsed();
   switch (decision.kind) {
     case "recovered":

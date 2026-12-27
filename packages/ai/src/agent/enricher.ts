@@ -57,6 +57,7 @@ import {
   sessionSystemBlock,
   type AgentSessionKey,
   type AgentSessionDeferral,
+  type AgentSessionRecordRef,
   type AgentSessionOverrides,
   type AgentSessionDeferralMarker,
   type AgentTurnExecutor,
@@ -417,6 +418,7 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
         routeId !== undefined
           ? async (
               announce: (deferral: AgentSessionDeferral) => Promise<void>,
+              record: AgentSessionRecordRef,
             ): Promise<AgentSessionDeferral> => {
               const { deferralId } = await handle.aside({
                 stepState: (id): AgentSessionDeferralMarker => ({
@@ -424,6 +426,7 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
                   agent: agentIdentity,
                   session: sessionKey,
                   deferralId: id,
+                  ...(record.id !== undefined ? { record: record.id } : {}),
                 }),
                 announce: (id) => announce({ deferralId: id, routeId }),
               });
@@ -434,6 +437,7 @@ export class AgentEnricherAdapter<T = unknown> implements Enricher<
         key: sessionKey,
         agent: agentIdentity,
         exchange,
+        step: this,
         by: caller?.subject ?? null,
         ...(revivedDeferral === undefined ? { message: user } : {}),
         ...(defer !== undefined ? { defer } : {}),

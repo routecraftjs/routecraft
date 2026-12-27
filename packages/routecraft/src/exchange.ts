@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { INTERNALS_KEY, BRAND, setBrand, setInternals } from "./brand.ts";
+import { runOf } from "./shared/run-of.ts";
 // `import type` (not `import { type }`): under verbatimModuleSyntax the
 // braced form keeps a runtime side-effect import, which closes the module
 // cycle exchange -> context -> route -> wrapper -> exchange and leaves
@@ -574,6 +575,13 @@ type ExchangeInternals = {
    * @internal
    */
   ending?: RunEnding;
+  /**
+   * The run this exchange was derived from, on a split child or a clone. A
+   * retried route derives new ones each time, and they still belong to it.
+   *
+   * @internal
+   */
+  origin?: object;
 };
 
 /**
@@ -669,6 +677,17 @@ export function routeIdOf(exchange: Exchange): string {
 export function setExchangeRoute(exchange: Exchange, route: Route): void {
   const internals = internalsOf(exchange);
   if (internals) internals.route = route;
+}
+
+/**
+ * Record that `child` was derived within the run of `parent`; see
+ * {@link runOf}.
+ *
+ * @internal
+ */
+export function setExchangeOrigin(child: Exchange, parent: Exchange): void {
+  const internals = internalsOf(child);
+  if (internals) internals.origin = runOf(parent);
 }
 
 /**
@@ -774,6 +793,7 @@ export function cloneExchange<T>(
     },
   });
   if (route) setExchangeRoute(clone, route);
+  setExchangeOrigin(clone, exchange);
   lineageOf(context).attach(
     clone.id,
     route?.definition.id ?? (exchange.headers[HeadersKeys.ROUTE_ID] as string),

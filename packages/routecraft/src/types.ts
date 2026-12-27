@@ -912,10 +912,11 @@ export interface EventDetailsMap {
   /**
    * A deferral stopped being resumable because it was denied: the route
    * changed under it so the stored approval no longer authorizes what would
-   * run, or the run that parked it was cancelled or failed to notify anyone.
-   * Fires at most once per denial, in the process that wrote it, right
-   * after the write: a process that dies between the two leaves a denied
-   * record nothing announces. A replay of the token afterwards reads
+   * run, the run that parked it was cancelled or failed to notify anyone, or
+   * the agent session that asked for it was removed. Fires at most once per
+   * denial, in the process that wrote it and after the write; for a removed
+   * session once the session is gone, or once its removal gave up. A process
+   * that dies between the two leaves a denied record nothing announces. A replay of the token afterwards reads
    * `RC5050` and emits nothing.
    */
   "route:exchange:denied": ExchangeLifecycle & {

@@ -1198,15 +1198,15 @@ describe("chain hooks", () => {
 
   /**
    * @case An exit hook, or the route's .output(), fails after a split that nothing joined
-   * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws or an output schema that refuses the body
-   * @expectedResult The failure is reported once, on the exchange the run started with; the two items stay completed
+   * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws, an output schema that refuses the body, or that schema with a handler that drops
+   * @expectedResult The run ends once, on the exchange it started with; the two items stay completed
    */
-  test.each(["exit", "output"])(
-    "a failing %s after an open split fails the run's own exchange",
+  test.each(["exit", "output", "dropped output"])(
+    "a failing %s after an open split ends the run's own exchange",
     async (which) => {
       const started: string[] = [];
       const completed: string[] = [];
-      const failed: string[] = [];
+      const ended: string[] = [];
       t = await testContext()
         .with({
           plugins: [
@@ -1223,7 +1223,10 @@ describe("chain hooks", () => {
         .routes([
           craft()
             .id("work")
-            .output({ body: which === "output" ? z.number() : z.string() })
+            .error(() =>
+              which === "dropped output" ? outcome.drop("no use") : undefined,
+            )
+            .output({ body: which === "exit" ? z.string() : z.number() })
             .from(direct())
             .split(() => ["a", "b"])
             .to(noop()),
@@ -1235,16 +1238,21 @@ describe("chain hooks", () => {
       t.ctx.on("route:exchange:completed", ({ details }) => {
         completed.push(details.exchangeId);
       });
-      t.ctx.on("route:exchange:failed", ({ details }) => {
-        failed.push(details.exchangeId);
-      });
+      for (const event of [
+        "route:exchange:failed",
+        "route:exchange:dropped",
+      ] as const) {
+        t.ctx.on(event, ({ details }) => {
+          ended.push(details.exchangeId);
+        });
+      }
       await t.startAndWaitReady();
       await t.client.sendDirect("work", {}).catch(() => undefined);
 
       const [run, ...items] = started;
       expect(items).toHaveLength(2);
       expect(completed).toEqual(items);
-      expect(failed).toEqual([run!]);
+      expect(ended).toEqual([run!]);
     },
   );
 

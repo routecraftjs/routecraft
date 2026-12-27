@@ -1045,6 +1045,16 @@ export interface DeferralStore {
    */
   purgeSettled(before: Date): Promise<number>;
 
+  /**
+   * Delete one settled deferral, and answer whether this call removed it.
+   *
+   * `false` for a waiting record, claimed or not, and for an unknown id, and
+   * neither is an error: a waiting record is somebody's live approval, so it
+   * is settled first and removed after. Everything the record held goes with
+   * it, on disk too for a backend that keeps files.
+   */
+  remove(id: string): Promise<boolean>;
+
   /** Release backend resources. Idempotent. */
   close(): Promise<void>;
 }

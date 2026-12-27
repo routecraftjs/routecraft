@@ -331,7 +331,7 @@ export async function dispatchBackground<TIn>(
   const handle = `${routeId}:${dispatchId}`;
   const startedAt = new Date();
   const by = hctx.principal?.subject ?? null;
-  await runtime.startBackground(key, session.agent, {
+  const record = await runtime.startBackground(key, {
     handle,
     tool: toolName,
     startedAt: startedAt.toISOString(),
@@ -341,6 +341,9 @@ export async function dispatchBackground<TIn>(
     ...dispatchHeaders(hctx),
     [AgentHeadersKeys.BACKGROUND_HANDLE]: handle,
     [AgentHeadersKeys.BACKGROUND_SESSION]: key,
+    ...(record.id !== undefined
+      ? { [AgentHeadersKeys.BACKGROUND_RECORD]: record.id }
+      : {}),
   } as ExchangeHeaders;
   const about = { agent: session.agent, session: key, handle, tool: toolName };
   const report = (work: Promise<unknown>): void => runtime.track(work, about);

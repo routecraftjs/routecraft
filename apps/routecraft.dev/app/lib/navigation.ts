@@ -81,6 +81,7 @@ export const navigation = [
         title: 'Composing capabilities',
         href: '/docs/advanced/composing-capabilities',
       },
+      { title: 'Deleting data', href: '/docs/advanced/deleting-data' },
       {
         title: 'Serve a web app',
         href: '/docs/advanced/serve-a-web-app',

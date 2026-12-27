@@ -279,6 +279,7 @@ function acmeStore(): DeferralStore {
     listByDeadline: (...args) => rows.listByDeadline(...args),
     pending: () => rows.pending(),
     purgeSettled: (...args) => rows.purgeSettled(...args),
+    remove: (...args) => rows.remove(...args),
     replaceStepState: (...args) => rows.replaceStepState(...args),
     close: () => rows.close(),
   };

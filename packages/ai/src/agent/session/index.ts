@@ -32,6 +32,7 @@ export type {
   AgentSessionDeferralMarker,
   AgentSessionOverrides,
   AgentSessionRecord,
+  AgentSessionRecordRef,
   AgentSessionScope,
   AgentSessionSummary,
   ReidentifyHook,

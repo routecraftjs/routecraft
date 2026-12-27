@@ -182,6 +182,13 @@ export interface AgentSessionRecord {
    * rather than as a provider refusing a message part one turn later.
    */
   readonly version: typeof SESSION_RECORD_VERSION;
+  /**
+   * Names this record apart from any other the same session id has had, so
+   * a write meant for a removed conversation never lands on the one opened
+   * after it. Set when the record is created and never added later: a
+   * record written before it existed has none, and is told apart by that.
+   */
+  readonly id?: string;
   readonly agent: string;
   readonly session: string;
   /**
@@ -235,6 +242,16 @@ export interface AgentSessionRecord {
   readonly updatedAt: string;
 }
 
+/**
+ * Which record of a session something belongs to: {@link AgentSessionRecord.id},
+ * where no id means a record written before records had one.
+ *
+ * @internal
+ */
+export interface AgentSessionRecordRef {
+  readonly id?: string | undefined;
+}
+
 /** Where a session's stored continuation is. */
 export interface AgentSessionDeferral {
   readonly deferralId: string;
@@ -254,6 +271,8 @@ export interface AgentSessionDeferralMarker {
   readonly agent: string;
   readonly session: string;
   readonly deferralId: string;
+  /** The {@link AgentSessionRecord.id} of the record the turn ran on. */
+  readonly record?: string;
 }
 
 /** @internal */
@@ -268,7 +287,8 @@ export function isSessionDeferralMarker(
     marker.kind === "agent-session-deferral" &&
     typeof marker.agent === "string" &&
     typeof marker.session === "string" &&
-    typeof marker.deferralId === "string"
+    typeof marker.deferralId === "string" &&
+    (marker.record === undefined || typeof marker.record === "string")
   );
 }
 

@@ -67,6 +67,8 @@ export type ErrorDecision =
 /** A failure waiting for a decision. */
 export interface PendingFailure {
   readonly exchange: Exchange;
+  /** The exchange a drop ends, when it is not `exchange`: see `endedBy`. */
+  readonly ends?: Exchange;
   readonly error: RoutecraftError;
   /** Label of the operation that failed. */
   readonly stepLabel: string;
@@ -318,7 +320,7 @@ async function applyAnswer(
   }
   switch (result.outcome) {
     case "drop":
-      dropForHandler(asked, result, deps.route);
+      dropForHandler(asked, result, deps.route, failure.ends);
       return { kind: "dropped" };
     case "refuse":
       reportAnswered(asked, "refuse");

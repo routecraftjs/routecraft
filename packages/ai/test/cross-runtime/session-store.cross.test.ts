@@ -162,6 +162,7 @@ describe("agent session store (cross-runtime)", () => {
     const older = new Database(path);
     older.exec("PRAGMA secure_delete = OFF");
     older.exec("DELETE FROM agent_sessions");
+    older.exec("DROP TABLE issued_version");
     older.exec("PRAGMA user_version = 2");
     older.close();
     expect(hits()).toBeGreaterThan(0);

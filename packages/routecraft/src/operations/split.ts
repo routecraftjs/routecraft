@@ -17,6 +17,7 @@ import {
   HeadersKeys,
   splitHierarchyOf,
   DefaultExchange,
+  setExchangeOrigin,
   setExchangeRoute,
 } from "../exchange.ts";
 import { operationEventScope } from "./event-scope.ts";
@@ -247,6 +248,7 @@ export class SplitStep<T = unknown, R = unknown> implements Step<
       if (route) {
         setExchangeRoute(postProcessedExchange, route as Route);
       }
+      setExchangeOrigin(postProcessedExchange, exchange);
       lineageOf(context).attach(postProcessedExchange.id, routeId, exchange.id);
 
       const adapterLabel = getAdapterLabel(this.adapter);

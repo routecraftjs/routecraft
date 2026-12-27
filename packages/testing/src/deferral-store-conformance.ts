@@ -1334,6 +1334,46 @@ export function deferralStoreConformance(
     });
 
     /**
+     * @case One settled record is deleted by id
+     * @preconditions Two settled records
+     * @expectedResult The named one is gone and the other stays; removing it
+     *   a second time answers false
+     */
+    test("remove deletes one settled record", async () => {
+      store = await open();
+      for (const id of ["gone", "kept"]) {
+        await store.create(record({ id }));
+        await store.markDenied(id, await claimOn(store, id), "cancelled");
+      }
+
+      expect(await store.remove("gone")).toBe(true);
+
+      expect(await store.get("gone")).toBeUndefined();
+      expect(await store.get("kept")).toBeDefined();
+      expect(await store.remove("gone")).toBe(false);
+    });
+
+    /**
+     * @case A waiting record cannot be deleted, claimed or not
+     * @preconditions One waiting record, one waiting record whose delivery is
+     *   claimed, and an id the store never saw
+     * @expectedResult All three answer false and both records stay
+     */
+    test("remove refuses a waiting record and an unknown id", async () => {
+      store = await open();
+      await store.create(record({ id: "waiting" }));
+      await store.create(record({ id: "claimed" }));
+      await claimOn(store, "claimed");
+
+      expect(await store.remove("waiting")).toBe(false);
+      expect(await store.remove("claimed")).toBe(false);
+      expect(await store.remove("never-seen")).toBe(false);
+
+      expect((await store.get("waiting"))?.state).toBe("waiting");
+      expect((await store.get("claimed"))?.state).toBe("waiting");
+    });
+
+    /**
      * @case Retention is measured from settlement, not from the deferral
      * @preconditions A record deferred long before the cutoff that settled
      *   after it (the day-89 shape: deferred for months, resolved recently)

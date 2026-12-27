@@ -36,6 +36,12 @@ export class BoundedMap<K, V> {
     this.trimUnpinned();
   }
 
+  /** Forget the entry, pinned or not. */
+  delete(key: K): void {
+    this.entries.delete(key);
+    this.pinned.delete(key);
+  }
+
   /** Keep the entry through evictions until {@link unpin}. */
   pin(key: K): void {
     if (this.entries.has(key)) this.pinned.add(key);

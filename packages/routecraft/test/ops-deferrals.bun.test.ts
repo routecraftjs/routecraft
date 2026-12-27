@@ -333,6 +333,7 @@ class StoreWithoutList implements Omit<DeferralStore, "list"> {
   ) => this.#inner.resumedWithoutContinuation(...args);
   purgeSettled = (...args: Parameters<DeferralStore["purgeSettled"]>) =>
     this.#inner.purgeSettled(...args);
+  remove = (id: string) => this.#inner.remove(id);
   close = () => this.#inner.close();
 }
 

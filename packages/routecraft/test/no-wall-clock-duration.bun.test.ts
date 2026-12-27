@@ -35,6 +35,8 @@ describe("the no-wall-clock-duration lint rule", () => {
       "f(Date.now() + ttl)",
       "const start = performance.now(); f(performance.now() - start)",
       "let last = 0; f(index - last)",
+      "const now = now.getTime(); f(now - start)",
+      "const a = b, b = a; f(a - start)",
     ]) {
       expect([code, reports(code)]).toEqual([code, 0]);
     }

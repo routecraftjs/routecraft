@@ -72,13 +72,16 @@ export default {
       return undefined;
     };
     /** Read directly, through a `const` that holds a reading, or as the number of either. */
-    const isNow = (node) => {
+    const isNow = (node, seen = new Set()) => {
+      // `const now = now` parses, and would go round for ever.
+      if (seen.has(node)) return false;
+      seen.add(node);
       if (isReading(node)) return true;
       if (isCallOf(node, ["getTime", "valueOf"])) {
-        return isNow(node.callee.object);
+        return isNow(node.callee.object, seen);
       }
       const init = node.type === "Identifier" ? initOf(node) : undefined;
-      return init != null && isNow(init);
+      return init != null && isNow(init, seen);
     };
     /** The current time, or a point set from it such as `Date.now() + wait`. */
     const isFromNow = (node) => {
