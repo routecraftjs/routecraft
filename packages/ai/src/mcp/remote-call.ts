@@ -9,6 +9,7 @@ import {
   type Exchange,
   type Principal,
 } from "@routecraft/routecraft";
+import { startTimer } from "@routecraft/routecraft/internal";
 import type { McpRemoteCall, McpRemoteCallSettlement } from "../errors.ts";
 import { McpHeadersKeys } from "./types.ts";
 
@@ -37,13 +38,13 @@ export async function recordRemoteCall<T>(
     readonly rejected: (error: unknown) => McpRemoteCallSettlement;
   },
 ): Promise<T> {
-  const started = performance.now();
+  const elapsed = startTimer();
   context.emit("plugin:mcp:remote:requested", call);
   const settle = (settlement: McpRemoteCallSettlement): void => {
     context.emit("plugin:mcp:remote:settled", {
       ...call,
       ...settlement,
-      durationMs: Math.round(performance.now() - started),
+      durationMs: elapsed(),
     });
   };
   let result: T;

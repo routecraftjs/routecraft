@@ -198,7 +198,7 @@ The user-facing contract (copy-on-write via a plain object spread, the framework
 
 - Steps must construct new exchanges via `new DefaultExchange(...)` or `DefaultExchange.rewrap(prev, partial)`. Direct mutation of `exchange.body` or `exchange.headers[...]` will fail to compile and throw at runtime.
 - Drop signalling uses `markDropped(exchange)` / `isDropped(exchange)`, not a header flag. Frozen headers cannot accept the legacy `"routecraft.dropped"` write.
-- Child start timestamps used for telemetry are stored on the exchange's internals via `setStartedAt` / `getStartedAt`, which survive `rewrap` because internals are shared between `prev` and `next`.
+- A split child's running timer is stored on the exchange's internals via `setElapsedTimer` / `elapsedOf`, which survive `rewrap` because internals are shared between `prev` and `next`.
 
 ### Engine cost
 

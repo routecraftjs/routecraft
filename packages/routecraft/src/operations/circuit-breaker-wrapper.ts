@@ -247,7 +247,7 @@ export class CircuitBreakerMachine {
         this.#state = "half-open";
         hooks.onHalfOpen();
       } else {
-        const retryAfterMs = this.#options.cooldownMs - elapsed;
+        const retryAfterMs = Math.ceil(this.#options.cooldownMs - elapsed);
         hooks.onRejected("open", retryAfterMs);
         return { admitted: false, state: "open", retryAfterMs };
       }

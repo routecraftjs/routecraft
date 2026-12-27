@@ -18,7 +18,7 @@ import { isThenable } from "../shared/thenable.ts";
 import type { Route } from "../route.ts";
 import { announceFailure, decideError, logDecision } from "./error-decision.ts";
 import type { ExecutorDeps } from "./executor.ts";
-import { hasCompleted, type RunResult } from "./run-result.ts";
+import { endedBy, hasCompleted, type RunResult } from "./run-result.ts";
 
 /**
  * Dependencies the validation helpers need from the owning route. Passed
@@ -156,6 +156,7 @@ export async function validateAgainst<S extends StandardSchemaV1>(
  */
 export async function applyOutputStage(
   deps: ExecutorDeps,
+  run: Exchange,
   schemas: { body?: StandardSchemaV1; headers?: StandardSchemaV1 } | undefined,
   result: RunResult,
   elapsed: () => number,
@@ -190,6 +191,7 @@ export async function applyOutputStage(
     admitted: true,
     accept: validate,
   });
+  const ended = endedBy(run, result);
   const duration = elapsed();
   switch (decision.kind) {
     case "recovered":
@@ -201,13 +203,13 @@ export async function applyOutputStage(
       emitExchangeRefused(
         deps.context,
         deps.routeId,
-        exchange,
+        ended,
         duration,
         decision.error,
       );
       return { ...result, refused: true, error: decision.error };
     case "failed":
-      announceFailure(deps, exchange, decision.error, duration);
+      announceFailure(deps, ended, decision.error, duration);
       return {
         ...result,
         failed: true,
@@ -218,7 +220,7 @@ export async function applyOutputStage(
       if (decision.error === error) {
         logDecision(exchange, error, { operation: "output" });
       }
-      announceFailure(deps, exchange, decision.error, duration, error);
+      announceFailure(deps, ended, decision.error, duration, error);
       return { ...result, failed: true, error: decision.error };
   }
 }

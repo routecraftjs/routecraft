@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, type TestContext } from "@routecraft/testing";
+import { z } from "zod";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
   ContextBuilder,
@@ -1194,6 +1195,58 @@ describe("chain hooks", () => {
     expect(failed).toHaveLength(1);
     expect(failed[0]).toBeGreaterThanOrEqual(15);
   });
+
+  /**
+   * @case An exit hook, or the route's .output(), fails after a split that nothing joined
+   * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws or an output schema that refuses the body
+   * @expectedResult The failure is reported once, on the exchange the run started with; the two items stay completed
+   */
+  test.each(["exit", "output"])(
+    "a failing %s after an open split fails the run's own exchange",
+    async (which) => {
+      const started: string[] = [];
+      const completed: string[] = [];
+      const failed: string[] = [];
+      t = await testContext()
+        .with({
+          plugins: [
+            plugin("test.audit", {
+              exit: {
+                phase: "observe",
+                run() {
+                  if (which === "exit") throw new Error("audit sink is down");
+                },
+              },
+            }),
+          ],
+        })
+        .routes([
+          craft()
+            .id("work")
+            .output({ body: which === "output" ? z.number() : z.string() })
+            .from(direct())
+            .split(() => ["a", "b"])
+            .to(noop()),
+        ])
+        .build();
+      t.ctx.on("route:exchange:started", ({ details }) => {
+        started.push(details.exchangeId);
+      });
+      t.ctx.on("route:exchange:completed", ({ details }) => {
+        completed.push(details.exchangeId);
+      });
+      t.ctx.on("route:exchange:failed", ({ details }) => {
+        failed.push(details.exchangeId);
+      });
+      await t.startAndWaitReady();
+      await t.client.sendDirect("work", {}).catch(() => undefined);
+
+      const [run, ...items] = started;
+      expect(items).toHaveLength(2);
+      expect(completed).toEqual(items);
+      expect(failed).toEqual([run!]);
+    },
+  );
 
   /**
    * @case A plugin declares a point, its step invokes it, and another plugin's hook there mutates

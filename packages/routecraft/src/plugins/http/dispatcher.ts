@@ -10,6 +10,7 @@ import {
 import { callerRefusalResponse } from "./caller-refusal.ts";
 import { settlementOf, type RunSettlement } from "../../pipeline/settlement.ts";
 import { anySignal } from "../../shared/abort.ts";
+import { startTimer } from "../../shared/timer.ts";
 import { defaultLogger, type Logger } from "../../logger";
 import { type ExchangeHeaders, HeadersKeys } from "../../exchange";
 import { isRoutecraftError, rcCodeOf } from "../../brand";
@@ -212,7 +213,7 @@ export function createDispatcher(
     request: DispatchRequest,
   ): Promise<Response> {
     const { authenticate, claimStreamingSlot, peerAddress } = request;
-    const started = performance.now();
+    const elapsed = startTimer();
     const url = new URL(req.url);
     const method = req.method.toUpperCase() as HttpMethod;
     const reported = request.reportAs ?? method;
@@ -318,7 +319,7 @@ export function createDispatcher(
           method: reported,
           path: pathname,
           status: 405,
-          durationMs: ms(started),
+          durationMs: elapsed(),
         });
         return response;
       }
@@ -330,7 +331,7 @@ export function createDispatcher(
         method: reported,
         path: pathname,
         status: 404,
-        durationMs: ms(started),
+        durationMs: elapsed(),
       });
       return response;
     }
@@ -373,7 +374,7 @@ export function createDispatcher(
           method: reported,
           path: entry.matcher.pattern,
           status: response.status,
-          durationMs: ms(started),
+          durationMs: elapsed(),
           routeId: entry.routeId,
         });
         return response;
@@ -390,7 +391,7 @@ export function createDispatcher(
           method: reported,
           path: entry.matcher.pattern,
           status: response.status,
-          durationMs: ms(started),
+          durationMs: elapsed(),
           routeId: entry.routeId,
         });
         return response;
@@ -449,7 +450,7 @@ export function createDispatcher(
           method: reported,
           path: entry.matcher.pattern,
           status: err.httpStatus,
-          durationMs: ms(started),
+          durationMs: elapsed(),
           routeId: entry.routeId,
         });
         return response;
@@ -467,7 +468,7 @@ export function createDispatcher(
         method: reported,
         path: entry.matcher.pattern,
         status,
-        durationMs: ms(started),
+        durationMs: elapsed(),
         routeId: entry.routeId,
       });
       return response;
@@ -584,7 +585,7 @@ export function createDispatcher(
           method: reported,
           path: entry.matcher.pattern,
           status: 503,
-          durationMs: ms(started),
+          durationMs: elapsed(),
           routeId: entry.routeId,
         });
         return response;
@@ -634,7 +635,7 @@ export function createDispatcher(
             method: reported,
             path: entry.matcher.pattern,
             status: plan.status,
-            durationMs: ms(started),
+            durationMs: elapsed(),
             routeId: entry.routeId,
             principal: principal ? { subject: principal.subject } : undefined,
             ...(error !== undefined
@@ -668,7 +669,7 @@ export function createDispatcher(
             method: reported,
             path: entry.matcher.pattern,
             status: 503,
-            durationMs: ms(started),
+            durationMs: elapsed(),
             routeId: entry.routeId,
           });
           return response;
@@ -732,7 +733,7 @@ export function createDispatcher(
             method: reported,
             path: entry.matcher.pattern,
             status: response.status,
-            durationMs: ms(started),
+            durationMs: elapsed(),
             routeId: entry.routeId,
             principal: principal ? { subject: principal.subject } : undefined,
           });
@@ -763,7 +764,7 @@ export function createDispatcher(
         method: reported,
         path: entry.matcher.pattern,
         status: response.status,
-        durationMs: ms(started),
+        durationMs: elapsed(),
         routeId: entry.routeId,
         principal: principal ? { subject: principal.subject } : undefined,
       });
@@ -830,7 +831,7 @@ export function createDispatcher(
           method: reported,
           path: entry.matcher.pattern,
           status: refused.status,
-          durationMs: ms(started),
+          durationMs: elapsed(),
           routeId: entry.routeId,
           principal: principal ? { subject: principal.subject } : undefined,
         });
@@ -847,7 +848,7 @@ export function createDispatcher(
           method: reported,
           path: entry.matcher.pattern,
           status: 400,
-          durationMs: ms(started),
+          durationMs: elapsed(),
           routeId: entry.routeId,
           principal: principal ? { subject: principal.subject } : undefined,
         });
@@ -872,7 +873,7 @@ export function createDispatcher(
         method: reported,
         path: entry.matcher.pattern,
         status: 500,
-        durationMs: ms(started),
+        durationMs: elapsed(),
         routeId: entry.routeId,
       });
       return response;
@@ -989,10 +990,6 @@ function emitCompleted(
       // never let listener exceptions propagate into the request path
     }
   }
-}
-
-function ms(started: number): number {
-  return Math.round(performance.now() - started);
 }
 
 /** A streaming body, with the status and headers its response carries. */

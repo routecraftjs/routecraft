@@ -1427,6 +1427,7 @@ export class DefaultRoute implements Route {
     ).then(async (piped) => {
       const shaped = await applyExitSlot(
         this.executorDeps(),
+        exchange,
         piped,
         "normal",
         "beforeOutput",
@@ -1434,8 +1435,10 @@ export class DefaultRoute implements Route {
       );
       const finalResult = await applyExitSlot(
         this.executorDeps(),
+        exchange,
         await applyOutputStage(
           this.executorDeps(),
+          exchange,
           this.definition.discovery?.output,
           shaped,
           elapsed,

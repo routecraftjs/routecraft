@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -42,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setSystemTime();
   reader?.close();
   reader = undefined;
   conn?.close();
@@ -436,6 +444,52 @@ describe("exchange row through the running plugin", () => {
         (s) => s.index === row!.errorStep && s.attempt === row!.errorAttempt,
       );
     expect(failed?.outcome).toBe("failed");
+  });
+
+  /**
+   * @case The system clock is set an hour back in a run that then parks, and in a step that then throws
+   * @preconditions A step that sets the clock before a real .defer(), and a step that sets it and throws
+   * @expectedResult The parked row and the failed step store a duration of 0, never a negative one
+   */
+  test("never stores a negative duration", async () => {
+    const setBack = () => void setSystemTime(new Date(Date.now() - 3_600_000));
+    t = await testContext()
+      .with({
+        deferral: {},
+        plugins: [
+          telemetryPlugin({ sqlite: { dbPath, eventFlushInterval: 20 } }),
+        ],
+      })
+      .routes([
+        craft()
+          .id("parks")
+          .from(direct())
+          .tap(setBack)
+          .defer({ input: Approval, ttl: "1h" })
+          .to(noop()),
+        craft()
+          .id("throws")
+          .from(direct())
+          .process(() => {
+            setBack();
+            throw new Error("down");
+          }),
+      ])
+      .build();
+    await t.startAndWaitReady();
+    await t.client.sendDirect("throws", "work").catch(() => undefined);
+    setSystemTime();
+    await t.client.sendDirect("parks", "work");
+    await t.stop();
+    t = undefined;
+
+    reader = await openTelemetryReader({ dbPath });
+    const [parked] = reader.exchanges({ routeId: "parks" }).items;
+    expect(parked).toMatchObject({ status: "deferred", durationMs: 0 });
+    const [threw] = reader.exchanges({ routeId: "throws" }).items;
+    expect(reader.steps(threw!.id, threw!.contextId)).toMatchObject([
+      { outcome: "failed", durationMs: 0 },
+    ]);
   });
 });
 

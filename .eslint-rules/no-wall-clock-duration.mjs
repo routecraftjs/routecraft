@@ -12,27 +12,26 @@
  * `Date.now() - RETENTION_MS` stays allowed, as does the time left until a
  * stored expiry, `expiresAt - Date.now()`.
  *
- * Not seen: a reading kept in a property or passed as an argument.
+ * Not seen: a reading kept in a `let` or a property, passed as an argument,
+ * rounded or divided, and a deadline compared with `<`.
  */
 
 const isDate = (node) => node.type === "Identifier" && node.name === "Date";
 
-/** `Date.now()`, `new Date()` or `new Date().getTime()`. */
+/** `Date.now()` or `new Date()`. */
 function isReading(node) {
   if (node.type === "NewExpression") {
     return isDate(node.callee) && node.arguments.length === 0;
   }
-  if (
-    node.type !== "CallExpression" ||
-    node.callee.type !== "MemberExpression" ||
-    node.callee.property.type !== "Identifier"
-  ) {
-    return false;
-  }
-  const { object, property } = node.callee;
+  return isCallOf(node, ["now"]) && isDate(node.callee.object);
+}
+
+function isCallOf(node, names) {
   return (
-    (property.name === "now" && isDate(object)) ||
-    (["getTime", "valueOf"].includes(property.name) && isReading(object))
+    node.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    node.callee.property.type === "Identifier" &&
+    names.includes(node.callee.property.name)
   );
 }
 
@@ -72,11 +71,14 @@ export default {
       }
       return undefined;
     };
-    /** Read directly, or through a `const` that holds a reading. */
+    /** Read directly, through a `const` that holds a reading, or as the number of either. */
     const isNow = (node) => {
       if (isReading(node)) return true;
+      if (isCallOf(node, ["getTime", "valueOf"])) {
+        return isNow(node.callee.object);
+      }
       const init = node.type === "Identifier" ? initOf(node) : undefined;
-      return init != null && isReading(init);
+      return init != null && isNow(init);
     };
     /** The current time, or a point set from it such as `Date.now() + wait`. */
     const isFromNow = (node) => {

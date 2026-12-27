@@ -45,7 +45,7 @@ export class TimerSourceAdapter implements Source<undefined> {
           }
 
           // Calculate waiting time until scheduled execution
-          let waitTime = scheduledTime - performance.now();
+          let waitTime = Math.ceil(scheduledTime - performance.now());
           if (waitTime < 0) {
             waitTime = 0;
           }

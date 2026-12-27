@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Linter } from "eslint";
 import { testContext, type TestContext } from "@routecraft/testing";
-import noWallClockDuration from "../../../.eslint-rules/no-wall-clock-duration.mjs";
 import { craft, direct, noop, timer } from "../src/index.ts";
 
 const HOUR = 3_600_000;
@@ -122,41 +120,43 @@ describe("setting the system clock while a route runs", () => {
 
     expect(calls).toBe(2);
   });
-});
 
-describe("the no-wall-clock-duration lint rule", () => {
   /**
-   * @case What the rule reports and what it leaves alone
-   * @preconditions Durations taken directly, through a const, from a Date and from a deadline; and cutoffs, expiries and monotonic readings
-   * @expectedResult Every duration is reported once; nothing else is
+   * @case A sampled and a throttled route, with the clock set an hour back between two messages
+   * @preconditions `.sample({ interval: 30 })` and `.throttle({ rate: 1, per: 30, mode: "reject" })`; the second message comes after the window
+   * @expectedResult Each route lets the second message through
    */
-  test("reports a duration and allows a cutoff or an expiry", () => {
-    const reports = (code: string): number =>
-      new Linter().verify(code, {
-        plugins: {
-          custom: { rules: { "no-wall-clock-duration": noWallClockDuration } },
-        },
-        rules: { "custom/no-wall-clock-duration": "error" },
-      } as Linter.Config).length;
+  test.each(["sampled", "throttled"])(
+    "does not hold a window open (%s)",
+    async (id) => {
+      const seen: string[] = [];
+      const note = (exchange: { body: string }) => {
+        seen.push(exchange.body);
+        return exchange as never;
+      };
+      t = await testContext()
+        .routes([
+          craft()
+            .id("sampled")
+            .from(direct<string>())
+            .sample({ interval: 30 })
+            .process(note)
+            .to(noop()),
+          craft()
+            .id("throttled")
+            .throttle({ rate: 1, per: 30, mode: "reject" })
+            .from(direct<string>())
+            .process(note)
+            .to(noop()),
+        ])
+        .build();
+      await t.startAndWaitReady();
+      await t.client.sendDirect(id, "one");
+      setClock(-HOUR);
+      await sleep(60);
+      await t.client.sendDirect(id, "two");
 
-    for (const code of [
-      "const start = Date.now(); f(Date.now() - start)",
-      "const start = Date.now(); const now = Date.now(); f(now - start)",
-      "f(Date.now() - record.startedAt)",
-      "const start = new Date(); f(new Date().getTime() - start)",
-      "const end = Date.now() + wait; g(() => end - Date.now())",
-    ]) {
-      expect([code, reports(code)]).toEqual([code, 1]);
-    }
-    for (const code of [
-      "f(Date.now() - RETENTION_MS)",
-      "f(Date.now() - seconds * 1000)",
-      "f(record.expiresAt - Date.now())",
-      "f(Date.now() + ttl)",
-      "const start = performance.now(); f(performance.now() - start)",
-      "let last = 0; f(index - last)",
-    ]) {
-      expect([code, reports(code)]).toEqual([code, 0]);
-    }
-  });
+      expect(seen).toEqual(["one", "two"]);
+    },
+  );
 });

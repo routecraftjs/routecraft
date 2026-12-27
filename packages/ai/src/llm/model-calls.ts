@@ -6,6 +6,7 @@ import {
   type EventName,
   type Exchange,
 } from "@routecraft/routecraft";
+import { startTimer } from "@routecraft/routecraft/internal";
 import { isRecord } from "../shared/is-record.ts";
 import type { LlmUsage } from "./types.ts";
 
@@ -186,7 +187,7 @@ export function reportModelCalls(
   /** Starts one request; the first `settle` reports it and the rest do nothing. */
   const begin = (signal: AbortSignal | undefined, heard: Heard) => {
     const turn = completed + 1;
-    const startedAt = performance.now();
+    const elapsed = startTimer();
     let open = true;
     const settle: Settle = (outcome, ending = {}) => {
       if (!open) return;
@@ -197,7 +198,7 @@ export function reportModelCalls(
       const call: ModelCall = {
         turn,
         usage: usageOf(ending.usage),
-        duration: Math.round(performance.now() - startedAt),
+        duration: elapsed(),
         outcome:
           outcome === "failed" && signal?.aborted === true
             ? "cancelled"
