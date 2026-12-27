@@ -35,6 +35,7 @@ const INTERNAL_NAMES = [
   "rejectStaleOptions",
   "runOf",
   "sqliteWriteTransaction",
+  "startTimer",
   "storesUnsealed",
 ];
 

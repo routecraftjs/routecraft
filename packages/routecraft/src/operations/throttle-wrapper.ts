@@ -12,6 +12,7 @@ import { DEFAULT_MAX_KEYS, validateMaxKeys } from "./max-keys.ts";
 import { RouteScopedController } from "./route-scoped-controller.ts";
 import { positionFor, stepScopeOf } from "./position-run.ts";
 import { RESILIENCE } from "../kernel/positions.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Time window a `.throttle()` rate is measured over.
@@ -233,7 +234,7 @@ export class TokenBucket {
 
   constructor(
     { capacity, refillPerMs }: ResolvedThrottleOptions,
-    now: number = Date.now(),
+    now: number = performance.now(),
   ) {
     this.#capacity = capacity;
     this.#refillPerMs = refillPerMs;
@@ -248,10 +249,8 @@ export class TokenBucket {
    * must wait (ms) before that token is available. `0` means a token was
    * free immediately.
    */
-  reserve(now: number = Date.now()): number {
-    // Clamp at 0: a backward wall-clock step (NTP / DST / manual) must
-    // not subtract tokens, which would over-pace the next callers.
-    const elapsed = Math.max(0, now - this.#lastRefillAt);
+  reserve(now: number = performance.now()): number {
+    const elapsed = now - this.#lastRefillAt;
     this.#tokens = Math.min(
       this.#capacity,
       this.#tokens + elapsed * this.#refillPerMs,
@@ -273,8 +272,8 @@ export class TokenBucket {
    * would free, WITHOUT consuming one (a rejected request must not drive
    * the bucket negative or it would penalise later conforming calls).
    */
-  tryAcquire(now: number = Date.now()): number {
-    const elapsed = Math.max(0, now - this.#lastRefillAt);
+  tryAcquire(now: number = performance.now()): number {
+    const elapsed = now - this.#lastRefillAt;
     this.#tokens = Math.min(
       this.#capacity,
       this.#tokens + elapsed * this.#refillPerMs,
@@ -484,11 +483,12 @@ export class ThrottleController extends RouteScopedController<ThrottleLimiter> {
     route: Route | undefined,
     hooks: ThrottleHooks,
   ): Promise<void> {
-    const start = Date.now();
-    const { bucket, key } = this.stateFor(route).bucketFor(exchange, start);
+    const elapsed = startTimer();
+    const now = performance.now();
+    const { bucket, key } = this.stateFor(route).bucketFor(exchange, now);
 
     if (this.#options.mode === "reject") {
-      const retryAfterMs = bucket.tryAcquire(start);
+      const retryAfterMs = Math.ceil(bucket.tryAcquire(now));
       if (retryAfterMs <= 0) {
         hooks.onPassed(false, 0, key);
         return;
@@ -497,11 +497,12 @@ export class ThrottleController extends RouteScopedController<ThrottleLimiter> {
       throw rcError("RC5013", undefined, {
         message: `throttle rejected the exchange: rate limit exceeded${
           key !== undefined ? ` for key "${key}"` : ""
-        }. Retry after ~${Math.ceil(retryAfterMs)}ms.`,
+        }. Retry after ~${retryAfterMs}ms.`,
       });
     }
 
-    const waitMs = bucket.reserve(start);
+    // A timer drops the fraction, which would admit before the token is there.
+    const waitMs = Math.ceil(bucket.reserve(now));
     if (waitMs <= 0) {
       hooks.onPassed(false, 0, key);
       return;
@@ -514,7 +515,7 @@ export class ThrottleController extends RouteScopedController<ThrottleLimiter> {
       // Route shutdown: stop pacing and admit the exchange so teardown
       // does not silently drop it.
     }
-    hooks.onPassed(true, Date.now() - start, key);
+    hooks.onPassed(true, elapsed(), key);
   }
 }
 

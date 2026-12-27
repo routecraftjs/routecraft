@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { testContext, type TestContext } from "@routecraft/testing";
 import {
   craft,
@@ -435,5 +435,49 @@ describe("a failed split child at the aggregate", () => {
     expect(parent).toBeDefined();
     expect((parent!.error as { rc: string }).rc).toBe("RC5001");
     expect(parent!.failedChildren).toHaveLength(1);
+  });
+
+  /**
+   * @case A child fails at once in a route whose first step was slow
+   * @preconditions A step during which a minute passes, then a split whose only child throws
+   * @expectedResult The child's failure reports its own duration, the parent's that of the whole run
+   */
+  test("reports how long the child took, not the run", async () => {
+    const took = new Map<string, number>();
+    const realNow = performance.now.bind(performance);
+    let passed = 0;
+    const clock = spyOn(performance, "now").mockImplementation(
+      () => realNow() + passed,
+    );
+    const w = watch();
+    t = await w.builder
+      .on("route:exchange:failed", ({ details }) => {
+        took.set(details.exchangeId, details.duration);
+      })
+      .routes(
+        craft()
+          .id("slow-then-fails")
+          .from(simple([[1]]))
+          .process((exchange) => {
+            passed = 60_000;
+            return exchange;
+          })
+          .split()
+          .process(() => {
+            throw new Error("boom");
+          })
+          .aggregate(),
+      )
+      .build();
+    try {
+      await t.test();
+    } finally {
+      clock.mockRestore();
+    }
+
+    expect(took.size).toBe(2);
+    expect(took.get(w.parent())).toBeGreaterThanOrEqual(60_000);
+    took.delete(w.parent());
+    expect([...took.values()][0]).toBeLessThan(60_000);
   });
 });

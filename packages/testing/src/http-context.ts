@@ -63,8 +63,8 @@ export async function waitFor(
   predicate: () => boolean,
   timeout = 3000,
 ): Promise<boolean> {
-  const deadline = Date.now() + timeout;
-  while (!predicate() && Date.now() < deadline) {
+  const deadline = performance.now() + timeout;
+  while (!predicate() && performance.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   return predicate();
@@ -74,7 +74,7 @@ export async function waitFor(
  * One `read()` bounded by a deadline, resolving `undefined` when the deadline
  * wins.
  *
- * A `while (Date.now() < deadline)` loop checks its bound between reads and
+ * A `while (performance.now() < deadline)` loop checks its bound between reads and
  * never during one, so a stream that simply goes quiet defers in `read()` until
  * the runner's own timeout fires. That reports as the whole file timing out
  * rather than the one assertion that failed.
@@ -87,7 +87,7 @@ async function readBefore(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   deadline: number,
 ): Promise<ReadStep | undefined> {
-  const remaining = deadline - Date.now();
+  const remaining = deadline - performance.now();
   if (remaining <= 0) return undefined;
   let expire: ReturnType<typeof setTimeout> | undefined;
   return await Promise.race([
@@ -113,7 +113,7 @@ export async function readUntil(
 ): Promise<string> {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
-  const deadline = Date.now() + timeout;
+  const deadline = performance.now() + timeout;
   let seen = "";
   try {
     while (!seen.includes(marker)) {
@@ -140,7 +140,7 @@ export async function readUntilClosed(
   timeout = 5000,
 ): Promise<boolean> {
   const reader = response.body!.getReader();
-  const deadline = Date.now() + timeout;
+  const deadline = performance.now() + timeout;
   try {
     for (;;) {
       const step = await readBefore(reader, deadline);

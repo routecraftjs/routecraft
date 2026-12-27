@@ -96,8 +96,8 @@ export class ContinuationSweeper {
    */
   private stopping = false;
   private offStopping: (() => void) | undefined;
-  /** Epoch ms of the last retention purge; zero forces one on the boot scan. */
-  private lastPurgeAt = 0;
+  /** `performance.now()` of the last retention purge; the start value forces one on the boot scan. */
+  private lastPurgeAt = -Infinity;
 
   constructor(
     private readonly context: CraftContext,
@@ -240,8 +240,8 @@ export class ContinuationSweeper {
   private async purgeOnCadence(now: Date): Promise<void> {
     const retentionMs = this.options.retentionMs;
     if (retentionMs === undefined) return;
-    if (now.getTime() - this.lastPurgeAt < PURGE_CADENCE_MS) return;
-    this.lastPurgeAt = now.getTime();
+    if (performance.now() - this.lastPurgeAt < PURGE_CADENCE_MS) return;
+    this.lastPurgeAt = performance.now();
     try {
       const purged = await this.store.purgeSettled(
         new Date(now.getTime() - retentionMs),

@@ -13,10 +13,10 @@ import {
   OperationType,
   peekRevival,
   setRevival,
-  getStartedAt,
+  elapsedOf,
   splitGroupOf,
   splitHierarchyOf,
-  setStartedAt,
+  setElapsedTimer,
   emitExchangeStarted,
   emitExchangeCompleted,
   emitExchangeRefused,
@@ -84,6 +84,7 @@ import {
 import { reportAnswered } from "./handler-result.ts";
 import { hasCompleted, type RunResult } from "./run-result.ts";
 import { stepHooksAround } from "./step-hooks.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Dependencies the pipeline executor needs from the owning route. Passed
@@ -247,14 +248,14 @@ export function detachedSlots(
  * inner step rather than the resilience segment the outer loop holds.
  *
  * @param exchange The initial exchange to process
- * @param startTime The timestamp when exchange processing started (for duration calculation)
+ * @param elapsed The run's timer, for the durations on its terminal events
  * @returns The last processed exchange
  * @private
  */
 export async function runPipeline(
   deps: ExecutorDeps,
   exchange: Exchange,
-  startTime: number,
+  elapsed: () => number,
 ): Promise<RunResult> {
   const internals = EXCHANGE_INTERNALS.get(exchange);
   const sourceParse = internals?.parse;
@@ -343,7 +344,6 @@ export async function runPipeline(
   // The parent exchange's lifecycle events are emitted by handler().
   const parentExchangeId = exchange.id;
   const seenChildExchanges = new Set<string>();
-  const childStartTimes = new Map<string, number>();
   const failedChildExchanges = new Set<string>();
   const groupFailures = new Map<string, FailedChild[]>();
   /**
@@ -421,7 +421,7 @@ export async function runPipeline(
               abortSignal: anySignal(run.signal, deps.abortSignal),
             }),
             run.exchange,
-            Date.now(),
+            startTimer(),
           ),
         ),
       );
@@ -436,7 +436,7 @@ export async function runPipeline(
       const result = await runPipeline(
         nestedDeps(deps, run.steps, { abortSignal }),
         run.exchange,
-        Date.now(),
+        startTimer(),
       );
       return {
         failed: result.failed,
@@ -498,7 +498,7 @@ export async function runPipeline(
     heard?: RoutecraftError,
   ): void => {
     const isChild = target.id !== parentExchangeId;
-    const duration = Date.now() - startTime;
+    const duration = (isChild ? elapsedOf(target) : undefined) ?? elapsed();
     switch (decision.kind) {
       case "dropped":
         if (!isChild) dropped = true;
@@ -553,12 +553,11 @@ export async function runPipeline(
           seenChildExchanges.has(exchange.id) &&
           !failedChildExchanges.has(exchange.id)
         ) {
-          const childStart = childStartTimes.get(exchange.id) ?? startTime;
           emitExchangeCompleted(
             deps.context,
             deps.routeId,
             exchange,
-            Date.now() - childStart,
+            elapsedOf(exchange) ?? elapsed(),
           );
         }
         lastProcessedExchange = exchange;
@@ -571,10 +570,7 @@ export async function runPipeline(
         !seenChildExchanges.has(exchange.id)
       ) {
         seenChildExchanges.add(exchange.id);
-        const childNow = Date.now();
-        childStartTimes.set(exchange.id, childNow);
-        // On internals so aggregate can read child duration; they survive rewrap.
-        setStartedAt(exchange, childNow);
+        setElapsedTimer(exchange, startTimer());
         emitExchangeStarted(deps.context, deps.routeId, exchange);
       }
 
@@ -630,7 +626,7 @@ export async function runPipeline(
             deps.context,
             deps.routeId,
             child,
-            Date.now() - (getStartedAt(child) ?? startTime),
+            elapsedOf(child) ?? elapsed(),
           );
         }
         groupFailures.delete(joined);
@@ -654,7 +650,7 @@ export async function runPipeline(
         "Processing step",
       );
 
-      const stepStartTime = Date.now();
+      const stepElapsed = startTimer();
       const correlationId = exchange.headers[
         HeadersKeys.CORRELATION_ID
       ] as string;
@@ -678,7 +674,7 @@ export async function runPipeline(
           correlationId,
           operation: stepLabel,
           ...(adapterLabel ? { adapter: adapterLabel } : {}),
-          duration: Date.now() - stepStartTime,
+          duration: stepElapsed(),
           ...("metadata" in outcome && outcome.metadata
             ? { metadata: outcome.metadata }
             : {}),
@@ -1121,7 +1117,7 @@ function buildPositionStep(
                 abortSignal: signal,
               }),
               exchange,
-              Date.now(),
+              startTimer(),
             ),
           );
         },
@@ -1257,7 +1253,7 @@ export function runDetachedPipeline(
     journeyOfHeaders(releaseExchange.headers, false),
   );
   return (async (): Promise<DetachedResult> => {
-    const start = Date.now();
+    const elapsed = startTimer();
     emitExchangeStarted(deps.context, deps.routeId, releaseExchange);
     const routeDefinition = deps.route.definition;
     const slots = detachedSlots(deps, kind);
@@ -1276,16 +1272,31 @@ export function runDetachedPipeline(
       // An admission park resumes like any other continuation.
       runKind,
     };
-    let result = await runPipeline(nested, releaseExchange, start);
-    result = await applyExitSlot(nested, result, runKind, "beforeOutput");
+    let result = await runPipeline(nested, releaseExchange, elapsed);
+    result = await applyExitSlot(
+      nested,
+      releaseExchange,
+      result,
+      runKind,
+      "beforeOutput",
+      elapsed,
+    );
 
     result = await applyOutputStage(
       nested,
+      releaseExchange,
       routeDefinition.discovery?.output,
       result,
-      start,
+      elapsed,
     );
-    result = await applyExitSlot(nested, result, runKind, "afterOutput");
+    result = await applyExitSlot(
+      nested,
+      releaseExchange,
+      result,
+      runKind,
+      "afterOutput",
+      elapsed,
+    );
 
     // A deferred run already had its terminal event, `route:exchange:deferred`.
     if (hasCompleted(result)) {
@@ -1293,7 +1304,7 @@ export function runDetachedPipeline(
         deps.context,
         deps.routeId,
         releaseExchange,
-        Date.now() - start,
+        elapsed(),
         result.exchange,
       );
     }
@@ -1361,9 +1372,11 @@ const PER_ATTEMPT_ADAPTER: Adapter = { adapterId: "routecraft.hooks" };
  */
 export async function applyExitSlot(
   deps: ExecutorDeps,
+  run: Exchange,
   result: RunResult,
   kind: RunKind,
   pass: "beforeOutput" | "afterOutput",
+  elapsed: () => number,
 ): Promise<RunResult> {
   if (!hasCompleted(result)) return result;
   const table = deps.context.hooks;
@@ -1388,16 +1401,23 @@ export async function applyExitSlot(
   } catch (thrown) {
     const err = processError(thrown);
     const exchange = result.exchange;
-    const duration = Date.now() - (getStartedAt(exchange) ?? Date.now());
+    const duration = elapsed();
     if (ownRefusalOf(err, exchange.id) === "decision") {
       await observeError(deps, exchange, err);
-      emitExchangeRefused(deps.context, deps.routeId, exchange, duration, err);
+      emitExchangeRefused(
+        deps.context,
+        deps.routeId,
+        run,
+        duration,
+        err,
+        exchange,
+      );
       return { ...result, refused: true, error: err };
     }
     // The one place this failure is logged: the hook threw after the work
     // completed, so no handler ring sees it.
     exchange.logger.error({ err, slot: "exit" }, err.meta.message);
-    announceFailure(deps, exchange, err, duration);
+    announceFailure(deps, run, err, duration, undefined, exchange);
     return { ...result, failed: true, error: err };
   }
 }
@@ -1440,7 +1460,7 @@ function buildPerAttemptSegmentStep(
             abortSignal: ctx?.signal ?? deps.abortSignal,
           }),
           exchange,
-          Date.now(),
+          startTimer(),
         ).then((outcome) => {
           result = outcome;
         });

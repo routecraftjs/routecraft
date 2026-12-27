@@ -67,6 +67,8 @@ export type ErrorDecision =
 /** A failure waiting for a decision. */
 export interface PendingFailure {
   readonly exchange: Exchange;
+  /** The run a drop ends, when `exchange` is its result and not itself. */
+  readonly run?: Exchange;
   readonly error: RoutecraftError;
   /** Label of the operation that failed. */
   readonly stepLabel: string;
@@ -318,7 +320,7 @@ async function applyAnswer(
   }
   switch (result.outcome) {
     case "drop":
-      dropForHandler(asked, result, deps.route);
+      dropForHandler(asked, result, deps.route, failure.run);
       return { kind: "dropped" };
     case "refuse":
       reportAnswered(asked, "refuse");
@@ -590,6 +592,8 @@ export function announceFailure(
   duration: number,
   /** The failure a handler was asked about, when `error` is what the handler threw. */
   handled?: RoutecraftError,
+  /** The exchange as the pipeline left it, when that is another one. */
+  ended: Exchange = exchange,
 ): void {
   deps.context.emit(
     "route:error",
@@ -599,12 +603,12 @@ export function announceFailure(
       route: deps.route,
       exchangeId: exchange.id,
     },
-    exchange,
+    ended,
   );
   deps.context.emit(
     "context:error",
     { error, route: deps.route, exchangeId: exchange.id },
-    exchange,
+    ended,
   );
   emitExchangeFailed(
     deps.context,
@@ -613,5 +617,6 @@ export function announceFailure(
     duration,
     error,
     failedChildrenOf(error) ?? failedChildrenOf(handled),
+    ended,
   );
 }

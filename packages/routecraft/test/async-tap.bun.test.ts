@@ -14,16 +14,13 @@ describe("Async Tap Execution", () => {
 
   /**
    * @case Verify tap runs asynchronously (fire-and-forget)
-   * @preconditions Route with tap operation
-   * @expectedResult Route completes without waiting for tap
+   * @preconditions Route with a tap that ends only when the test lets it
+   * @expectedResult The step after the tap runs while the tap is still waiting
    */
   test("tap executes asynchronously", async () => {
-    const tapCompleted = mock();
-    const routeCompleted = mock();
-    let tapExecutionTime = 0;
-    let routeExecutionTime = 0;
-
-    const startTime = Date.now();
+    const order: string[] = [];
+    let letTapEnd = (): void => {};
+    const held = new Promise<void>((resolve) => (letTapEnd = resolve));
 
     t = await testContext()
       .routes(
@@ -31,29 +28,18 @@ describe("Async Tap Execution", () => {
           .id("test-async-tap")
           .from(simple({ data: "test" }))
           .tap(async () => {
-            // Simulate slow tap operation
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            tapExecutionTime = Date.now() - startTime;
-            tapCompleted();
+            await held;
+            order.push("tap");
           })
           .to(() => {
-            routeExecutionTime = Date.now() - startTime;
-            routeCompleted();
+            order.push("route");
+            letTapEnd();
           }),
       )
       .build();
+    await t.test();
 
-    await t.ctx.start();
-
-    // Route should complete before tap (tap delays 20ms; allow headroom for CI)
-    expect(routeCompleted).toHaveBeenCalledTimes(1);
-    expect(routeExecutionTime).toBeLessThan(25);
-
-    // Wait for tap to complete
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(tapCompleted).toHaveBeenCalledTimes(1);
-    expect(tapExecutionTime).toBeGreaterThanOrEqual(18); // Tap took its time
+    expect(order).toEqual(["route", "tap"]);
   });
 
   /**
@@ -223,11 +209,15 @@ describe("Async Tap Execution", () => {
 
   /**
    * @case Verify multiple taps execute in parallel
-   * @preconditions Multiple tap operations in sequence
-   * @expectedResult All taps execute without blocking each other
+   * @preconditions Three taps, where each waits for the one after it
+   * @expectedResult All three end, last one first, which only works in parallel
    */
   test("multiple taps execute in parallel", async () => {
     const tapOrder: number[] = [];
+    let endSecond = (): void => {};
+    let endThird = (): void => {};
+    const second = new Promise<void>((resolve) => (endSecond = resolve));
+    const third = new Promise<void>((resolve) => (endThird = resolve));
 
     t = await testContext()
       .routes(
@@ -235,16 +225,17 @@ describe("Async Tap Execution", () => {
           .id("test-parallel-taps")
           .from(simple({ data: "test" }))
           .tap(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            await second;
             tapOrder.push(1);
           })
           .tap(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+            await third;
             tapOrder.push(2);
+            endSecond();
           })
-          .tap(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 5));
+          .tap(() => {
             tapOrder.push(3);
+            endThird();
           })
           .to(() => {}),
       )
@@ -253,8 +244,6 @@ describe("Async Tap Execution", () => {
     await t.ctx.start();
     await t.stop();
 
-    // Taps should complete in order of their duration (shortest first)
-    // since they run in parallel
     expect(tapOrder).toEqual([3, 2, 1]);
   });
 

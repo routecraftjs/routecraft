@@ -22,6 +22,7 @@ import {
 } from "../exchange.ts";
 import { operationEventScope } from "./event-scope.ts";
 import type { Route } from "../route.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Store key for the map of split group IDs to their parent exchanges.
@@ -168,7 +169,7 @@ export class SplitStep<T = unknown, R = unknown> implements Step<
     }
 
     const adapterLabel = getAdapterLabel(this.adapter);
-    const stepStart = Date.now();
+    const elapsed = startTimer();
 
     context.emit("route:step:started", {
       routeId,
@@ -188,7 +189,7 @@ export class SplitStep<T = unknown, R = unknown> implements Step<
         correlationId,
         operation: this.operation,
         ...(adapterLabel ? { adapter: adapterLabel } : {}),
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
         error: error instanceof Error ? error.message : String(error),
       });
       throw error;
@@ -269,7 +270,7 @@ export class SplitStep<T = unknown, R = unknown> implements Step<
       correlationId,
       operation: this.operation,
       ...(adapterLabel ? { adapter: adapterLabel } : {}),
-      duration: Date.now() - stepStart,
+      duration: elapsed(),
       metadata: { childCount: splitResults.length },
     });
 

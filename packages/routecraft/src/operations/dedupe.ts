@@ -24,6 +24,7 @@ import { hashExchangeBody } from "./hash-body.ts";
 import { principalIdentity } from "./principal-identity.ts";
 import { DEFAULT_MAX_KEYS, validateMaxKeys } from "./max-keys.ts";
 import { RouteScopedController } from "./route-scoped-controller.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Options for the `.dedupe()` flow-control operation.
@@ -353,7 +354,7 @@ export class DedupeStep implements Step<DedupeAdapter> {
     const { route, context, routeId, correlationId } =
       operationEventScope(exchange);
     const stepLabel = this.label ?? this.operation;
-    const stepStart = Date.now();
+    const elapsed = startTimer();
 
     if (context) {
       context.emit("route:step:started", {
@@ -384,7 +385,7 @@ export class DedupeStep implements Step<DedupeAdapter> {
           exchangeId: exchange.id,
           correlationId,
           operation: stepLabel,
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
           error: err instanceof Error ? err.message : String(err),
         });
       }
@@ -417,7 +418,7 @@ export class DedupeStep implements Step<DedupeAdapter> {
         exchangeId: exchange.id,
         correlationId,
         operation: stepLabel,
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
       });
     }
 

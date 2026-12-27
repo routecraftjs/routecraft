@@ -1488,7 +1488,9 @@ function traceSteps(rows: StepEventRow[], startedAt: number): TelemetryStep[] {
         if (current?.outcome === "running") {
           current.outcome = "failed";
           const elapsed = at - (startedAt + current.offsetMs);
-          current.durationMs = Number.isNaN(elapsed) ? null : elapsed;
+          current.durationMs = Number.isNaN(elapsed)
+            ? null
+            : Math.max(0, elapsed);
         }
         break;
       case "route:retry:attempt": {

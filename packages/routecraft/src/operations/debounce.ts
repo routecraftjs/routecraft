@@ -15,6 +15,7 @@ import { type Duration, parseDuration } from "../shared/duration.ts";
 import { rejectStaleOptions } from "../shared/stale-options.ts";
 import { rcError } from "../error.ts";
 import { RouteScopedController } from "./route-scoped-controller.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Options for the `.debounce()` flow-control operation.
@@ -205,7 +206,7 @@ export class DebounceStep<In = unknown> implements Step<DebounceAdapter> {
   ): Promise<StepOutcome> {
     const { route, context, routeId, correlationId, stepLabel } =
       wrapperEventScope(exchange, this);
-    const stepStart = Date.now();
+    const elapsed = startTimer();
 
     // Without a context there is nowhere to emit or run downstream; pass the
     // exchange through unchanged (defensive, mirrors the other operations).
@@ -295,7 +296,7 @@ export class DebounceStep<In = unknown> implements Step<DebounceAdapter> {
       exchangeId: exchange.id,
       correlationId,
       operation: stepLabel,
-      duration: Date.now() - stepStart,
+      duration: elapsed(),
     });
 
     // An arrival delivered after the route's signal aborted would never be

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, waitFor, type TestContext } from "@routecraft/testing";
+import { z } from "zod";
 import {
   RUNNER_INVOCATION,
   TERMINAL_EXCHANGE_EVENTS,
@@ -359,6 +360,49 @@ describe("every outcome of .error(), per door", () => {
       expect(await response.text()).toBe("a,b");
     }
   });
+
+  /**
+   * @case A handler drops with an answer when .output() fails, with and without a split that nothing joined
+   * @preconditions An http() route whose output schema refuses the body and whose handler answers outcome.drop() with a body and status 422
+   * @expectedResult The caller gets the 422 and the body either way
+   */
+  test.each(["split", "single"])(
+    "http() sends the answer of a drop after the output failed (%s)",
+    async (which) => {
+      let port = 0;
+      const base = craft()
+        .id("rejects")
+        .error(() =>
+          outcome.drop("no", {
+            body: { why: "sorry" },
+            headers: httpResponse({ status: 422 }),
+          }),
+        )
+        .output({ body: z.number() })
+        .from(http({ path: "/rejects", method: "POST" }));
+      t = await testContext()
+        .on("server:listening", ({ details }) => {
+          port = details.port;
+        })
+        .with({
+          servers: { default: { port: 0, host: "127.0.0.1" } },
+          http: {},
+        })
+        .routes([
+          which === "split"
+            ? base.split(() => ["a", "b"]).to(noop())
+            : base.to(noop()),
+        ])
+        .build();
+      await t.startAndWaitReady();
+      const response = await fetch(`http://127.0.0.1:${port}/rejects`, {
+        method: "POST",
+      });
+
+      expect(response.status).toBe(422);
+      expect(await response.json()).toEqual({ why: "sorry" });
+    },
+  );
 
   /**
    * @case An ending answered with a status that carries no body

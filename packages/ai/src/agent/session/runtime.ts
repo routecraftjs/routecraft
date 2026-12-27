@@ -1271,7 +1271,10 @@ export class AgentSessionRuntime {
   ): void {
     if (!call.origin) return;
     const started = Date.parse(call.startedAt);
-    const duration = Number.isNaN(started) ? 0 : Date.now() - started;
+    const duration = Number.isNaN(started)
+      ? 0
+      : // eslint-disable-next-line custom/no-wall-clock-duration -- the call can have started in an earlier process
+        Math.max(0, Date.now() - started);
     if (outcome.status === "completed") {
       this.emitAt(call.origin, "route:agent:session:background:completed", {
         agentName: agent,

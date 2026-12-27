@@ -19,7 +19,12 @@ const [path, id, startAt, subject] = process.argv.slice(2) as [
   string,
 ];
 
-const store = await SqliteDeferralStore.open({ path });
+// Stdout carries the answer, and the default logger writes there too: opening
+// beside the other contenders may warn that one of them holds the log.
+const store = await SqliteDeferralStore.open({
+  path,
+  logger: { warn: () => {} },
+});
 
 // Spin rather than sleep: the point is to have every contender inside
 // markResumed within the same millisecond, and a timer would let the runtime

@@ -163,7 +163,7 @@ export function createMcpHttpConnections(
    * flight, so no request is sent with a token another call put there.
    */
   async function holdToken(key: string, token: string): Promise<() => void> {
-    const deadline = Date.now() + TOKEN_WAIT_MS;
+    const deadline = performance.now() + TOKEN_WAIT_MS;
     for (;;) {
       let holder = tokens.get(key);
       if (holder === undefined) {
@@ -196,7 +196,7 @@ export function createMcpHttpConnections(
               }),
             );
           },
-          Math.max(0, deadline - Date.now()),
+          Math.max(0, deadline - performance.now()),
         );
         timer.unref?.();
         const wake = (): void => {
@@ -223,7 +223,7 @@ export function createMcpHttpConnections(
 
   function touch(serverId: string, owner: string): void {
     callers.delete(owner);
-    callers.set(owner, { serverId, used: Date.now() });
+    callers.set(owner, { serverId, used: performance.now() });
     let held = 0;
     for (const each of callers.values()) if (each.serverId === serverId) held++;
     for (const [key, each] of callers) {
@@ -237,7 +237,7 @@ export function createMcpHttpConnections(
   }
 
   function sweep(): void {
-    const idle = Date.now() - CALLER_IDLE_MS;
+    const idle = performance.now() - CALLER_IDLE_MS;
     for (const [key, each] of callers) {
       if (each.used < idle) dropOwner(key);
     }

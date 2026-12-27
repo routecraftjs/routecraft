@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, type TestContext } from "@routecraft/testing";
+import { z } from "zod";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import {
   ContextBuilder,
@@ -1164,10 +1165,10 @@ describe("chain hooks", () => {
   /**
    * @case A throwing exit hook fails the exchange
    * @preconditions An exit observe hook that throws on a route that otherwise completes
-   * @expectedResult The caller receives the hook's error and route:exchange:failed fires
+   * @expectedResult The caller receives the hook's error and route:exchange:failed fires, with the duration of the whole run
    */
   test("a throwing exit hook fails the exchange", async () => {
-    const failed: unknown[] = [];
+    const failed: number[] = [];
     t = await testContext()
       .with({
         plugins: [
@@ -1181,10 +1182,10 @@ describe("chain hooks", () => {
           }),
         ],
       })
-      .routes([craft().id("work").from(direct()).to(noop())])
+      .routes([craft().id("work").from(direct()).delay(20).to(noop())])
       .build();
     t.ctx.on("route:exchange:failed", ({ details }) => {
-      failed.push(details.error);
+      failed.push(details.duration);
     });
     await t.startAndWaitReady();
 
@@ -1192,7 +1193,83 @@ describe("chain hooks", () => {
       "audit sink is down",
     );
     expect(failed).toHaveLength(1);
+    expect(failed[0]).toBeGreaterThanOrEqual(15);
   });
+
+  /**
+   * @case An exit hook, or the route's .output(), fails after a split that nothing joined
+   * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws, an output schema that refuses the body, or that schema with a handler that drops or refuses
+   * @expectedResult The run ends once, on the exchange it started with, with a copy of the result as on success and no cause of its own; the two items stay completed
+   */
+  test.each(["exit", "output", "dropped output", "refused output"])(
+    "a failing %s after an open split ends the run's own exchange",
+    async (which) => {
+      const started: string[] = [];
+      const completed: string[] = [];
+      const ended: string[] = [];
+      const bodies: unknown[] = [];
+      const causes: unknown[] = [];
+      t = await testContext()
+        .with({
+          plugins: [
+            plugin("test.audit", {
+              exit: {
+                phase: "observe",
+                run() {
+                  if (which === "exit") throw new Error("audit sink is down");
+                },
+              },
+            }),
+          ],
+        })
+        .routes([
+          craft()
+            .id("work")
+            .error(() =>
+              which === "dropped output"
+                ? outcome.drop("no use")
+                : which === "refused output"
+                  ? outcome.refuse("not for you")
+                  : undefined,
+            )
+            .output({ body: which === "exit" ? z.string() : z.number() })
+            .from(direct())
+            .split(() => ["a", "b"])
+            .to(noop()),
+        ])
+        .build();
+      t.ctx.on("route:exchange:started", ({ details }) => {
+        started.push(details.exchangeId);
+      });
+      t.ctx.on("route:exchange:completed", ({ details }) => {
+        completed.push(details.exchangeId);
+      });
+      for (const event of [
+        "route:exchange:failed",
+        "route:exchange:dropped",
+        "route:exchange:refused",
+      ] as const) {
+        t.ctx.on(
+          event,
+          ({ details }) => {
+            ended.push(details.exchangeId);
+            bodies.push(details._snapshot?.exchange.body);
+            causes.push(details.causationId);
+          },
+          { snapshots: true },
+        );
+      }
+      await t.startAndWaitReady();
+      await t.client.sendDirect("work", {}).catch(() => undefined);
+
+      const [run, ...items] = started;
+      expect(items).toHaveLength(2);
+      expect(completed).toEqual(items);
+      expect(ended).toEqual([run!]);
+      expect(bodies).toEqual(["b"]);
+      expect(causes).toEqual([undefined]);
+    },
+  );
 
   /**
    * @case A plugin declares a point, its step invokes it, and another plugin's hook there mutates

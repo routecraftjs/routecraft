@@ -22,6 +22,7 @@ import type { Destination } from "./to.ts";
 import type { Enricher } from "./enrich.ts";
 import type { PluginMethods, StepCatalogue } from "../kernel/steps.ts";
 import type { ShippedPlugins } from "../kernel/steps.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Predicate that decides whether a choice branch matches an exchange.
@@ -412,7 +413,7 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
 
   async execute(exchange: Exchange<In>): Promise<StepOutcome> {
     const { context, routeId, correlationId } = operationEventScope(exchange);
-    const stepStart = Date.now();
+    const elapsed = startTimer();
 
     if (context) {
       context.emit("route:step:started", {
@@ -439,7 +440,7 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
             exchangeId: exchange.id,
             correlationId,
             operation: this.operation,
-            duration: Date.now() - stepStart,
+            duration: elapsed(),
             error: error instanceof Error ? error.message : String(error),
           });
         }
@@ -462,7 +463,7 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
           exchangeId: exchange.id,
           correlationId,
           operation: this.operation,
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
           metadata: { matched: false },
         });
         context.emit("route:operation:choice:unmatched", {
@@ -486,7 +487,7 @@ export class ChoiceStep<In = unknown> implements Step<ChoiceAdapter> {
         exchangeId: exchange.id,
         correlationId,
         operation: this.operation,
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
         metadata: { matched: true, branchIndex: matchedIndex },
       });
       context.emit("route:operation:choice:matched", {

@@ -100,11 +100,11 @@ export class ViewVersions {
     let run = this.loading.get(ui);
     if (
       run === undefined ||
-      Date.now() - run.startedAt >= this.waitMs * ABANDON_AFTER_WAITS
+      performance.now() - run.startedAt >= this.waitMs * ABANDON_AFTER_WAITS
     ) {
       run = this.start(ui);
     }
-    const left = run.startedAt + this.waitMs - Date.now();
+    const left = run.startedAt + this.waitMs - performance.now();
     if (left <= 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -117,7 +117,7 @@ export class ViewVersions {
   }
 
   private start(ui: McpUiOptions): LoaderRun {
-    const run: LoaderRun = { startedAt: Date.now() };
+    const run: LoaderRun = { startedAt: performance.now() };
     this.loading.set(ui, run);
     const current = (): boolean => this.loading.get(ui) === run;
     run.done = loadUiHtml(ui)

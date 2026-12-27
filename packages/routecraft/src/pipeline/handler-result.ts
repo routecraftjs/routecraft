@@ -5,6 +5,7 @@ import {
   emitExchangeDropped,
   markDropped,
   routeIdOf,
+  setEnding,
   type Exchange,
 } from "../exchange.ts";
 import { refusalError, STEP_REFUSAL_SLOT } from "../kernel/hooks.ts";
@@ -160,15 +161,24 @@ export function reportAnswered(
  * @param route - The owning route at route and slot scope, where
  *   `route:error:caught` reports it; a step recovering is not the route
  *   catching a failure
+ * @param run - The run the drop ends; the exchange the handler was asked
+ *   about unless given
  * @internal
  */
 export function dropForHandler(
   answer: HandlerAnswer,
   drop: OutcomeDrop,
   route?: Route,
+  run: Exchange = answer.exchange,
 ): void {
   const { context, routeId, exchange, originalError, correlationId } = answer;
+  const prescribed = prescribedBy(drop);
   markDropped(exchange);
+  // The door reads the answer off the run's result, which `run` need not be.
+  setEnding(exchange, {
+    reason: drop.reason,
+    ...(prescribed !== undefined ? { answer: prescribed } : {}),
+  });
   if (route) {
     context.emit(
       "route:error:caught",
@@ -181,7 +191,8 @@ export function dropForHandler(
     routeId,
     correlationId,
     reason: drop.reason,
-    exchange,
-    answer: prescribedBy(drop),
+    exchange: run,
+    ended: exchange,
+    answer: prescribed,
   });
 }
