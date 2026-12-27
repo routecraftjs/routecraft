@@ -2411,7 +2411,11 @@ function withExchangeFacts<D>(
   const cause =
     "causationId" in scoped
       ? undefined
-      : (entry?.causationId ?? exchange?.headers[HeadersKeys.CAUSATION_ID]);
+      : (entry?.causationId ??
+        // A run's ending is handed its result, whose cause is not the run's.
+        (exchange?.id === scoped.exchangeId
+          ? exchange.headers[HeadersKeys.CAUSATION_ID]
+          : undefined));
   const remoteParent =
     event === "route:exchange:started" && !("causationId" in scoped)
       ? entry?.remoteParent

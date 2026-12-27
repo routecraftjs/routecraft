@@ -1199,7 +1199,7 @@ describe("chain hooks", () => {
   /**
    * @case An exit hook, or the route's .output(), fails after a split that nothing joined
    * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws, an output schema that refuses the body, or that schema with a handler that drops or refuses
-   * @expectedResult The run ends once, on the exchange it started with, with a copy of the result as on success; the two items stay completed
+   * @expectedResult The run ends once, on the exchange it started with, with a copy of the result as on success and no cause of its own; the two items stay completed
    */
   test.each(["exit", "output", "dropped output", "refused output"])(
     "a failing %s after an open split ends the run's own exchange",
@@ -1208,6 +1208,7 @@ describe("chain hooks", () => {
       const completed: string[] = [];
       const ended: string[] = [];
       const bodies: unknown[] = [];
+      const causes: unknown[] = [];
       t = await testContext()
         .with({
           plugins: [
@@ -1253,6 +1254,7 @@ describe("chain hooks", () => {
           ({ details }) => {
             ended.push(details.exchangeId);
             bodies.push(details._snapshot?.exchange.body);
+            causes.push(details.causationId);
           },
           { snapshots: true },
         );
@@ -1265,6 +1267,7 @@ describe("chain hooks", () => {
       expect(completed).toEqual(items);
       expect(ended).toEqual([run!]);
       expect(bodies).toEqual(["b"]);
+      expect(causes).toEqual([undefined]);
     },
   );
 
