@@ -41,7 +41,7 @@ export default craft()
 
 The id can be used again. The next message under it opens a new conversation that shares nothing with the old one, also when a turn of the old one is still running.
 
-A process that dies halfway through a removal can leave the conversation in place with its approvals already denied. Remove it again. While the dead process still counts as busy with an approval, for [`deferral.expiryLease`](/docs/reference/configuration#deferral), `remove` fails with [`AI1010`](/docs/reference/errors#ai-1010) and leaves the conversation, because an approval that nothing names could be answered later.
+A process that dies halfway through a removal can leave the conversation in place with its approvals already denied. Remove it again. While the dead process still counts as busy with an approval, for [`deferral.expiryLease`](/docs/reference/configuration#deferral) and until the next sweep, `remove` fails with [`AI1010`](/docs/reference/errors#ai-1010) and leaves the conversation, because an approval that nothing names could be answered later.
 
 A turn or tool that asked for an approval just as the process died can leave that approval waiting with no conversation behind it. The next start denies it, with two exceptions, because a start cannot tell a removed conversation from a lost one there:
 

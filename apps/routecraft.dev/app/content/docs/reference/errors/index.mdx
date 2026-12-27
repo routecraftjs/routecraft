@@ -1240,7 +1240,7 @@ Every named agent session (`agent(name, { session })`) is one record in the sess
 **Suggestion**  
 - Inspect the record the message names; `sessions().remove(id)` [removes it](/docs/advanced/deleting-data), also when it cannot be read, and the next message starts the session over.
 - Check that one process, on one version of `@routecraft/ai`, owns the store.
-- When a removal says that somebody else is settling a deferral, the conversation is still there. Remove it again, at the latest after `deferral.expiryLease`.
+- When a removal says that somebody else is settling a deferral, the conversation is still there. Remove it again once that is done. If its process died, that is after `deferral.expiryLease` and the next sweep (`deferral.sweepInterval`).
 
 ## AI1011
 A tool asked to defer an agent session turn
