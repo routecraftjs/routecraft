@@ -349,6 +349,11 @@ export class MemoryDeferralStore implements DeferralStore {
     return purged;
   }
 
+  async remove(id: string): Promise<boolean> {
+    if (this.#records.get(id)?.state !== "settled") return false;
+    return this.#records.delete(id);
+  }
+
   /**
    * Releases nothing, because there is nothing to release. It deliberately
    * does NOT clear the records: `close()` means "release backend

@@ -67,8 +67,11 @@ class LeakyStore implements SessionStore {
   ): Promise<SessionCasResult> {
     return this.inner.replace(key, version, value);
   }
-  remove(key: AgentSessionKey): Promise<void> {
-    return this.inner.remove(key);
+  remove(
+    key: AgentSessionKey,
+    options?: { readonly ifVersion?: number },
+  ): Promise<boolean> {
+    return this.inner.remove(key, options);
   }
   /** Every key it holds, with no notion of who is asking. */
   keys(): Promise<AgentSessionKey[]> {

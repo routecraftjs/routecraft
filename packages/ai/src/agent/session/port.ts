@@ -4,7 +4,8 @@ import type { AgentSessionKey } from "./types.ts";
 /**
  * What a session store holds for one key: the record as plain JSON and
  * the version it was written at. The version is the compare half of the
- * compare-and-swap; a backend increments it on every successful write.
+ * compare-and-swap; every successful write gets a higher one than any the
+ * store issued before, whichever key it was for.
  */
 export interface StoredSession {
   readonly value: unknown;
@@ -38,6 +39,10 @@ export interface SessionCasResult {
  * shipped backends are {@link MemorySessionStore} and
  * {@link SqliteSessionStore}, and both run the same contract-test suite.
  *
+ * A store is taken to keep its sessions across a restart: at boot, an
+ * approval asked for by a session it no longer holds is denied, unless it is
+ * older than every session the store does hold.
+ *
  * The deferred continuation a session stores between turns is not here: it
  * is a deferred exchange and lives in the deferral store with every other
  * one.
@@ -46,15 +51,21 @@ export interface SessionStore {
   /** The stored record for `key`, or `undefined` for a session never written. */
   get(key: AgentSessionKey): Promise<StoredSession | undefined>;
   /**
-   * Write the first record for `key` at version 1. Loses (`won: false`)
-   * when a record already exists, which is how two first writers are told
-   * apart without a read-then-write race.
+   * Write the first record for `key`. Loses (`won: false`) when a record
+   * already exists, which is how two first writers are told apart without a
+   * read-then-write race.
+   *
+   * The version must be one this store never issued before, for any key: a
+   * key that is removed and created again must not come back at a version
+   * somebody read earlier, or their late write would land on the new record.
+   * One counter for the whole store does it and keeps nothing about a
+   * removed key.
    */
   create(key: AgentSessionKey, value: unknown): Promise<SessionCasResult>;
   /**
    * Replace the record when the stored version is still `expectedVersion`,
-   * bumping the version. Loses when another writer landed in between, or
-   * when no record exists.
+   * giving it the next version. Loses when another writer landed in between,
+   * or when no record exists.
    */
   replace(
     key: AgentSessionKey,
@@ -67,15 +78,19 @@ export interface SessionStore {
    */
   keys(): Promise<AgentSessionKey[]>;
   /**
-   * Forget the session entirely: the record and every version of it.
+   * Forget the record, and answer whether this call removed one. With
+   * `ifVersion`, only while the stored version is still that one; a key the
+   * store does not hold, or holds at another version, answers `false` and is
+   * not an error.
    *
-   * A key the store does not hold is not an error, so deleting twice and
-   * deleting a conversation that never existed both succeed. There is no
-   * compare-and-swap here because there is nothing to compare against
-   * afterwards, which is why a caller deletes what it has decided is
-   * finished rather than what it read a moment ago.
+   * This removes the record and nothing else. To delete a conversation, with
+   * the approvals and the stored continuation that belong to it, call
+   * `context.lookup(AGENTS).sessions().remove(key)`.
    */
-  remove(key: AgentSessionKey): Promise<void>;
+  remove(
+    key: AgentSessionKey,
+    options?: { readonly ifVersion?: number },
+  ): Promise<boolean>;
   /** Release what the store holds open. Idempotent. */
   close(): Promise<void>;
 }
@@ -105,6 +120,11 @@ export interface ResolvedSessionStore {
    * lifecycle and teardown must not close it.
    */
   readonly ownsStore: boolean;
+  /**
+   * Whether the sessions outlive the process. Without that a session missing
+   * at boot says nothing: a restart emptied the store, nobody removed it.
+   */
+  readonly durable: boolean;
   /** Whether a `sessions` block chose this store rather than the default. */
   readonly configured: boolean;
   /**

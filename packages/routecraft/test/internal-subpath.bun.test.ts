@@ -33,6 +33,8 @@ const INTERNAL_NAMES = [
   "readableNotice",
   "refuseBrowserCredential",
   "rejectStaleOptions",
+  "runOf",
+  "sqliteWriteTransaction",
   "storesUnsealed",
 ];
 

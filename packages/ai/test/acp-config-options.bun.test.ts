@@ -85,8 +85,11 @@ class StallingStore implements SessionStore {
   keys(): Promise<string[]> {
     return this.inner.keys();
   }
-  remove(key: string): Promise<void> {
-    return this.inner.remove(key);
+  remove(
+    key: string,
+    options?: { readonly ifVersion?: number },
+  ): Promise<boolean> {
+    return this.inner.remove(key, options);
   }
   close(): Promise<void> {
     return this.inner.close();
@@ -222,6 +225,36 @@ describe("session config options", () => {
       ),
     );
     expect(set.configOptions.map((o) => o.id)).toEqual([]);
+  });
+
+  /**
+   * @case The conversation is removed while a change to it is on its way
+   * @preconditions A session that is removed after its options were read and before the change is written
+   * @expectedResult The call fails, no config_option_update is sent, and the change does not bring the conversation back
+   */
+  test("a change to a session removed meanwhile errors", async () => {
+    h = await boot();
+    const sessions = sessionsOf(h.t.ctx);
+    const configure = sessions.configure.bind(sessions);
+    sessions.configure = async (key, agent, overrides) => {
+      await sessions.remove(key);
+      return configure(key, agent, overrides);
+    };
+
+    await expect(
+      h.connect((agent) =>
+        agent.buildSession("/work").withSession((session) =>
+          agent.request("session/set_config_option", {
+            sessionId: session.sessionId,
+            configId: "model",
+            value: OPUS,
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+
+    expect(await sessions.store.list()).toEqual([]);
+    expect(h.seen).toEqual([]);
   });
 
   /**

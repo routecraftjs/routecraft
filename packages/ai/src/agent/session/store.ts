@@ -1,15 +1,22 @@
-import { rcError, type DeferralStore } from "@routecraft/routecraft";
+import { randomUUID } from "node:crypto";
+import {
+  rcError,
+  type Deferral,
+  type DeferralStore,
+} from "@routecraft/routecraft";
 import type { SessionStore } from "./port.ts";
 import {
   SESSION_RECORD_VERSION,
   type AgentSessionKey,
   type AgentSessionDeferral,
   type AgentSessionRecord,
+  type AgentSessionRecordRef,
 } from "./types.ts";
 // Registers AI1010, thrown from the record checks below.
 import "../../errors.ts";
 
-const CAS_ATTEMPTS = 20;
+/** Rounds before a write or a removal gives up on a record others keep changing. */
+export const CAS_ATTEMPTS = 20;
 
 /**
  * The typed layer over the two stores a session touches.
@@ -38,14 +45,55 @@ export class AgentSessionStore {
    * Settle a stored continuation nothing will revive: a deferral whose work
    * another turn consumed. Denied rather than left, so the store does not
    * hold a live continuation for a turn that already happened.
+   *
+   * @returns The record as it was, when this call denied it
    */
-  async releaseDeferral(deferralId: string, reason: string): Promise<void> {
+  async releaseDeferral(
+    deferralId: string,
+    reason: string,
+  ): Promise<Deferral | undefined> {
     // Claim first: `markDenied` only settles a claimed record, and a record
     // nothing revives is still waiting and unclaimed. Losing the claim means
     // another party settled it already, and that outcome stands.
     const claim = await this.defers.claimExpiry(deferralId, new Date());
-    if (!claim.won) return;
-    await this.defers.markDenied(deferralId, claim.claim.id, reason);
+    if (!claim.won) return undefined;
+    const denied = await this.defers.markDenied(
+      deferralId,
+      claim.claim.id,
+      reason,
+    );
+    return denied.won ? claim.deferral : undefined;
+  }
+
+  /**
+   * Whether somebody holds a deferral that can still be resumed: its holder
+   * can fail before it settles the deferral, and the claim is released then.
+   * One past its expiry can only expire, so it does not count.
+   */
+  async isHeld(deferralId: string): Promise<boolean> {
+    const deferral = await this.defers.get(deferralId);
+    return (
+      deferral?.state === "waiting" &&
+      (deferral.expiresAt === undefined ||
+        deferral.expiresAt.getTime() > Date.now())
+    );
+  }
+
+  /**
+   * Delete a continuation of the session's own that is over: denied or
+   * expired, or resumed with the outcome of that run recorded. One still
+   * waiting, or resumed by a run that has not finished, is left as it is.
+   */
+  async discardDeferral(deferralId: string): Promise<void> {
+    const outcome = await this.defers.get(deferralId);
+    if (outcome?.state !== "settled") return;
+    if (
+      outcome.outcome?.kind === "resumed" &&
+      outcome.continuation === undefined
+    ) {
+      return;
+    }
+    await this.defers.remove(deferralId);
   }
 
   /** Every session the store holds. */
@@ -54,39 +102,18 @@ export class AgentSessionStore {
   }
 
   /**
-   * Forget a conversation: its transcript, its inbox and everything else
-   * the record holds. What a person archives or deletes from a client
-   * ends here.
-   *
-   * A stored continuation is settled before the record goes. An aside deferral
-   * carries no expiry, and the only thing naming it is the record being
-   * deleted, so leaving it would leave a deferral nothing can ever
-   * revive or retire. Both fields are released: the one the record named,
-   * and the one a deferral announced but had not yet named, which is the same
-   * pair the boot walk settles.
-   *
-   * The ids are read out of the raw stored value rather than through
-   * {@link load}, and that is the point of the method rather than a
-   * shortcut. A record that fails validation is exactly the one an
-   * operator has been told to remove (`AI1010` says so), so a delete that
-   * parsed first would refuse the one case it exists to answer. Whatever
-   * can be read is released, and the record goes either way.
-   *
-   * A turn writing while this runs can still store a continuation the
-   * delete then removes without settling. That race is real and is not
-   * closed here: nothing in the framework calls this method, so it needs a
-   * caller before it needs a protocol, and the shape that closes it
-   * safely (a fenced delete, and a crash between the two halves that
-   * cannot poison a later boot) is tracked in #745. Delete a
-   * conversation you have decided is finished, which is what the port's
-   * own contract asks for.
+   * What a removal has to settle, read out of the raw stored value rather
+   * than through {@link load}: a record that fails validation is exactly the
+   * one an operator has been told to remove (`AI1010` says so).
    */
-  async remove(key: AgentSessionKey): Promise<void> {
+  async named(key: AgentSessionKey): Promise<StoredNames | undefined> {
     const stored = await this.records.get(key);
-    for (const deferralId of deferralIdsIn(stored?.value)) {
-      await this.releaseDeferral(deferralId, "agent session removed");
-    }
-    await this.records.remove(key);
+    return stored && { ...namesIn(stored.value), version: stored.version };
+  }
+
+  /** Delete the record at the version its names were read from, and nothing it names. */
+  async removeAt(key: AgentSessionKey, version: number): Promise<boolean> {
+    return this.records.remove(key, { ifVersion: version });
   }
 
   /**
@@ -96,36 +123,52 @@ export class AgentSessionStore {
    * race to the same record from different exchanges. A mutation that
    * returns its input unchanged is not written, so a no-op costs one read.
    *
-   * `mutate` is handed `undefined` for a session the store has never seen
-   * and answers with the record to create. Everything a record carries
-   * therefore arrives one way, through the mutation, rather than through a
-   * mutation for most fields and a parameter for one of them.
+   * `mutate` is handed `undefined` for a session the store does not hold
+   * and answers with the record to create, or with `undefined` to write
+   * nothing: a write that belongs to a conversation must not bring one back
+   * after it was removed.
    */
-  async update(
+  async update<R extends AgentSessionRecord | undefined>(
     key: AgentSessionKey,
-    mutate: (record: AgentSessionRecord | undefined) => AgentSessionRecord,
-  ): Promise<AgentSessionRecord> {
+    mutate: (record: AgentSessionRecord | undefined) => R,
+  ): Promise<R> {
     for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
       const stored = await this.records.get(key);
       if (!stored) {
-        const value = stamped(mutate(undefined));
+        const first = mutate(undefined);
+        if (first === undefined) return first;
+        const value = stamped(first);
         // A create that loses to a concurrent first write reads that write
         // back on the next attempt.
-        if ((await this.records.create(key, value)).won) return value;
+        if ((await this.records.create(key, value)).won) return value as R;
         continue;
       }
       const current = parseSessionRecord(stored.value, key);
       const next = mutate(current);
-      if (next === current) return current;
+      if (next === undefined || next === current) return next;
       const value = stamped(next);
       if ((await this.records.replace(key, stored.version, value)).won) {
-        return value;
+        return value as R;
       }
     }
-    throw rcError("AI1010", undefined, {
-      message: `Agent session "${key}" could not be written after ${CAS_ATTEMPTS} attempts: another writer kept winning the compare-and-swap.`,
-    });
+    throw unwritable(key, "written");
   }
+}
+
+/** How long a removal waits before it asks again for a deferral somebody else holds. */
+export const HELD_DEFERRAL_PAUSE_MS = 10;
+
+/** Why a removed session's deferrals were denied, on the record and on the event. */
+export const SESSION_REMOVED = "agent session removed";
+
+export function unwritable(
+  key: AgentSessionKey,
+  what: "written" | "removed",
+  why = "another writer kept winning the compare-and-swap",
+): Error {
+  return rcError("AI1010", undefined, {
+    message: `Agent session "${key}" could not be ${what} after ${CAS_ATTEMPTS} attempts: ${why}.`,
+  });
 }
 
 /**
@@ -141,6 +184,7 @@ export function emptyAgentSession(
   return {
     kind: "agent-session",
     version: SESSION_RECORD_VERSION,
+    id: randomUUID(),
     agent,
     session: key,
     messages: [],
@@ -176,6 +220,7 @@ export function parseSessionRecord(
     // record whose agent crossed the boundary as something other than a
     // name would reach the executor lookup as one.
     typeof record.agent !== "string" ||
+    (record.id !== undefined && typeof record.id !== "string") ||
     !Array.isArray(record.messages) ||
     !Array.isArray(record.inbox) ||
     !Array.isArray(record.background) ||
@@ -219,24 +264,54 @@ function isDeferralOrAbsent(
   );
 }
 
+/** What a stored record names that a removal has to settle. */
+export interface StoredNames extends AgentSessionRecordRef {
+  readonly version: number;
+  /** The session's own continuations. */
+  readonly continuations: readonly string[];
+  /** The deferrals its background calls parked on. */
+  readonly parks: readonly string[];
+}
+
 /**
- * The deferral ids a stored value names, read without validating it.
+ * The record id and the deferral ids a stored value names, read without
+ * validating it.
  *
  * Structural, one field at a time, because the caller is deleting a record
  * whose shape may be exactly what is wrong with it. Anything unreadable
  * yields nothing rather than throwing: an unreleased deferral is a leak, and a
  * delete that cannot proceed is a conversation nobody can get rid of.
  */
-function deferralIdsIn(value: unknown): string[] {
-  if (value === null || typeof value !== "object") return [];
-  const record = value as { deferral?: unknown; deferring?: unknown };
+function namesIn(value: unknown): Omit<StoredNames, "version"> {
+  const record = fieldsOf(value);
+  const background = Array.isArray(record.background) ? record.background : [];
+  return {
+    ...(typeof record.id === "string" ? { id: record.id } : {}),
+    continuations: deferralIdsIn([record.deferral, record.deferring]),
+    parks: deferralIdsIn(background),
+  };
+}
+
+function deferralIdsIn(holders: readonly unknown[]): string[] {
   const ids = new Set<string>();
-  for (const deferral of [record.deferral, record.deferring]) {
-    if (deferral === null || typeof deferral !== "object") continue;
-    const { deferralId } = deferral as { deferralId?: unknown };
+  for (const holder of holders) {
+    const { deferralId } = fieldsOf(holder);
     if (typeof deferralId === "string" && deferralId !== "") {
       ids.add(deferralId);
     }
   }
   return [...ids];
+}
+
+/** The fields read here, each of them anything at all. */
+interface UncheckedFields {
+  readonly id?: unknown;
+  readonly deferral?: unknown;
+  readonly deferring?: unknown;
+  readonly background?: unknown;
+  readonly deferralId?: unknown;
+}
+
+function fieldsOf(value: unknown): UncheckedFields {
+  return value !== null && typeof value === "object" ? value : {};
 }

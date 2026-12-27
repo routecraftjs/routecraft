@@ -43,6 +43,7 @@ export {
   type DeferNotice,
 } from "./kernel/continuation/notice.ts";
 export { clipText } from "./shared/text.ts";
+export { runOf } from "./shared/run-of.ts";
 export {
   principalIdentity,
   type PrincipalIdentity,
@@ -57,6 +58,7 @@ export {
   parseRuntimeVersion,
   type RuntimeVersion,
 } from "./shared/runtime-version.ts";
+export { sqliteWriteTransaction } from "./shared/sqlite/database.ts";
 export { opsItem } from "./plugins/ops/not-found.ts";
 export { opsInput } from "./plugins/ops/input.ts";
 export {

@@ -65,6 +65,25 @@ describe("session store resolution", () => {
   });
 
   /**
+   * @case Only a store that outlives the process counts as durable, because the boot takes a session missing from one as removed
+   * @preconditions The memory backend by name and as an instance, SQLite in memory, a file, and the default file
+   * @expectedResult durable is false for the three that a restart empties and true for the two files
+   */
+  test("knows which stores survive a restart", async () => {
+    t = await testContext().build();
+    const durable = async (store: unknown): Promise<boolean> => {
+      const resolved = await createSessionStore(t!.ctx, { store } as never);
+      await resolved.close();
+      return resolved.durable;
+    };
+    expect(await durable("memory")).toBe(false);
+    expect(await durable(new MemorySessionStore())).toBe(false);
+    expect(await durable(":memory:")).toBe(false);
+    expect(await durable(join(scratch, "durable.db"))).toBe(true);
+    expect(await durable(undefined)).toBe(true);
+  });
+
+  /**
    * @case A store instance the caller supplies is used as is and never closed by the context
    * @preconditions sessions: { store } with a MemorySessionStore whose close() is counted
    * @expectedResult The backend reads custom, ownsStore is false, and the resolved close() leaves the store's own close() uncalled
@@ -244,7 +263,7 @@ describe("session store resolution", () => {
   /**
    * @case A database written by the prerelease schema opens, migrates, and works
    * @preconditions A file carrying the version 1 table, keyed by (agent, session) with a NOT NULL agent column, and `user_version` still at 1
-   * @expectedResult It comes up at version 3 keyed by the session id alone, and a create and a read both work. Before the version bump this file kept its old table, because `CREATE TABLE IF NOT EXISTS` does not alter one, and the first write failed on the obsolete column
+   * @expectedResult It comes up at the current version, keyed by the session id alone, and a create and a read both work. Before the version bump this file kept its old table, because `CREATE TABLE IF NOT EXISTS` does not alter one, and the first write failed on the obsolete column
    */
   test("a version 1 database migrates to the session-keyed schema", async () => {
     const path = join(scratch, "v1.db");
@@ -275,14 +294,43 @@ describe("session store resolution", () => {
     const row = check.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
-    expect(row.user_version).toBe(3);
+    expect(row.user_version).toBe(4);
     check.close();
+  });
+
+  /**
+   * @case A file of the version before the counter keeps its sessions and never repeats a version
+   * @preconditions A version 3 file holding one session at version 7
+   * @expectedResult The session reads back at version 7, and a session created in the migrated file, and the old key removed and created again, both get a higher one
+   */
+  test("a version 3 database continues above its highest version", async () => {
+    const path = join(scratch, "v3.db");
+    const driver = await resolveSqliteDriver("test");
+    const seed = new driver.Database(path);
+    seed.exec(`CREATE TABLE agent_sessions (
+       session    TEXT    NOT NULL PRIMARY KEY,
+       version    INTEGER NOT NULL,
+       record     TEXT    NOT NULL,
+       updated_at INTEGER NOT NULL
+     );`);
+    seed.exec("INSERT INTO agent_sessions VALUES ('old', 7, '{}', 0)");
+    seed.exec("PRAGMA user_version = 3");
+    seed.close();
+
+    const store = await SqliteSessionStore.open({ path });
+    expect(await store.get("old")).toEqual({ value: {}, version: 7 });
+    await store.create(key, {});
+    expect((await store.get(key))!.version).toBeGreaterThan(7);
+    await store.remove("old");
+    await store.create("old", {});
+    expect((await store.get("old"))!.version).toBeGreaterThan(7);
+    await store.close();
   });
 
   /**
    * @case A fresh database lands on the current version, and reopening it migrates nothing
    * @preconditions A path with no file, opened twice
-   * @expectedResult Version 3 both times, and the record written by the first open is still there after the second, so an already-current file is left alone
+   * @expectedResult Version 4 both times, and the record written by the first open is still there after the second, so an already-current file is left alone
    */
   test("a fresh database opens at the current version and stays there", async () => {
     const path = join(scratch, "fresh.db");
@@ -299,7 +347,7 @@ describe("session store resolution", () => {
     const row = check.prepare("PRAGMA user_version").get() as {
       user_version: number;
     };
-    expect(row.user_version).toBe(3);
+    expect(row.user_version).toBe(4);
     check.close();
   });
 

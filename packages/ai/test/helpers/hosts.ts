@@ -45,6 +45,7 @@ export function sessionHostOf(ctx: CraftContext): SessionHost {
     },
     deferrals: () => ctx.lookup(CONTINUATIONS),
     continuations: ctx.continuations,
+    hasRoute: (routeId) => ctx.getRouteById(routeId) !== undefined,
     trackTask: (task, route) =>
       ctx.trackTask(task, route === undefined ? undefined : { route }),
     agent: (name) => ctx.lookup(AGENTS)?.agents.get(name),

@@ -775,7 +775,9 @@ export class AcpConnection implements AgentSurfaceConnection {
       return { configOptions: configOptionsFor(state) };
     }
 
-    await sessions.configure(key, agent, outcome.overrides);
+    if (!(await sessions.configure(key, agent, outcome.overrides))) {
+      throw this.noSuchSession();
+    }
     const next = await this.stateFor(params.sessionId, agent);
     const options = configOptionsFor(next);
     await this.notifyConfig(params.sessionId, options);

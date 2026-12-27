@@ -381,6 +381,7 @@ const REQUIRED_STORE_MEMBERS = [
   "pending",
   "resumedWithoutContinuation",
   "purgeSettled",
+  "remove",
   "close",
 ] as const satisfies ReadonlyArray<keyof DeferralStore>;
 

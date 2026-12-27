@@ -1142,7 +1142,7 @@ describe("agent sessions", () => {
 
   /**
    * @case Forgetting a conversation removes it from every read
-   * @preconditions Two conversations with a transcript each; one is removed through the typed store
+   * @preconditions Two conversations with a transcript each; one is removed
    * @expectedResult The removed one loads as undefined and is gone from the listing, the other is untouched, and removing it again is not an error
    */
   test("a removed session is gone from the store", async () => {
@@ -1150,45 +1150,17 @@ describe("agent sessions", () => {
     t = await contextWith(store, spy()).build();
     await t.startAndWaitReady();
     const sessions = new AgentSessionStore(recordsFor(store), store);
+    const runtime = new AgentSessionRuntime(sessionHostOf(t.ctx), sessions);
 
     await updateRecord(sessions, "done", "max", (r) => ({ ...r, turns: 3 }));
     await updateRecord(sessions, "live", "max", (r) => ({ ...r, turns: 1 }));
 
-    await sessions.remove("done");
+    expect(await runtime.remove("done")).toBe(true);
 
     expect(await sessions.load("done")).toBeUndefined();
     expect(await sessions.list()).toEqual(["live"]);
     expect((await sessions.load("live"))?.turns).toBe(1);
-    await sessions.remove("done");
-  });
-
-  /**
-   * @case Removing a session settles the continuation it was the only reference to
-   * @preconditions A session record naming a stored continuation, then removed
-   * @expectedResult The deferral is denied rather than left deferred. An aside deferral carries no expiry and the boot walk finds defers by reading session records, so a delete that left it behind would leave a deferral nothing can ever revive or retire
-   */
-  test("removing a session settles its stored continuation", async () => {
-    const store = new MemoryDeferralStore();
-    t = await contextWith(store, spy()).build();
-    await t.startAndWaitReady();
-    const { deferralId } = await deferAside(t.ctx, (id) => ({
-      kind: "agent-session-deferral",
-      agent: "max",
-      session: "finished",
-      deferralId: id,
-    }));
-    const sessions = new AgentSessionStore(recordsFor(store), store);
-    await updateRecord(sessions, "finished", "max", (r) => ({
-      ...r,
-      deferral: { deferralId, routeId: "chat" },
-    }));
-    // The hazard is reachable: the record is the only thing naming it.
-    expect((await store.get(deferralId))?.state).toBe("waiting");
-
-    await sessions.remove("finished");
-
-    expect((await store.get(deferralId))?.outcome?.kind).toBe("denied");
-    expect(await sessions.load("finished")).toBeUndefined();
+    expect(await runtime.remove("done")).toBe(false);
   });
 
   /**
@@ -1291,11 +1263,11 @@ describe("agent sessions", () => {
   });
 
   /**
-   * @case A continuation whose write fails after the deferral was announced is settled, not left live
+   * @case A continuation whose write fails after the deferral was announced is deleted, not left live
    * @preconditions A turn with a background call outstanding whose deferral callback creates a real aside deferral, announces it on the record, and then fails, as a store that commits and then reports failure would
-   * @expectedResult The deferral reads denied rather than staying deferred, and the record names neither a deferral nor a deferring
+   * @expectedResult The deferral is gone from its store, and the record names neither a deferral nor a deferring
    */
-  test("a deferral announced by a failing write is released", async () => {
+  test("a deferral announced by a failing write is deleted", async () => {
     const store = new MemoryDeferralStore();
     t = await contextWith(store, spy()).build();
     await t.startAndWaitReady();
@@ -1340,7 +1312,7 @@ describe("agent sessions", () => {
       },
     });
     expect(announced).toHaveLength(1);
-    expect((await store.get(announced[0]!))?.outcome?.kind).toBe("denied");
+    expect(await store.get(announced[0]!)).toBeUndefined();
     const record = await sessions.load(key);
     expect(record?.deferral).toBeUndefined();
     expect(record?.deferring).toBeUndefined();
@@ -1421,18 +1393,19 @@ describe("agent sessions", () => {
     }));
     const realRelease = sessions.releaseDeferral.bind(sessions);
     sessions.releaseDeferral = async (id, reason) => {
-      await realRelease(id, reason);
+      const denied = await realRelease(id, reason);
       // The window: a turn started here announces its own continuation.
       await updateRecord(sessions, key, "max", (r) => ({
         ...r,
         deferring: { deferralId: "started-under-the-boot", routeId: "chat" },
       }));
+      return denied;
     };
     await new AgentSessionRuntime(sessionHostOf(t.ctx), sessions).driveBoot();
     expect((await sessions.load(key))?.deferring?.deferralId).toBe(
       "started-under-the-boot",
     );
-    expect((await store.get(deferralId))?.outcome?.kind).toBe("denied");
+    expect(await store.get(deferralId)).toBeUndefined();
   });
 
   /**
@@ -1521,7 +1494,7 @@ describe("agent sessions", () => {
     expect((await store.get(deferralId))?.state).toBe("waiting");
     const runtime = new AgentSessionRuntime(sessionHostOf(t.ctx), sessions);
     await runtime.driveBoot();
-    expect((await store.get(deferralId))?.outcome?.kind).toBe("denied");
+    expect(await store.get(deferralId)).toBeUndefined();
     expect((await sessions.load(orphan))?.deferring).toBeUndefined();
     expect((await sessions.load(phantom))?.deferring).toBeUndefined();
   });
@@ -1547,7 +1520,7 @@ describe("agent sessions", () => {
     const realUpdate = sessions.update.bind(sessions);
     sessions.update = async (k, mutate) => {
       const record = await realUpdate(k, mutate);
-      if (record.deferral !== undefined && !posted) {
+      if (record?.deferral !== undefined && !posted) {
         posted = true;
         // The gap: the deferral is written, the turn has not cleared `active`.
         await runtime.post(key, "max", {
@@ -2033,6 +2006,8 @@ describe("agent sessions", () => {
     const store = new MemoryDeferralStore();
     const records = recordsFor(store);
     const sessions = new AgentSessionStore(records, store);
+    t = await contextWith(store, spy()).build();
+    const runtime = new AgentSessionRuntime(sessionHostOf(t.ctx), sessions);
     const poisoned = "poisoned";
 
     // Straight past the typed layer, as a foreign writer or an older
@@ -2042,7 +2017,7 @@ describe("agent sessions", () => {
     // Reachable: the parser refuses it, which is what made remove() refuse.
     await expect(sessions.load(poisoned)).rejects.toThrow(/AI1010|shape/);
 
-    await sessions.remove(poisoned);
+    expect(await runtime.remove(poisoned)).toBe(true);
     expect(await records.get(poisoned)).toBeUndefined();
     expect(await records.keys()).not.toContain(poisoned);
   });
@@ -2056,6 +2031,8 @@ describe("agent sessions", () => {
     const store = new MemoryDeferralStore();
     const records = recordsFor(store);
     const sessions = new AgentSessionStore(records, store);
+    t = await contextWith(store, spy()).build();
+    const runtime = new AgentSessionRuntime(sessionHostOf(t.ctx), sessions);
     const session = "deferred";
 
     const released: string[] = [];
@@ -2071,7 +2048,7 @@ describe("agent sessions", () => {
       deferring: { deferralId: "deferral-2", routeId: "r" },
     }));
 
-    await sessions.remove(session);
+    expect(await runtime.remove(session)).toBe(true);
     expect(released.sort()).toEqual(["deferral-1", "deferral-2"]);
     expect(await records.get(session)).toBeUndefined();
   });
