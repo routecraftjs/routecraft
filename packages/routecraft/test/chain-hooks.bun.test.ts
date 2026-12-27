@@ -1164,10 +1164,10 @@ describe("chain hooks", () => {
   /**
    * @case A throwing exit hook fails the exchange
    * @preconditions An exit observe hook that throws on a route that otherwise completes
-   * @expectedResult The caller receives the hook's error and route:exchange:failed fires
+   * @expectedResult The caller receives the hook's error and route:exchange:failed fires, with the duration of the whole run
    */
   test("a throwing exit hook fails the exchange", async () => {
-    const failed: unknown[] = [];
+    const failed: number[] = [];
     t = await testContext()
       .with({
         plugins: [
@@ -1181,10 +1181,10 @@ describe("chain hooks", () => {
           }),
         ],
       })
-      .routes([craft().id("work").from(direct()).to(noop())])
+      .routes([craft().id("work").from(direct()).delay(20).to(noop())])
       .build();
     t.ctx.on("route:exchange:failed", ({ details }) => {
-      failed.push(details.error);
+      failed.push(details.duration);
     });
     await t.startAndWaitReady();
 
@@ -1192,6 +1192,7 @@ describe("chain hooks", () => {
       "audit sink is down",
     );
     expect(failed).toHaveLength(1);
+    expect(failed[0]).toBeGreaterThanOrEqual(15);
   });
 
   /**

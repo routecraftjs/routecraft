@@ -20,7 +20,9 @@ export class TimerSourceAdapter implements Source<undefined> {
     const delayMs = parseDuration(delay, "timer({ delay })", 0);
     const maxJitterMs = parseDuration(maxJitter, "timer({ maxJitter })", 0);
 
-    const baseTime = Date.now() + delayMs;
+    // Ticks are planned on the monotonic clock: setting the system clock back
+    // must not hold them up.
+    const baseTime = performance.now() + delayMs;
 
     sub.ready();
 
@@ -38,13 +40,12 @@ export class TimerSourceAdapter implements Source<undefined> {
             if (count === 0) {
               scheduledTime = baseTime;
             } else {
-              scheduledTime = Date.now() + intervalMs;
+              scheduledTime = performance.now() + intervalMs;
             }
           }
 
           // Calculate waiting time until scheduled execution
-          const now = Date.now();
-          let waitTime = scheduledTime - now;
+          let waitTime = scheduledTime - performance.now();
           if (waitTime < 0) {
             waitTime = 0;
           }
@@ -73,9 +74,9 @@ export class TimerSourceAdapter implements Source<undefined> {
           count++;
 
           // Compute the next scheduled time for header information
-          const nextScheduledTime = fixedRate
-            ? baseTime + count * intervalMs
-            : Date.now() + intervalMs;
+          const untilNext = fixedRate
+            ? Math.round(baseTime + count * intervalMs - performance.now())
+            : intervalMs;
 
           // Prepare timer-based headers
           const headers: ExchangeHeaders = {
@@ -83,7 +84,9 @@ export class TimerSourceAdapter implements Source<undefined> {
             [TimerHeaders.FIRED_TIME]: firedTime.toISOString(),
             [TimerHeaders.PERIOD_MS]: intervalMs,
             [TimerHeaders.COUNTER]: count,
-            [TimerHeaders.NEXT_RUN]: new Date(nextScheduledTime).toISOString(),
+            [TimerHeaders.NEXT_RUN]: new Date(
+              firedTime.getTime() + untilNext,
+            ).toISOString(),
           };
 
           try {

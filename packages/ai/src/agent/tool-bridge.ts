@@ -15,6 +15,7 @@ import {
 import type { AgentDispatchIdentity, AgentRunSession } from "./run.ts";
 import type { ResolvedTool } from "./tools/selection.ts";
 import type { AgentHost } from "./host.ts";
+import { startTimer } from "@routecraft/routecraft/internal";
 
 /**
  * The deferral channel between one agent dispatch and its tools: the
@@ -178,7 +179,7 @@ export async function buildVercelTools(
           dispatchIdentity?.exchangeId,
           ctx.logger,
         );
-        const start = Date.now();
+        const elapsed = startTimer();
         // Tracked for the whole call, block loaders included: a turn
         // interrupted mid-call records what was running so the model can
         // see it in the transcript it resumes from.
@@ -264,7 +265,7 @@ export async function buildVercelTools(
                 blockName: blockName!,
                 // Sensitive payload: gated by snapshot capture.
                 _snapshot: { output },
-                duration: Date.now() - start,
+                duration: elapsed(),
               });
             } else {
               ctx.emit("route:agent:tool:result", {
@@ -277,7 +278,7 @@ export async function buildVercelTools(
                 // Sensitive payload: only persisted to telemetry when
                 // snapshot capture is enabled (see telemetry `_snapshot`).
                 _snapshot: { output },
-                duration: Date.now() - start,
+                duration: elapsed(),
               });
             }
           }
@@ -312,7 +313,7 @@ export async function buildVercelTools(
                   r.name,
                 ),
                 _snapshot: { output: DEFERRED_TOOL_PLACEHOLDER },
-                duration: Date.now() - start,
+                duration: elapsed(),
               });
             }
             inFlight?.set(toolCallId, {
@@ -335,7 +336,7 @@ export async function buildVercelTools(
                 // rejected input, so the full error is gated by
                 // snapshot capture like input/output.
                 _snapshot: { error: err },
-                duration: Date.now() - start,
+                duration: elapsed(),
               });
             } else {
               ctx.emit("route:agent:tool:error", {
@@ -350,7 +351,7 @@ export async function buildVercelTools(
                 // rejected input, so the full error is gated by
                 // snapshot capture like input/output.
                 _snapshot: { error: err },
-                duration: Date.now() - start,
+                duration: elapsed(),
               });
             }
           }

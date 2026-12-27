@@ -27,6 +27,7 @@ import {
   throttleEmitHooks,
   type ResolvedThrottleOptions,
 } from "../operations/throttle-wrapper.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Synthetic pipeline steps the engine inserts around user steps: the
@@ -78,7 +79,7 @@ export function buildParseStep(
     skipStepEvents: true,
     async execute(exchange) {
       const { context, routeId, correlationId } = operationEventScope(exchange);
-      const stepStart = Date.now();
+      const elapsed = startTimer();
 
       const emitStepStarted = () => {
         context?.emit("route:step:started", {
@@ -96,7 +97,7 @@ export function buildParseStep(
           correlationId,
           operation: "parse",
           adapter: "parse",
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
         });
       };
       const emitStepFailed = (err: unknown) => {
@@ -106,7 +107,7 @@ export function buildParseStep(
           correlationId,
           operation: "parse",
           adapter: "parse",
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
           error: err instanceof Error ? err.message : String(err),
         });
       };
@@ -192,7 +193,7 @@ export function buildInputValidationStep(
     skipStepEvents: true,
     async execute(exchange) {
       const { context, routeId, correlationId } = operationEventScope(exchange);
-      const stepStart = Date.now();
+      const elapsed = startTimer();
 
       context?.emit("route:step:started", {
         routeId,
@@ -212,7 +213,7 @@ export function buildInputValidationStep(
           correlationId,
           operation: "input",
           adapter: "input",
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
           error: cause instanceof Error ? cause.message : String(cause),
         });
         throw cause;
@@ -224,7 +225,7 @@ export function buildInputValidationStep(
         correlationId,
         operation: "input",
         adapter: "input",
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
       });
       return { kind: "continue", exchange: validated } as const;
     },

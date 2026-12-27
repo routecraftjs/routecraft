@@ -5,6 +5,7 @@ import type { Identity } from "../kernel/continuation/identity.ts";
 import { wrapperEventScope } from "./event-scope.ts";
 import { cancellableSleep, SleepAbortedError } from "./cancellable-sleep.ts";
 import { type Duration, parseDuration } from "../shared/duration.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Step-scope `.delay()` wrapper. Waits a fixed time, then runs the
@@ -65,7 +66,7 @@ export class DelayWrapperStep<
       });
     }
 
-    const start = Date.now();
+    const elapsed = startTimer();
     let cancelled = false;
     try {
       await cancellableSleep(this.#delayMs, route?.intakeSignal);
@@ -85,7 +86,7 @@ export class DelayWrapperStep<
         stepLabel,
         scope: "step",
         delayMs: this.#delayMs,
-        elapsed: Date.now() - start,
+        elapsed: elapsed(),
         cancelled,
       });
     }

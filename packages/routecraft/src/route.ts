@@ -85,6 +85,7 @@ import type { WrapperStep } from "./operations/wrapper.ts";
 import { DeferralHeaders } from "./kernel/continuation/exchange-state.ts";
 import type { RouteEnablement } from "./enablement.ts";
 import type { PluginOptionValues } from "./kernel/steps.ts";
+import { startTimer } from "./shared/timer.ts";
 
 // Re-exported for existing imports (builder.ts and @internal consumers).
 export { buildCacheCheckStep, buildCacheStoreStep, buildThrottleCheckStep };
@@ -1408,7 +1409,7 @@ export class DefaultRoute implements Route {
   private handler(exchange: Exchange): Promise<Exchange> {
     exchange.logger.debug({ operation: "from" }, "Processing initial exchange");
 
-    const startTime = Date.now();
+    const elapsed = startTimer();
 
     // Entered before the first event, so an `event()` route recognises
     // every event this exchange causes; left after the terminal one.
@@ -1422,13 +1423,14 @@ export class DefaultRoute implements Route {
     const handlerPromise = runPipeline(
       this.executorDeps(),
       exchange,
-      startTime,
+      elapsed,
     ).then(async (piped) => {
       const shaped = await applyExitSlot(
         this.executorDeps(),
         piped,
         "normal",
         "beforeOutput",
+        elapsed,
       );
       const finalResult = await applyExitSlot(
         this.executorDeps(),
@@ -1436,19 +1438,19 @@ export class DefaultRoute implements Route {
           this.executorDeps(),
           this.definition.discovery?.output,
           shaped,
-          startTime,
+          elapsed,
         ),
         "normal",
         "afterOutput",
+        elapsed,
       );
 
       if (hasCompleted(finalResult)) {
-        const duration = Date.now() - startTime;
         emitExchangeCompleted(
           this.context,
           this.definition.id,
           exchange,
-          duration,
+          elapsed(),
           finalResult.exchange,
         );
       }
@@ -1560,10 +1562,10 @@ export class DefaultRoute implements Route {
     error: unknown,
     operation: string,
   ): Promise<void> {
-    const start = Date.now();
+    const elapsed = startTimer();
     const leave = this.enterRunLineage(exchange);
     try {
-      await this.runErrorChannel(exchange, error, operation, start);
+      await this.runErrorChannel(exchange, error, operation, elapsed);
     } finally {
       leave();
     }
@@ -1573,7 +1575,7 @@ export class DefaultRoute implements Route {
     exchange: Exchange,
     error: unknown,
     operation: string,
-    start: number,
+    elapsed: () => number,
   ): Promise<void> {
     emitExchangeStarted(this.context, this.definition.id, exchange);
     const routeDeps: ExecutorDeps = { ...this.executorDeps() };
@@ -1596,13 +1598,13 @@ export class DefaultRoute implements Route {
         "errorChannel",
       ),
     };
-    const result = await runPipeline(deps, exchange, start);
+    const result = await runPipeline(deps, exchange, elapsed);
     if (hasCompleted(result)) {
       emitExchangeCompleted(
         this.context,
         this.definition.id,
         exchange,
-        Date.now() - start,
+        elapsed(),
         result.exchange,
       );
     }

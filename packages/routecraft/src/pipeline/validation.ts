@@ -149,7 +149,7 @@ export async function validateAgainst<S extends StandardSchemaV1>(
  * @param deps - The run's deps, whose definition carries the error handler
  * @param schemas - The route's declared output schemas, if any
  * @param result - The run's result
- * @param startTime - Run start, for the failure path's duration
+ * @param elapsed - The run's timer, for the failure path's duration
  * @returns The result, with a validated exchange or a failure recorded
  *
  * @internal
@@ -158,7 +158,7 @@ export async function applyOutputStage(
   deps: ExecutorDeps,
   schemas: { body?: StandardSchemaV1; headers?: StandardSchemaV1 } | undefined,
   result: RunResult,
-  startTime: number,
+  elapsed: () => number,
 ): Promise<RunResult> {
   if (!hasCompleted(result)) return result;
   if (!schemas?.body && !schemas?.headers) return result;
@@ -190,7 +190,7 @@ export async function applyOutputStage(
     admitted: true,
     accept: validate,
   });
-  const duration = Date.now() - startTime;
+  const duration = elapsed();
   switch (decision.kind) {
     case "recovered":
     case "deferred":

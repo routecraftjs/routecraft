@@ -358,7 +358,7 @@ export class CircuitBreakerController extends RouteScopedController<CircuitBreak
     route: RouteKey | undefined,
     hooks: CircuitBreakerHooks,
   ): CircuitBreakerDecision {
-    return this.stateFor(route).acquire(Date.now(), hooks);
+    return this.stateFor(route).acquire(performance.now(), hooks);
   }
 
   recordSuccess(
@@ -374,7 +374,7 @@ export class CircuitBreakerController extends RouteScopedController<CircuitBreak
     probe: boolean,
     hooks: CircuitBreakerHooks,
   ): void {
-    this.stateFor(route).recordFailure(Date.now(), probe, false, hooks);
+    this.stateFor(route).recordFailure(performance.now(), probe, false, hooks);
   }
 
   recordFailure(
@@ -397,7 +397,7 @@ export class CircuitBreakerController extends RouteScopedController<CircuitBreak
         "circuitBreaker isFailure callback threw; counting the failure",
       );
     }
-    this.stateFor(route).recordFailure(Date.now(), probe, counts, hooks);
+    this.stateFor(route).recordFailure(performance.now(), probe, counts, hooks);
   }
 }
 

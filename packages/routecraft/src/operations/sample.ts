@@ -10,6 +10,7 @@ import {
 import { operationEventScope } from "./event-scope.ts";
 import { rcError } from "../error.ts";
 import { RouteScopedController } from "./route-scoped-controller.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Options for the `.sample()` flow-control operation. Exactly one of
@@ -166,7 +167,7 @@ export class SampleStep implements Step<SampleAdapter> {
     const { route, context, routeId, correlationId } =
       operationEventScope(exchange);
     const stepLabel = this.label ?? this.operation;
-    const stepStart = Date.now();
+    const elapsed = startTimer();
     const { mode } = this.#options;
 
     if (context) {
@@ -187,7 +188,7 @@ export class SampleStep implements Step<SampleAdapter> {
         exchangeId: exchange.id,
         correlationId,
         operation: stepLabel,
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
       });
     }
 
@@ -231,7 +232,7 @@ export class SampleStep implements Step<SampleAdapter> {
       }
       return false;
     }
-    const now = Date.now();
+    const now = performance.now();
     if (
       state.lastPassedAt === undefined ||
       now - state.lastPassedAt >= options.intervalMs

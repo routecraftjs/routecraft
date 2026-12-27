@@ -194,7 +194,7 @@ export class SqliteSpanProcessor {
     // is still settling. A finished row stays finished.
     this.updateExchangeDeferredStmt = connection.db.prepare(
       `UPDATE exchanges SET status = 'deferred', deferral_id = ?, completed_at = ?,
-         duration_ms = CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER),
+         duration_ms = MAX(0, CAST(ROUND((julianday(?) - julianday(started_at)) * 86400000) AS INTEGER)),
          ${CALLER_UPDATE}
        WHERE id = ? AND context_id = ?
          AND status NOT IN ('completed', 'failed', 'refused', 'dropped')`,

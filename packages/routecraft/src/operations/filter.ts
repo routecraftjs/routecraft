@@ -20,6 +20,7 @@ import { misplacedOutcome } from "../kernel/misplaced-outcome.ts";
 import { operationEventScope } from "./event-scope.ts";
 import { rcCodeOf } from "../brand.ts";
 import { rcError } from "../error.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Predicate over the full exchange. Return `true` to keep the exchange,
@@ -74,7 +75,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
   async execute(exchange: Exchange<T>): Promise<StepOutcome> {
     const { context, routeId, correlationId } = operationEventScope(exchange);
     const adapterLabel = getAdapterLabel(this.adapter);
-    const stepStart = Date.now();
+    const elapsed = startTimer();
     const stepLabel = this.label ?? this.operation;
 
     // Emit route:step:started
@@ -112,7 +113,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
           correlationId,
           operation: stepLabel,
           ...(adapterLabel ? { adapter: adapterLabel } : {}),
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
         });
 
         emitExchangeDropped(context, {
@@ -132,7 +133,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
           correlationId,
           operation: stepLabel,
           ...(adapterLabel ? { adapter: adapterLabel } : {}),
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
           error: error instanceof Error ? error.message : String(error),
         });
       }
@@ -150,7 +151,7 @@ export class FilterStep<T = unknown> implements Step<Filter<T>> {
         correlationId,
         operation: stepLabel,
         ...(adapterLabel ? { adapter: adapterLabel } : {}),
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
       });
     }
 

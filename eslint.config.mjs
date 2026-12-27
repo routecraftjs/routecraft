@@ -2,6 +2,7 @@ import globals from "globals";
 import pluginJs from "@eslint/js";
 import tseslint from "typescript-eslint";
 import noInstanceofPromise from "./.eslint-rules/no-instanceof-promise.mjs";
+import noWallClockDuration from "./.eslint-rules/no-wall-clock-duration.mjs";
 import testCaseDoc from "./.eslint-rules/test-case-doc.mjs";
 import eslintConfigPrettier from "eslint-config-prettier";
 import routecraftPlugin from "./packages/eslint-plugin-routecraft/src/index.ts";
@@ -11,6 +12,7 @@ import routecraftPlugin from "./packages/eslint-plugin-routecraft/src/index.ts";
 const localRules = {
   rules: {
     "no-instanceof-promise": noInstanceofPromise,
+    "no-wall-clock-duration": noWallClockDuration,
     "test-case-doc": testCaseDoc,
   },
 };
@@ -98,6 +100,7 @@ export default [
     files: ["packages/*/src/**/*.{ts,tsx,mts,cts}"],
     rules: {
       "custom/no-instanceof-promise": "error",
+      "custom/no-wall-clock-duration": "error",
     },
   },
   {

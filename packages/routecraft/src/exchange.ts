@@ -489,16 +489,13 @@ type ExchangeInternals = {
    */
   cacheKey?: string;
   /**
-   * When the engine first encounters an exchange in the step loop it
-   * records the start timestamp here, used later to compute duration
-   * for `route:exchange:completed`. Stored on internals (rather than headers)
-   * so it survives `rewrap` calls without consuming a header slot, and
-   * so aggregator code can read child start times without the engine
-   * having to thread a side-Map through.
+   * The timer of a split child, started when the engine first meets it in the
+   * step loop, for the duration on its terminal event. On internals so it
+   * survives `rewrap` and the aggregate can read it.
    *
    * @internal
    */
-  startedAt?: number;
+  elapsed?: () => number;
   /**
    * Set when an exchange is dropped (filter, choice halt / unmatched,
    * parse drop, input-validation drop, `outcome.drop()` directives; see
@@ -1105,20 +1102,20 @@ export function isDropped(exchange: Exchange): boolean {
 }
 
 /**
- * Record the timestamp at which the runtime engine first encountered an
- * exchange in the step loop. Stored on the exchange's internals so it
- * survives `rewrap` (which shares internals between prev and next) and so
- * aggregator code can read child start times without a side channel.
+ * Keep the running timer of a split child; {@link elapsedOf} reads it.
  *
  * @internal
  */
-export function setStartedAt(exchange: Exchange, ts: number): void {
+export function setElapsedTimer(
+  exchange: Exchange,
+  elapsed: () => number,
+): void {
   const internals = internalsOf(exchange);
-  if (internals) internals.startedAt = ts;
+  if (internals) internals.elapsed = elapsed;
 }
 
 /**
- * Read the recorded start timestamp for an exchange, if one was set.
+ * The open splits an exchange is inside of, outermost first.
  *
  * @internal
  */
@@ -1139,12 +1136,12 @@ export function splitGroupOf(exchange: Exchange): string | undefined {
 }
 
 /**
- * When the exchange started, for a child's duration at its terminal event.
+ * Milliseconds since a split child started, for its terminal event.
  *
  * @internal
  */
-export function getStartedAt(exchange: Exchange): number | undefined {
-  return internalsOf(exchange)?.startedAt;
+export function elapsedOf(exchange: Exchange): number | undefined {
+  return internalsOf(exchange)?.elapsed?.();
 }
 
 /**
@@ -1171,7 +1168,7 @@ type DefaultExchangeOptions<T> = {
  * the public constructor's default-injection / fresh-logger paths.
  *
  * - `internals` is shared by reference so any post-construction write
- *   (route binding, child startedAt, parse hooks) is visible on every
+ *   (route binding, child timer, parse hooks) is visible on every
  *   rewrap of the same logical exchange.
  * - `logger` is reused because its child bindings (contextId, route,
  *   correlationId, exchangeId) are unchanged across `rewrap` (rewrap
@@ -1340,7 +1337,7 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // sets `internals.route` after construction; that mutates the object,
     // not the exchange). When `rewrapState` is supplied, the previous
     // exchange's internals object is reused by reference so any post-
-    // construction writes (route binding, child startedAt, parse hooks)
+    // construction writes (route binding, child timer, parse hooks)
     // are visible on every rewrap of the same logical exchange.
     const internals: ExchangeInternals = rewrapState?.internals ?? { context };
     setInternals(this, INTERNALS_KEY, internals);

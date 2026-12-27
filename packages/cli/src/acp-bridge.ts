@@ -505,7 +505,7 @@ class Bridge {
   private async reconnect(): Promise<void> {
     if (this.reconnecting) return;
     this.reconnecting = true;
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     let attempt = 0;
     try {
       while (this.state === "lost") {
@@ -684,7 +684,7 @@ function paramsOf(message: RpcMessage): Record<string, unknown> {
 }
 
 function elapsed(since: number): string {
-  return `${Math.round((Date.now() - since) / 1000)}s`;
+  return `${Math.round((performance.now() - since) / 1000)}s`;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

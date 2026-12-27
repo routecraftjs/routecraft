@@ -25,6 +25,7 @@ import {
   nestedStepsOf,
 } from "../kernel/continuation/sites.ts";
 import { executeStep } from "../kernel/continuation/signal.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Operation kinds that resilience wrappers cannot safely wrap. Validated
@@ -333,7 +334,7 @@ export abstract class WrapperStep<
       });
     }
 
-    const stepStart = Date.now();
+    const elapsed = startTimer();
     let outcome: StepOutcome;
     try {
       outcome = await this.runInner(exchange, ctx);
@@ -350,7 +351,7 @@ export abstract class WrapperStep<
           correlationId,
           operation: stepLabel,
           ...(adapterLabel ? { adapter: adapterLabel } : {}),
-          duration: Date.now() - stepStart,
+          duration: elapsed(),
           error: err instanceof Error ? err.message : String(err),
         });
       }
@@ -364,7 +365,7 @@ export abstract class WrapperStep<
         correlationId,
         operation: stepLabel,
         ...(adapterLabel ? { adapter: adapterLabel } : {}),
-        duration: Date.now() - stepStart,
+        duration: elapsed(),
         // Mirror the executor: forward the adapter-populated observability
         // metadata carried on the inner step's outcome.
         ...("metadata" in outcome && outcome.metadata

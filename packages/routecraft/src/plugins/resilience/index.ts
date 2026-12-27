@@ -29,6 +29,7 @@ import {
   executeWithConcurrency,
   type ConcurrencyEventScope,
 } from "../../operations/concurrency-wrapper.ts";
+import { startTimer } from "../../shared/timer.ts";
 
 /** The event fields every resilience event carries, at either scope. */
 function scopeOf(run: PositionRun) {
@@ -135,7 +136,7 @@ export const resilienceProvider: ResiliencePositions = {
       async run(run) {
         const scoped = { ...scopeOf(run), timeoutMs };
         run.emit("route:timeout:started", scoped);
-        const start = Date.now();
+        const elapsed = startTimer();
         const abandon = new AbortController();
         try {
           const outcome = await raceWithDeadline(
@@ -148,7 +149,7 @@ export const resilienceProvider: ResiliencePositions = {
           );
           run.emit("route:timeout:stopped", {
             ...scoped,
-            elapsed: Date.now() - start,
+            elapsed: elapsed(),
           });
           return outcome;
         } catch (err) {
@@ -162,7 +163,7 @@ export const resilienceProvider: ResiliencePositions = {
           abandon.abort(timeoutError);
           run.emit("route:timeout:expired", {
             ...scoped,
-            elapsed: Date.now() - start,
+            elapsed: elapsed(),
           });
           throw timeoutError;
         }

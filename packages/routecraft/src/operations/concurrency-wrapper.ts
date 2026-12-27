@@ -12,6 +12,7 @@ import { RouteScopedController } from "./route-scoped-controller.ts";
 import { Semaphore } from "./semaphore.ts";
 import { runStepPosition } from "./position-run.ts";
 import { RESILIENCE, type Position } from "../kernel/positions.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * Options for the `.concurrency()` wrapper (step scope and route scope).
@@ -485,12 +486,12 @@ export async function executeWithConcurrency(
     hooks,
     opts,
   );
-  const heldStart = Date.now();
+  const elapsed = startTimer();
   try {
     return await run();
   } finally {
     release();
-    hooks.onReleased(Date.now() - heldStart, key);
+    hooks.onReleased(elapsed(), key);
   }
 }
 

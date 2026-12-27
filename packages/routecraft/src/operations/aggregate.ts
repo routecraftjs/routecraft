@@ -11,7 +11,7 @@ import {
   HeadersKeys,
   exchangeTagsOf,
   mergeTags,
-  getStartedAt,
+  elapsedOf,
   splitGroupOf,
   DefaultExchange,
   emitExchangeCompleted,
@@ -22,6 +22,7 @@ import { operationEventScope } from "./event-scope.ts";
 import { rcError, type RoutecraftError } from "../error.ts";
 import { isRoutecraftError } from "../brand.ts";
 import { SPLIT_PARENT_STORE } from "./split.ts";
+import { startTimer } from "../shared/timer.ts";
 
 /**
  * What an aggregator returns: the combined body plus optional headers for
@@ -224,7 +225,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
 
   async execute(exchange: Exchange<T>, ctx: StepContext): Promise<StepOutcome> {
     const { context, routeId, correlationId } = operationEventScope(exchange);
-    const stepStartTime = Date.now();
+    const elapsed = startTimer();
 
     const splitHierarchy = exchange.headers[
       HeadersKeys.SPLIT_HIERARCHY
@@ -262,7 +263,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
           exchangeId: next.id,
           correlationId: next.headers[HeadersKeys.CORRELATION_ID] as string,
           operation: this.operation,
-          duration: Date.now() - stepStartTime,
+          duration: elapsed(),
           metadata: { inputCount: 1 },
         });
       }
@@ -284,8 +285,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
     // Emit route:exchange:completed for each child being aggregated
     if (context) {
       for (const child of aggregationGroup) {
-        const childStart = getStartedAt(child) ?? Date.now();
-        emitExchangeCompleted(context, routeId, child, Date.now() - childStart);
+        emitExchangeCompleted(context, routeId, child, elapsedOf(child) ?? 0);
       }
     }
 
@@ -338,7 +338,7 @@ export class AggregateStep<T = unknown, R = unknown> implements Step<
         exchangeId: next.id,
         correlationId: next.headers[HeadersKeys.CORRELATION_ID] as string,
         operation: this.operation,
-        duration: Date.now() - stepStartTime,
+        duration: elapsed(),
         metadata: { inputCount: aggregationGroup.length },
       });
     }

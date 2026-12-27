@@ -10,6 +10,7 @@ import type {
   EventHandler,
 } from "../types.ts";
 import type { Exchange, ExchangeHeaders, HeaderValue } from "../exchange.ts";
+import { startTimer } from "../shared/timer.ts";
 
 export type BatchOptions = {
   /**
@@ -89,17 +90,16 @@ export class BatchConsumer implements Consumer<Required<BatchOptions>> {
     }[] = [];
     let timer: ReturnType<typeof setTimeout> | null = null;
     const batchId = randomUUID();
-    let batchStartTime: number | null = null;
+    let waited: (() => number) | null = null;
 
     const flushBatch = async (reason: "size" | "time") => {
       if (batch.length > 0) {
         const currentBatch = batch;
         const currentResolvers = resolvers;
-        const waitTime =
-          batchStartTime === null ? 0 : Date.now() - batchStartTime;
+        const waitTime = waited?.() ?? 0;
         batch = [];
         resolvers = [];
-        batchStartTime = null;
+        waited = null;
 
         // Emit batch:flushed event
         this.context.emit("route:batch:flushed", {
@@ -186,7 +186,7 @@ export class BatchConsumer implements Consumer<Required<BatchOptions>> {
       });
 
       if (batch.length === 1) {
-        batchStartTime = Date.now();
+        waited = startTimer();
 
         this.context.emit("route:batch:started", {
           routeId: this.definition.id,

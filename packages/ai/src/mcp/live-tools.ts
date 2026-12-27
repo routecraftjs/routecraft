@@ -131,10 +131,10 @@ export class LiveToolLists {
     const listed = state;
     listed.listing = this.#list(serverId, config, connection)
       .then((ok) => {
-        if (ok) listed.listedAt = Date.now();
+        if (ok) listed.listedAt = performance.now();
       })
       .finally(() => {
-        listed.attemptedAt = Date.now();
+        listed.attemptedAt = performance.now();
         listed.listing = undefined;
       });
     if (listed.listedAt === 0) await listed.listing;
@@ -142,7 +142,7 @@ export class LiveToolLists {
 
   #due(state: LiveList): boolean {
     if (state.attemptedAt === 0) return true;
-    const since = Date.now() - state.attemptedAt;
+    const since = performance.now() - state.attemptedAt;
     if (state.listedAt === 0) {
       return since >= (this.#interval > 0 ? this.#interval : this.#retryFloor);
     }
