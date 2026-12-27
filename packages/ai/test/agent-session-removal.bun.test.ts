@@ -619,6 +619,78 @@ describe("a failed turn of a removed session", () => {
   });
 });
 
+describe("the stored continuation", () => {
+  const continuations = async (): Promise<unknown[]> =>
+    (
+      await Promise.all(
+        (["waiting", "settled"] as const).map((state) =>
+          deferrals.list({ state, limit: 50 }),
+        ),
+      )
+    )
+      .flat()
+      .filter(({ routeId }) => routeId === "chat");
+
+  /**
+   * @case Two removals of one conversation at the same moment
+   * @preconditions A stored continuation; the first removal has claimed it and takes 20 ms to mark it denied, in which the second one removes the record
+   * @expectedResult One of the two answers that it removed the conversation, and the continuation is deleted
+   */
+  test("is deleted when two removals overlap", async () => {
+    await start();
+    await askApproval();
+    const markDenied = deferrals.markDenied.bind(deferrals);
+    let held = false;
+    deferrals.markDenied = async (...args) => {
+      if (!held) {
+        held = true;
+        await sleep(20);
+      }
+      return markDenied(...args);
+    };
+
+    expect((await Promise.all([remove(), remove()])).toSorted()).toEqual([
+      false,
+      true,
+    ]);
+    expect(await continuations()).toEqual([]);
+  });
+
+  /**
+   * @case A message overtakes the revival of the turn before it, and the conversation is removed later
+   * @preconditions A continuation that takes 10 ms to be marked resumed, and a session store that takes 40 ms per write, so the revival ends before the new turn's first write
+   * @expectedResult Nothing is left of the continuation once the conversation is removed
+   */
+  test("is deleted when a message overtakes its revival", async () => {
+    await start();
+    llm.script.push(HOLD, { text: "one" }, { text: "two" }, { text: "three" });
+    const first = send("first");
+    await until(() => release.length === 1);
+    await send("second");
+    const markResumed = deferrals.markResumed.bind(deferrals);
+    let resuming = false;
+    deferrals.markResumed = async (...args) => {
+      resuming = true;
+      await sleep(10);
+      return markResumed(...args);
+    };
+    release[0]!();
+    await first;
+    await until(() => resuming);
+    const replace = records.replace.bind(records);
+    records.replace = async (...args) => {
+      await sleep(40);
+      return replace(...args);
+    };
+    await send("third");
+    await until(() => !sessionsOf(t!.ctx).isRunning("s"));
+    await sleep(80);
+
+    expect(await remove()).toBe(true);
+    expect(await continuations()).toEqual([]);
+  });
+});
+
 describe("what a crash leaves", () => {
   /**
    * @case A process died after a removal and before it settled everything

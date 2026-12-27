@@ -1178,13 +1178,15 @@ export class AgentSessionRuntime {
         if (this.lastRequests.get(key)?.record.id === first.id) {
           this.lastRequests.delete(key);
         }
-        await Promise.all(
-          [...continuations].map((id) => this.discardDeferral(key, id)),
-        );
         return true;
       }
       throw unwritable(key, "removed");
     } finally {
+      // Also when another call removed the record: it leaves alone what this
+      // one had claimed and not settled yet.
+      await Promise.all(
+        [...continuations].map((id) => this.discardDeferral(key, id)),
+      );
       // After the record: a listener that looks the session up finds it gone.
       for (const deferral of denied) this.announceDenied(deferral);
     }
@@ -1942,6 +1944,9 @@ export class AgentSessionRuntime {
         return nothingToRun(req);
       }
       if (incoming !== undefined) this.place(req, started);
+      // The revival this turn overtook can have ended while the record still
+      // named its continuation, and left it.
+      if (spent !== undefined) await this.discardDeferral(key, spent);
       const record: AgentSessionRecordRef = { id: started.id };
       own.record = record;
       // What an append landing on this session while it is idle runs on.

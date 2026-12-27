@@ -8,6 +8,6 @@ An agent session can be removed. `context.lookup(AGENTS).sessions().remove(id)` 
 
 Breaking:
 
-- `SessionStore.remove(key, { ifVersion? })` answers whether it removed a record, and `create` no longer starts at version 1: a store never issues a version twice. The SQLite session store migrates itself.
+- `SessionStore.remove(key, { ifVersion? })` answers whether it removed a record, and `create` does not always start at version 1: a store never issues a version twice. The SQLite session store migrates itself.
 - `DeferralStore.remove(id)` is new and required. It deletes a settled record and refuses a waiting one. `deferralStoreConformance` tests it.
 - The continuation a session stores between turns is deleted once its turn has run, and no longer listed among the settled deferrals.
