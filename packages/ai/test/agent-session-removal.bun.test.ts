@@ -279,7 +279,7 @@ describe("removing an idle session", () => {
   /**
    * @case Somebody approves after the conversation is gone
    * @preconditions A parked approval whose conversation was removed
-   * @expectedResult The route behind the approval does not continue, no turn runs, and the conversation does not come back
+   * @expectedResult It is refused with RC5050; the route behind the approval does not continue, no turn runs, and the conversation does not come back
    */
   test("a late approval does nothing", async () => {
     await start();
@@ -287,9 +287,9 @@ describe("removing an idle session", () => {
     await remove();
     const calls = llm.calls.length;
 
-    await t!.client
-      .sendDirect("answers", { token, input: { verdict: "yes" } })
-      .catch(() => undefined);
+    await expect(
+      t!.client.sendDirect("answers", { token, input: { verdict: "yes" } }),
+    ).rejects.toMatchObject({ rc: "RC5050" });
     await sleep(30);
 
     expect(approved).toBe(0);
@@ -486,6 +486,36 @@ describe("a removal that competes", () => {
     expect(await record()).toBeDefined();
     expect(denied.map((d) => d.deferralId)).toEqual([approval]);
   });
+
+  /**
+   * @case A removal fails between claiming a deferral and denying it, and is asked again
+   * @preconditions A deferral store whose `markDenied` throws once, for the turn's continuation or for the approval, so the claim stays until its lease ends
+   * @expectedResult AI1010 while the claim is held, with the conversation still there; once the claim is released the removal denies the approval
+   */
+  test.each(["continuation", "approval"])(
+    "keeps the conversation while somebody holds its %s",
+    async (which) => {
+      await start();
+      const approval = await askApproval();
+      const markDenied = deferrals.markDenied.bind(deferrals);
+      deferrals.markDenied = async (id, ...rest) => {
+        if ((id === approval) === (which === "approval")) {
+          throw new Error("the disk is full");
+        }
+        return markDenied(id, ...rest);
+      };
+      await expect(remove()).rejects.toThrow("the disk is full");
+      deferrals.markDenied = markDenied;
+
+      await expect(remove()).rejects.toMatchObject({ rc: "AI1010" });
+      expect(await record()).toBeDefined();
+
+      await deferrals.releaseClaims(new Date(Date.now() + 1000));
+      expect(await remove()).toBe(true);
+      expect(denied.map((d) => d.deferralId)).toEqual([approval]);
+      expect(await waiting()).toEqual([]);
+    },
+  );
 
   /**
    * @case The deferral store fails after the record is gone

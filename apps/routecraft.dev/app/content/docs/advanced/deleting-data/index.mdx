@@ -41,7 +41,7 @@ export default craft()
 
 The id can be used again. The next message under it opens a new conversation that shares nothing with the old one, also when a turn of the old one is still running.
 
-A process that dies halfway through a removal can leave the conversation in place with its approvals already denied. Remove it again.
+A process that dies halfway through a removal can leave the conversation in place with its approvals already denied. Remove it again. While the dead process still counts as busy with an approval, for [`deferral.expiryLease`](/docs/reference/configuration#deferral), `remove` fails with [`AI1010`](/docs/reference/errors#ai-1010) and leaves the conversation, because an approval that nothing names could be answered later.
 
 A turn or tool that asked for an approval just as the process died can leave that approval waiting with no conversation behind it. The next start denies it, with two exceptions, because a start cannot tell a removed conversation from a lost one there:
 
@@ -57,7 +57,8 @@ In both the approval waits until it expires. A session store of your own is take
 | Settled approvals and other deferred exchanges, those a removal denied included | [`deferral.retention`](/docs/reference/configuration#deferral), 90 days |
 | Exchanges and their events in telemetry | [`telemetry.sqlite.retention`](/docs/introduction/monitoring), 30 days |
 | Log lines in telemetry | 14 days |
-| Payload snapshots in telemetry | 7 days |
+| Exchange snapshots in telemetry | 7 days |
+| Payloads of events in telemetry, with `captureSnapshots: true` | As long as their event, unless you set [`retention.eventSnapshots`](/docs/introduction/monitoring) |
 | Conversations | Until you remove them |
 
 A denied approval stays for its age because it is the record of the route that asked, and because a late click should get an answer. It holds what the tool was called with, which can quote the conversation. Shorten `deferral.retention` if that is too long.

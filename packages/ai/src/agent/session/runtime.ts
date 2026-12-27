@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   anySignal,
   authorityOf,
@@ -40,6 +41,7 @@ import { BoundedMap, SESSION_MEMORY_BOUND } from "./bounded.ts";
 import {
   AgentSessionStore,
   CAS_ATTEMPTS,
+  HELD_DEFERRAL_PAUSE_MS,
   emptyAgentSession,
   SESSION_REMOVED,
   unwritable,
@@ -1153,26 +1155,36 @@ export class AgentSessionRuntime {
    *
    * @returns Whether this call removed it: `false` when there was nothing
    *   under that id, or another call removed it first
-   * @throws AI1010 when another writer kept winning. The conversation is
-   *   still there then, and the approvals denied so far stay denied
+   * @throws AI1010 when another writer kept winning, or somebody else kept
+   *   hold of a deferral: without the record nothing would deny it later.
+   *   The conversation is still there then, and the approvals denied so far
+   *   stay denied
    */
   async remove(key: AgentSessionKey): Promise<boolean> {
     const denied: Deferral[] = [];
     const continuations = new Set<string>();
     let first: AgentSessionRecordRef | undefined;
+    let held: string | undefined;
     try {
       for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
         const names = await this.store.named(key);
         if (names === undefined) return false;
         first ??= { id: names.id };
         if (first.id !== names.id) return false;
+        held = undefined;
         for (const id of names.continuations) {
           continuations.add(id);
-          await this.store.releaseDeferral(id, SESSION_REMOVED);
+          const ended = await this.store.releaseDeferral(id, SESSION_REMOVED);
+          if (!ended && (await this.store.isHeld(id))) held = id;
         }
         for (const id of names.parks) {
           const park = await this.store.releaseDeferral(id, SESSION_REMOVED);
           if (park) denied.push(park);
+          else if (await this.store.isHeld(id)) held = id;
+        }
+        if (held !== undefined) {
+          await pause(HELD_DEFERRAL_PAUSE_MS);
+          continue;
         }
         if (!(await this.store.removeAt(key, names.version))) continue;
         if (this.lastRequests.get(key)?.record.id === first.id) {
@@ -1180,7 +1192,11 @@ export class AgentSessionRuntime {
         }
         return true;
       }
-      throw unwritable(key, "removed");
+      throw unwritable(
+        key,
+        "removed",
+        held && `somebody else is settling its deferral "${held}"`,
+      );
     } finally {
       // Also when another call removed the record: it leaves alone what this
       // one had claimed and not settled yet.

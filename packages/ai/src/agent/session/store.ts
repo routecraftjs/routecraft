@@ -66,6 +66,20 @@ export class AgentSessionStore {
   }
 
   /**
+   * Whether somebody holds a deferral that can still be resumed: its holder
+   * can fail before it settles the deferral, and the claim is released then.
+   * One past its expiry can only expire, so it does not count.
+   */
+  async isHeld(deferralId: string): Promise<boolean> {
+    const deferral = await this.defers.get(deferralId);
+    return (
+      deferral?.state === "waiting" &&
+      (deferral.expiresAt === undefined ||
+        deferral.expiresAt.getTime() > Date.now())
+    );
+  }
+
+  /**
    * Delete a continuation of the session's own that is over: denied or
    * expired, or resumed with the outcome of that run recorded. One still
    * waiting, or resumed by a run that has not finished, is left as it is.
@@ -141,15 +155,19 @@ export class AgentSessionStore {
   }
 }
 
+/** How long a removal waits before it asks again for a deferral somebody else holds. */
+export const HELD_DEFERRAL_PAUSE_MS = 10;
+
 /** Why a removed session's deferrals were denied, on the record and on the event. */
 export const SESSION_REMOVED = "agent session removed";
 
 export function unwritable(
   key: AgentSessionKey,
   what: "written" | "removed",
+  why = "another writer kept winning the compare-and-swap",
 ): Error {
   return rcError("AI1010", undefined, {
-    message: `Agent session "${key}" could not be ${what} after ${CAS_ATTEMPTS} attempts: another writer kept winning the compare-and-swap.`,
+    message: `Agent session "${key}" could not be ${what} after ${CAS_ATTEMPTS} attempts: ${why}.`,
   });
 }
 
