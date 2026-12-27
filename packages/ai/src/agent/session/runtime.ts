@@ -1944,9 +1944,6 @@ export class AgentSessionRuntime {
         return nothingToRun(req);
       }
       if (incoming !== undefined) this.place(req, started);
-      // The revival this turn overtook can have ended while the record still
-      // named its continuation, and left it.
-      if (spent !== undefined) await this.discardDeferral(key, spent);
       const record: AgentSessionRecordRef = { id: started.id };
       own.record = record;
       // What an append landing on this session while it is idle runs on.
@@ -1954,6 +1951,9 @@ export class AgentSessionRuntime {
         req: req as AgentTurnRequest<unknown>,
         record,
       });
+      // The revival this turn overtook can have ended while the record still
+      // named its continuation, and left it.
+      if (spent !== undefined) await this.discardDeferral(key, spent);
       for (const { call, verdict } of retired) {
         this.startedHere.delete(call.handle);
         if (verdict !== "lost") {
