@@ -5,6 +5,7 @@ import {
   emitExchangeDropped,
   markDropped,
   routeIdOf,
+  setEnding,
   type Exchange,
 } from "../exchange.ts";
 import { refusalError, STEP_REFUSAL_SLOT } from "../kernel/hooks.ts";
@@ -171,7 +172,13 @@ export function dropForHandler(
   ends: Exchange = answer.exchange,
 ): void {
   const { context, routeId, exchange, originalError, correlationId } = answer;
+  const prescribed = prescribedBy(drop);
   markDropped(exchange);
+  // The door reads the answer off the run's result, which `ends` need not be.
+  setEnding(exchange, {
+    reason: drop.reason,
+    ...(prescribed !== undefined ? { answer: prescribed } : {}),
+  });
   if (route) {
     context.emit(
       "route:error:caught",
@@ -185,6 +192,6 @@ export function dropForHandler(
     correlationId,
     reason: drop.reason,
     exchange: ends,
-    answer: prescribedBy(drop),
+    answer: prescribed,
   });
 }
