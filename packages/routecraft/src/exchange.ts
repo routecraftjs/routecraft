@@ -924,6 +924,8 @@ export function emitExchangeCompleted(
 /**
  * Emit `route:exchange:failed` for an exchange.
  *
+ * @param ended - See {@link emitExchangeCompleted}
+ *
  * @internal
  */
 export function emitExchangeFailed(
@@ -933,23 +935,26 @@ export function emitExchangeFailed(
   duration: number,
   error: unknown,
   failedChildren?: readonly string[],
+  ended: Exchange = exchange,
 ): void {
   context?.emit(
     "route:exchange:failed",
     {
       routeId,
       exchangeId: exchange.id,
-      correlationId: correlationOf(exchange),
+      correlationId: correlationOf(ended),
       duration,
       error,
       ...(failedChildren ? { failedChildren } : {}),
     },
-    exchange,
+    ended,
   );
 }
 
 /**
  * Emit `route:exchange:refused`: the exchange's own route refused its caller.
+ *
+ * @param ended - See {@link emitExchangeCompleted}
  *
  * @internal
  */
@@ -959,17 +964,18 @@ export function emitExchangeRefused(
   exchange: Exchange,
   duration: number,
   error: unknown,
+  ended: Exchange = exchange,
 ): void {
   context?.emit(
     "route:exchange:refused",
     {
       routeId,
       exchangeId: exchange.id,
-      correlationId: correlationOf(exchange),
+      correlationId: correlationOf(ended),
       duration,
       error,
     },
-    exchange,
+    ended,
   );
 }
 
@@ -1001,6 +1007,8 @@ export function emitExchangeDropped(
     correlationId: string;
     reason: string;
     exchange: Exchange;
+    /** See {@link emitExchangeCompleted}. */
+    ended?: Exchange;
     /** What an `outcome.drop()` prescribed for the caller. */
     answer?: EndingAnswer | undefined;
   },
@@ -1016,7 +1024,7 @@ export function emitExchangeDropped(
       correlationId,
       reason,
     },
-    exchange,
+    details.ended ?? exchange,
   );
 }
 

@@ -1198,15 +1198,16 @@ describe("chain hooks", () => {
 
   /**
    * @case An exit hook, or the route's .output(), fails after a split that nothing joined
-   * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws, an output schema that refuses the body, or that schema with a handler that drops
-   * @expectedResult The run ends once, on the exchange it started with; the two items stay completed
+   * @preconditions A route that splits into two items without .aggregate(), with an exit hook that throws, an output schema that refuses the body, or that schema with a handler that drops or refuses
+   * @expectedResult The run ends once, on the exchange it started with, with a copy of the result as on success; the two items stay completed
    */
-  test.each(["exit", "output", "dropped output"])(
+  test.each(["exit", "output", "dropped output", "refused output"])(
     "a failing %s after an open split ends the run's own exchange",
     async (which) => {
       const started: string[] = [];
       const completed: string[] = [];
       const ended: string[] = [];
+      const bodies: unknown[] = [];
       t = await testContext()
         .with({
           plugins: [
@@ -1224,7 +1225,11 @@ describe("chain hooks", () => {
           craft()
             .id("work")
             .error(() =>
-              which === "dropped output" ? outcome.drop("no use") : undefined,
+              which === "dropped output"
+                ? outcome.drop("no use")
+                : which === "refused output"
+                  ? outcome.refuse("not for you")
+                  : undefined,
             )
             .output({ body: which === "exit" ? z.string() : z.number() })
             .from(direct())
@@ -1241,10 +1246,16 @@ describe("chain hooks", () => {
       for (const event of [
         "route:exchange:failed",
         "route:exchange:dropped",
+        "route:exchange:refused",
       ] as const) {
-        t.ctx.on(event, ({ details }) => {
-          ended.push(details.exchangeId);
-        });
+        t.ctx.on(
+          event,
+          ({ details }) => {
+            ended.push(details.exchangeId);
+            bodies.push(details._snapshot?.exchange.body);
+          },
+          { snapshots: true },
+        );
       }
       await t.startAndWaitReady();
       await t.client.sendDirect("work", {}).catch(() => undefined);
@@ -1253,6 +1264,7 @@ describe("chain hooks", () => {
       expect(items).toHaveLength(2);
       expect(completed).toEqual(items);
       expect(ended).toEqual([run!]);
+      expect(bodies).toEqual(["b"]);
     },
   );
 

@@ -82,7 +82,7 @@ import {
   type ErrorDecision,
 } from "./error-decision.ts";
 import { reportAnswered } from "./handler-result.ts";
-import { endedBy, hasCompleted, type RunResult } from "./run-result.ts";
+import { hasCompleted, type RunResult } from "./run-result.ts";
 import { stepHooksAround } from "./step-hooks.ts";
 import { startTimer } from "../shared/timer.ts";
 
@@ -1401,17 +1401,23 @@ export async function applyExitSlot(
   } catch (thrown) {
     const err = processError(thrown);
     const exchange = result.exchange;
-    const ended = endedBy(run, result);
     const duration = elapsed();
     if (ownRefusalOf(err, exchange.id) === "decision") {
       await observeError(deps, exchange, err);
-      emitExchangeRefused(deps.context, deps.routeId, ended, duration, err);
+      emitExchangeRefused(
+        deps.context,
+        deps.routeId,
+        run,
+        duration,
+        err,
+        exchange,
+      );
       return { ...result, refused: true, error: err };
     }
     // The one place this failure is logged: the hook threw after the work
     // completed, so no handler ring sees it.
     exchange.logger.error({ err, slot: "exit" }, err.meta.message);
-    announceFailure(deps, ended, err, duration);
+    announceFailure(deps, run, err, duration, undefined, exchange);
     return { ...result, failed: true, error: err };
   }
 }

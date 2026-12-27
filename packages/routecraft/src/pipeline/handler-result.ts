@@ -161,20 +161,20 @@ export function reportAnswered(
  * @param route - The owning route at route and slot scope, where
  *   `route:error:caught` reports it; a step recovering is not the route
  *   catching a failure
- * @param ends - The exchange the drop is announced on; the one the handler
- *   was asked about unless given
+ * @param run - The run the drop ends; the exchange the handler was asked
+ *   about unless given
  * @internal
  */
 export function dropForHandler(
   answer: HandlerAnswer,
   drop: OutcomeDrop,
   route?: Route,
-  ends: Exchange = answer.exchange,
+  run: Exchange = answer.exchange,
 ): void {
   const { context, routeId, exchange, originalError, correlationId } = answer;
   const prescribed = prescribedBy(drop);
   markDropped(exchange);
-  // The door reads the answer off the run's result, which `ends` need not be.
+  // The door reads the answer off the run's result, which `run` need not be.
   setEnding(exchange, {
     reason: drop.reason,
     ...(prescribed !== undefined ? { answer: prescribed } : {}),
@@ -191,7 +191,8 @@ export function dropForHandler(
     routeId,
     correlationId,
     reason: drop.reason,
-    exchange: ends,
+    exchange: run,
+    ended: exchange,
     answer: prescribed,
   });
 }

@@ -18,7 +18,7 @@ import { isThenable } from "../shared/thenable.ts";
 import type { Route } from "../route.ts";
 import { announceFailure, decideError, logDecision } from "./error-decision.ts";
 import type { ExecutorDeps } from "./executor.ts";
-import { endedBy, hasCompleted, type RunResult } from "./run-result.ts";
+import { hasCompleted, type RunResult } from "./run-result.ts";
 
 /**
  * Dependencies the validation helpers need from the owning route. Passed
@@ -183,10 +183,9 @@ export async function applyOutputStage(
     },
     exchange,
   );
-  const ended = endedBy(run, result);
   const decision = await decideError(deps, {
     exchange,
-    ends: ended,
+    run,
     error,
     stepLabel: "output",
     pendingSourceParse: false,
@@ -204,13 +203,14 @@ export async function applyOutputStage(
       emitExchangeRefused(
         deps.context,
         deps.routeId,
-        ended,
+        run,
         duration,
         decision.error,
+        exchange,
       );
       return { ...result, refused: true, error: decision.error };
     case "failed":
-      announceFailure(deps, ended, decision.error, duration);
+      announceFailure(deps, run, decision.error, duration, undefined, exchange);
       return {
         ...result,
         failed: true,
@@ -221,7 +221,7 @@ export async function applyOutputStage(
       if (decision.error === error) {
         logDecision(exchange, error, { operation: "output" });
       }
-      announceFailure(deps, ended, decision.error, duration, error);
+      announceFailure(deps, run, decision.error, duration, error, exchange);
       return { ...result, failed: true, error: decision.error };
   }
 }

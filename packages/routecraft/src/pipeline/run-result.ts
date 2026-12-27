@@ -23,14 +23,6 @@ export interface RunResult {
   decided?: { readonly answer?: EndingAnswer | undefined };
 }
 
-/**
- * The exchange a run's terminal event is about. After a `.split()` that
- * nothing joined, the result is the last child, which has ended already.
- */
-export function endedBy(run: Exchange, result: RunResult): Exchange {
-  return result.exchange.id === run.id ? result.exchange : run;
-}
-
 /** Whether the run has a result to hand its caller. */
 export function hasCompleted(result: RunResult): boolean {
   return !(
