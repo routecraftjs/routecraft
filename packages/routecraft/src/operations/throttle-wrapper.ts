@@ -488,7 +488,7 @@ export class ThrottleController extends RouteScopedController<ThrottleLimiter> {
     const { bucket, key } = this.stateFor(route).bucketFor(exchange, now);
 
     if (this.#options.mode === "reject") {
-      const retryAfterMs = bucket.tryAcquire(now);
+      const retryAfterMs = Math.ceil(bucket.tryAcquire(now));
       if (retryAfterMs <= 0) {
         hooks.onPassed(false, 0, key);
         return;
@@ -497,11 +497,12 @@ export class ThrottleController extends RouteScopedController<ThrottleLimiter> {
       throw rcError("RC5013", undefined, {
         message: `throttle rejected the exchange: rate limit exceeded${
           key !== undefined ? ` for key "${key}"` : ""
-        }. Retry after ~${Math.ceil(retryAfterMs)}ms.`,
+        }. Retry after ~${retryAfterMs}ms.`,
       });
     }
 
-    const waitMs = bucket.reserve(now);
+    // A timer drops the fraction, which would admit before the token is there.
+    const waitMs = Math.ceil(bucket.reserve(now));
     if (waitMs <= 0) {
       hooks.onPassed(false, 0, key);
       return;
