@@ -689,6 +689,47 @@ describe("the stored continuation", () => {
     expect(await remove()).toBe(true);
     expect(await continuations()).toEqual([]);
   });
+
+  /**
+   * @case The conversation is removed, and opened again by another person, while a turn deletes the continuation it overtook
+   * @preconditions The turn of an overtaking message, held as it looks its spent continuation up to delete it
+   * @expectedResult The other person's message is answered in a conversation of its own, not queued behind the removed one's turn
+   */
+  test("does not hold up the next conversation while it is deleted", async () => {
+    await start();
+    llm.script.push(HOLD, { text: "one" }, { text: "two" }, { text: "three" });
+    const first = send("first");
+    await until(() => release.length === 1);
+    await send("second");
+    const markResumed = deferrals.markResumed.bind(deferrals);
+    let go: (() => void) | undefined;
+    let held: (() => void) | undefined;
+    deferrals.markResumed = async (...args) => {
+      await new Promise<void>((resolve) => (go = resolve));
+      return markResumed(...args);
+    };
+    release[0]!();
+    await first;
+    await until(() => go !== undefined);
+    const third = send("third");
+    const get = deferrals.get.bind(deferrals);
+    deferrals.get = async (...args) => {
+      if (held === undefined && (await record())?.deferral === undefined) {
+        await new Promise<void>((resolve) => (held = resolve));
+      }
+      return get(...args);
+    };
+    await until(() => held !== undefined);
+    await records.remove("s");
+    const other = send("mine", bob);
+    await sleep(20);
+    held!();
+    go!();
+
+    expect((await other).session?.status).not.toBe("queued");
+    await third;
+    expect((await record())?.owner).toBe("bob");
+  });
 });
 
 describe("what a crash leaves", () => {
