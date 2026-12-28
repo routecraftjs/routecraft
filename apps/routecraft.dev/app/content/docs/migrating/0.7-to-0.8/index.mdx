@@ -721,7 +721,7 @@ The store's exchange row gains the caller (`principal`), the exchange's `tags`, 
 
 The store also keeps the application's log lines from `info` up, for 14 days, whatever level the logger prints. An application with a logger of its own repeats the paths that logger redacts in `telemetry.sqlite.logs.redact`, since they cannot be read; `logs: { level: 'silent' }` stores no lines. While lines are stored, `isLevelEnabled('info')` answers `true` on a logger that prints `warn`. See [log lines](/docs/introduction/monitoring#log-lines).
 
-Exchanges and their snapshots are now written in groups together with the events, at 500 rows (`eventBatchSize`, which was 50 and covered events only) and at least every second (`eventFlushInterval`). A process that crashes loses what it still held, and another process that reads the file sees a run up to one interval later. Set `eventBatchSize: 1` to store every row as it comes.
+Exchanges and their snapshots are now written in groups together with the events, at 500 rows (`eventBatchSize`, which was 50 and covered events and log lines) and at least every second (`eventFlushInterval`). A process that crashes loses what it still held, and another process that reads the file sees a run up to one interval later. Set `eventBatchSize: 1` to store every row as it comes.
 
 ### Lists are in the order things happened
 
