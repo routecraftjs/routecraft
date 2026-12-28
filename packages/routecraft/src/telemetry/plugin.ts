@@ -88,6 +88,19 @@ const DEFAULT_BATCH_SIZE = 500;
  */
 const DEFAULT_FLUSH_INTERVAL_MS = 1000;
 
+/**
+ * Events that store what is held at once: a park, and how it settled. The
+ * deferral itself is durable, so a crash that lost these rows would leave a
+ * history that contradicts it: a parked run nobody sees, or a settled one that
+ * reads as waiting for good.
+ */
+const PARK_EVENTS: ReadonlySet<string> = new Set([
+  "route:exchange:deferred",
+  "route:exchange:resumed",
+  "route:exchange:expired",
+  "route:exchange:denied",
+]);
+
 /** Default ages per kind of row: what a console's history window needs. */
 const DEFAULT_RETENTION = {
   exchanges: "30d",
@@ -700,6 +713,7 @@ class TelemetryRun {
           if (corrId) event.correlationId = corrId;
           if (causeId) event.causationId = causeId;
           this.eventWriter.write(event);
+          if (PARK_EVENTS.has(event.eventName)) this.rows?.flush();
         }) as EventHandler<EventName>,
         { snapshots: this.captureSnapshots },
       ),
@@ -909,7 +923,6 @@ class TelemetryRun {
           callerOf(principal),
           tags,
         );
-        this.storeParkedState();
 
         if (this.resumedBeforeDeferred.delete(deferralId)) return;
         this.endParkedSpan(exchangeId, payload.contextId, deferralId);
@@ -946,19 +959,9 @@ class TelemetryRun {
             payload.ts,
             payload.details.reason,
           );
-          this.storeParkedState();
         }) as EventHandler<EventName>),
       );
     }
-  }
-
-  /**
-   * Writes a park, or how it settled, at once. The deferral itself is durable,
-   * so a crash that lost this row would leave a history that contradicts it: a
-   * parked run nobody sees, or a settled one that reads as waiting for good.
-   */
-  private storeParkedState(): void {
-    this.rows?.flush();
   }
 
   /** Ends the span of a run that parked. Answers whether one was still open. */

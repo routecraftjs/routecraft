@@ -1,5 +1,7 @@
-import { sqliteWriteTransaction } from "../shared/sqlite/database.ts";
-import type { Logger } from "../logger.ts";
+import {
+  isSqliteBusy,
+  sqliteWriteTransaction,
+} from "../shared/sqlite/database.ts";
 import type { SqliteConnection } from "./sqlite-connection.ts";
 
 /**
@@ -14,7 +16,7 @@ const FLUSH_LENGTH = 1024 * 1024;
 
 /** Codes that say the store cannot take any write now, not that this row is wrong. */
 const STORE_FAULT =
-  /^SQLITE_(BUSY|LOCKED|IOERR|FULL|READONLY|CANTOPEN|NOMEM|CORRUPT|NOTADB|PROTOCOL|INTERRUPT|MISUSE)/;
+  /^SQLITE_(IOERR|FULL|READONLY|CANTOPEN|NOMEM|CORRUPT|NOTADB|PROTOCOL|INTERRUPT|MISUSE)/;
 
 /** One row for the store. */
 export interface RowWrite {
@@ -26,28 +28,9 @@ export interface RowWrite {
   readonly bindings: Record<string, unknown>;
 }
 
-/** Where rows go: into a {@link SqliteWriteQueue}, or straight to the store. */
+/** Where rows go; the application's is a {@link SqliteWriteQueue}. */
 export interface RowWriter {
   add(write: RowWrite): void;
-}
-
-/** Runs one write; a row the store refuses is logged and skipped. */
-function run(
-  write: RowWrite,
-  logger: Pick<Logger, "warn"> | undefined,
-  rethrow: (err: unknown) => boolean,
-): void {
-  try {
-    write.statement.run(...write.params);
-  } catch (err) {
-    if (rethrow(err)) throw err;
-    logger?.warn({ err, ...write.bindings }, write.failure);
-  }
-}
-
-/** Writes each row as it comes, for a caller with no queue to flush. */
-export function writeNow(connection: SqliteConnection): RowWriter {
-  return { add: (write) => run(write, connection.logger, () => false) };
 }
 
 function lengthOf(write: RowWrite): number {
@@ -59,6 +42,7 @@ function lengthOf(write: RowWrite): number {
 }
 
 function isStoreFault(err: unknown): boolean {
+  if (isSqliteBusy(err)) return true;
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === "string" && STORE_FAULT.test(code);
 }
@@ -109,7 +93,14 @@ export class SqliteWriteQueue implements RowWriter {
     const { db, logger } = this.connection;
     try {
       sqliteWriteTransaction(db, () => {
-        for (const write of this.held) run(write, logger, isStoreFault);
+        for (const write of this.held) {
+          try {
+            write.statement.run(...write.params);
+          } catch (err) {
+            if (isStoreFault(err)) throw err;
+            logger?.warn({ err, ...write.bindings }, write.failure);
+          }
+        }
       });
     } catch (err) {
       this.failing = true;

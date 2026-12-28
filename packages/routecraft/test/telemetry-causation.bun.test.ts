@@ -26,6 +26,7 @@ import {
 } from "../src/index.ts";
 import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
 import { SqliteSpanProcessor } from "../src/telemetry/sqlite-processor.ts";
+import type { RowWriter } from "../src/telemetry/sqlite-write-queue.ts";
 
 const PARENT_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
 const PARENT_SPAN = "00f067aa0ba902b7";
@@ -54,6 +55,11 @@ function exchangeSpan(
   if (!span) throw new Error(`no exchange span for ${routeId}`);
   return span;
 }
+
+/** Stores each row as it comes, so a test can read it back at once. */
+const writesNow: RowWriter = {
+  add: (write) => void write.statement.run(...write.params),
+};
 
 describe("Telemetry: causation", () => {
   let t: TestContext | undefined;
@@ -249,7 +255,7 @@ describe("Telemetry: causation", () => {
     });
     expect(conn).not.toBeNull();
     try {
-      new SqliteSpanProcessor(conn!).onStart({
+      new SqliteSpanProcessor(conn!, writesNow).onStart({
         attributes: {
           "routecraft.span.kind": "exchange",
           "routecraft.context.id": "c",
@@ -413,7 +419,7 @@ describe("Telemetry: causation", () => {
       dbPath: resolve(testDir, "parked.db"),
     });
     try {
-      const processor = new SqliteSpanProcessor(conn!);
+      const processor = new SqliteSpanProcessor(conn!, writesNow);
       const attributes = {
         "routecraft.span.kind": "exchange",
         "routecraft.context.id": "c",

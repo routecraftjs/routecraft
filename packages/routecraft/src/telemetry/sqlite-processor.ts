@@ -1,5 +1,5 @@
 import type { SqliteConnection } from "./sqlite-connection.ts";
-import { writeNow, type RowWriter } from "./sqlite-write-queue.ts";
+import type { RowWriter } from "./sqlite-write-queue.ts";
 import type { DeferralOutcome } from "../kernel/continuation/types.ts";
 
 /**
@@ -139,10 +139,9 @@ export class SqliteSpanProcessor {
   private readonly settleDeferralStmt: { run(...params: unknown[]): unknown };
   private readonly tagExchangeStmt: { run(...params: unknown[]): unknown };
 
-  /** @param rows - Where rows go; each is written at once when left out */
   constructor(
     connection: SqliteConnection,
-    private readonly rows: RowWriter = writeNow(connection),
+    private readonly rows: RowWriter,
   ) {
     this.upsertSnapshotStmt = connection.db.prepare(
       `INSERT INTO exchange_snapshots (exchange_id, context_id, headers, body, truncated, captured_at)

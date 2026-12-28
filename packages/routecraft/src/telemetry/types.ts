@@ -111,7 +111,8 @@ export interface TelemetrySqliteOptions {
 
   /**
    * How many rows (exchanges, snapshots and events) are held before they are
-   * written to the store in one transaction. Defaults to `500`.
+   * written to the store in one transaction; a megabyte of text writes them
+   * sooner. Also how many log lines are held. Defaults to `500`.
    */
   eventBatchSize?: number;
 

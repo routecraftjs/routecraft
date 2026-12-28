@@ -158,6 +158,41 @@ describe("telemetry write queue", () => {
   });
 
   /**
+   * @case A store that fails halfway through a group keeps the whole group
+   * @preconditions Three rows, the second of which meets a full disk once
+   * @expectedResult Nothing is stored by the first flush; the second stores each row once, in order
+   */
+  test("rolls back a group the store fails on", () => {
+    const rows = open(10);
+    const events = new SqliteEventWriter(conn, rows);
+    let full = true;
+    events.write(event("one"));
+    rows.add({
+      statement: {
+        run: () => {
+          if (full) {
+            throw Object.assign(new Error("database or disk is full"), {
+              code: "SQLITE_FULL",
+            });
+          }
+        },
+      },
+      params: [],
+      failure: "never logged",
+      bindings: {},
+    });
+    events.write(event("three"));
+
+    rows.flush();
+    expect(eventNames()).toEqual([]);
+
+    full = false;
+    rows.flush();
+    expect(eventNames()).toEqual(["one", "three"]);
+    expect(warnings).not.toContain("never logged");
+  });
+
+  /**
    * @case An outage that lasts does not grow memory without end
    * @preconditions A store that refuses transactions, given 10,050 events
    * @expectedResult After recovery at most 10,000 are stored, the newest among them, and the loss was logged
@@ -252,11 +287,13 @@ describe("telemetry that is written in groups", () => {
 
     const parked = asDeferred(await t.client.sendDirect("parks", "x"));
     expect(status()).toEqual([{ status: "deferred" }]);
+    expect(eventNames()).toContain("route:exchange:deferred");
 
     await t.client.sendDirect("answers", {
       token: parked.token,
       input: { approved: true },
     });
     expect(status()).not.toContainEqual({ status: "deferred" });
+    expect(eventNames()).toContain("route:exchange:resumed");
   });
 });

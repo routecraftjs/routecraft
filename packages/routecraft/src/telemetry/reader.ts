@@ -419,13 +419,13 @@ export interface TelemetryStore {
  * A view of a reader that offers its queries and not `close`, so a consumer
  * of the shared reader cannot end it for everyone.
  *
- * @param beforeRead - Runs before each query, so the writer can store what it holds
+ * @param beforeRead - Runs before each query of exchanges, snapshots and events, so the writer can store what it holds
  *
  * @internal
  */
 export function queriesOf(
   reader: TelemetryReader,
-  beforeRead: () => void = () => {},
+  beforeRead: () => void,
 ): TelemetryQueries {
   const read = <T>(query: () => T): T => {
     beforeRead();
@@ -449,7 +449,7 @@ export function queriesOf(
     eventSnapshots: (query) => read(() => reader.eventSnapshots(query)),
     metrics: (windowSeconds) => read(() => reader.metrics(windowSeconds)),
     traffic: (query) => read(() => reader.traffic(query)),
-    rollups: (query) => read(() => reader.rollups(query)),
+    rollups: (query) => reader.rollups(query),
   };
 }
 
