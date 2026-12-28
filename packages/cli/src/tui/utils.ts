@@ -3,6 +3,12 @@ export function truncate(str: string, maxLen: number): string {
   return str.length > maxLen ? str.slice(0, maxLen - 1) + "\u2026" : str;
 }
 
+/** Shortens an id from its start: ids made close together share it. */
+export function truncateId(id: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  return id.length > maxLen ? "\u2026" + id.slice(id.length - maxLen + 1) : id;
+}
+
 export function formatDuration(ms: number | null): string {
   if (ms === null || ms === undefined) return "-";
   if (!Number.isFinite(ms) || ms < 0) return "-";

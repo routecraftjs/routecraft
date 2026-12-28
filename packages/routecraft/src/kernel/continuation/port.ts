@@ -81,7 +81,7 @@ const DEFERRAL_ID_SEPARATOR = "~";
  *
  * The sequence is always appended, including for the first deferral. Omitting it
  * at zero looks tidier and collides: an exchange whose id already ends in
- * `~1` (ids are `randomUUID()` by default but an adapter may set
+ * `~1` (ids are UUIDs by default but an adapter may set
  * `headers["routecraft.id"]` from an upstream message id) would produce the
  * same deferral id as that exchange's second deferral. Two unrelated deferred
  * exchanges sharing an id means one overwrites the other in the store.

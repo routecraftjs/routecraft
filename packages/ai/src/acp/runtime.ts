@@ -338,6 +338,7 @@ export class AcpRuntime {
     surface: AgentSurfaceRef,
     sink: UpdateSink,
   ): Promise<AgentResult> {
+    // Random on purpose: this id finds a person's editor.
     const correlationId = randomUUID();
     const updates = new TurnUpdates(sink);
     // Requests answer in the order they were opened: several held on one

@@ -684,6 +684,26 @@ describe("Trace context: doors and clients", () => {
   });
 
   /**
+   * @case Two exchange ids made in the same millisecond by two processes
+   * @preconditions Ids that share their time and count and differ only at the end
+   * @expectedResult Their outbound parent ids differ
+   */
+  test("ids made together give different parents", async () => {
+    t = await testContext().build();
+    const ctx = t.ctx;
+    const parents = ["a1", "b2"].map((end) => {
+      const exchange = new DefaultExchange(ctx, {
+        body: null,
+        headers: {
+          "routecraft.id": `01a2be88-a585-7000-8000-0000000000${end}`,
+        },
+      });
+      return traceContextOf(exchange).traceparent.split("-")[2];
+    });
+    expect(parents[0]).not.toBe(parents[1]);
+  });
+
+  /**
    * @case traceContextOf names an envelope's cause rather than the envelope
    * @preconditions A route-less exchange built with a causation id, as CraftClient or an agent tool builds one
    * @expectedResult The rc member's x field is the causation id

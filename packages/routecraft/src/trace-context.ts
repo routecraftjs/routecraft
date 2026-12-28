@@ -208,14 +208,15 @@ function formatTraceparent(span: SpanContextLike): string {
     .padStart(2, "0")}`;
 }
 
+/** The end of an id, because ids made close together share their start. */
 function hex(value: string, digits: number): string {
-  const stripped = value.replace(/-/g, "").toLowerCase();
+  const tail = value.replace(/-/g, "").toLowerCase().slice(-digits);
   if (
-    stripped.length >= digits &&
-    /^[0-9a-f]+$/.test(stripped.slice(0, digits))
+    tail.length === digits &&
+    /^[0-9a-f]+$/.test(tail) &&
+    !ALL_ZERO.test(tail)
   ) {
-    const head = stripped.slice(0, digits);
-    if (!ALL_ZERO.test(head)) return head;
+    return tail;
   }
   return createHash("sha256").update(value).digest("hex").slice(0, digits);
 }

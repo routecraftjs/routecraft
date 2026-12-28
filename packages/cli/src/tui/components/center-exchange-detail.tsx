@@ -6,7 +6,7 @@ import {
   formatDuration,
   col,
   shortId,
-  truncate,
+  truncateId,
 } from "../utils.js";
 import { DETAIL_INFO_CHROME } from "../layout.js";
 import { theme } from "../theme.js";
@@ -161,7 +161,7 @@ export function CenterExchangeDetail({
         <Text>
           Exchange:{" "}
           <Text bold color={theme.accent}>
-            {truncate(exchange.id, width - 14)}
+            {truncateId(exchange.id, width - 14)}
           </Text>
         </Text>
         <Text>
