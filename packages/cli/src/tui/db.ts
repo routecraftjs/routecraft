@@ -40,6 +40,82 @@ function asNumber(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+/** An event the store does not hold, told by the row of its exchange. */
+function eventOf(
+  run: TelemetryExchangeRecord,
+  eventName: string,
+  at: number,
+  details: Record<string, unknown> = {},
+): TelemetryEventRecord {
+  const ids = {
+    exchangeId: run.id,
+    correlationId: run.correlationId,
+  };
+  return {
+    id: 0,
+    timestamp: new Date(at).toISOString(),
+    contextId: run.contextId,
+    eventName,
+    details: JSON.stringify({
+      routeId: run.routeId,
+      ...ids,
+      ...(run.causationId === null ? {} : { causationId: run.causationId }),
+      ...details,
+    }),
+    ...ids,
+  };
+}
+
+/** The events of a run that its row tells, and an older version stored. */
+const ORDINARY: ReadonlySet<string> = new Set([
+  "route:exchange:started",
+  "route:exchange:completed",
+  "route:step:started",
+  "route:step:completed",
+]);
+
+/** The start of an exchange and its steps; a failed step has events of its own. */
+function ordinaryEvents(
+  reader: TelemetryReader,
+  run: TelemetryExchangeRecord,
+): TelemetryEventRecord[] {
+  const startedAt = Date.parse(run.startedAt);
+  // Durations are rounded, so a step could seem to end after its run.
+  const endedAt =
+    run.completedAt === null ? Infinity : Date.parse(run.completedAt);
+  const steps = reader.steps(run.id, run.contextId).flatMap((step) => {
+    const at = startedAt + step.offsetMs;
+    const { operation, adapter, durationMs, metadata } = step;
+    const named = { operation, ...(adapter === null ? {} : { adapter }) };
+    const started = eventOf(run, "route:step:started", at, named);
+    if (step.outcome !== "completed") return [started];
+    return [
+      started,
+      eventOf(
+        run,
+        "route:step:completed",
+        Math.min(at + (durationMs ?? 0), endedAt),
+        {
+          ...named,
+          duration: durationMs,
+          ...(metadata === null ? {} : { metadata }),
+        },
+      ),
+    ];
+  });
+  return [eventOf(run, "route:exchange:started", startedAt), ...steps];
+}
+
+/** The end of an exchange that completed; any other end is a stored event. */
+function completion(run: TelemetryExchangeRecord): TelemetryEventRecord[] {
+  if (run.status !== "completed" || run.completedAt === null) return [];
+  return [
+    eventOf(run, "route:exchange:completed", Date.parse(run.completedAt), {
+      duration: run.durationMs,
+    }),
+  ];
+}
+
 /** Read the sensitive `_snapshot` envelope from a tool event's details. */
 function snapshotField(
   d: Record<string, unknown>,
@@ -201,15 +277,37 @@ export class TelemetryDb {
     return this.reader.exchange(id);
   }
 
-  /** Events of an exchange and every exchange sharing its correlation id, oldest first. */
+  /**
+   * What happened in an exchange and every exchange sharing its correlation
+   * id, oldest first: the stored events, and the start, steps and end that an
+   * exchange's own row tells.
+   */
   getEventsByExchange(
     exchangeId: string,
     correlationId: string,
   ): TelemetryEventRecord[] {
-    return this.eventList(
-      { correlationId: correlationId || exchangeId, order: "asc" },
-      -1,
+    const journey = { correlationId: correlationId || exchangeId };
+    const events = this.eventList({ ...journey, order: "asc" }, -1);
+    // An older version stored the ordinary events too. Any of them tells one:
+    // a run that joined this journey later started under another.
+    const told = new Set(
+      events
+        .filter((event) => ORDINARY.has(event.eventName))
+        .map((event) => `${event.contextId} ${event.exchangeId}`),
     );
+    const runs = this.exchangeList(journey, -1)
+      .reverse()
+      .filter((run) => !told.has(`${run.contextId} ${run.id}`));
+    if (runs.length === 0) return events;
+    const before = runs.flatMap((run) => ordinaryEvents(this.reader, run));
+    const after = runs.flatMap(completion);
+    // The sort is stable, so within one millisecond a run's start stands
+    // first and its end last.
+    return [...before, ...events, ...after]
+      .map((event, index) =>
+        event.id === 0 ? { ...event, id: -1 - index } : event,
+      )
+      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   }
 
   /** Recent events, newest first, optionally filtered by event name or route id. */

@@ -56,10 +56,15 @@ function exchangeSpan(
   return span;
 }
 
-/** Stores each row as it comes, so a test can read it back at once. */
-const writesNow: RowWriter = {
-  add: (write) => void write.statement.run(...write.params),
-};
+/** Stores each row as it comes, and what a source holds when `draw` is called. */
+function writesNow(): RowWriter & { draw(): void } {
+  const sources: Array<() => void> = [];
+  return {
+    add: (write) => void write.statement.run(...write.params),
+    drawFrom: (source) => void sources.push(source),
+    draw: () => sources.forEach((source) => source()),
+  };
+}
 
 describe("Telemetry: causation", () => {
   let t: TestContext | undefined;
@@ -255,7 +260,8 @@ describe("Telemetry: causation", () => {
     });
     expect(conn).not.toBeNull();
     try {
-      new SqliteSpanProcessor(conn!, writesNow).onStart({
+      const rows = writesNow();
+      new SqliteSpanProcessor(conn!, rows).onStart({
         attributes: {
           "routecraft.span.kind": "exchange",
           "routecraft.context.id": "c",
@@ -265,6 +271,7 @@ describe("Telemetry: causation", () => {
           "routecraft.causation.id": "e1",
         },
       } as unknown as Parameters<SqliteSpanProcessor["onStart"]>[0]);
+      rows.draw();
       expect(
         conn!.db
           .prepare("SELECT causation_id FROM exchanges WHERE id = 'e2'")
@@ -277,8 +284,8 @@ describe("Telemetry: causation", () => {
 
   /**
    * @case The SQLite sink records each exchange's cause, on its row and on its events
-   * @preconditions telemetry with SQLite; a caller route sends to a callee through direct()
-   * @expectedResult The callee's exchange row and its route:exchange:started event carry the caller's exchange id as causation_id; the caller's carry NULL
+   * @preconditions telemetry with SQLite; a caller route sends to a callee through direct(), and the callee drops it
+   * @expectedResult The callee's exchange row and its route:exchange:dropped event carry the caller's exchange id as causation_id; the caller's carry NULL
    */
   test("records causation_id on rows and events", async () => {
     const dbPath = resolve(testDir, "telemetry.db");
@@ -289,7 +296,8 @@ describe("Telemetry: causation", () => {
         craft()
           .id("row-callee")
           .from(direct())
-          .to(() => "ok"),
+          .filter(() => false)
+          .to(noop()),
       ])
       .build();
     await t.test();
@@ -302,12 +310,12 @@ describe("Telemetry: causation", () => {
     const callee = rows.find((r) => r.route_id === "row-callee")!;
     expect(caller.causation_id).toBeNull();
     expect(callee.causation_id).toBe(caller.id);
-    const started = db
+    const dropped = db
       .prepare(
-        "SELECT causation_id FROM events WHERE event_name = 'route:exchange:started' AND exchange_id = ?",
+        "SELECT causation_id FROM events WHERE event_name = 'route:exchange:dropped' AND exchange_id = ?",
       )
       .get(callee.id) as { causation_id: string | null };
-    expect(started.causation_id).toBe(caller.id);
+    expect(dropped.causation_id).toBe(caller.id);
     db.close();
   });
 
@@ -419,7 +427,7 @@ describe("Telemetry: causation", () => {
       dbPath: resolve(testDir, "parked.db"),
     });
     try {
-      const processor = new SqliteSpanProcessor(conn!, writesNow);
+      const processor = new SqliteSpanProcessor(conn!, writesNow());
       const attributes = {
         "routecraft.span.kind": "exchange",
         "routecraft.context.id": "c",

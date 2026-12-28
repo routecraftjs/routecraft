@@ -37,7 +37,7 @@ What changed between Routecraft 0.7 and 0.8, and how to update.
 26. **`remotes` is removed.** One instance reaches another over MCP: an MCP client and a proxy route. [Section 26](#26-remotes).
 27. **`direct({ internal: true })` is `.visibility('internal')`, and plugin routes are hidden.** A route a plugin registers is left out of the ops listing, OpenAPI and the agent catalogue unless it declares `.visibility('public')`. [Section 27](#27-visibility).
 28. **Health is slim, `/ops` is an http mount, and a throttle answers 429.** `/health` no longer lists routes (they moved to `/health/routes`), ops answers `/ready`, and ops brings the http plugin. [Section 28](#28-ops-mount).
-29. **Telemetry keeps rows by age.** `telemetry.sqlite.maxExchanges` and `maxEvents` are replaced by `retention: { exchanges, events, snapshots }`; an `authorize()` refusal is stored as `refused`, and a denied parked run as `denied`. [Section 29](#29-telemetry-retention).
+29. **Telemetry keeps rows by age.** `telemetry.sqlite.maxExchanges` and `maxEvents` are replaced by `retention: { exchanges, events, snapshots }`; an `authorize()` refusal is stored as `refused`, and a denied parked run as `denied`. A run is one stored row, so its ordinary events are no longer stored. [Section 29](#29-telemetry-retention).
 30. **HTTP routes match by specificity.** A literal path segment beats a `:param`, whatever the registration order, and two routes with the same shape on one mount are refused with `RC5003`. [Section 30](#30-http-specificity).
 31. **Declared fn ids are checked.** With `FnRegistry` augmented, an undeclared name in `tools([...])` no longer compiles. [Section 31](#31-typed-fn-ids).
 32. **Mail is verified through servers you name.** A route that reads `sender.trust` sets `trusted: { servers, forwarders }` on `mail()`. [Section 32](#32-mail-trusted).
@@ -724,6 +724,19 @@ The store also keeps the application's log lines from `info` up, for 14 days, wh
 Exchanges and their snapshots are now written in groups together with the events, at 500 rows (`eventBatchSize`, which was 50 and covered events and log lines) and at least every second (`eventFlushInterval`). A process that crashes loses what it still held, and another process that reads the file sees a run up to one interval later. Set `eventBatchSize: 1` to store every row as it comes.
 
 The ids Routecraft makes for exchanges and journeys are now version 7 UUIDs, which go up with time, so new rows go to the end of the store's indexes. Ids made close together share their start: a screen or a log that shortens an id has to show its end. They also tell when they were made and are easier to guess than before, so do not use one where knowing it gives access.
+
+### A run is one stored row
+
+The store no longer holds the events `route:exchange:started`, `route:exchange:completed`, `route:step:started` and `route:step:completed` of a run. The exchange row has the start and the end, and its new `steps` column has the steps. Every other event is stored as before, and handlers, tracing and the live tail still get all of them.
+
+| 0.7 | 0.8 |
+| --- | --- |
+| `reader.events({ names: ['route:exchange:completed'] })` | `reader.exchanges({ status: 'completed' })` |
+| `reader.events({ exchangeId, namePrefix: 'route:step:' })` | `reader.steps(exchangeId)`, whose steps carry the adapter's `metadata` |
+| `GET /ops/events/history?name=route:exchange:completed` | `GET /ops/exchanges?status=completed` |
+| SQL over `events` for steps | `reader.steps()`; the format of the `steps` column is not public |
+
+What only the start event held is no longer stored: `source`, `visibility`, `registeredBy` and `remoteParent`. Observe `route:exchange:started` when you need them. `records()` and the Events view of `craft tui` no longer list those four events either. The steps now stay as long as their exchange, also when `retention.events` is shorter. A run an earlier version stored is still read from its events.
 
 ### Lists are in the order things happened
 

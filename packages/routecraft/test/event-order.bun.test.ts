@@ -380,8 +380,8 @@ describe("lists of a store whose clock was set back", () => {
 
   /**
    * @case A line logged inside a step of a running route
-   * @preconditions A route with one step that logs, recorded by the telemetry plugin
-   * @expectedResult The line is listed between the start and the end of its step, also when all three share a millisecond
+   * @preconditions A route with one step that logs and then throws, recorded by the telemetry plugin
+   * @expectedResult The line is listed after the start of the route and before the step's error, also when all share a millisecond
    */
   test("lists a line between the events around it", async () => {
     const t = await testContext()
@@ -392,9 +392,8 @@ describe("lists of a store whose clock was set back", () => {
           .from(simple("x"))
           .process((exchange) => {
             exchange.logger.warn("inside the step");
-            return exchange;
-          })
-          .to(noop()),
+            throw new Error("after the line");
+          }),
       ])
       .build();
     try {
@@ -406,8 +405,8 @@ describe("lists of a store whose clock was set back", () => {
     const { items } = await reader.records({ limit: 1_000 });
     const bodies = items.map(({ body }) => body);
     const line = bodies.indexOf("inside the step");
-    expect(bodies[line + 1]).toBe("route:step:started");
-    expect(bodies.slice(0, line)).toContain("route:step:completed");
+    expect(bodies.slice(line + 1)).toContain("route:started");
+    expect(bodies.slice(0, line)).toContain("route:step:error");
   });
 
   /**

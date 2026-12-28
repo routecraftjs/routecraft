@@ -82,6 +82,7 @@ async function record(
 /** A writer over the store, without a running application. */
 async function writer(): Promise<SqliteSpanProcessor> {
   conn = (await SqliteConnection.open({ dbPath }))!;
+  sources.length = 0;
   return new SqliteSpanProcessor(conn, writesNow);
 }
 
@@ -90,9 +91,13 @@ const Approval = z.object({ approved: z.boolean() });
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
-/** Stores each row as it comes, so a test can read it back at once. */
+const sources: Array<() => void> = [];
+
+/** Stores each row as it comes, and what a source holds when `draw` is called. */
+const draw = () => sources.forEach((source) => source());
 const writesNow: RowWriter = {
   add: (write) => void write.statement.run(...write.params),
+  drawFrom: (source) => void sources.push(source),
 };
 
 describe("exchange row", () => {
@@ -148,6 +153,7 @@ describe("exchange row", () => {
       undefined,
       { subject: "alice", actor: "agent:zoe" },
     );
+    draw();
     reader = await openTelemetryReader({ dbPath });
     expect(reader.exchange("ex-1")!.principal).toEqual({
       subject: "alice",
@@ -559,10 +565,9 @@ describe("exchange query", () => {
     w.failExchange("a2", "c", "2026-01-02T10:00:01.000Z", 1000, {
       message: "boom",
       code: "RC5001",
-      step: 2,
-      attempt: 1,
       refused: false,
     });
+    draw();
   }
 
   /**
@@ -716,7 +721,14 @@ describe("retention by age", () => {
     w.settleDeferral("d2", "resumed", ago(1 * DAY));
     conn!.markLive("live");
     w.writeExchange("running", "r", "live", "running", ago(40 * DAY));
-    w.writeExchange("old", "r", "c2", "old2", ago(2 * DAY));
+    new SqliteSpanProcessor(conn!, writesNow).writeExchange(
+      "old",
+      "r",
+      "c2",
+      "old2",
+      ago(2 * DAY),
+    );
+    draw();
     insert.run(ago(29 * DAY), "route:step:started", "old");
     conn!.db
       .prepare(
@@ -772,6 +784,7 @@ describe("retention by age", () => {
       event.run(old, `old-${i}`);
     }
     w.writeExchange("today", "r", "c", "today", new Date(now).toISOString());
+    draw();
     conn!.db.exec("COMMIT");
     conn!.close();
     const retention = { exchanges: 30 * DAY, events: 30 * DAY };
@@ -818,6 +831,7 @@ describe("retention by age", () => {
       if (kind === "parked") w.deferExchange(id, "c", at, `d-${i}`);
       else w.completeExchange(id, "c", at, 0);
     }
+    draw();
     conn!.db.exec("COMMIT");
 
     conn!.prune({ exchanges: 30 * DAY, events: 30 * DAY }, now);
@@ -881,6 +895,7 @@ describe("retention by age", () => {
     conn!.markLive("live");
     w.writeExchange("running", "r", "live", "running", ago(40 * DAY));
     w.writeExchange("crashed", "r", "gone", "crashed", ago(40 * DAY));
+    draw();
     const other = (await SqliteConnection.open({ dbPath }))!;
     try {
       const ids = () =>
@@ -1063,6 +1078,7 @@ describe("migration of an existing store", () => {
     const w = await writer();
     w.writeExchange("parked", "r", "c", "parked", "2026-01-01T00:00:00.000Z");
     w.deferExchange("parked", "c", "2026-01-01T00:00:01.000Z", "d1");
+    draw();
     conn!.db
       .prepare(
         "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES ('2026-01-01T00:00:02.000Z', 'c', 'route:exchange:expired', ?, 'parked')",

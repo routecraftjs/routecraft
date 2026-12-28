@@ -387,9 +387,25 @@ export interface OpsExchangePage {
 
 /** One exchange with its steps, as `GET /ops/exchanges/{id}` answers it. */
 export type OpsExchangeDetail = TelemetryExchangeRecord & {
-  steps: TelemetryStep[];
+  /** Without the `metadata` that code in the application reads. */
+  steps: Array<Omit<TelemetryStep, "metadata">>;
   hasSnapshot: boolean;
 };
+
+/** A step as the route answers it: what its adapter reported stays in the application. */
+function withoutMetadata(step: TelemetryStep): Omit<TelemetryStep, "metadata"> {
+  const { index, operation, adapter, offsetMs, durationMs, attempt, outcome } =
+    step;
+  return {
+    index,
+    operation,
+    adapter,
+    offsetMs,
+    durationMs,
+    attempt,
+    outcome,
+  };
+}
 
 /** An exchange's stored headers and body, as `GET /ops/exchanges/{id}/snapshot` answers it. */
 export interface OpsExchangeSnapshot {
@@ -617,7 +633,7 @@ export function registerTelemetryRoutes(
           return outcome.refuse(NO_EXCHANGE, { kind: "not_found" });
         return {
           ...record,
-          steps: store.steps(id, record.contextId),
+          steps: store.steps(id, record.contextId).map(withoutMetadata),
           hasSnapshot: store.snapshot(id, record.contextId) !== null,
         };
       },

@@ -98,12 +98,12 @@ const eventNames = () =>
 
 describe("telemetry write queue", () => {
   /**
-   * @case An exchange, its end and its event are written together
-   * @preconditions A queue of three rows; an exchange started, completed and one event added
-   * @expectedResult Nothing is stored after two rows; the third stores all of them in one transaction, the exchange as completed
+   * @case A whole run and an event are written together
+   * @preconditions A queue of two rows; an exchange started and completed, then one event added
+   * @expectedResult The run is one row, so nothing is stored yet; the event fills the group and both are stored in one transaction, the exchange as completed
    */
   test("stores a group in one transaction, in order", () => {
-    const rows = open(3);
+    const rows = open(2);
     const exchanges = new SqliteSpanProcessor(conn, rows);
     exchanges.writeExchange("e", "r", "c", "k", "2026-01-01T00:00:00.000Z");
     exchanges.completeExchange("e", "c", "2026-01-01T00:00:01.000Z", 1000);
@@ -244,6 +244,7 @@ describe("telemetry write queue", () => {
     const exchanges = new SqliteSpanProcessor(conn, rows);
     const status = () => stored("SELECT status FROM exchanges");
     exchanges.writeExchange("e1", "r", "c", "e1", "2026-01-01T00:00:00.000Z");
+    rows.flush();
     const before = status();
 
     exchanges.deferExchange("e1", "c", "2026-01-01T00:00:01.000Z", "d1");

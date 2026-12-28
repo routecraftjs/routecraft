@@ -1,5 +1,7 @@
+import { LRUCache } from "lru-cache";
 import type { SqliteConnection } from "./sqlite-connection.ts";
 import type { RowWriter } from "./sqlite-write-queue.ts";
+import { entryText, RunProgress, type RunStepEntry } from "./run-steps.ts";
 import type { DeferralOutcome } from "../kernel/continuation/types.ts";
 
 /**
@@ -65,18 +67,79 @@ export interface ExchangeCaller {
   readonly client?: string;
 }
 
+/** Whether an event names nobody, or whom the run started as. */
+function isSameCaller(
+  named: ExchangeCaller | undefined,
+  started: ExchangeCaller | undefined,
+): boolean {
+  return (
+    named === undefined ||
+    (named.subject === started?.subject &&
+      named.issuer === started.issuer &&
+      named.actor === started.actor &&
+      named.client === started.client)
+  );
+}
+
 /** What the row records about a failure. */
 export interface ExchangeFailure {
   /** The error's message, stored apart from its code. */
   readonly message: string;
   /** The `RC` code, when the error carries one. */
   readonly code?: string;
-  /** Index of the step that failed, counted from 0 in the order steps started. */
-  readonly step?: number;
-  /** Which attempt failed, counted from 1. */
-  readonly attempt?: number;
   /** An authorization refusal at this route's gate, recorded as `refused`. */
   readonly refused: boolean;
+}
+
+/** A run this process has seen start and not end. */
+interface OpenRun {
+  readonly id: string;
+  readonly routeId: string;
+  readonly contextId: string;
+  correlationId: string;
+  causationId: string | undefined;
+  readonly startedAt: string;
+  readonly caller: ExchangeCaller | undefined;
+  readonly sortKey: string | undefined;
+  /** Whether its row is on its way to the store or in it. */
+  stored: boolean;
+  /** What happened to its steps since they were last written, each as JSON. */
+  steps: string[];
+  /** Where it stopped, should it fail; goes on after a park. */
+  readonly progress: RunProgress;
+  /** It started again before its park was told, so the park does not end it. */
+  resumedEarly: boolean;
+}
+
+/** How many parked runs keep their step count, for a resume in this process. */
+const PARKED_HELD = 10_000;
+
+/** Adds the steps of a write to those the row has; both are JSON arrays. */
+const APPEND_STEPS = `steps = CASE
+    WHEN excluded.steps IS NULL THEN steps
+    WHEN steps IS NULL THEN excluded.steps
+    ELSE substr(steps, 1, length(steps) - 1) || ',' || substr(excluded.steps, 2) END`;
+
+const RUN_COLUMNS = `id, route_id, context_id, correlation_id, causation_id, started_at,
+         principal_subject, principal_issuer, actor_subject, client_id, sort_key, steps`;
+
+function runParams(run: OpenRun): unknown[] {
+  const { caller, steps } = run;
+  run.steps = [];
+  return [
+    run.id,
+    run.routeId,
+    run.contextId,
+    run.correlationId,
+    run.causationId ?? null,
+    run.startedAt,
+    caller?.subject ?? null,
+    caller?.issuer ?? null,
+    caller?.actor ?? null,
+    caller?.client ?? null,
+    run.sortKey ?? null,
+    steps.length === 0 ? null : `[${steps.join(",")}]`,
+  ];
 }
 
 /**
@@ -114,11 +177,26 @@ function callerParams(caller: ExchangeCaller | undefined): unknown[] {
  * external export scenarios.
  */
 export class SqliteSpanProcessor {
+  /**
+   * Runs by exchange id. A run that ends before the next interval is written
+   * once, whole; any other is written as it stands each interval.
+   */
+  private readonly openRuns = new Map<string, OpenRun>();
+  /** The open runs that have something to write. */
+  private readonly changedRuns = new Set<OpenRun>();
+  /** Bounded, because a parked run may be resumed elsewhere, or never. */
+  private readonly parked = new LRUCache<string, RunProgress>({
+    max: PARKED_HELD,
+  });
+
+  private readonly storeRunStmt: { run(...params: unknown[]): unknown };
+  private readonly storeCompletedRunStmt: {
+    run(...params: unknown[]): unknown;
+  };
   private readonly upsertRouteStmt: { run(...params: unknown[]): unknown };
   private readonly updateRouteStatusStmt: {
     run(...params: unknown[]): unknown;
   };
-  private readonly insertExchangeStmt: { run(...params: unknown[]): unknown };
   private readonly updateExchangeCorrelationStmt: {
     run(...params: unknown[]): unknown;
   };
@@ -143,6 +221,10 @@ export class SqliteSpanProcessor {
     connection: SqliteConnection,
     private readonly rows: RowWriter,
   ) {
+    rows.drawFrom(() => {
+      for (const run of this.changedRuns) this.storeRun(run);
+    });
+
     this.upsertSnapshotStmt = connection.db.prepare(
       `INSERT INTO exchange_snapshots (exchange_id, context_id, headers, body, truncated, captured_at)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -163,10 +245,19 @@ export class SqliteSpanProcessor {
       "UPDATE routes SET status = ? WHERE id = ? AND context_id = ?",
     );
 
-    this.insertExchangeStmt = connection.db.prepare(
-      `INSERT OR IGNORE INTO exchanges (id, route_id, context_id, correlation_id, causation_id, status, started_at,
-         principal_subject, principal_issuer, actor_subject, client_id, sort_key)
-       VALUES (?, ?, ?, ?, ?, 'started', ?, ?, ?, ?, ?, ?)`,
+    // A row that is there already keeps its state: a run resumed in the
+    // context it parked in goes on in the same row.
+    this.storeRunStmt = connection.db.prepare(
+      `INSERT INTO exchanges (${RUN_COLUMNS}, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started')
+       ON CONFLICT(id, context_id) DO UPDATE SET ${APPEND_STEPS}`,
+    );
+
+    this.storeCompletedRunStmt = connection.db.prepare(
+      `INSERT INTO exchanges (${RUN_COLUMNS}, status, completed_at, duration_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)
+       ON CONFLICT(id, context_id) DO UPDATE SET status = excluded.status,
+         completed_at = excluded.completed_at, duration_ms = excluded.duration_ms, ${APPEND_STEPS}`,
     );
 
     this.updateExchangeCorrelationStmt = connection.db.prepare(
@@ -246,24 +337,59 @@ export class SqliteSpanProcessor {
     caller?: ExchangeCaller,
     sortKey?: string,
   ): void {
+    const open = this.openRuns.get(exchangeId);
+    if (open !== undefined) {
+      open.resumedEarly = true;
+      return;
+    }
+    const run: OpenRun = {
+      id: exchangeId,
+      routeId,
+      contextId,
+      correlationId,
+      causationId,
+      startedAt,
+      caller,
+      sortKey,
+      stored: false,
+      steps: [],
+      progress: this.parked.get(exchangeId) ?? new RunProgress(),
+      resumedEarly: false,
+    };
+    this.parked.delete(exchangeId);
+    this.openRuns.set(exchangeId, run);
+    this.changedRuns.add(run);
+  }
+
+  /** Record what happened to the steps of an open run. */
+  addStep(exchangeId: string, entry: RunStepEntry): void {
+    const run = this.openRuns.get(exchangeId);
+    if (run === undefined) return;
+    run.steps.push(entryText(entry));
+    run.progress.add(entry);
+    this.changedRuns.add(run);
+  }
+
+  /** Write an open run as it stands. */
+  private storeRun(run: OpenRun): void {
+    this.changedRuns.delete(run);
+    if (run.stored && run.steps.length === 0) return;
+    run.stored = true;
     this.rows.add({
-      statement: this.insertExchangeStmt,
-      params: [
-        exchangeId,
-        routeId,
-        contextId,
-        correlationId,
-        causationId ?? null,
-        startedAt,
-        caller?.subject ?? null,
-        caller?.issuer ?? null,
-        caller?.actor ?? null,
-        caller?.client ?? null,
-        sortKey ?? null,
-      ],
+      statement: this.storeRunStmt,
+      params: runParams(run),
       failure: "Failed to write telemetry exchange",
-      bindings: { exchangeId, routeId },
+      bindings: { exchangeId: run.id, routeId: run.routeId },
     });
+  }
+
+  /** Write an open run as it stands, and stop following it unless it goes on. */
+  private closeRun(exchangeId: string, goesOn = false): void {
+    const run = this.openRuns.get(exchangeId);
+    if (run === undefined) return;
+    this.storeRun(run);
+    run.resumedEarly = false;
+    if (!goesOn) this.openRuns.delete(exchangeId);
   }
 
   /**
@@ -276,6 +402,12 @@ export class SqliteSpanProcessor {
     correlationId: string,
     causationId: string | undefined,
   ): void {
+    const run = this.openRuns.get(exchangeId);
+    if (run !== undefined) {
+      this.storeRun(run);
+      run.correlationId = correlationId;
+      run.causationId = causationId;
+    }
     this.rows.add({
       statement: this.updateExchangeCorrelationStmt,
       params: [correlationId, causationId ?? null, exchangeId, contextId],
@@ -308,6 +440,19 @@ export class SqliteSpanProcessor {
     tags?: readonly string[],
   ): void {
     this.tagExchange(exchangeId, contextId, tags);
+    const run = this.openRuns.get(exchangeId);
+    if (run !== undefined && isSameCaller(caller, run.caller)) {
+      this.openRuns.delete(exchangeId);
+      this.changedRuns.delete(run);
+      this.rows.add({
+        statement: this.storeCompletedRunStmt,
+        params: [...runParams(run), completedAt, durationMs],
+        failure: "Failed to complete telemetry exchange",
+        bindings: { exchangeId },
+      });
+      return;
+    }
+    this.closeRun(exchangeId);
     this.rows.add({
       statement: this.updateExchangeCompletedStmt,
       params: [
@@ -335,6 +480,8 @@ export class SqliteSpanProcessor {
     caller?: ExchangeCaller,
     tags?: readonly string[],
   ): void {
+    const progress = this.openRuns.get(exchangeId)?.progress;
+    this.closeRun(exchangeId);
     this.tagExchange(exchangeId, contextId, tags);
     this.rows.add({
       statement: this.updateExchangeFailedStmt,
@@ -344,8 +491,8 @@ export class SqliteSpanProcessor {
         durationMs,
         failure.message,
         failure.code ?? null,
-        failure.step ?? null,
-        failure.attempt ?? null,
+        progress?.failedStep ?? null,
+        progress?.attempt ?? 1,
         ...callerParams(caller),
         exchangeId,
         contextId,
@@ -363,6 +510,7 @@ export class SqliteSpanProcessor {
     caller?: ExchangeCaller,
     tags?: readonly string[],
   ): void {
+    this.closeRun(exchangeId);
     this.tagExchange(exchangeId, contextId, tags);
     this.rows.add({
       statement: this.updateExchangeDroppedStmt,
@@ -387,6 +535,9 @@ export class SqliteSpanProcessor {
     caller?: ExchangeCaller,
     tags?: readonly string[],
   ): void {
+    const run = this.openRuns.get(exchangeId);
+    if (run?.resumedEarly === false) this.parked.set(exchangeId, run.progress);
+    this.closeRun(exchangeId, run?.resumedEarly);
     this.tagExchange(exchangeId, contextId, tags);
     this.rows.add({
       statement: this.updateExchangeDeferredStmt,

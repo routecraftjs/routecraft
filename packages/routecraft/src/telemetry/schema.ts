@@ -6,9 +6,9 @@ import type { DeferralOutcome } from "../kernel/continuation/types.ts";
  * SQLite DDL statements for the telemetry database.
  *
  * Tables:
- * - events: All framework events (context, route, exchange, step, operation, plugin, error)
+ * - events: Framework events, but for the ordinary ones of a run, which its exchange tells
  * - routes: Route registration and lifecycle tracking
- * - exchanges: Exchange lifecycle tracking: caller, outcome, duration and failure
+ * - exchanges: One row per run: caller, outcome, duration, failure and steps
  * - exchange_tags: the tags an exchange carried when it ended or parked
  * - exchange_snapshots: headers and body at an exchange's end, when captured
  * - logs: the application's log lines, after redaction
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   error_step INTEGER,
   error_attempt INTEGER,
   sort_key TEXT,
+  steps TEXT,
   PRIMARY KEY (id, context_id)
 )`;
 
@@ -444,6 +445,7 @@ export const ADDED_COLUMNS: ReadonlyArray<{
   { table: "events", column: "sort_key", definition: "TEXT" },
   { table: "logs", column: "sort_key", definition: "TEXT" },
   { table: "exchanges", column: "sort_key", definition: "TEXT" },
+  { table: "exchanges", column: "steps", definition: "TEXT" },
 ];
 
 /** DDL that depends on an added column, run after the columns are in place. */

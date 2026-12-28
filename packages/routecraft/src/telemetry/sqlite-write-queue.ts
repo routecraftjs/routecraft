@@ -36,6 +36,12 @@ export interface RowWrite {
 /** Where rows go; the application's is a {@link SqliteWriteQueue}. */
 export interface RowWriter {
   add(write: RowWrite): void;
+  /**
+   * Registers a source that holds back rows which may still change. It is
+   * asked to add them each interval and before a read, not when a group is
+   * full: under load most of what it holds is about to be final.
+   */
+  drawFrom(source: () => void): void;
 }
 
 function lengthOf(write: RowWrite): number {
@@ -69,6 +75,8 @@ export class SqliteWriteQueue implements RowWriter {
   /** The last flush failed: only the timer tries again, not every new row. */
   private failing = false;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private readonly sources: Array<() => void> = [];
+  private drawing = false;
 
   constructor(
     private readonly connection: SqliteConnection,
@@ -79,6 +87,10 @@ export class SqliteWriteQueue implements RowWriter {
     this.timer.unref?.();
   }
 
+  drawFrom(source: () => void): void {
+    this.sources.push(source);
+  }
+
   add(write: RowWrite): void {
     this.held.push(write);
     this.heldLength += lengthOf(write);
@@ -86,14 +98,25 @@ export class SqliteWriteQueue implements RowWriter {
       this.dropOldest();
     } else if (
       write.continues !== true &&
+      !this.drawing &&
       (this.held.length >= this.batchSize || this.heldLength >= FLUSH_LENGTH)
     ) {
-      this.flush();
+      this.write();
     }
   }
 
-  /** Writes everything held. */
+  /** Writes everything held, here and by the sources. */
   flush(): void {
+    this.drawing = true;
+    try {
+      for (const source of this.sources) source();
+    } finally {
+      this.drawing = false;
+    }
+    this.write();
+  }
+
+  private write(): void {
     if (this.held.length === 0) return;
     const { db, logger } = this.connection;
     try {

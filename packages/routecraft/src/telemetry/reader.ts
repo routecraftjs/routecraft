@@ -52,6 +52,12 @@ import {
   type RollupStats,
 } from "./meter.ts";
 import {
+  foldSteps,
+  STEP_EVENTS,
+  stepEntry,
+  type RunStepEntry,
+} from "./run-steps.ts";
+import {
   type CursorScope,
   cursorScope,
   decodeCursor,
@@ -86,6 +92,8 @@ export interface TelemetryStep {
   /** Which attempt, from 1: of a step-scope retry, else of a route-scope retry. */
   readonly attempt: number;
   readonly outcome: "running" | "completed" | "failed";
+  /** What its adapter told about the call, such as an HTTP status; null when it told nothing. */
+  readonly metadata: Readonly<Record<string, unknown>> | null;
 }
 
 /** One event row; `details` is the JSON text the sink stored. */
@@ -340,7 +348,7 @@ export interface TelemetryReader {
   exchange(id: string, contextId?: string): TelemetryExchangeRecord | null;
   /**
    * The steps of an exchange's run in the order they started; empty when
-   * the exchange or its step events are not stored. Without `contextId`,
+   * the exchange is not stored. Without `contextId`,
    * the latest run's context when several recorded the same id.
    */
   steps(exchangeId: string, contextId?: string): TelemetryStep[];
@@ -733,7 +741,19 @@ export class SqliteTelemetryReader implements TelemetryReader {
 
   steps(exchangeId: string, contextId?: string): TelemetryStep[] {
     const run = this.exchange(exchangeId, contextId);
-    if (run === null || !this.shape.events) return [];
+    if (run === null) return [];
+    const startedAt = Date.parse(run.startedAt);
+    if (this.shape.exchangeSteps) {
+      const { steps } = this.statement(
+        "runSteps",
+        "SELECT steps FROM exchanges WHERE id = ? AND context_id = ?",
+      ).get(exchangeId, run.contextId) as { steps: string | null };
+      if (steps !== null) {
+        return foldSteps(JSON.parse(steps) as RunStepEntry[], startedAt);
+      }
+    }
+    // A run an older version stored keeps its steps as events.
+    if (!this.shape.events) return [];
     const rows = this.statement(
       "steps",
       `SELECT timestamp, event_name AS name, details FROM events
@@ -741,7 +761,14 @@ export class SqliteTelemetryReader implements TelemetryReader {
          AND ${this.besideExchange("event_name")} IN (${STEP_EVENTS.map((n) => `'${n}'`).join(", ")})
        ORDER BY id ASC`,
     ).all(exchangeId, run.contextId) as StepEventRow[];
-    return traceSteps(rows, Date.parse(run.startedAt));
+    return foldSteps(
+      rows.flatMap((row) => {
+        const details = parseDetails(row.details);
+        const entry = stepEntry(row.name, row.timestamp, details);
+        return entry === undefined ? [] : [entry];
+      }),
+      startedAt,
+    );
   }
 
   records(
@@ -1272,6 +1299,8 @@ interface StoreShape extends ExchangeShape {
   readonly eventIds: boolean;
   readonly rollups: boolean;
   readonly logs: boolean;
+  /** exchanges.steps. */
+  readonly exchangeSteps: boolean;
 }
 
 /** An exchange row with its place in the list. */
@@ -1325,6 +1354,7 @@ function readShape(db: SqliteDatabase): StoreShape {
     exchangeTags: tables.has("exchange_tags"),
     rollups: tables.has("rollups"),
     logs: tables.has("logs"),
+    exchangeSteps: exchange.has("steps"),
     sortKeys,
   };
 }
@@ -1436,96 +1466,10 @@ function percentile(sorted: number[], p: number): number | null {
   return lo === hi ? low : low + (sorted[hi]! - low) * (idx - lo);
 }
 
-/** The events a step trace is read from. */
-const STEP_EVENTS = [
-  "route:step:started",
-  "route:step:completed",
-  "route:step:failed",
-  "route:step:error",
-  "route:retry:attempt",
-  "route:retry:stopped",
-] as const;
-
 interface StepEventRow {
   readonly timestamp: string;
   readonly name: (typeof STEP_EVENTS)[number];
   readonly details: string;
-}
-
-interface MutableStep {
-  index: number;
-  operation: string;
-  adapter: string | null;
-  offsetMs: number;
-  durationMs: number | null;
-  attempt: number;
-  outcome: TelemetryStep["outcome"];
-}
-
-/**
- * Fold an exchange's step and retry events, in id order, into its steps. A
- * thrown step reports `route:step:error` without a duration, so its
- * duration is measured between the two events.
- */
-function traceSteps(rows: StepEventRow[], startedAt: number): TelemetryStep[] {
-  const steps: MutableStep[] = [];
-  let current: MutableStep | undefined;
-  let next = 0;
-  let routeAttempt = 1;
-  for (const row of rows) {
-    const details = parseDetails(row.details);
-    const at = Date.parse(row.timestamp);
-    switch (row.name) {
-      case "route:step:started":
-        current = {
-          index: next++,
-          operation: stringOf(details["operation"]) ?? "unknown",
-          adapter: stringOf(details["adapter"]) ?? null,
-          offsetMs: Number.isNaN(at - startedAt) ? 0 : at - startedAt,
-          durationMs: null,
-          attempt: routeAttempt,
-          outcome: "running",
-        };
-        steps.push(current);
-        break;
-      case "route:step:completed":
-      case "route:step:failed":
-        if (current?.outcome === "running") {
-          current.outcome =
-            row.name === "route:step:completed" ? "completed" : "failed";
-          current.durationMs = numberOf(details["duration"]) ?? null;
-        }
-        break;
-      case "route:step:error":
-        if (current?.outcome === "running") {
-          current.outcome = "failed";
-          const elapsed = at - (startedAt + current.offsetMs);
-          current.durationMs = Number.isNaN(elapsed)
-            ? null
-            : Math.max(0, elapsed);
-        }
-        break;
-      case "route:retry:attempt": {
-        const attempt = numberOf(details["attemptNumber"]);
-        if (attempt === undefined) break;
-        if (details["scope"] === "route") {
-          routeAttempt = attempt + 1;
-          next = 0;
-        } else if (current) {
-          current.attempt = attempt + 1;
-        }
-        break;
-      }
-      case "route:retry:stopped": {
-        const attempt = numberOf(details["attemptNumber"]);
-        if (attempt !== undefined && details["scope"] === "step" && current) {
-          current.attempt = attempt;
-        }
-        break;
-      }
-    }
-  }
-  return steps;
 }
 
 function parseDetails(text: string): Record<string, unknown> {
@@ -1537,16 +1481,6 @@ function parseDetails(text: string): Record<string, unknown> {
   } catch {
     return {};
   }
-}
-
-function stringOf(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function numberOf(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value)
-    ? value
-    : undefined;
 }
 
 interface RollupRow {

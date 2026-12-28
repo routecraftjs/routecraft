@@ -32,9 +32,10 @@ export interface TelemetryRetention {
    */
   readonly exchanges?: Duration | false;
   /**
-   * Event rows, by their timestamp. An exchange's events go together once
-   * the newest is past the age, and stay while it is parked or still
-   * running in this process. Defaults to `"30d"`.
+   * Event rows, by their timestamp. A run's steps are no events: they stay as
+   * long as its exchange. An exchange's events go together once the newest is
+   * past the age, and stay while it is parked or still running in this
+   * process. Defaults to `"30d"`.
    */
   readonly events?: Duration | false;
   /** Exchange snapshots, by when they were captured. Defaults to `"7d"`. */
@@ -231,7 +232,8 @@ export interface TelemetryOptions {
 }
 
 /**
- * A telemetry event record persisted to the SQLite `events` table.
+ * A telemetry event record persisted to the SQLite `events` table: any event
+ * but the ordinary ones of a run, which its exchange tells.
  */
 export interface TelemetryEvent {
   /** Auto-incremented primary key */
@@ -240,7 +242,7 @@ export interface TelemetryEvent {
   timestamp: string;
   /** Context ID from the event payload */
   contextId: string;
-  /** Full event name (e.g. "route:myRoute:exchange:started") */
+  /** Full event name (e.g. "route:exchange:failed") */
   eventName: string;
   /** JSON-serialized event details */
   details: string;

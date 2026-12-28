@@ -208,7 +208,7 @@ describe("TUI App navigation", () => {
 
   /**
    * @case Open exchange detail refreshes live as new events land
-   * @preconditions Exchange detail open; a new event row is written for it
+   * @preconditions Detail open of an exchange with two stored events and the start its row tells; a new event row is written for it
    * @expectedResult Within one poll interval the new event appears without
    *   leaving and re-entering the view
    */
@@ -219,7 +219,7 @@ describe("TUI App navigation", () => {
     await flush();
     instance.stdin.write(ENTER); // open the newest exchange (ex2)
     await flush();
-    expect(instance.lastFrame()!).toContain("RELATED EVENTS (2)");
+    expect(instance.lastFrame()!).toContain("RELATED EVENTS (3)");
     expect(instance.lastFrame()!).not.toContain("transform");
 
     const writer = new Database(dbPath);
@@ -245,7 +245,7 @@ describe("TUI App navigation", () => {
     // The 2s poll picks up the new event without re-entering the view
     await new Promise((r) => setTimeout(r, 2400));
     const frame = instance.lastFrame()!;
-    expect(frame).toContain("RELATED EVENTS (3)");
+    expect(frame).toContain("RELATED EVENTS (4)");
     expect(frame).toContain("transform");
   }, 10_000);
 

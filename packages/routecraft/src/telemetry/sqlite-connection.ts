@@ -272,15 +272,17 @@ export class SqliteConnection {
    * An exchange's age runs from when it ended, so a long run is not dropped
    * while it still writes, and a parked (`deferred`) exchange stays until it
    * settles. One that never ended is counted from its start unless its
-   * context is running in this process (on any connection to the file): a crash leaves such rows behind,
-   * and nothing else would ever remove them.
+   * context is running in this process (on any connection to the file): a crash
+   * leaves such rows behind, and nothing else would ever remove them.
    *
    * An exchange's events go together, once its newest is past the age, and
-   * stay while it is parked or still running here: a trace with its first
-   * steps cut would renumber the rest and break the row's step reference. It takes its events and snapshot with it, matched on the
-   * context too because exchange ids repeat across contexts. Capture times
-   * are compared with `julianday` since the column holds either the ISO form
-   * or SQLite's own `datetime()` form.
+   * stay while it is parked or still running here: a run an older version
+   * stored has its steps there, and with the first ones cut the rest would be
+   * renumbered and break the row's step reference. An exchange takes its
+   * events and snapshot with it, matched on the context too because exchange
+   * ids repeat across contexts. Capture times are compared with `julianday`
+   * since the column holds either the ISO form or SQLite's own `datetime()`
+   * form.
    *
    * @param retention - Ages in milliseconds; absent or `0` keeps that kind
    * @param nowMs - The moment ages are measured from

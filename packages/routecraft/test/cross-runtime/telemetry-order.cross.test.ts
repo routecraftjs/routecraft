@@ -49,7 +49,7 @@ describe("the order of the stored lists", () => {
   /**
    * @case A store without the order is opened again by a writer
    * @preconditions One run, its sort keys and their indexes removed as an older version left them, then a second run
-   * @expectedResult Both runs are listed, the second first, with its line between the start and the end of its step
+   * @expectedResult Both runs are listed, the second first, with its line between the start and the stop of its route
    */
   test("upgrades a store and lists it in order", async () => {
     await run("first");
@@ -74,8 +74,8 @@ describe("the order of the stored lists", () => {
       const bodies = items.map(({ body }) => body);
       const line = bodies.indexOf("second");
       expect(line).toBeLessThan(bodies.indexOf("first"));
-      expect(bodies[line + 1]).toBe("route:step:started");
-      expect(bodies.slice(0, line)).toContain("route:step:completed");
+      expect(bodies[line + 1]).toBe("route:started");
+      expect(bodies.slice(0, line)).toContain("route:stopped");
     } finally {
       reader.close();
     }

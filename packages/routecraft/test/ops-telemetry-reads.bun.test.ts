@@ -133,14 +133,14 @@ describe("the telemetry ops reads", () => {
     return { status: res.status, body: (await res.json()) as T };
   }
 
-  /** Run both routes once and wait until the store holds both exchanges and their events. */
+  /** Run both routes once and wait until the store holds both exchanges and the failure's events. */
   async function record(): Promise<void> {
     await t!.client.sendDirect("greet", { name: "ada" });
     await t!.client.sendDirect("broken", {}).catch(() => undefined);
     for (let i = 0; i < 100; i++) {
       const page = await call<{ items: unknown[] }>("/ops/exchanges", "reader");
       const events = await call<{ items: unknown[] }>(
-        "/ops/events/history?name=route:exchange:completed",
+        "/ops/events/history?name=route:exchange:failed",
         "reader",
       );
       if (page.body.items.length >= 2 && events.body.items.length >= 1) return;
@@ -237,7 +237,7 @@ describe("the telemetry ops reads", () => {
   /**
    * @case One exchange reads with its steps, and an unknown id is 404
    * @preconditions A recorded completed exchange with snapshot capture on
-   * @expectedResult 200 with the row, its steps in order and hasSnapshot true; an id the store never saw answers 404 with RC5068
+   * @expectedResult 200 with the row, its steps in order without what their adapters reported, and hasSnapshot true; an id the store never saw answers 404 with RC5068
    */
   test("reads one exchange with its steps", async () => {
     await start();
@@ -254,6 +254,7 @@ describe("the telemetry ops reads", () => {
     expect(one.status).toBe(200);
     expect(one.body.id).toBe(id);
     expect(one.body.steps.length).toBeGreaterThan(0);
+    expect(one.body.steps[0]).not.toHaveProperty("metadata");
     expect(one.body.hasSnapshot).toBe(true);
 
     const missing = await call<{ code: string }>(
@@ -377,7 +378,7 @@ describe("the telemetry ops reads", () => {
     const mark = all.body.pollAfterId;
     expect(mark).toBe(all.body.items[all.body.items.length - 1]!.id);
 
-    await t!.client.sendDirect("greet", { name: "grace" });
+    await t!.client.sendDirect("broken", {}).catch(() => undefined);
     let fresh: { id: number }[] = [];
     for (let i = 0; i < 100 && fresh.length === 0; i++) {
       await new Promise((r) => setTimeout(r, 20));
