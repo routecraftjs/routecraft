@@ -400,6 +400,7 @@ export class SqliteSpanProcessor {
       ],
       failure: "Failed to record telemetry exchange deferral",
       bindings: { exchangeId },
+      continues: true,
     });
   }
 
@@ -415,6 +416,7 @@ export class SqliteSpanProcessor {
       params: [outcome, reason ?? null, settledAt, deferralId],
       failure: "Failed to record telemetry deferral outcome",
       bindings: { deferralId },
+      continues: true,
     });
   }
 

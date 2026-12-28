@@ -41,6 +41,7 @@ export class SqliteEventWriter {
       ],
       failure: "Failed to write telemetry event",
       bindings: { eventName: event.eventName },
+      ...(event.eventName === "auth:rejected" ? { security: true } : {}),
     });
   }
 }

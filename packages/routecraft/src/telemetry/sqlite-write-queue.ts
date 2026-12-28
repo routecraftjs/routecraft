@@ -6,7 +6,8 @@ import type { SqliteConnection } from "./sqlite-connection.ts";
 
 /**
  * Writes, and characters, held while the store refuses them. Past either, the
- * oldest go: a sink that stays down must never exhaust the host process.
+ * oldest go, security records last: a sink that stays down must never exhaust
+ * the host process.
  */
 const MAX_HELD_WRITES = 10_000;
 const MAX_HELD_LENGTH = 64 * 1024 * 1024;
@@ -26,6 +27,10 @@ export interface RowWrite {
   readonly failure: string;
   /** What names the row in that warning. */
   readonly bindings: Record<string, unknown>;
+  /** The row that belongs to this one follows at once, so a group does not end here. */
+  readonly continues?: true;
+  /** A security record: the last to go when the store stays down. */
+  readonly security?: true;
 }
 
 /** Where rows go; the application's is a {@link SqliteWriteQueue}. */
@@ -80,8 +85,8 @@ export class SqliteWriteQueue implements RowWriter {
     if (this.failing) {
       this.dropOldest();
     } else if (
-      this.held.length >= this.batchSize ||
-      this.heldLength >= FLUSH_LENGTH
+      write.continues !== true &&
+      (this.held.length >= this.batchSize || this.heldLength >= FLUSH_LENGTH)
     ) {
       this.flush();
     }
@@ -138,15 +143,20 @@ export class SqliteWriteQueue implements RowWriter {
     // A tenth more than needed, so an outage does not shift the array on every row.
     const keepWrites = MAX_HELD_WRITES * 0.9;
     const keepLength = MAX_HELD_LENGTH * 0.9;
-    let dropped = 0;
-    while (
-      this.held.length - dropped > keepWrites ||
-      this.heldLength > keepLength
-    ) {
-      this.heldLength -= lengthOf(this.held[dropped]!);
-      dropped++;
-    }
-    this.held.splice(0, dropped);
+    const before = this.held.length;
+    let count = before;
+    const dropWhile = (mayGo: (write: RowWrite) => boolean): void => {
+      this.held = this.held.filter((write) => {
+        const fits = count <= keepWrites && this.heldLength <= keepLength;
+        if (fits || !mayGo(write)) return true;
+        this.heldLength -= lengthOf(write);
+        count--;
+        return false;
+      });
+    };
+    dropWhile((write) => write.security !== true);
+    dropWhile(() => true);
+    const dropped = before - count;
     this.connection.logger?.warn(
       { dropped },
       "Telemetry rows exceeded what is held while the store refuses writes; dropped the oldest",

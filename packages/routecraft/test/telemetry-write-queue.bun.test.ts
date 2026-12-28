@@ -214,6 +214,47 @@ describe("telemetry write queue", () => {
   });
 
   /**
+   * @case A refused sign-in outlasts ordinary rows in an outage
+   * @preconditions A store that refuses transactions, given one auth:rejected event and then 10,050 others
+   * @expectedResult After recovery the refusal is stored, and the oldest of the others is not
+   */
+  test("drops security records last", () => {
+    const rows = open(1);
+    const events = new SqliteEventWriter(conn, rows);
+    outage.down = true;
+    events.write(event("auth:rejected"));
+    for (let i = 0; i < 10_050; i++) events.write(event(`e${i}`));
+
+    outage.down = false;
+    rows.flush();
+
+    const names = eventNames();
+    expect(names[0]).toBe("auth:rejected");
+    expect(names).not.toContain("e0");
+    expect(names.at(-1)).toBe("e10049");
+  });
+
+  /**
+   * @case A park whose row fills the group
+   * @preconditions A queue of one row; an exchange is stored, then parks, and its event follows
+   * @expectedResult The park is stored in one transaction with its event, not before it
+   */
+  test("does not end a group between a park and its event", () => {
+    const rows = open(1);
+    const exchanges = new SqliteSpanProcessor(conn, rows);
+    const status = () => stored("SELECT status FROM exchanges");
+    exchanges.writeExchange("e1", "r", "c", "e1", "2026-01-01T00:00:00.000Z");
+    const before = status();
+
+    exchanges.deferExchange("e1", "c", "2026-01-01T00:00:01.000Z", "d1");
+    expect(status()).toEqual(before);
+
+    new SqliteEventWriter(conn, rows).write(event("route:exchange:deferred"));
+    expect(status()).toEqual([{ status: "deferred" }]);
+    expect(eventNames()).toEqual(["route:exchange:deferred"]);
+  });
+
+  /**
    * @case Large payloads are written before the group is full
    * @preconditions A queue of 500 rows; two events of 600,000 characters added
    * @expectedResult Both are stored without a flush
