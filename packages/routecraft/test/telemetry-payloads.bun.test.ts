@@ -307,7 +307,6 @@ describe("whose payloads are stored", () => {
       "route:model:called callback",
       "plugin:mcp:tool:called undefined",
       "route:agent:tool:error gone",
-      "route:exchange:completed callback",
     ]) {
       expect(events[name]).toBeDefined();
       expect(events[name]).not.toContain("_snapshot");

@@ -67,13 +67,13 @@ import {
 } from "./sqlite-processor.ts";
 import type { PrincipalRef } from "../kernel/continuation/types.ts";
 import { rcCodeOf } from "../brand.ts";
-import { LRUCache } from "lru-cache";
 import {
   type BufferedEvent,
   SqliteEventWriter,
 } from "./sqlite-event-writer.ts";
 import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
 import { SqliteWriteQueue } from "./sqlite-write-queue.ts";
+import { STEP_EVENTS, stepEntry, TOLD_BY_RUN } from "./run-steps.ts";
 import { METER, MeterRecorder, type Counter, type Histogram } from "./meter.ts";
 import { QUIET_TAGS } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
@@ -339,16 +339,6 @@ class TelemetryRun {
   // Recent exchanges of excluded routes, for events that carry only the
   // exchange id (context:error)
   private excludedExchanges = new Set<string>();
-  // Steps and attempts of live exchanges, by `${exchangeId}:${contextId}`,
-  // so a failure can name where it stopped
-  /**
-   * Bounded because an exchange whose terminal event never arrives (a
-   * crash, a resume in another process) would otherwise hold its entry
-   * for good.
-   */
-  private progress = new LRUCache<string, ExchangeProgress>({
-    max: PROGRESS_HELD,
-  });
 
   // Track active spans for route lifecycle (long-lived)
   private routeSpans = new Map<string, Span>();
@@ -458,7 +448,7 @@ class TelemetryRun {
     this.subscribeRouteLifecycle(ctx);
     this.subscribeExchangeLifecycle(ctx);
     this.subscribeContinuations(ctx);
-    this.subscribeProgress(ctx);
+    this.subscribeSteps(ctx);
   }
 
   async stop(): Promise<void> {
@@ -495,7 +485,6 @@ class TelemetryRun {
 
     this.reader?.close();
     this.reader = undefined;
-    this.progress.clear();
     this.excludedRoutes.clear();
     this.excludedExchanges.clear();
 
@@ -676,6 +665,13 @@ class TelemetryRun {
             d && typeof d["exchangeId"] === "string"
               ? d["exchangeId"]
               : undefined;
+          if (
+            exchangeId !== undefined &&
+            payload._event !== undefined &&
+            TOLD_BY_RUN.has(payload._event)
+          ) {
+            return;
+          }
           if (exchangeId && this.excludesExchange(exchangeId, d)) return;
           // A refusal is kept whatever the route: it is the security record.
           if (
@@ -1016,86 +1012,23 @@ class TelemetryRun {
       .end();
   }
 
-  /**
-   * Counts the steps each live exchange starts and the attempts its retries
-   * make. A route-scope retry runs the pipeline again from its first step,
-   * so it restarts the count.
-   */
-  private subscribeProgress(ctx: PluginContext): void {
-    if (!this.spanProcessor) return;
-    const progressOf = (
-      contextId: string,
-      details: { exchangeId?: string },
-    ): ExchangeProgress | undefined => {
-      if (details.exchangeId === undefined) return undefined;
-      const key = `${details.exchangeId}:${contextId}`;
-      let entry = this.progress.get(key);
-      if (entry === undefined) {
-        entry = { steps: 0, routeAttempt: 1 };
-        this.progress.set(key, entry);
-      }
-      return entry;
-    };
-    type Scoped = { contextId: string; details: { exchangeId?: string } };
-    this.unsubscribers.push(
-      ctx.observe("route:step:started", ((payload: Scoped) => {
-        const entry = progressOf(payload.contextId, payload.details);
-        if (!entry) return;
-        if (entry.nextRouteAttempt !== undefined) {
-          entry.routeAttempt = entry.nextRouteAttempt;
-          entry.steps = 0;
-          delete entry.nextRouteAttempt;
-          delete entry.failedStep;
-          delete entry.failedAttempt;
-        }
-        entry.steps += 1;
-        delete entry.stepAttempt;
-      }) as EventHandler<EventName>),
-    );
-    for (const name of ["route:step:failed", "route:step:error"] as const) {
+  /** Hands each event about a run's steps to its row. */
+  private subscribeSteps(ctx: PluginContext): void {
+    const { spanProcessor } = this;
+    if (!spanProcessor) return;
+    for (const name of STEP_EVENTS) {
       this.unsubscribers.push(
-        ctx.observe(name, ((payload: Scoped) => {
-          const entry = progressOf(payload.contextId, payload.details);
-          if (!entry || entry.steps === 0) return;
-          entry.failedStep = entry.steps - 1;
-          entry.failedAttempt = entry.stepAttempt ?? entry.routeAttempt;
+        ctx.observe(name, ((payload: {
+          ts: string;
+          details: Record<string, unknown>;
+        }) => {
+          const exchangeId = payload.details["exchangeId"];
+          if (typeof exchangeId !== "string") return;
+          const entry = stepEntry(name, payload.ts, payload.details);
+          if (entry !== undefined) spanProcessor.addStep(exchangeId, entry);
         }) as EventHandler<EventName>),
       );
     }
-    this.unsubscribers.push(
-      ctx.observe("route:retry:attempt", ((payload: {
-        contextId: string;
-        details: {
-          exchangeId?: string;
-          scope: "route" | "step";
-          attemptNumber: number;
-        };
-      }) => {
-        const entry = progressOf(payload.contextId, payload.details);
-        if (!entry) return;
-        const next = payload.details.attemptNumber + 1;
-        if (payload.details.scope === "route") {
-          entry.nextRouteAttempt = next;
-        } else {
-          entry.stepAttempt = next;
-        }
-      }) as EventHandler<EventName>),
-    );
-    this.unsubscribers.push(
-      ctx.observe("route:retry:stopped", ((payload: {
-        contextId: string;
-        details: {
-          exchangeId?: string;
-          attemptNumber: number;
-          success: boolean;
-        };
-      }) => {
-        if (payload.details.success) return;
-        const entry = progressOf(payload.contextId, payload.details);
-        if (!entry) return;
-        entry.failedAttempt = payload.details.attemptNumber;
-      }) as EventHandler<EventName>),
-    );
   }
 
   // -- Exchange lifecycle (spans) --
@@ -1182,7 +1115,6 @@ class TelemetryRun {
           const { exchangeId, duration, principal, tags } = payload.details;
           const exchange = this.exchangeCopy(payload.details);
           const key = `${exchangeId}:${payload.contextId}`;
-          this.progress.delete(key);
           this.measureEnd(payload, "completed", duration);
 
           // SQLite
@@ -1241,8 +1173,6 @@ class TelemetryRun {
             const key = `${exchangeId}:${payload.contextId}`;
             const errorStr =
               error instanceof Error ? error.message : String(error);
-            const progress = this.progress.get(key);
-            this.progress.delete(key);
             const code = rcCodeOf(error);
             this.measureEnd(payload, status, duration, code);
 
@@ -1255,10 +1185,6 @@ class TelemetryRun {
               {
                 message: errorStr,
                 ...(code !== undefined ? { code } : {}),
-                ...(progress?.failedStep !== undefined
-                  ? { step: progress.failedStep }
-                  : {}),
-                attempt: progress?.failedAttempt ?? progress?.routeAttempt ?? 1,
                 refused: status === "refused",
               },
               callerOf(principal),
@@ -1316,7 +1242,6 @@ class TelemetryRun {
           const { exchangeId, reason, principal, tags } = payload.details;
           const exchange = this.exchangeCopy(payload.details);
           const key = `${exchangeId}:${payload.contextId}`;
-          this.progress.delete(key);
           const dropReason = reason ?? "dropped";
           this.measureEnd(payload, "dropped");
 
@@ -1568,27 +1493,6 @@ async function openReadOnly(
     return undefined;
   }
 }
-
-/** How far a live exchange got, for the row its failure writes. */
-interface ExchangeProgress {
-  /** Steps started in the current pass of the pipeline. */
-  steps: number;
-  /** The pass a route-scope retry is on, from 1. */
-  routeAttempt: number;
-  /**
-   * The pass a route-scope retry scheduled, applied when its first step
-   * starts. A shutdown during the backoff fails the run with the pass that
-   * failed, not one that never ran.
-   */
-  nextRouteAttempt?: number;
-  /** The attempt a step-scope retry is on for the current step, from 1. */
-  stepAttempt?: number;
-  failedStep?: number;
-  failedAttempt?: number;
-}
-
-/** How many live exchanges the step counter follows at once. */
-const PROGRESS_HELD = 10_000;
 
 /** The caller columns of a row, from an event's principal. */
 function callerOf(

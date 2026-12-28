@@ -90,12 +90,12 @@ Same layout as Exchanges but filtered to show only failed exchanges. Useful for 
 
 ### Events (6)
 
-A chronological tail of all framework events with human-readable summaries: context lifecycle, route lifecycle, exchange events, and step events. Useful for debugging unexpected behaviour.
+A chronological tail of the stored framework events with human-readable summaries: context and route lifecycle, failures, drops, retries, parks and what agents did. The start, the steps and the completion of an ordinary run are [not stored as events](/docs/introduction/monitoring#telemetry); open the run under Exchanges to see them.
 
 | Column | Description |
 | --- | --- |
 | Timestamp | When the event occurred |
-| Event | Full event name (e.g. `route:myRoute:exchange:started`) |
+| Event | Full event name (e.g. `route:exchange:failed`) |
 | Details | Formatted summary of the event payload |
 
 ## Keyboard shortcuts
@@ -137,6 +137,6 @@ A chronological tail of all framework events with human-readable summaries: cont
 
 <QuickLink title="CLI" icon="installation" href="/docs/reference/cli#tui" description="craft tui and its options." />
 
-<QuickLink title="Events" icon="plugins" href="/docs/reference/events" description="Every lifecycle and runtime event the Events view shows." />
+<QuickLink title="Events" icon="plugins" href="/docs/reference/events" description="Every lifecycle and runtime event Routecraft emits." />
 
 </QuickLinks>

@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
+import { telemetryPlugin } from "@routecraft/routecraft";
+import { testContext } from "@routecraft/testing";
 import { TelemetryDb } from "../../src/tui/db.js";
 import { seedTelemetryDb } from "./fixtures.js";
 
@@ -289,5 +291,92 @@ describe("TelemetryDb agents/tools derivation", () => {
     const after = db.getTools();
     const searchAfter = after.find((t) => t.name === "search");
     expect(searchAfter!.callCount).toBe(2);
+  });
+
+  /**
+   * @case The events of a run whose store holds its steps on its row
+   * @preconditions A store the framework made: a completed run with one step on its row, and one stored event while that step ran
+   * @expectedResult The start, the step, the event and the end are listed in the order they happened, each naming the exchange
+   */
+  test("getEventsByExchange tells a run from its row", async () => {
+    const path = resolve(dir, "current.db");
+    const t = await testContext()
+      .with({ plugins: [telemetryPlugin({ sqlite: { dbPath: path } })] })
+      .build();
+    await t.startAndWaitReady();
+    await t.stop();
+    const writer = new Database(path);
+    const start = Date.parse("2026-06-05T10:00:00.000Z");
+    writer
+      .prepare(
+        "INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at, completed_at, duration_ms, steps) VALUES ('run', 'r', 'c', 'run', 'completed', ?, ?, 9, ?)",
+      )
+      .run(
+        new Date(start).toISOString(),
+        new Date(start + 9).toISOString(),
+        JSON.stringify([
+          ["started", start + 1, "to", "mail"],
+          ["completed", 6],
+        ]),
+      );
+    writer
+      .prepare(
+        "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id, correlation_id) VALUES (?, 'c', 'acme:sent', '{}', 'run', 'run')",
+      )
+      .run(new Date(start + 5).toISOString());
+    writer.close();
+
+    const current = await TelemetryDb.open(path);
+    const events = current.getEventsByExchange("run", "run");
+    current.close();
+    expect(events.map((event) => event.eventName)).toEqual([
+      "route:exchange:started",
+      "route:step:started",
+      "acme:sent",
+      "route:step:completed",
+      "route:exchange:completed",
+    ]);
+    expect(new Set(events.map((event) => event.id)).size).toBe(5);
+    expect(events.every((event) => event.exchangeId === "run")).toBe(true);
+  });
+
+  /**
+   * @case Runs of one journey that share their first millisecond
+   * @preconditions Route "a" calls "b" and both start in the same millisecond; the step of "a" lasts a rounded millisecond longer than its run
+   * @expectedResult "a" is listed before "b", and the end of "a" comes last
+   */
+  test("getEventsByExchange lists a caller before what it called", async () => {
+    const path = resolve(dir, "chain.db");
+    const t = await testContext()
+      .with({ plugins: [telemetryPlugin({ sqlite: { dbPath: path } })] })
+      .build();
+    await t.startAndWaitReady();
+    await t.stop();
+    const writer = new Database(path);
+    const start = Date.parse("2026-06-05T10:00:00.000Z");
+    const insert = writer.prepare(
+      "INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at, completed_at, duration_ms, sort_key, steps) VALUES (?, 'r', 'c', 'a', 'completed', ?, ?, 2, ?, ?)",
+    );
+    const iso = new Date(start).toISOString();
+    const end = new Date(start + 2).toISOString();
+    const steps = JSON.stringify([
+      ["started", start, "to", "direct"],
+      ["completed", 3],
+    ]);
+    insert.run("a", iso, end, `${iso}#1`, steps);
+    insert.run("b", iso, iso, `${iso}#2`, null);
+    writer.close();
+
+    const chain = await TelemetryDb.open(path);
+    const events = chain.getEventsByExchange("a", "a");
+    chain.close();
+    expect(events.map((e) => `${e.exchangeId} ${e.eventName}`)).toEqual([
+      "a route:exchange:started",
+      "a route:step:started",
+      "b route:exchange:started",
+      "b route:exchange:completed",
+      "a route:step:completed",
+      "a route:exchange:completed",
+    ]);
   });
 });

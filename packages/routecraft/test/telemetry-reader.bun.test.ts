@@ -79,7 +79,7 @@ function schemaOf(path: string): string[] {
 describe("telemetry reader over a store the sink wrote", () => {
   /**
    * @case The reader lists routes, exchanges, events and snapshots the real sink recorded
-   * @preconditions Two routes run under the telemetry plugin with snapshot capture on
+   * @preconditions Two routes run under the telemetry plugin with snapshot capture on, the second of which fails
    * @expectedResult Routes carry their counts, exchanges and events read back with their ids, and the snapshot is there
    */
   test("reads routes, exchanges, events and snapshots", async () => {
@@ -92,7 +92,9 @@ describe("telemetry reader over a store the sink wrote", () => {
       craft()
         .id("refunds")
         .from(simple(["x"]))
-        .to(noop()),
+        .transform(() => {
+          throw new Error("declined");
+        }),
     );
     reader = await openTelemetryReader({ dbPath });
 
@@ -108,11 +110,14 @@ describe("telemetry reader over a store the sink wrote", () => {
     expect(reader.exchange(one.id)).toEqual(one);
     expect(reader.exchange("missing")).toBeNull();
 
-    const events = reader.events({ exchangeId: one.id, order: "asc" }).items;
-    expect(events.map((e) => e.eventName)).toContain("route:exchange:started");
-    expect(events.every((e) => e.exchangeId === one.id)).toBe(true);
+    const failed = reader.exchanges({ routeId: "refunds" }).items[0]!;
+    const events = reader.events({ exchangeId: failed.id, order: "asc" }).items;
+    expect(events.map((e) => e.eventName)).toContain("route:exchange:failed");
+    expect(events.every((e) => e.exchangeId === failed.id)).toBe(true);
 
-    const journey = reader.events({ correlationId: one.correlationId }).items;
+    const journey = reader.events({
+      correlationId: failed.correlationId,
+    }).items;
     expect(journey.length).toBeGreaterThanOrEqual(events.length);
 
     expect(reader.snapshot(one.id)).not.toBeNull();
@@ -189,7 +194,7 @@ describe("telemetry reader over a store the sink wrote", () => {
 
   /**
    * @case Event filters by name and by a detail field
-   * @preconditions Two routes recorded
+   * @preconditions Two routes that drop their exchange, recorded
    * @expectedResult names, namePrefix and details narrow the events to the matching rows only; an unsafe detail key, a garbled cursor and a cursor replayed under another filter are refused
    */
   test("filters events by name and by a detail field", async () => {
@@ -198,16 +203,16 @@ describe("telemetry reader over a store the sink wrote", () => {
       craft()
         .id("alpha")
         .from(simple([1]))
-        .to(noop()),
+        .filter(() => false),
       craft()
         .id("beta")
         .from(simple([1]))
-        .to(noop()),
+        .filter(() => false),
     );
     reader = await openTelemetryReader({ dbPath });
 
-    const started = reader.events({ names: ["route:exchange:started"] }).items;
-    expect(started).toHaveLength(2);
+    const dropped = reader.events({ names: ["route:exchange:dropped"] }).items;
+    expect(dropped).toHaveLength(2);
 
     const alpha = reader.events({
       namePrefix: "route:exchange:",
@@ -480,7 +485,7 @@ describe("telemetry sink exclusion", () => {
       .events({ namePrefix: "route:exchange:", limit: 1000 })
       .items.map((e) => JSON.parse(e.details) as { routeId?: string });
     expect(new Set(exchangeEvents.map((d) => d.routeId))).toEqual(
-      new Set(["kept", "kept-fails"]),
+      new Set(["kept-fails"]),
     );
     const keptIds = new Set(kept.map((e) => e.id));
     const errors = reader.events({ names: ["context:error"] }).items;
