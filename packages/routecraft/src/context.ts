@@ -1436,6 +1436,7 @@ export class CraftContext {
     details: EventDetailsMap[K],
     exchange?: Exchange,
   ): void {
+    if (this.events.skip(event)) return;
     this.events.emit(
       event,
       withExchangeFacts(this, event, details, exchange),

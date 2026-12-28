@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, spy, type TestContext } from "@routecraft/testing";
 import {
+  ContextBuilder,
   craft,
   DefaultExchange,
   simple,
   type Exchange,
+  type Logger,
 } from "@routecraft/routecraft";
 import { markDropped, isDropped } from "../src/exchange.ts";
 import { getExchangeContext, getExchangeRoute } from "../src/exchange.ts";
@@ -277,5 +279,147 @@ describe("Exchange immutability contract", () => {
     // operations like filter receive the rewrapped instance.
     const next = DefaultExchange.rewrap(prev!, { body: "still-dropped" });
     expect(isDropped(next)).toBe(true);
+  });
+
+  /**
+   * @case A step that puts back a header array it can still reach cannot change the exchange
+   * @preconditions A processor returns headers with its own array and object body, then the array is changed
+   * @expectedResult The header keeps its first values and is frozen, and the author's array is not
+   */
+  test("copies a header array a step supplies", async () => {
+    const mine = ["a"];
+    const sink = spy();
+    t = await testContext()
+      .routes(
+        craft()
+          .id("own-array")
+          .from(simple("hello"))
+          .process((ex) => ({ ...ex, headers: { ...ex.headers, list: mine } }))
+          .transform((body) => {
+            mine.push("b");
+            return body;
+          })
+          .to(sink),
+      )
+      .build();
+
+    await t.test();
+
+    const { headers } = sink.received[0]!;
+    expect(headers["list"]).toEqual(["a"]);
+    expect(Object.isFrozen(headers["list"])).toBe(true);
+    expect(mine).toEqual(["a", "b"]);
+  });
+
+  /**
+   * @case A new body shares the headers, and a new header leaves the earlier exchange alone
+   * @preconditions An exchange rewrapped with only a body, then with only headers
+   * @expectedResult The first keeps the same frozen header object; the second has its own
+   */
+  test("rewrap shares headers only when none are given", async () => {
+    t = await testContext().build();
+    const first = new DefaultExchange(t.ctx, { body: 1 });
+    const second = DefaultExchange.rewrap(first, { body: 2 });
+    const third = DefaultExchange.rewrap(second, {
+      headers: { ...second.headers, extra: "x" },
+    });
+    expect(second.headers).toBe(first.headers);
+    expect(third.headers["extra"]).toBe("x");
+    expect(first.headers["extra"]).toBeUndefined();
+    expect(Object.isFrozen(third.headers)).toBe(true);
+    expect([second.id, third.id]).toEqual([first.id, first.id]);
+  });
+
+  /**
+   * @case Debug lines of one route, when only that route's logger is at debug
+   * @preconditions A logger whose children are at debug for route "noisy" alone; two routes run
+   * @expectedResult The engine's lines about the exchange and its steps are written for "noisy" and for no other route
+   */
+  test("a route's own debug level reaches its exchanges", async () => {
+    type Bindings = Record<string, unknown>;
+    const lines: string[] = [];
+    const loggerWith = (bindings: Bindings): Logger => {
+      const quiet = () => {};
+      const noisy = bindings["route"] === "noisy";
+      return {
+        child: (more: Bindings) => loggerWith({ ...bindings, ...more }),
+        isLevelEnabled: (level: string) =>
+          noisy || (level !== "debug" && level !== "trace"),
+        debug: (_: unknown, message: string) => {
+          if (noisy) lines.push(message);
+          else if ("exchangeId" in bindings) lines.push("wrong route");
+        },
+        trace: quiet,
+        info: quiet,
+        warn: quiet,
+        error: quiet,
+        fatal: quiet,
+      } as unknown as Logger;
+    };
+    const { context } = await new ContextBuilder()
+      .with({ logger: loggerWith({}) })
+      .routes(
+        craft().id("noisy").from(simple("x")).to(spy()),
+        craft().id("silent").from(simple("x")).to(spy()),
+      )
+      .build();
+    try {
+      await context.start();
+      expect(lines).toContain("Processing initial exchange");
+      expect(lines).toContain("Processing step");
+      expect(lines).not.toContain("wrong route");
+    } finally {
+      await context.stop();
+    }
+  });
+
+  /**
+   * @case Log lines keep the run's route and correlation id after a step returns its own headers
+   * @preconditions A logger at info level; a step whose headers leave out the route and the correlation id, then a step that logs
+   * @expectedResult The line carries the route and correlation id the run started with
+   */
+  test("a step's own headers do not rename the run in the log", async () => {
+    type Bindings = Record<string, unknown>;
+    const lines: Bindings[] = [];
+    const loggerWith = (bindings: Bindings): Logger => {
+      const quiet = () => {};
+      return {
+        child: (more: Bindings) => loggerWith({ ...bindings, ...more }),
+        isLevelEnabled: (level: string) =>
+          level !== "debug" && level !== "trace",
+        info: () => lines.push(bindings),
+        trace: quiet,
+        debug: quiet,
+        warn: quiet,
+        error: quiet,
+        fatal: quiet,
+      } as unknown as Logger;
+    };
+    let started: string | undefined;
+    const { context } = await new ContextBuilder()
+      .with({ logger: loggerWith({}) })
+      .on("route:exchange:started", ({ details }) => {
+        started = details.correlationId;
+      })
+      .routes(
+        craft()
+          .id("named")
+          .from(simple("hello"))
+          .process((ex) => ({ ...ex, headers: { mine: 1 } }))
+          .process((ex) => {
+            ex.logger.info("here");
+            return ex;
+          })
+          .to(spy()),
+      )
+      .build();
+    try {
+      await context.start();
+      const line = lines.find((bindings) => "exchangeId" in bindings);
+      expect(started).toBeString();
+      expect(line).toMatchObject({ route: "named", correlationId: started });
+    } finally {
+      await context.stop();
+    }
   });
 });

@@ -144,4 +144,35 @@ describe("http route specificity", () => {
       405,
     );
   });
+
+  /**
+   * @case A literal route that left no longer answers, though it answered before
+   * @preconditions /orders/new and /orders/:id, /orders/new asked twice, then its route stopped
+   * @expectedResult The param route answers /orders/new, and still answers it the next time
+   */
+  test("forgets a literal route that stopped", async () => {
+    const bound = await serve([
+      answering("param", "/orders/:id"),
+      answering("literal", "/orders/new"),
+    ]);
+    const ask = async () => (await fetch(bound.url("/orders/new"))).text();
+    expect([await ask(), await ask()]).toEqual(["literal", "literal"]);
+    await t!.ctx.getRouteById("literal")!.stop();
+    expect([await ask(), await ask()]).toEqual(["param", "param"]);
+  });
+
+  /**
+   * @case A method nobody serves on a literal path still answers 405 after a hit
+   * @preconditions GET /orders/new, asked with GET first
+   * @expectedResult POST answers 405 and names GET; HEAD answers 405
+   */
+  test("keeps methods apart on a literal path", async () => {
+    const bound = await serve([answering("literal", "/orders/new")]);
+    const url = bound.url("/orders/new");
+    expect((await fetch(url)).status).toBe(200);
+    const post = await fetch(url, { method: "POST" });
+    expect(post.status).toBe(405);
+    expect(post.headers.get("allow")).toBe("GET");
+    expect((await fetch(url, { method: "HEAD" })).status).toBe(405);
+  });
 });

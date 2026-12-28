@@ -3,6 +3,7 @@ import type { HttpAuth, HttpMethod } from "../../adapters/http/types.ts";
 import type { ValidatorAuthOptions } from "../../principal.ts";
 import type { AuthHint, AuthResult } from "../http/auth.ts";
 import type { PathMatcher } from "../http/path-matcher.ts";
+import type { RequestTarget } from "../http/request-target.ts";
 import type { ResourceSite } from "./protected-resource.ts";
 
 export interface HttpServerDefinition {
@@ -210,6 +211,12 @@ export interface HttpMountAuthPolicy {
 
 export interface HttpMountContext extends ResourceSite {
   readonly serverName: string;
+  /**
+   * The request's URL as the ingress already read it.
+   *
+   * @internal
+   */
+  readonly target?: RequestTarget;
   /**
    * Resolve this request's credential through the mount's effective auth.
    * Memoized per request, and the ingress emits `auth:success` /

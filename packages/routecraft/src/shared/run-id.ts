@@ -2,6 +2,15 @@ import { randomUUID } from "node:crypto";
 
 let lastMs = 0;
 let count = 0;
+/** `lastMs` as the first two groups of an id: many ids share a millisecond. */
+let stamp = "00000000-0000";
+
+function moveTo(ms: number): void {
+  lastMs = ms;
+  count = 0;
+  const time = ms.toString(16).padStart(12, "0");
+  stamp = `${time.slice(0, 8)}-${time.slice(8)}`;
+}
 
 /**
  * An id for an exchange or a journey: a UUID of version 7 (RFC 9562), so the
@@ -13,15 +22,9 @@ let count = 0;
  * never use it where knowing an id gives access.
  */
 export function runId(now = Date.now()): string {
-  if (now > lastMs) {
-    lastMs = now;
-    count = 0;
-  } else if (++count > 0xfff) {
-    lastMs++;
-    count = 0;
-  }
-  const time = lastMs.toString(16).padStart(12, "0");
+  if (now > lastMs) moveTo(now);
+  else if (++count > 0xfff) moveTo(lastMs + 1);
   // The last two groups of a version 4 UUID are the same variant and random
   // bits, and randomUUID() serves them from a cache.
-  return `${time.slice(0, 8)}-${time.slice(8)}-${(0x7000 | count).toString(16)}-${randomUUID().slice(19)}`;
+  return `${stamp}-${(0x7000 | count).toString(16)}-${randomUUID().slice(19)}`;
 }

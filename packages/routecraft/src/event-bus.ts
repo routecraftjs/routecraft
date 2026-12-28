@@ -245,6 +245,24 @@ export class EventBus {
   }
 
   /**
+   * Whether nobody would receive `event` now. If so it is counted all the
+   * same, so a gap between two numbers a reader saw always means events it
+   * did not see, never a quiet bus. An emitter asks first to leave out the
+   * work of describing an event nobody reads.
+   */
+  skip(event: EventName): boolean {
+    if (
+      this.delivering ||
+      this.catchAllHandlers.size > 0 ||
+      this.handlers.get(event)?.size
+    ) {
+      return false;
+    }
+    this.order.nextSeq();
+    return true;
+  }
+
+  /**
    * Emit an event to registered handlers.
    *
    * Called from inside a handler, it returns at once and the event follows
@@ -260,16 +278,8 @@ export class EventBus {
     details: EventDetailsMap[K],
     exchange?: EventExchange,
   ): void {
-    // Taken before anything can drop the event, so a gap between two numbers
-    // a reader saw always means events it did not see, never a quiet bus.
+    if (this.skip(event)) return;
     const seq = this.order.nextSeq();
-    if (
-      !this.delivering &&
-      this.catchAllHandlers.size === 0 &&
-      !this.handlers.get(event)?.size
-    ) {
-      return;
-    }
     if (this.delivering && ++this.nested > MAX_NESTED_EMITS) {
       if (this.nested === MAX_NESTED_EMITS + 1) {
         this.logger.error(

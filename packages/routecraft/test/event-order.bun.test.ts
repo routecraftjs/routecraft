@@ -65,6 +65,28 @@ describe("the order of a context", () => {
   });
 });
 
+describe("an event nobody listens for", () => {
+  /**
+   * @case Events without a reader are left out, and counted all the same
+   * @preconditions One handler for "context:error"; two other events are emitted between two errors
+   * @expectedResult `skip` says so for the others only, and the reader sees a gap of three
+   */
+  test("leaves a gap in the numbers", () => {
+    const bus = new EventBus("test", console, new ContextOrder());
+    const seen: number[] = [];
+    bus.on("context:error", ({ seq }) => {
+      seen.push(seq);
+    });
+    const failed = { error: new Error("x") } as never;
+    bus.emit("context:error", failed);
+    expect(bus.skip("context:started")).toBe(true);
+    bus.emit("context:started", {} as never);
+    expect(bus.skip("context:error")).toBe(false);
+    bus.emit("context:error", failed);
+    expect(seen[1]! - seen[0]!).toBe(3);
+  });
+});
+
 describe("the order events are delivered in", () => {
   type Seen = [reader: string, event: string, seq: number];
 

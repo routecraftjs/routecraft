@@ -75,7 +75,18 @@ export function getAdapterLabel(
   adapter: Adapter | undefined,
 ): string | undefined {
   if (!adapter) return undefined;
-  if (adapter.adapterId) return adapter.adapterId.split(".").pop();
+  const { adapterId } = adapter;
+  if (adapterId) return adapterId.slice(adapterId.lastIndexOf(".") + 1);
+  if (!namedLabels.has(adapter)) {
+    namedLabels.set(adapter, nameOf(adapter));
+  }
+  return namedLabels.get(adapter);
+}
+
+/** Labels of adapters without an id: a step's is asked for on every exchange. */
+const namedLabels = new WeakMap<Adapter, string | undefined>();
+
+function nameOf(adapter: Adapter): string | undefined {
   const name = (adapter as { constructor?: { name?: string } }).constructor
     ?.name;
   return name === "Object" ? (functionNameOf(adapter) ?? "inline") : name;

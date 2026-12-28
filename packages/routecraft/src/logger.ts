@@ -634,6 +634,19 @@ function contextBindings(context: CraftContext): Record<string, unknown> {
 }
 
 /**
+ * Whether the engine's debug lines about a route's exchanges are wanted. Asks
+ * the route's logger too, since a logger can set its level per route.
+ *
+ * @internal
+ */
+export function logsDebug(route: Route): boolean {
+  return (
+    route.context.logger.isLevelEnabled("debug") ||
+    route.logger.isLevelEnabled("debug")
+  );
+}
+
+/**
  * The bindings a route's or an exchange's logger adds to its context's: the
  * part of {@link childBindings} the context logger does not already carry.
  *

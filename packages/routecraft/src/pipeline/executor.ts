@@ -1,12 +1,13 @@
 import type { CraftContext } from "../context.ts";
 import { anySignal } from "../shared/abort.ts";
 import { lineageOf } from "../lineage.ts";
+import { logsDebug } from "../logger.ts";
 import { journeyOfHeaders } from "../journey-headers.ts";
 import {
   type Exchange,
   HeadersKeys,
   DefaultExchange,
-  EXCHANGE_INTERNALS,
+  internalsOf,
   clearRevival,
   isDropped,
   isDeferredRun,
@@ -257,7 +258,7 @@ export async function runPipeline(
   exchange: Exchange,
   elapsed: () => number,
 ): Promise<RunResult> {
-  const internals = EXCHANGE_INTERNALS.get(exchange);
+  const internals = internalsOf(exchange);
   const sourceParse = internals?.parse;
   const sourceValidate = internals?.applyValidation;
   const sourceFailureMode = internals?.parseFailureMode ?? "fail";
@@ -574,7 +575,8 @@ export async function runPipeline(
         emitExchangeStarted(deps.context, deps.routeId, exchange);
       }
 
-      const [step, ...remainingSteps] = steps;
+      const step = steps[0]!;
+      const remainingSteps = steps.slice(1);
       currentRemaining = remainingSteps;
 
       let childFailure: RoutecraftError | undefined;
@@ -637,18 +639,19 @@ export async function runPipeline(
       const stepLabel = step.label ?? step.operation;
 
       // Headers are frozen; rewrap keeps the id and internals.
-      exchange = DefaultExchange.rewrap(exchange, {
-        headers: { ...exchange.headers, [HeadersKeys.OPERATION]: stepLabel },
-      });
+      exchange = DefaultExchange.atOperation(exchange, stepLabel);
 
       const adapterLabel = getAdapterLabel(step.adapter);
-      exchange.logger.debug(
-        {
-          operation: stepLabel,
-          ...(adapterLabel ? { adapter: adapterLabel } : {}),
-        },
-        "Processing step",
-      );
+      // Asked first: the exchange's logger is built on its first use.
+      if (logsDebug(deps.route)) {
+        exchange.logger.debug(
+          {
+            operation: stepLabel,
+            ...(adapterLabel ? { adapter: adapterLabel } : {}),
+          },
+          "Processing step",
+        );
+      }
 
       const stepElapsed = startTimer();
       const correlationId = exchange.headers[
