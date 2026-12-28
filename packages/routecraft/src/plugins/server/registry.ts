@@ -27,7 +27,8 @@ import {
   type AuthResult,
   type HttpAuthMiddleware,
 } from "../http/auth.ts";
-import { tokenisePath } from "../http/path-matcher.ts";
+import { isLiteralPath, tokenisePath } from "../http/path-matcher.ts";
+import { RequestTarget } from "../http/request-target.ts";
 import {
   buildProtectedResourceMetadata,
   PROTECTED_RESOURCE_METADATA_PATH,
@@ -198,6 +199,20 @@ function peerAddressFor(
   return entries[Math.max(0, entries.length - hops)];
 }
 
+interface ClaimHit {
+  readonly mount: HttpMount;
+  readonly claim: PathClaim;
+}
+
+/**
+ * Whether `claim` names `path` itself, so that nothing else can outrank it
+ * there: validation refuses a second claim to the same path and method.
+ */
+function isLiteralClaim(claim: PathClaim, path: string): boolean {
+  if (claim.kind === "exact") return true;
+  return claim.kind === "pattern" && isLiteralPath(claim.matcher, path);
+}
+
 export class HttpMountRegistry implements WebIngress {
   readonly serverName: string;
   readonly publicOrigin: string | undefined;
@@ -224,6 +239,12 @@ export class HttpMountRegistry implements WebIngress {
     claims: readonly PathClaim[];
   }> = [];
   private validated = false;
+  /**
+   * The claim that answers a method and a literal path, kept once found. Only
+   * exact claims and patterns without parameters go in, so it never holds
+   * more than was claimed.
+   */
+  private readonly literalClaims = new Map<string, ClaimHit>();
 
   private warnedPublicOrigin = false;
 
@@ -316,6 +337,7 @@ export class HttpMountRegistry implements WebIngress {
       this.evaluatedClaims = this.evaluatedClaims.filter(
         (entry) => entry.mount !== mount,
       );
+      this.literalClaims.clear();
       this.authByMount.delete(mount.id);
       this.authPolicyByMount.delete(mount.id);
       this.authFactsByMount.delete(mount.id);
@@ -565,25 +587,39 @@ export class HttpMountRegistry implements WebIngress {
     );
   }
 
-  async dispatch(
-    request: Request,
-    runtime?: HttpServerRuntime,
-  ): Promise<Response> {
-    const path = new URL(request.url).pathname;
-    const segments = tokenisePath(path);
-    const method = request.method.toUpperCase() as HttpMethod;
-    let best: { mount: HttpMount; claim: PathClaim; score: number } | undefined;
-    search: for (const { mount, claims } of this.evaluatedClaims) {
+  /** The best claim to a request's method and path. */
+  private claimFor(
+    method: HttpMethod,
+    target: RequestTarget,
+  ): ClaimHit | undefined {
+    const { pathname, segments } = target;
+    let best: (ClaimHit & { score: number }) | undefined;
+    for (const { mount, claims } of this.evaluatedClaims) {
       for (const claim of claims) {
         if (!methodsOf(claim).includes(method)) continue;
-        const score = scoreClaim(claim, path, segments);
+        const score = scoreClaim(claim, pathname, segments);
         if (score === undefined) continue;
         if (best === undefined || score > best.score) {
           best = { mount, claim, score };
         }
-        // An exact hit is unbeatable: validation refuses duplicate exact
-        // path+method claims, so no other claim can outscore it.
-        if (claim.kind === "exact") break search;
+      }
+    }
+    return best;
+  }
+
+  async dispatch(
+    request: Request,
+    runtime?: HttpServerRuntime,
+  ): Promise<Response> {
+    const target = new RequestTarget(request.url);
+    const path = target.pathname;
+    const method = request.method.toUpperCase() as HttpMethod;
+    const key = `${method} ${path}`;
+    let best = this.literalClaims.get(key);
+    if (best === undefined) {
+      best = this.claimFor(method, target);
+      if (best !== undefined && isLiteralClaim(best.claim, path)) {
+        this.literalClaims.set(key, best);
       }
     }
     // RFC 9728 discovery: the ingress owns the well-known namespace unless
@@ -606,7 +642,8 @@ export class HttpMountRegistry implements WebIngress {
     const authMiddleware = this.authByMount.get(mount.id);
     // Joined as strings: resolving a path such as `//host` against the origin
     // would let the caller replace it.
-    const resourceUrl = `${this.originOf(request)}${path}`;
+    const resourceUrlOf = (): string =>
+      `${this.publicOrigin ?? target.parsed.origin}${path}`;
 
     // Verification is pulled by the mount, never pushed by the ingress: a
     // public path (discovery, health, a route with auth: "skip") must not
@@ -628,7 +665,9 @@ export class HttpMountRegistry implements WebIngress {
       firstDocument ??= document;
       resolved ??= (async () => {
         if (!authMiddleware) return undefined;
-        const auth = await authMiddleware(request, hint, { resourceUrl });
+        const auth = await authMiddleware(request, hint, {
+          resourceUrl: resourceUrlOf(),
+        });
         const route = hint?.routeId !== undefined && { routeId: hint.routeId };
         if (auth.kind === "admit") {
           if (hint?.probe !== true) {
@@ -663,7 +702,10 @@ export class HttpMountRegistry implements WebIngress {
 
     return mount.handler(request, {
       serverName: this.serverName,
-      resourceUrl,
+      target,
+      get resourceUrl() {
+        return resourceUrlOf();
+      },
       authenticate,
       claimStreamingSlot: () => this.takeStreamingSlot(request, runtime),
       peerAddress: peerAddressFor(request, runtime, this.trustedProxies),

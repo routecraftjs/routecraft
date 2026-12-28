@@ -10,7 +10,7 @@ import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { insufficientAuthorityOf } from "../authorization-refusal.ts";
 import { processError, rcError, type RoutecraftError } from "../error.ts";
 import {
-  EXCHANGE_INTERNALS,
+  internalsOf,
   HeadersKeys,
   emitExchangeFailed,
   exchangeTagsOf,
@@ -409,7 +409,7 @@ export function logDecision(
 function failingStepMap(
   exchange: Exchange,
 ): WeakMap<object, Step<Adapter>> | undefined {
-  const internals = EXCHANGE_INTERNALS.get(exchange);
+  const internals = internalsOf(exchange);
   if (!internals) return undefined;
   internals.failingSteps ??= new WeakMap<object, Step<Adapter>>();
   return internals.failingSteps;

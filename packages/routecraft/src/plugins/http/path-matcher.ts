@@ -215,6 +215,18 @@ export function compilePathMatcher(pattern: string): PathMatcher {
 }
 
 /**
+ * Whether a pattern is the literal path `pathname`: it has no parameter, and
+ * the path is written as the pattern is. No other pattern that matches the
+ * path is as specific, so it needs no ranking.
+ */
+export function isLiteralPath(matcher: PathMatcher, pathname: string): boolean {
+  return (
+    matcher.pattern === pathname &&
+    matcher.kinds.every((kind) => kind === "literal")
+  );
+}
+
+/**
  * Rank two patterns that both matched one pathname: negative when `a` is
  * more specific, positive when `b` is, zero when they tie.
  *

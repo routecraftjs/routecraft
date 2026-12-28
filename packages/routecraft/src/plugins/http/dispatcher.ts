@@ -31,7 +31,8 @@ import type {
 import type { ResourceSite } from "../server/protected-resource.ts";
 import type { AuthHint, AuthResult } from "./auth.ts";
 import type { HttpRouteEntry, HttpRouteRegistry } from "./registry";
-import { compareSpecificity, tokenisePath } from "./path-matcher";
+import { compareSpecificity, isLiteralPath } from "./path-matcher";
+import { RequestTarget } from "./request-target.ts";
 import { isDocumentRequest } from "./document.ts";
 import { parseCookies, withoutCookie } from "./cookies.ts";
 import {
@@ -195,7 +196,20 @@ export interface DispatchRequest extends ResourceSite {
    * @internal
    */
   reportAs?: HttpMethod;
+  /**
+   * The request's URL as the ingress already read it.
+   *
+   * @internal
+   */
+  target?: RequestTarget;
 }
+
+interface RouteMatch {
+  readonly entry: HttpRouteEntry;
+  readonly params: Readonly<Record<string, string>>;
+}
+
+const NO_PARAMS: Readonly<Record<string, string>> = Object.freeze({});
 
 /**
  * Build the Web-Fetch handler used by both the Bun and Node servers. The
@@ -207,6 +221,25 @@ export function createDispatcher(
   opts: DispatcherOptions,
 ): (req: Request, request: DispatchRequest) => Promise<Response> {
   const log = opts.logger ?? defaultLogger();
+  const keysAt = opts.apiKeyAt ?? [];
+  const queryKeys = new Set(
+    keysAt.filter((at) => at.in === "query").map((at) => at.name),
+  );
+  const headerKeys = new Set(
+    keysAt.filter((at) => at.in === "header").map((at) => at.name),
+  );
+  // Routes without a parameter, by method and path, kept once matched.
+  const literalRoutes = new Map<string, HttpRouteEntry>();
+  /** The route that is exactly this path, unless it left the registry since. */
+  const literalMatch = (key: string): RouteMatch | null => {
+    const entry = literalRoutes.get(key);
+    if (entry === undefined) return null;
+    if (opts.registry.get(entry.routeId) === entry) {
+      return { entry, params: NO_PARAMS };
+    }
+    literalRoutes.delete(key);
+    return null;
+  };
 
   return async function dispatch(
     req: Request,
@@ -214,10 +247,10 @@ export function createDispatcher(
   ): Promise<Response> {
     const { authenticate, claimStreamingSlot, peerAddress } = request;
     const elapsed = startTimer();
-    const url = new URL(req.url);
+    const target = request.target ?? new RequestTarget(req.url);
     const method = req.method.toUpperCase() as HttpMethod;
     const reported = request.reportAs ?? method;
-    const pathname = url.pathname;
+    const pathname = target.pathname;
     // The ingress-supplied thunk memoizes per request and emits the auth
     // events at its single resolution, so calling it from more than one
     // branch below never verifies twice.
@@ -228,21 +261,19 @@ export function createDispatcher(
     // 1. Match against the user registry. Among the entries whose pattern
     //    matches, the most specific wins whatever the registration order:
     //    literal beats `:param` beats `*rest` (see compareSpecificity).
-    let methodMatch: {
-      entry: HttpRouteEntry;
-      params: Readonly<Record<string, string>>;
-    } | null = null;
+    const literalKey = `${method} ${pathname}`;
+    const literal = literalMatch(literalKey);
+    let methodMatch = literal;
     const pathMatchMethods: HttpMethod[] = [];
     // HEAD is answered from GET only when the GET that would answer this
     // path is a framework route or a document route: an application GET
     // handler never runs for HEAD.
     let bestGet: HttpRouteEntry | undefined;
     let onlyRest = true;
-    const segments = tokenisePath(pathname);
-    for (const entry of opts.registry.values()) {
+    for (const entry of literal === null ? opts.registry.values() : []) {
       const params =
         entry.matcher.matchSegments !== undefined
-          ? entry.matcher.matchSegments(segments)
+          ? entry.matcher.matchSegments(target.segments)
           : entry.matcher.match(pathname);
       if (!params) continue;
       if (!pathMatchMethods.includes(entry.method)) {
@@ -278,7 +309,7 @@ export function createDispatcher(
     //         keep working without a credential.
     //      c) Gated: require admission, 401 otherwise. Used by
     //         /openapi.json under `requireAuth: true`.
-    if (pathMatchMethods.length === 0 || onlyRest) {
+    if (literal === null && (pathMatchMethods.length === 0 || onlyRest)) {
       const builtin = await answerBuiltin(
         opts,
         req,
@@ -337,6 +368,9 @@ export function createDispatcher(
     }
 
     const { entry, params } = methodMatch;
+    if (literal === null && isLiteralPath(entry.matcher, pathname)) {
+      literalRoutes.set(literalKey, entry);
+    }
     // A browser loading a page gets its refusals as text, never as JSON.
     const documentRequest = entry.document === true && isDocumentRequest(req);
 
@@ -478,26 +512,22 @@ export function createDispatcher(
     //    envelope (method, path, url) is promoted to its own dotted keys, with
     //    typed nested maps for params and query; the open-ended pass-through
     //    wire headers go into the single `routecraft.http.rawHeaders` map.
-    const keysAt = opts.apiKeyAt ?? [];
-    const queryKeys = new Set(
-      keysAt.filter((at) => at.in === "query").map((at) => at.name),
-    );
-    const headerKeys = new Set(
-      keysAt.filter((at) => at.in === "header").map((at) => at.name),
-    );
     let requestUrl = req.url;
-    if ([...queryKeys].some((name) => url.searchParams.has(name))) {
-      const withoutKey = new URL(url);
-      for (const name of queryKeys) withoutKey.searchParams.delete(name);
-      requestUrl = withoutKey.href;
-    }
     const queryObject: Record<string, string> = {};
-    for (const [k, v] of url.searchParams) {
-      if (queryKeys.has(k)) continue;
-      queryObject[k] = v;
+    if (target.hasQuery) {
+      const { searchParams } = target.parsed;
+      if ([...queryKeys].some((name) => searchParams.has(name))) {
+        const withoutKey = new URL(req.url);
+        for (const name of queryKeys) withoutKey.searchParams.delete(name);
+        requestUrl = withoutKey.href;
+      }
+      for (const [k, v] of searchParams) {
+        if (queryKeys.has(k)) continue;
+        queryObject[k] = v;
+      }
     }
     if (entry.queryAsBody === true) {
-      parsedBody = queryBodyOf(url.searchParams, queryKeys, params);
+      parsedBody = queryBodyOf(target.parsed.searchParams, queryKeys, params);
     }
     const reqHeaders: Record<string, string> = {};
     req.headers.forEach((value, key) => {
@@ -511,7 +541,7 @@ export function createDispatcher(
     });
     const cookies = parseCookies(reqHeaders["cookie"] ?? null);
 
-    const handlerHeaders: ExchangeHeaders = {
+    const handlerHeaders: Record<string, unknown> = {
       "routecraft.http.method": method,
       "routecraft.http.path": entry.matcher.pattern,
       "routecraft.http.url": requestUrl,
@@ -519,28 +549,31 @@ export function createDispatcher(
       "routecraft.http.query": Object.freeze(queryObject),
       "routecraft.http.rawHeaders": Object.freeze(reqHeaders),
       "routecraft.http.cookies": cookies,
-      ...(sessionHandle !== undefined
-        ? { "routecraft.http.session": sessionHandle }
-        : {}),
-      ...(entry.rawBody && rawBytes !== undefined
-        ? { "routecraft.http.rawBody": rawBytes }
-        : {}),
-      ...(principal !== undefined
-        ? { [HeadersKeys.AUTH_PRINCIPAL]: principal }
-        : {}),
-      ...(peerAddress !== undefined
-        ? { [HeadersKeys.PEER_ADDRESS]: peerAddress }
-        : {}),
+    };
+    if (sessionHandle !== undefined) {
+      handlerHeaders["routecraft.http.session"] = sessionHandle;
+    }
+    if (entry.rawBody && rawBytes !== undefined) {
+      handlerHeaders["routecraft.http.rawBody"] = rawBytes;
+    }
+    if (principal !== undefined) {
+      handlerHeaders[HeadersKeys.AUTH_PRINCIPAL] = principal;
+    }
+    if (peerAddress !== undefined) {
+      handlerHeaders[HeadersKeys.PEER_ADDRESS] = peerAddress;
+    }
+    const traceparent = req.headers.get("traceparent");
+    if (traceparent !== null) {
       // Adopted only from a caller this mount verified, unless it opted
       // out of the rule: see `adoptTraceContext`.
-      ...adoptTraceContext(
-        {
-          traceparent: req.headers.get("traceparent"),
-          tracestate: req.headers.get("tracestate"),
-        },
-        { mode: opts.traceContext, authenticated: principal !== undefined },
-      ),
-    } as ExchangeHeaders;
+      Object.assign(
+        handlerHeaders,
+        adoptTraceContext(
+          { traceparent, tracestate: req.headers.get("tracestate") },
+          { mode: opts.traceContext, authenticated: principal !== undefined },
+        ),
+      );
+    }
 
     // 6. Run the route and answer how it ended.
     const unauthenticated = await unauthenticatedAnswer(
@@ -1199,14 +1232,16 @@ function serialiseResponse(body: unknown, headers: ExchangeHeaders): Response {
     hint.status !== undefined && NULL_BODY_STATUSES.has(hint.status)
       ? { init: null, contentType: undefined }
       : bodyToWire(body);
+  const defaults: Record<string, string> =
+    contentType !== undefined
+      ? { "content-type": hint.contentType ?? contentType }
+      : {};
   return new Response(init, {
     status: hint.status ?? (init === null ? 204 : 200),
-    headers: withOverrides(
-      contentType !== undefined
-        ? { "content-type": hint.contentType ?? contentType }
-        : {},
-      hint.headers,
-    ),
+    headers:
+      hint.headers === undefined
+        ? defaults
+        : withOverrides(defaults, hint.headers),
   });
 }
 

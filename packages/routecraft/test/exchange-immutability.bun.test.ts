@@ -278,4 +278,53 @@ describe("Exchange immutability contract", () => {
     const next = DefaultExchange.rewrap(prev!, { body: "still-dropped" });
     expect(isDropped(next)).toBe(true);
   });
+
+  /**
+   * @case A step that puts back a header array it can still reach cannot change the exchange
+   * @preconditions A processor returns headers with its own array and object body, then the array is changed
+   * @expectedResult The header keeps its first values and is frozen, and the author's array is not
+   */
+  test("copies a header array a step supplies", async () => {
+    const mine = ["a"];
+    const sink = spy();
+    t = await testContext()
+      .routes(
+        craft()
+          .id("own-array")
+          .from(simple("hello"))
+          .process((ex) => ({ ...ex, headers: { ...ex.headers, list: mine } }))
+          .transform((body) => {
+            mine.push("b");
+            return body;
+          })
+          .to(sink),
+      )
+      .build();
+
+    await t.test();
+
+    const { headers } = sink.received[0]!;
+    expect(headers["list"]).toEqual(["a"]);
+    expect(Object.isFrozen(headers["list"])).toBe(true);
+    expect(mine).toEqual(["a", "b"]);
+  });
+
+  /**
+   * @case A new body shares the headers, and a new header leaves the earlier exchange alone
+   * @preconditions An exchange rewrapped with only a body, then with only headers
+   * @expectedResult The first keeps the same frozen header object; the second has its own
+   */
+  test("rewrap shares headers only when none are given", async () => {
+    t = await testContext().build();
+    const first = new DefaultExchange(t.ctx, { body: 1 });
+    const second = DefaultExchange.rewrap(first, { body: 2 });
+    const third = DefaultExchange.rewrap(second, {
+      headers: { ...second.headers, extra: "x" },
+    });
+    expect(second.headers).toBe(first.headers);
+    expect(third.headers["extra"]).toBe("x");
+    expect(first.headers["extra"]).toBeUndefined();
+    expect(Object.isFrozen(third.headers)).toBe(true);
+    expect([second.id, third.id]).toEqual([first.id, first.id]);
+  });
 });

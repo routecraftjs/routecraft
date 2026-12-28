@@ -1,5 +1,5 @@
 import { failureOf } from "./kernel/run-refusal.ts";
-import { hasCompleted } from "./pipeline/run-result.ts";
+import { hasCompleted, type RunResult } from "./pipeline/run-result.ts";
 import { resultOfCall } from "./pipeline/settlement.ts";
 import { DIRECT } from "./kernel/direct.ts";
 import { runId } from "./shared/run-id.ts";
@@ -11,7 +11,8 @@ import {
   OperationType,
   type ExchangeHeaders,
   DefaultExchange,
-  EXCHANGE_INTERNALS,
+  internalsOf,
+  setExchangeRoute,
   emitExchangeStarted,
   emitExchangeCompleted,
 } from "./exchange.ts";
@@ -20,7 +21,7 @@ import {
   resolveAdapterOverride,
   wrapSourceWithOverride,
 } from "./testing-hooks.ts";
-import { BRAND, INTERNALS_KEY, setBrand } from "./brand.ts";
+import { BRAND, setBrand } from "./brand.ts";
 import { rcError, RC } from "./error.ts";
 import { isRoutecraftError } from "./brand.ts";
 import { scopeBindings, type Logger } from "./logger.ts";
@@ -110,6 +111,20 @@ const PER_EXCHANGE_HEADERS: ReadonlySet<string> = new Set<string>([
   HeadersKeys.SPLIT_HIERARCHY,
   ...Object.values(DeferralHeaders),
 ]);
+
+/** `headers` without {@link PER_EXCHANGE_HEADERS}: itself when it has none. */
+function withoutPerExchangeHeaders(
+  headers: Record<string, unknown>,
+): Record<string, unknown> {
+  for (const name of PER_EXCHANGE_HEADERS) {
+    if (!(name in headers)) continue;
+    // Omitted, not deleted: `delete` drops the header bag into dictionary mode.
+    return Object.fromEntries(
+      Object.entries(headers).filter(([key]) => !PER_EXCHANGE_HEADERS.has(key)),
+    );
+  }
+  return headers;
+}
 
 /**
  * Function that forwards a payload to another route via the direct adapter and returns its result.
@@ -844,7 +859,6 @@ export class DefaultRoute implements Route {
   private buildExchange(message: unknown, headers?: ExchangeHeaders): Exchange {
     const incomingCorrelationId = headers?.[HeadersKeys.CORRELATION_ID] as
       string | undefined;
-    // Omitted, not deleted: `delete` drops the header bag into dictionary mode.
     const incoming = (headers ?? {}) as Record<string, unknown>;
     if (incomingCorrelationId !== undefined) {
       assertTraceId(
@@ -860,33 +874,19 @@ export class DefaultRoute implements Route {
         `The source of route "${this.definition.id}"`,
       );
     }
-    const inherited: Record<string, unknown> = {};
-    for (const key of Object.keys(incoming)) {
-      if (!PER_EXCHANGE_HEADERS.has(key)) inherited[key] = incoming[key];
-    }
-    const builtHeaders: Record<string, unknown> = {
-      ...inherited,
-      [HeadersKeys.ID]: runId(),
-      [HeadersKeys.CORRELATION_ID]: incomingCorrelationId ?? runId(),
-      [HeadersKeys.ROUTE_ID]: this.definition.id,
-      [HeadersKeys.OPERATION]: OperationType.FROM,
-    };
-    const exchange = new DefaultExchange(this.context, {
-      body: message,
-      headers: builtHeaders,
-    });
-
-    // Add route to internals so steps like tap can access it (symbol-key for cross-instance)
-    const internals =
-      (
-        exchange as unknown as Exchange & {
-          [key: symbol]: { context: CraftContext; route?: Route };
-        }
-      )[INTERNALS_KEY] ?? EXCHANGE_INTERNALS.get(exchange);
-    if (internals) {
-      internals.route = this;
-    }
-
+    const exchange = DefaultExchange.fromOwnedHeaders(
+      this.context,
+      {
+        ...withoutPerExchangeHeaders(incoming),
+        [HeadersKeys.ID]: runId(),
+        [HeadersKeys.CORRELATION_ID]: incomingCorrelationId ?? runId(),
+        [HeadersKeys.ROUTE_ID]: this.definition.id,
+        [HeadersKeys.OPERATION]: OperationType.FROM,
+      },
+      message,
+    );
+    // Steps such as tap find the route they run in here.
+    setExchangeRoute(exchange, this);
     return exchange;
   }
 
@@ -1305,7 +1305,7 @@ export class DefaultRoute implements Route {
     return async ({ message, headers, parse, parseFailureMode }) => {
       const exchange = this.buildExchange(message, headers);
 
-      const internals = EXCHANGE_INTERNALS.get(exchange);
+      const internals = internalsOf(exchange);
       if (internals && parse) {
         internals.parse = parse;
         internals.parseFailureMode = parseFailureMode ?? "fail";
@@ -1331,7 +1331,7 @@ export class DefaultRoute implements Route {
   private attachInputValidation(exchange: Exchange): void {
     const inputSchemas = this.definition.discovery?.input;
     if (!inputSchemas?.body && !inputSchemas?.headers) return;
-    const internals = EXCHANGE_INTERNALS.get(exchange);
+    const internals = internalsOf(exchange);
     if (!internals) return;
     // Non-emitting: the step loop owns the events, so none are duplicated.
     internals.applyValidation = (ex: Exchange) =>
@@ -1407,7 +1407,12 @@ export class DefaultRoute implements Route {
    * @private
    */
   private handler(exchange: Exchange): Promise<Exchange> {
-    exchange.logger.debug({ operation: "from" }, "Processing initial exchange");
+    if (this.context.logger.isLevelEnabled("debug")) {
+      exchange.logger.debug(
+        { operation: "from" },
+        "Processing initial exchange",
+      );
+    }
 
     const elapsed = startTimer();
 
@@ -1419,68 +1424,103 @@ export class DefaultRoute implements Route {
 
     emitExchangeStarted(this.context, this.definition.id, exchange);
 
-    // Run steps (tap adds tasks via route.trackTask)
-    const handlerPromise = runPipeline(
-      this.executorDeps(),
-      exchange,
-      elapsed,
-    ).then(async (piped) => {
-      const shaped = await applyExitSlot(
-        this.executorDeps(),
-        exchange,
-        piped,
-        "normal",
-        "beforeOutput",
-        elapsed,
-      );
-      const finalResult = await applyExitSlot(
-        this.executorDeps(),
-        exchange,
-        await applyOutputStage(
-          this.executorDeps(),
-          exchange,
-          this.definition.discovery?.output,
-          shaped,
-          elapsed,
-        ),
-        "normal",
-        "afterOutput",
-        elapsed,
-      );
-
-      if (hasCompleted(finalResult)) {
-        emitExchangeCompleted(
-          this.context,
-          this.definition.id,
-          exchange,
-          elapsed(),
-          finalResult.exchange,
-        );
-      }
-
-      // Reject so callers (CraftClient, direct channel) can handle the error.
-      // Source adapters catch this rejection and continue processing.
-      if (finalResult.refused) throw finalResult.error;
-      if (finalResult.failed && finalResult.error) {
-        throw failureOf(
-          finalResult.error,
-          { routeId: this.definition.id, exchangeId: exchange.id },
-          finalResult.decided,
-        );
-      }
-
-      return finalResult.exchange;
-    });
-
-    // Catch-suppressed copy: the caller handles the real rejection.
-    const tracked = handlerPromise.catch(() => {});
-    this.inFlight.add(tracked);
-    tracked.finally(() => {
+    // Tap adds its tasks through route.trackTask.
+    const handlerPromise = this.runToEnd(exchange, elapsed);
+    this.inFlight.add(handlerPromise);
+    const done = (): void => {
       leave();
-      this.inFlight.delete(tracked);
-    });
+      this.inFlight.delete(handlerPromise);
+    };
+    // Both ways, so this copy never rejects: the caller handles the failure.
+    handlerPromise.then(done, done);
 
     return handlerPromise;
+  }
+
+  /**
+   * Run the steps, then the exit hooks and the output check, and announce a
+   * completed exchange. Rejects when the exchange was refused or failed.
+   */
+  private async runToEnd(
+    exchange: Exchange,
+    elapsed: () => number,
+  ): Promise<Exchange> {
+    const piped = await runPipeline(this.executorDeps(), exchange, elapsed);
+    const finalResult = this.endsPlainly()
+      ? piped
+      : await this.throughExit(exchange, piped, elapsed);
+    if (hasCompleted(finalResult)) {
+      emitExchangeCompleted(
+        this.context,
+        this.definition.id,
+        exchange,
+        elapsed(),
+        finalResult.exchange,
+      );
+    }
+
+    // Reject so callers (CraftClient, direct channel) can handle the error.
+    // Source adapters catch this rejection and continue processing.
+    if (finalResult.refused) throw finalResult.error;
+    if (finalResult.failed && finalResult.error) {
+      throw failureOf(
+        finalResult.error,
+        { routeId: this.definition.id, exchangeId: exchange.id },
+        finalResult.decided,
+      );
+    }
+
+    return finalResult.exchange;
+  }
+
+  private plainEnd?: boolean;
+
+  /**
+   * Whether nothing stands between the last step and the answer: no exit hook
+   * and no declared output. Decided once, as hooks are fixed by the time an
+   * exchange arrives.
+   */
+  private endsPlainly(): boolean {
+    if (this.plainEnd === undefined) {
+      const { id, discovery } = this.definition;
+      const output = discovery?.output;
+      this.plainEnd =
+        output?.body === undefined &&
+        output?.headers === undefined &&
+        (this.context.hooks?.forRoute("exit", id, routeTags(this.definition))
+          .length ?? 0) === 0;
+    }
+    return this.plainEnd;
+  }
+
+  /** The `exit` slot around the output check. */
+  private async throughExit(
+    exchange: Exchange,
+    piped: RunResult,
+    elapsed: () => number,
+  ): Promise<RunResult> {
+    const shaped = await applyExitSlot(
+      this.executorDeps(),
+      exchange,
+      piped,
+      "normal",
+      "beforeOutput",
+      elapsed,
+    );
+    return applyExitSlot(
+      this.executorDeps(),
+      exchange,
+      await applyOutputStage(
+        this.executorDeps(),
+        exchange,
+        this.definition.discovery?.output,
+        shaped,
+        elapsed,
+      ),
+      "normal",
+      "afterOutput",
+      elapsed,
+    );
   }
 
   /**

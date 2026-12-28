@@ -4,7 +4,7 @@ import {
   HeadersKeys,
   OperationType,
   DefaultExchange,
-  EXCHANGE_INTERNALS,
+  internalsOf,
   emitExchangeDropped,
   getExchangeContext,
   getExchangeRoute,
@@ -274,7 +274,7 @@ export function buildCacheCheckStep(
     adapter: CACHE_CHECK_STEP_ADAPTER,
     skipStepEvents: true,
     async execute(exchange) {
-      const internals = EXCHANGE_INTERNALS.get(exchange);
+      const internals = internalsOf(exchange);
       const { route, context, routeId, correlationId } =
         operationEventScope(exchange);
 
@@ -426,7 +426,7 @@ export function buildCacheStoreStep(
     adapter: CACHE_STORE_STEP_ADAPTER,
     skipStepEvents: true,
     async execute(exchange) {
-      const internals = EXCHANGE_INTERNALS.get(exchange);
+      const internals = internalsOf(exchange);
       const { context, routeId, correlationId } = operationEventScope(exchange);
       const key = internals?.cacheKey;
 

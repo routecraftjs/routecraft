@@ -629,7 +629,7 @@ export function isRouteBound(exchange: Exchange): boolean {
  *
  * @internal
  */
-function internalsOf(exchange: Exchange): ExchangeInternals | undefined {
+export function internalsOf(exchange: Exchange): ExchangeInternals | undefined {
   return (
     (exchange as Exchange & { [INTERNALS_KEY]?: ExchangeInternals })[
       INTERNALS_KEY
@@ -1203,12 +1203,15 @@ type DefaultExchangeOptions<T> = {
  *   correlationId, exchangeId) are unchanged across `rewrap` (rewrap
  *   preserves `id`). Pre-populating the lazy `#logger` slot avoids
  *   rebuilding the same child on every rewrap of a long pipeline.
+ * - `headers` are the new exchange's, checked and frozen already, so the
+ *   constructor takes them over instead of copying the supplied ones.
  *
  * @internal
  */
 type RewrapState = {
   readonly internals: ExchangeInternals;
   readonly logger: Logger | undefined;
+  readonly headers?: ExchangeHeaders;
 };
 
 /**
@@ -1222,6 +1225,57 @@ type RewrapState = {
  * supply rewrap state.
  */
 let pendingRewrap: RewrapState | undefined;
+
+/**
+ * Freeze a header object the framework owns, and the values in it a caller
+ * could still change by reference. Works in place.
+ *
+ * Arrays and a plain principal are copied before they are frozen, so the
+ * caller's own object stays as it was. Other objects are the caller's payload
+ * and are left alone, as `body` is, and a principal's nested claims are not
+ * frozen.
+ *
+ * This is only a defence against changes. Trust in a principal comes solely
+ * from the private WeakSet in `auth/authentic.ts`, which a copy made here
+ * does not carry; authentic principals arrive frozen already.
+ */
+function freezeHeaders(headers: Record<string, HeaderValue>): ExchangeHeaders {
+  for (const key in headers) {
+    const value = headers[key];
+    if (Array.isArray(value) && !Object.isFrozen(value)) {
+      headers[key] = Object.freeze([...value]);
+    }
+  }
+  const principal = headers[HeadersKeys.AUTH_PRINCIPAL];
+  if (
+    principal !== undefined &&
+    typeof principal === "object" &&
+    principal !== null &&
+    !Object.isFrozen(principal)
+  ) {
+    headers[HeadersKeys.AUTH_PRINCIPAL] = Object.freeze({
+      ...(principal as Principal),
+    });
+  }
+  return Object.freeze(headers);
+}
+
+/**
+ * A frozen copy of the headers a caller supplied, with each required one it
+ * left out filled in. The supplied headers come first, so an explicit
+ * `undefined` never leaves a required header missing.
+ */
+function ownedHeaders(supplied: ExchangeHeaders | undefined): ExchangeHeaders {
+  return freezeHeaders({
+    ...supplied,
+    [HeadersKeys.ID]: supplied?.[HeadersKeys.ID] ?? runId(),
+    [HeadersKeys.ROUTE_ID]: supplied?.[HeadersKeys.ROUTE_ID] ?? randomUUID(),
+    [HeadersKeys.OPERATION]:
+      supplied?.[HeadersKeys.OPERATION] ?? OperationType.FROM,
+    [HeadersKeys.CORRELATION_ID]:
+      supplied?.[HeadersKeys.CORRELATION_ID] ?? runId(),
+  });
+}
 
 /**
  * Default implementation of the Exchange interface.
@@ -1290,76 +1344,13 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // from outside the framework.
     const rewrapState = pendingRewrap;
     pendingRewrap = undefined;
-    // Per-key gating preserves required defaults (`ID`, `OPERATION`,
-    // `ROUTE_ID`, `CORRELATION_ID`) when a caller supplies only some of
-    // them, instead of an all-or-nothing fast path that would silently
-    // drop the others. The rewrap path supplies all four via the spread
-    // of `prev.headers`, so the `??` branches are no-ops in the hot path
-    // and the per-construction cost of the ids is paid only at the
-    // route boundary.
-    //
-    // The supplied headers are spread FIRST so that the explicit
-    // required-key slots that follow override an `undefined` value the
-    // caller may have included (e.g. `{ ROUTE_ID: undefined }`). If the
-    // spread came last, an explicit `undefined` would clobber the
-    // just-computed default and leave required headers missing.
-    const supplied = options?.headers;
-    const merged: Record<string, HeaderValue> = {
-      ...(supplied || {}),
-      [HeadersKeys.ID]: supplied?.[HeadersKeys.ID] ?? runId(),
-      [HeadersKeys.ROUTE_ID]: supplied?.[HeadersKeys.ROUTE_ID] ?? randomUUID(),
-      [HeadersKeys.OPERATION]:
-        supplied?.[HeadersKeys.OPERATION] ?? OperationType.FROM,
-      [HeadersKeys.CORRELATION_ID]:
-        supplied?.[HeadersKeys.CORRELATION_ID] ?? runId(),
-    };
-    // Defensive freeze on values that callers might mutate by reference:
-    //
-    // - Arrays: type-level `readonly` on `HeaderValue` array variants
-    //   prevents mutation through `exchange.headers` in TypeScript code,
-    //   but a caller who casts away the readonly could still
-    //   `arr.push(...)` into a shared array reference. Clone-and-freeze
-    //   each unfrozen array so the runtime guarantee matches the type
-    //   contract.
-    // - Principal: a structured header value. Shallow-freezing the wrapper
-    //   makes claim mutation by adapters caught at runtime
-    //   (`exchange.principal.subject = ...` throws). Nested claims are
-    //   not deep-frozen.
-    //
-    // We don't deep-clone or freeze arbitrary objects; those are caller
-    // payloads and the framework treats them as opaque, the same way
-    // `body` is left unfrozen.
-    for (const key of Object.keys(merged)) {
-      const value = merged[key];
-      if (Array.isArray(value) && !Object.isFrozen(value)) {
-        merged[key] = Object.freeze([...value]);
-      }
-    }
-    // This block is an immutability defence only; it is NOT load-bearing for
-    // authenticity. Trust is conferred solely by membership in the private
-    // WeakSet in `auth/authentic.ts` (added by `markAuthentic`), which a clone
-    // here would not carry. Authentic principals always arrive already frozen
-    // (markAuthentic freezes), so this clone-and-freeze fires only for a
-    // self-asserted plain object, which `authorize()` rejects regardless.
-    const principal = merged[HeadersKeys.AUTH_PRINCIPAL];
-    if (
-      principal !== undefined &&
-      typeof principal === "object" &&
-      principal !== null &&
-      !Object.isFrozen(principal)
-    ) {
-      merged[HeadersKeys.AUTH_PRINCIPAL] = Object.freeze({
-        ...(principal as Principal),
-      });
-    }
-    this.headers = Object.freeze(merged);
+    this.headers = rewrapState?.headers ?? ownedHeaders(options?.headers);
     // Honour an explicit `body: undefined` from the caller (e.g. a
     // transform that intentionally returns undefined for a missing JSON
     // path). Only fall back to `{}` when the caller did not pass a body
     // key at all.
     this.body = options && "body" in options ? (options.body as T) : ({} as T);
 
-    // Store internals: symbol key (cross-instance) and WeakMap (same-instance compat).
     // Internals live BEFORE the wrapper is frozen because freeze prevents
     // adding new own properties; symbol-keyed `[INTERNALS_KEY]` must be
     // attached now. The internals OBJECT itself stays mutable (split.ts
@@ -1370,7 +1361,6 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // are visible on every rewrap of the same logical exchange.
     const internals: ExchangeInternals = rewrapState?.internals ?? { context };
     setInternals(this, INTERNALS_KEY, internals);
-    EXCHANGE_INTERNALS.set(this, internals);
     setBrand(this, BRAND.Exchange);
     // Pre-populate the lazy logger slot when rewrapping. The child
     // bindings (contextId, route, correlationId, exchangeId) are
@@ -1474,6 +1464,16 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // other. The logger is reused for the same reason: bindings derive
     // from id/contextId/route/correlationId, all of which `rewrap`
     // preserves.
+    const logger = DefaultExchange.#loggerOf(prev);
+    const body = ("body" in partial ? partial.body : prev.body) as T;
+    if (partial.headers === undefined && prev instanceof DefaultExchange) {
+      pendingRewrap = {
+        internals: prevInternals,
+        logger,
+        headers: prev.headers,
+      };
+      return new DefaultExchange<T>(context, { body });
+    }
     const baseHeaders = partial.headers ?? prev.headers;
     const prevSource = prev.headers[HeadersKeys.SOURCE];
     const prevTags = prev.headers[HeadersKeys.TAGS];
@@ -1495,14 +1495,53 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
         ...(tagsKept ? {} : { [HeadersKeys.TAGS]: prevTags }),
       };
     }
+    pendingRewrap = { internals: prevInternals, logger };
+    return new DefaultExchange<T>(context, { headers: newHeaders, body });
+  }
+
+  /**
+   * The same exchange, stamped with the step that is about to run.
+   *
+   * @internal
+   */
+  static atOperation<T>(prev: Exchange<T>, operation: string): Exchange<T> {
+    const headers = { ...prev.headers, [HeadersKeys.OPERATION]: operation };
+    const internals = internalsOf(prev);
+    if (internals === undefined || !(prev instanceof DefaultExchange)) {
+      return DefaultExchange.rewrap<T>(prev, { headers });
+    }
     pendingRewrap = {
-      internals: prevInternals,
-      logger: prev.logger,
+      internals,
+      logger: DefaultExchange.#loggerOf(prev),
+      headers: Object.freeze(headers),
     };
-    return new DefaultExchange<T>(context, {
-      headers: newHeaders,
-      body: ("body" in partial ? partial.body : prev.body) as T,
-    });
+    return new DefaultExchange<T>(internals.context, { body: prev.body });
+  }
+
+  /**
+   * An exchange over headers the framework built for it, which it takes over
+   * instead of copying. The caller supplies every required header.
+   *
+   * @internal
+   */
+  static fromOwnedHeaders<T>(
+    context: CraftContext,
+    headers: Record<string, HeaderValue>,
+    body: T,
+  ): DefaultExchange<T> {
+    pendingRewrap = {
+      internals: { context },
+      logger: undefined,
+      headers: freezeHeaders(headers),
+    };
+    return new DefaultExchange<T>(context, { body });
+  }
+
+  /** The logger an exchange already built, so handing it on builds none. */
+  static #loggerOf(exchange: Exchange): Logger | undefined {
+    return exchange instanceof DefaultExchange && #logger in exchange
+      ? exchange.#logger
+      : exchange.logger;
   }
 }
 

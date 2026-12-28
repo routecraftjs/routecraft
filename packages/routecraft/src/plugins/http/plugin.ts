@@ -377,13 +377,7 @@ export function httpPlugin(options: HttpPluginOptions): Plugin {
             }
             return claims;
           },
-          handler: (request, mountContext) =>
-            dispatcher(request, {
-              resourceUrl: mountContext.resourceUrl,
-              authenticate: mountContext.authenticate,
-              claimStreamingSlot: mountContext.claimStreamingSlot,
-              peerAddress: mountContext.peerAddress,
-            }),
+          handler: (request, mountContext) => dispatcher(request, mountContext),
         });
         // Recorded only once the ingress took it: a refused mount leaves nothing behind.
         mountRuntimes.set(mount.name, runtime);

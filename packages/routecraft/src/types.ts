@@ -75,6 +75,16 @@ export function getAdapterLabel(
   adapter: Adapter | undefined,
 ): string | undefined {
   if (!adapter) return undefined;
+  if (!adapterLabels.has(adapter)) {
+    adapterLabels.set(adapter, adapterLabelOf(adapter));
+  }
+  return adapterLabels.get(adapter);
+}
+
+/** Labels by adapter: a step's is asked for on every exchange. */
+const adapterLabels = new WeakMap<Adapter, string | undefined>();
+
+function adapterLabelOf(adapter: Adapter): string | undefined {
   if (adapter.adapterId) return adapter.adapterId.split(".").pop();
   const name = (adapter as { constructor?: { name?: string } }).constructor
     ?.name;
