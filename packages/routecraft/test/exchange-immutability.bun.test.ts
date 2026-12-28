@@ -331,6 +331,49 @@ describe("Exchange immutability contract", () => {
   });
 
   /**
+   * @case Debug lines of one route, when only that route's logger is at debug
+   * @preconditions A logger whose children are at debug for route "noisy" alone; two routes run
+   * @expectedResult The engine's lines about the exchange and its steps are written for "noisy" and for no other route
+   */
+  test("a route's own debug level reaches its exchanges", async () => {
+    type Bindings = Record<string, unknown>;
+    const lines: string[] = [];
+    const loggerWith = (bindings: Bindings): Logger => {
+      const quiet = () => {};
+      const noisy = bindings["route"] === "noisy";
+      return {
+        child: (more: Bindings) => loggerWith({ ...bindings, ...more }),
+        isLevelEnabled: (level: string) =>
+          noisy || (level !== "debug" && level !== "trace"),
+        debug: (_: unknown, message: string) => {
+          if (noisy) lines.push(message);
+          else if ("exchangeId" in bindings) lines.push("wrong route");
+        },
+        trace: quiet,
+        info: quiet,
+        warn: quiet,
+        error: quiet,
+        fatal: quiet,
+      } as unknown as Logger;
+    };
+    const { context } = await new ContextBuilder()
+      .with({ logger: loggerWith({}) })
+      .routes(
+        craft().id("noisy").from(simple("x")).to(spy()),
+        craft().id("silent").from(simple("x")).to(spy()),
+      )
+      .build();
+    try {
+      await context.start();
+      expect(lines).toContain("Processing initial exchange");
+      expect(lines).toContain("Processing step");
+      expect(lines).not.toContain("wrong route");
+    } finally {
+      await context.stop();
+    }
+  });
+
+  /**
    * @case Log lines keep the run's route and correlation id after a step returns its own headers
    * @preconditions A logger at info level; a step whose headers leave out the route and the correlation id, then a step that logs
    * @expectedResult The line carries the route and correlation id the run started with

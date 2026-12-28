@@ -1,6 +1,7 @@
 import type { CraftContext } from "../context.ts";
 import { anySignal } from "../shared/abort.ts";
 import { lineageOf } from "../lineage.ts";
+import { logsDebug } from "../logger.ts";
 import { journeyOfHeaders } from "../journey-headers.ts";
 import {
   type Exchange,
@@ -642,7 +643,7 @@ export async function runPipeline(
 
       const adapterLabel = getAdapterLabel(step.adapter);
       // Asked first: the exchange's logger is built on its first use.
-      if (deps.context.logger.isLevelEnabled("debug")) {
+      if (logsDebug(deps.route)) {
         exchange.logger.debug(
           {
             operation: stepLabel,

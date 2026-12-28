@@ -24,7 +24,7 @@ import {
 import { BRAND, setBrand } from "./brand.ts";
 import { rcError, RC } from "./error.ts";
 import { isRoutecraftError } from "./brand.ts";
-import { scopeBindings, type Logger } from "./logger.ts";
+import { logsDebug, scopeBindings, type Logger } from "./logger.ts";
 import { lineageOf } from "./lineage.ts";
 import { assertTraceId } from "./trace-context.ts";
 import { journeyOfHeaders } from "./journey-headers.ts";
@@ -1407,7 +1407,7 @@ export class DefaultRoute implements Route {
    * @private
    */
   private handler(exchange: Exchange): Promise<Exchange> {
-    if (this.context.logger.isLevelEnabled("debug")) {
+    if (logsDebug(this)) {
       exchange.logger.debug(
         { operation: "from" },
         "Processing initial exchange",
