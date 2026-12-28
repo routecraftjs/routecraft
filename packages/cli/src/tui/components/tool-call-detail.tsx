@@ -1,6 +1,11 @@
 import { Box, Text } from "ink";
 import type { ToolCallRow } from "../types.js";
-import { formatDuration, truncate, toolStatusColor } from "../utils.js";
+import {
+  formatDuration,
+  truncate,
+  truncateId,
+  toolStatusColor,
+} from "../utils.js";
 import { theme } from "../theme.js";
 import { Panel } from "./panel.js";
 import { formatJson, ColoredJsonLine } from "./json-format.js";
@@ -94,7 +99,7 @@ export function ToolCallDetail({
         <Text>
           Exchange:{" "}
           <Text bold color={theme.accent}>
-            {truncate(call.exchangeId, width - 14)}
+            {truncateId(call.exchangeId, width - 14)}
           </Text>
         </Text>
         <Text>

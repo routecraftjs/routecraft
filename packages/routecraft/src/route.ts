@@ -2,7 +2,7 @@ import { failureOf } from "./kernel/run-refusal.ts";
 import { hasCompleted } from "./pipeline/run-result.ts";
 import { resultOfCall } from "./pipeline/settlement.ts";
 import { DIRECT } from "./kernel/direct.ts";
-import { randomUUID } from "node:crypto";
+import { runId } from "./shared/run-id.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { CraftContext } from "./context.ts";
 import {
@@ -866,8 +866,8 @@ export class DefaultRoute implements Route {
     }
     const builtHeaders: Record<string, unknown> = {
       ...inherited,
-      [HeadersKeys.ID]: randomUUID(),
-      [HeadersKeys.CORRELATION_ID]: incomingCorrelationId ?? randomUUID(),
+      [HeadersKeys.ID]: runId(),
+      [HeadersKeys.CORRELATION_ID]: incomingCorrelationId ?? runId(),
       [HeadersKeys.ROUTE_ID]: this.definition.id,
       [HeadersKeys.OPERATION]: OperationType.FROM,
     };

@@ -51,8 +51,8 @@ export interface ExpiredScanCursor {
 /**
  * Keyset cursor for {@link DeferralStore.list}.
  *
- * A deferral id is `{exchangeId}~{sequence}` and an exchange id is a uuid,
- * so id order says nothing about time. The listing is ordered by
+ * A deferral id is `{exchangeId}~{sequence}` and a source may
+ * choose the exchange id, so id order says nothing about time. The listing is ordered by
  * `(deferredAt, id)` instead, which is the order an operator reads it in:
  * what has been waiting longest is what they are looking for.
  */
@@ -967,8 +967,8 @@ export interface DeferralStore {
    * {@link DeferralListQuery.after} when one is given.
    *
    * Ordered by time rather than by id because a deferral id is
-   * `{exchangeId}~{sequence}` over a uuid, so id order is arbitrary and a
-   * listing in it answers no question anyone asks. Oldest first is the
+   * `{exchangeId}~{sequence}` over an id a source may choose, so id order is
+   * arbitrary and a listing in it answers no question anyone asks. Oldest first is the
    * question: what has been waiting longest.
    *
    * A projection rather than the records, so the serialized exchange, the

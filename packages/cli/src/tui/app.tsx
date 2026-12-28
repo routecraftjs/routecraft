@@ -16,7 +16,7 @@ import type {
   ToolCallRow,
 } from "./types.js";
 import { NAV_SECTIONS, ALL_NAV_ITEMS } from "./types.js";
-import { fmtNum, formatDuration } from "./utils.js";
+import { fmtNum, formatDuration, shortId } from "./utils.js";
 import { useScrollList } from "./hooks/use-scroll-list.js";
 import { PANEL_TABLE_CHROME, DETAIL_INFO_CHROME, NAV_JUMP } from "./layout.js";
 import { Panel } from "./components/panel.js";
@@ -964,9 +964,9 @@ export function App({ db }: { db: TelemetryDb }) {
     }
     for (const view of stack) {
       if (view === "exchange" && selectedExchange) {
-        crumbs.push(selectedExchange.id.slice(0, 8));
+        crumbs.push(shortId(selectedExchange.id));
       } else if (view === "agent-run" && selectedRun) {
-        crumbs.push(`run ${selectedRun.id.slice(0, 8)}`);
+        crumbs.push(`run ${shortId(selectedRun.id)}`);
       } else if (view === "tool-call" && selectedToolCall) {
         crumbs.push(selectedToolCall.toolName);
       } else if (view === "event" && selectedEvent) {

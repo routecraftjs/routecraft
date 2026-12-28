@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import type { ExchangeRecord, ExchangeSnapshot } from "../types.js";
-import { statusColor, formatDuration, truncate } from "../utils.js";
+import { statusColor, formatDuration, truncateId } from "../utils.js";
 import { theme } from "../theme.js";
 import { Panel } from "./panel.js";
 import { formatJson, ColoredJsonLine } from "./json-format.js";
@@ -78,7 +78,7 @@ export function ExchangeDeepView({
         <Text>
           Exchange:{" "}
           <Text bold color={theme.accent}>
-            {truncate(exchange.id, width - 14)}
+            {truncateId(exchange.id, width - 14)}
           </Text>
         </Text>
         <Text>

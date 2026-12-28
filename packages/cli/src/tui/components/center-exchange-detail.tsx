@@ -1,7 +1,13 @@
 import { useMemo } from "react";
 import { Box, Text } from "ink";
 import type { ExchangeRecord, EventRecord } from "../types.js";
-import { statusColor, formatDuration, col, truncate } from "../utils.js";
+import {
+  statusColor,
+  formatDuration,
+  col,
+  shortId,
+  truncateId,
+} from "../utils.js";
 import { DETAIL_INFO_CHROME } from "../layout.js";
 import { theme } from "../theme.js";
 import { Panel } from "./panel.js";
@@ -126,7 +132,7 @@ export function CenterExchangeDetail({
     if (hasChildren) {
       displayRows.push({
         type: "header",
-        text: `${group.label} (${group.exchangeId.slice(0, 8)}) - ${group.events.length} events`,
+        text: `${group.label} (${shortId(group.exchangeId)}) - ${group.events.length} events`,
         indent: 0,
       });
     }
@@ -155,7 +161,7 @@ export function CenterExchangeDetail({
         <Text>
           Exchange:{" "}
           <Text bold color={theme.accent}>
-            {truncate(exchange.id, width - 14)}
+            {truncateId(exchange.id, width - 14)}
           </Text>
         </Text>
         <Text>

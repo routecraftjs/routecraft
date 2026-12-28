@@ -3,6 +3,12 @@ export function truncate(str: string, maxLen: number): string {
   return str.length > maxLen ? str.slice(0, maxLen - 1) + "\u2026" : str;
 }
 
+/** Shortens an id from its start: ids made close together share it. */
+export function truncateId(id: string, maxLen: number): string {
+  if (maxLen <= 0) return "";
+  return id.length > maxLen ? "\u2026" + id.slice(id.length - maxLen + 1) : id;
+}
+
 export function formatDuration(ms: number | null): string {
   if (ms === null || ms === undefined) return "-";
   if (!Number.isFinite(ms) || ms < 0) return "-";
@@ -87,6 +93,9 @@ export interface DetailColumns {
   meta: string;
 }
 
+/** The end of an id: the start is the time it was made, which runs close together share. */
+export const shortId = (id: string): string => id.slice(-8);
+
 /**
  * Parse a JSON event detail string into structured columns.
  * Shared normalizer used by both formatDetails and formatDetailColumns.
@@ -95,8 +104,7 @@ function parseEventDetail(raw: string): DetailColumns | null {
   try {
     const d = JSON.parse(raw) as Record<string, unknown>;
 
-    const exchange =
-      "exchangeId" in d ? `${String(d["exchangeId"]).slice(0, 8)}` : "";
+    const exchange = "exchangeId" in d ? shortId(String(d["exchangeId"])) : "";
     const duration =
       "duration" in d ? formatDuration(d["duration"] as number) : "";
 

@@ -22,6 +22,7 @@ import {
 } from "../exchange.ts";
 import { operationEventScope } from "./event-scope.ts";
 import type { Route } from "../route.ts";
+import { runId } from "../shared/run-id.ts";
 import { startTimer } from "../shared/timer.ts";
 
 /**
@@ -237,7 +238,7 @@ export class SplitStep<T = unknown, R = unknown> implements Step<
           [HeadersKeys.OPERATION]: exchange.headers[
             HeadersKeys.OPERATION
           ] as string,
-          [HeadersKeys.ID]: randomUUID(),
+          [HeadersKeys.ID]: runId(),
           [HeadersKeys.SPLIT_HIERARCHY]: splitHierarchy,
           [HeadersKeys.CORRELATION_ID]: correlationId,
           [HeadersKeys.CAUSATION_ID]: exchange.id,

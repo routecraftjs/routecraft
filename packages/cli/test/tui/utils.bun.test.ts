@@ -170,14 +170,14 @@ describe("formatDetailColumns", () => {
     const result = formatDetailColumns("route:step:started", details);
     expect(result.step).toBe("enrich");
     expect(result.adapter).toBe("(http)");
-    expect(result.exchange).toBe("abcdef12");
+    expect(result.exchange).toBe("34567890");
     expect(result.duration).toBe("150ms");
   });
 
   /**
    * @case Parses exchange event with empty step
    * @preconditions JSON with routeId and exchangeId but no operation
-   * @expectedResult Empty step, exchange ID truncated to 8 chars
+   * @expectedResult Empty step, the last 8 characters of the exchange ID
    */
   test("parses exchange event with routeId in step", () => {
     const details = JSON.stringify({
@@ -187,7 +187,7 @@ describe("formatDetailColumns", () => {
     });
     const result = formatDetailColumns("route:exchange:completed", details);
     expect(result.step).toBe("my-route");
-    expect(result.exchange).toBe("abcdef12");
+    expect(result.exchange).toBe("34567890");
     expect(result.duration).toBe("3.2s");
   });
 

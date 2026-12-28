@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import type { ToolCallRow } from "../types.js";
-import { formatDuration, col, toolStatusColor } from "../utils.js";
+import { formatDuration, col, shortId, toolStatusColor } from "../utils.js";
 import { theme, selectedProps } from "../theme.js";
 import { PANEL_TABLE_CHROME } from "../layout.js";
 import { Panel } from "./panel.js";
@@ -44,7 +44,7 @@ function buildCallColumns(innerWidth: number): ColumnDef<ToolCallRow>[] {
       header: "Exchange",
       width: 12,
       render: (row, _sel, w) => (
-        <Text dimColor>{col(row.exchangeId.slice(0, 8), w)}</Text>
+        <Text dimColor>{col(shortId(row.exchangeId), w)}</Text>
       ),
     },
     {
