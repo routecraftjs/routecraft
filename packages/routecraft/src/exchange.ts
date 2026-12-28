@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { runId } from "./shared/run-id.ts";
 import { INTERNALS_KEY, BRAND, setBrand, setInternals } from "./brand.ts";
 import { runOf } from "./shared/run-of.ts";
 // `import type` (not `import { type }`): under verbatimModuleSyntax the
@@ -782,7 +783,7 @@ export function cloneExchange<T>(
     body: structuredClone(exchange.body),
     headers: {
       ...exchange.headers,
-      [HeadersKeys.ID]: randomUUID(),
+      [HeadersKeys.ID]: runId(),
       // The fresh id above is what makes a clone distinguishable in logs,
       // but it would also point `ex.deferral` at a deferral that never
       // defers. Record which exchange this is a snapshot OF so a `.tap()`
@@ -1276,7 +1277,7 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
    * @param options Optional configuration for the exchange. Set the exchange
    *   id by including `headers["routecraft.id"]`; set the principal by
    *   including `headers["routecraft.auth.principal"]`. Both default to
-   *   sensible runtime values when omitted (id: `randomUUID()`).
+   *   sensible runtime values when omitted (id: a time-ordered UUID).
    */
   constructor(context: CraftContext, options?: DefaultExchangeOptions<T>) {
     // Consume the rewrap hand-off slot first so it can never leak into a
@@ -1294,7 +1295,7 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     // them, instead of an all-or-nothing fast path that would silently
     // drop the others. The rewrap path supplies all four via the spread
     // of `prev.headers`, so the `??` branches are no-ops in the hot path
-    // and the per-construction `randomUUID()` cost is paid only at the
+    // and the per-construction cost of the ids is paid only at the
     // route boundary.
     //
     // The supplied headers are spread FIRST so that the explicit
@@ -1305,12 +1306,12 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     const supplied = options?.headers;
     const merged: Record<string, HeaderValue> = {
       ...(supplied || {}),
-      [HeadersKeys.ID]: supplied?.[HeadersKeys.ID] ?? randomUUID(),
+      [HeadersKeys.ID]: supplied?.[HeadersKeys.ID] ?? runId(),
       [HeadersKeys.ROUTE_ID]: supplied?.[HeadersKeys.ROUTE_ID] ?? randomUUID(),
       [HeadersKeys.OPERATION]:
         supplied?.[HeadersKeys.OPERATION] ?? OperationType.FROM,
       [HeadersKeys.CORRELATION_ID]:
-        supplied?.[HeadersKeys.CORRELATION_ID] ?? randomUUID(),
+        supplied?.[HeadersKeys.CORRELATION_ID] ?? runId(),
     };
     // Defensive freeze on values that callers might mutate by reference:
     //

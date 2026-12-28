@@ -723,6 +723,8 @@ The store also keeps the application's log lines from `info` up, for 14 days, wh
 
 Exchanges and their snapshots are now written in groups together with the events, at 500 rows (`eventBatchSize`, which was 50 and covered events and log lines) and at least every second (`eventFlushInterval`). A process that crashes loses what it still held, and another process that reads the file sees a run up to one interval later. Set `eventBatchSize: 1` to store every row as it comes.
 
+The ids Routecraft makes for exchanges and journeys are now version 7 UUIDs, which go up with time, so new rows go to the end of the store's indexes. Ids made close together share their start: a screen or a log that shortens an id has to show its end. They also tell when they were made and are easier to guess than before, so do not use one where knowing it gives access.
+
 ### Lists are in the order things happened
 
 `records()`, `exchanges()` and `journeys()` order the rows of one context by the order they were written in, no longer by the clock alone. The first open by a writer adds a `sort_key` column to `events`, `logs` and `exchanges` and replaces the indexes these lists use, which takes about two seconds for a store of 500 MB and makes the file about a fifth larger. A cursor from before the upgrade is refused with [`RC5059`](/docs/reference/errors#rc-5059), so start again from the first page.

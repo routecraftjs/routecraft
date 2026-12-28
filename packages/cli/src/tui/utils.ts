@@ -87,6 +87,9 @@ export interface DetailColumns {
   meta: string;
 }
 
+/** The end of an id: the start is the time it was made, which runs close together share. */
+export const shortId = (id: string): string => id.slice(-8);
+
 /**
  * Parse a JSON event detail string into structured columns.
  * Shared normalizer used by both formatDetails and formatDetailColumns.
@@ -95,8 +98,7 @@ function parseEventDetail(raw: string): DetailColumns | null {
   try {
     const d = JSON.parse(raw) as Record<string, unknown>;
 
-    const exchange =
-      "exchangeId" in d ? `${String(d["exchangeId"]).slice(0, 8)}` : "";
+    const exchange = "exchangeId" in d ? shortId(String(d["exchangeId"])) : "";
     const duration =
       "duration" in d ? formatDuration(d["duration"] as number) : "";
 
