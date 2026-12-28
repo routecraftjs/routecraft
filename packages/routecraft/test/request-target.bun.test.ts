@@ -36,4 +36,15 @@ describe("RequestTarget", () => {
     );
     expect(target.parsed.href).toBe(parsed.href);
   });
+
+  /**
+   * @case A host `URL` refuses is refused, also right after a valid one
+   * @preconditions Hosts with two ports, a port out of range, an open bracket and an address out of range
+   * @expectedResult Each throws, as `new URL(url)` does
+   */
+  test.each(["a:b:c", "a:99999", "[x", "256.1.1.1"])("refuses %s", (host) => {
+    new RequestTarget("http://localhost/a");
+    expect(() => new URL(`http://${host}/a`)).toThrow();
+    expect(() => new RequestTarget(`http://${host}/a`)).toThrow();
+  });
 });

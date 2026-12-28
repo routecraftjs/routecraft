@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 let lastMs = 0;
 let count = 0;
 /** `lastMs` as the first two groups of an id: many ids share a millisecond. */
-let stamp = "";
+let stamp = "00000000-0000";
 
 function moveTo(ms: number): void {
   lastMs = ms;

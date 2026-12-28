@@ -1461,15 +1461,13 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
     //
     // Internals are shared by reference (not copied) via `rewrapState` so a
     // post-construction write on either prev or next is visible on the
-    // other. The logger is reused for the same reason: bindings derive
-    // from id/contextId/route/correlationId, all of which `rewrap`
-    // preserves.
-    const logger = DefaultExchange.#loggerOf(prev);
+    // other. The logger goes along too, so every line of a run names the
+    // route, journey and caller it started with.
     const body = ("body" in partial ? partial.body : prev.body) as T;
     if (partial.headers === undefined && prev instanceof DefaultExchange) {
       pendingRewrap = {
         internals: prevInternals,
-        logger,
+        logger: DefaultExchange.#loggerOf(prev),
         headers: prev.headers,
       };
       return new DefaultExchange<T>(context, { body });
@@ -1495,7 +1493,8 @@ export class DefaultExchange<T = unknown> implements Exchange<T> {
         ...(tagsKept ? {} : { [HeadersKeys.TAGS]: prevTags }),
       };
     }
-    pendingRewrap = { internals: prevInternals, logger };
+    // Built now: the new headers may name another route, journey or caller.
+    pendingRewrap = { internals: prevInternals, logger: prev.logger };
     return new DefaultExchange<T>(context, { headers: newHeaders, body });
   }
 

@@ -5,7 +5,18 @@ import { tokenisePath } from "./path-matcher.ts";
  * character in the path that `URL` would rewrite (an escape, a dot segment, a
  * backslash).
  */
-const PLAIN_URL = /^https?:\/\/[\w.:[\]-]+((?:\/(?!\.)[\w.~-]*)+)(\?[^#]*)?$/;
+const PLAIN_URL = /^(https?:\/\/[\w.:[\]-]+)((?:\/(?!\.)[\w.~-]*)+)(\?[^#]*)?$/;
+
+/** The last origin found valid: a server is asked under few names. */
+let validOrigin = "";
+
+/** The host is the caller's own text, so `URL` judges it, once per origin. */
+function isValidOrigin(origin: string): boolean {
+  if (origin === validOrigin) return true;
+  if (!URL.canParse(origin)) return false;
+  validOrigin = origin;
+  return true;
+}
 
 /**
  * What a request asks for, read once and passed from the listener to the
@@ -24,9 +35,9 @@ export class RequestTarget {
 
   constructor(readonly url: string) {
     const plain = PLAIN_URL.exec(url);
-    if (plain !== null) {
-      this.pathname = plain[1]!;
-      this.hasQuery = (plain[2]?.length ?? 0) > 1;
+    if (plain !== null && isValidOrigin(plain[1]!)) {
+      this.pathname = plain[2]!;
+      this.hasQuery = (plain[3]?.length ?? 0) > 1;
     } else {
       this.pathname = this.parsed.pathname;
       this.hasQuery = this.parsed.search !== "";

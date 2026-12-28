@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testContext, spy, type TestContext } from "@routecraft/testing";
 import {
+  ContextBuilder,
   craft,
   DefaultExchange,
   simple,
   type Exchange,
+  type Logger,
 } from "@routecraft/routecraft";
 import { markDropped, isDropped } from "../src/exchange.ts";
 import { getExchangeContext, getExchangeRoute } from "../src/exchange.ts";
@@ -326,5 +328,55 @@ describe("Exchange immutability contract", () => {
     expect(first.headers["extra"]).toBeUndefined();
     expect(Object.isFrozen(third.headers)).toBe(true);
     expect([second.id, third.id]).toEqual([first.id, first.id]);
+  });
+
+  /**
+   * @case Log lines keep the run's route and correlation id after a step returns its own headers
+   * @preconditions A logger at info level; a step whose headers leave out the route and the correlation id, then a step that logs
+   * @expectedResult The line carries the route and correlation id the run started with
+   */
+  test("a step's own headers do not rename the run in the log", async () => {
+    type Bindings = Record<string, unknown>;
+    const lines: Bindings[] = [];
+    const loggerWith = (bindings: Bindings): Logger => {
+      const quiet = () => {};
+      return {
+        child: (more: Bindings) => loggerWith({ ...bindings, ...more }),
+        isLevelEnabled: (level: string) =>
+          level !== "debug" && level !== "trace",
+        info: () => lines.push(bindings),
+        trace: quiet,
+        debug: quiet,
+        warn: quiet,
+        error: quiet,
+        fatal: quiet,
+      } as unknown as Logger;
+    };
+    let started: string | undefined;
+    const { context } = await new ContextBuilder()
+      .with({ logger: loggerWith({}) })
+      .on("route:exchange:started", ({ details }) => {
+        started = details.correlationId;
+      })
+      .routes(
+        craft()
+          .id("named")
+          .from(simple("hello"))
+          .process((ex) => ({ ...ex, headers: { mine: 1 } }))
+          .process((ex) => {
+            ex.logger.info("here");
+            return ex;
+          })
+          .to(spy()),
+      )
+      .build();
+    try {
+      await context.start();
+      const line = lines.find((bindings) => "exchangeId" in bindings);
+      expect(started).toBeString();
+      expect(line).toMatchObject({ route: "named", correlationId: started });
+    } finally {
+      await context.stop();
+    }
   });
 });
