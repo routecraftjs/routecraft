@@ -35,6 +35,7 @@ import {
 } from "@routecraft/routecraft";
 import { SqliteConnection } from "../src/telemetry/sqlite-connection.ts";
 import { SqliteSpanProcessor } from "../src/telemetry/sqlite-processor.ts";
+import type { RowWriter } from "../src/telemetry/sqlite-write-queue.ts";
 
 let testDir: string;
 let dbPath: string;
@@ -81,13 +82,18 @@ async function record(
 /** A writer over the store, without a running application. */
 async function writer(): Promise<SqliteSpanProcessor> {
   conn = (await SqliteConnection.open({ dbPath }))!;
-  return new SqliteSpanProcessor(conn);
+  return new SqliteSpanProcessor(conn, writesNow);
 }
 
 const Approval = z.object({ approved: z.boolean() });
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+
+/** Stores each row as it comes, so a test can read it back at once. */
+const writesNow: RowWriter = {
+  add: (write) => void write.statement.run(...write.params),
+};
 
 describe("exchange row", () => {
   /**

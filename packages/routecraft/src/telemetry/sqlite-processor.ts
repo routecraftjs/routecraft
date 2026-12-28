@@ -1,5 +1,5 @@
 import type { SqliteConnection } from "./sqlite-connection.ts";
-import type { Logger } from "../logger.ts";
+import type { RowWriter } from "./sqlite-write-queue.ts";
 import type { DeferralOutcome } from "../kernel/continuation/types.ts";
 
 /**
@@ -114,7 +114,6 @@ function callerParams(caller: ExchangeCaller | undefined): unknown[] {
  * external export scenarios.
  */
 export class SqliteSpanProcessor {
-  private readonly logger: Pick<Logger, "warn"> | undefined;
   private readonly upsertRouteStmt: { run(...params: unknown[]): unknown };
   private readonly updateRouteStatusStmt: {
     run(...params: unknown[]): unknown;
@@ -140,9 +139,10 @@ export class SqliteSpanProcessor {
   private readonly settleDeferralStmt: { run(...params: unknown[]): unknown };
   private readonly tagExchangeStmt: { run(...params: unknown[]): unknown };
 
-  constructor(connection: SqliteConnection) {
-    this.logger = connection.logger;
-
+  constructor(
+    connection: SqliteConnection,
+    private readonly rows: RowWriter,
+  ) {
     this.upsertSnapshotStmt = connection.db.prepare(
       `INSERT INTO exchange_snapshots (exchange_id, context_id, headers, body, truncated, captured_at)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -219,22 +219,21 @@ export class SqliteSpanProcessor {
   // -- Direct API (called by plugin without OTel SDK) --
 
   writeRoute(routeId: string, contextId: string, registeredAt: string): void {
-    try {
-      this.upsertRouteStmt.run(routeId, contextId, registeredAt);
-    } catch (err) {
-      this.logger?.warn({ err, routeId }, "Failed to write telemetry route");
-    }
+    this.rows.add({
+      statement: this.upsertRouteStmt,
+      params: [routeId, contextId, registeredAt],
+      failure: "Failed to write telemetry route",
+      bindings: { routeId },
+    });
   }
 
   updateRouteStatus(routeId: string, contextId: string, status: string): void {
-    try {
-      this.updateRouteStatusStmt.run(status, routeId, contextId);
-    } catch (err) {
-      this.logger?.warn(
-        { err, routeId, status },
-        "Failed to update telemetry route status",
-      );
-    }
+    this.rows.add({
+      statement: this.updateRouteStatusStmt,
+      params: [status, routeId, contextId],
+      failure: "Failed to update telemetry route status",
+      bindings: { routeId, status },
+    });
   }
 
   writeExchange(
@@ -247,8 +246,9 @@ export class SqliteSpanProcessor {
     caller?: ExchangeCaller,
     sortKey?: string,
   ): void {
-    try {
-      this.insertExchangeStmt.run(
+    this.rows.add({
+      statement: this.insertExchangeStmt,
+      params: [
         exchangeId,
         routeId,
         contextId,
@@ -260,13 +260,10 @@ export class SqliteSpanProcessor {
         caller?.actor ?? null,
         caller?.client ?? null,
         sortKey ?? null,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId, routeId },
-        "Failed to write telemetry exchange",
-      );
-    }
+      ],
+      failure: "Failed to write telemetry exchange",
+      bindings: { exchangeId, routeId },
+    });
   }
 
   /**
@@ -279,19 +276,12 @@ export class SqliteSpanProcessor {
     correlationId: string,
     causationId: string | undefined,
   ): void {
-    try {
-      this.updateExchangeCorrelationStmt.run(
-        correlationId,
-        causationId ?? null,
-        exchangeId,
-        contextId,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to re-stamp telemetry exchange",
-      );
-    }
+    this.rows.add({
+      statement: this.updateExchangeCorrelationStmt,
+      params: [correlationId, causationId ?? null, exchangeId, contextId],
+      failure: "Failed to re-stamp telemetry exchange",
+      bindings: { exchangeId },
+    });
   }
 
   /** Record the tags an exchange carried when it ended or parked. */
@@ -301,14 +291,12 @@ export class SqliteSpanProcessor {
     tags: readonly string[] | undefined,
   ): void {
     if (tags === undefined) return;
-    try {
-      this.tagExchangeStmt.run(exchangeId, contextId, JSON.stringify(tags));
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to write telemetry exchange tags",
-      );
-    }
+    this.rows.add({
+      statement: this.tagExchangeStmt,
+      params: [exchangeId, contextId, JSON.stringify(tags)],
+      failure: "Failed to write telemetry exchange tags",
+      bindings: { exchangeId },
+    });
   }
 
   completeExchange(
@@ -320,20 +308,18 @@ export class SqliteSpanProcessor {
     tags?: readonly string[],
   ): void {
     this.tagExchange(exchangeId, contextId, tags);
-    try {
-      this.updateExchangeCompletedStmt.run(
+    this.rows.add({
+      statement: this.updateExchangeCompletedStmt,
+      params: [
         completedAt,
         durationMs,
         ...callerParams(caller),
         exchangeId,
         contextId,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to complete telemetry exchange",
-      );
-    }
+      ],
+      failure: "Failed to complete telemetry exchange",
+      bindings: { exchangeId },
+    });
   }
 
   /**
@@ -350,8 +336,9 @@ export class SqliteSpanProcessor {
     tags?: readonly string[],
   ): void {
     this.tagExchange(exchangeId, contextId, tags);
-    try {
-      this.updateExchangeFailedStmt.run(
+    this.rows.add({
+      statement: this.updateExchangeFailedStmt,
+      params: [
         failure.refused ? "refused" : "failed",
         completedAt,
         durationMs,
@@ -362,13 +349,10 @@ export class SqliteSpanProcessor {
         ...callerParams(caller),
         exchangeId,
         contextId,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to record telemetry exchange failure",
-      );
-    }
+      ],
+      failure: "Failed to record telemetry exchange failure",
+      bindings: { exchangeId },
+    });
   }
 
   dropExchange(
@@ -380,20 +364,18 @@ export class SqliteSpanProcessor {
     tags?: readonly string[],
   ): void {
     this.tagExchange(exchangeId, contextId, tags);
-    try {
-      this.updateExchangeDroppedStmt.run(
+    this.rows.add({
+      statement: this.updateExchangeDroppedStmt,
+      params: [
         droppedAt,
         reason,
         ...callerParams(caller),
         exchangeId,
         contextId,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to record telemetry exchange drop",
-      );
-    }
+      ],
+      failure: "Failed to record telemetry exchange drop",
+      bindings: { exchangeId },
+    });
   }
 
   /** Record that the exchange's run parked at a `.defer()`. */
@@ -406,21 +388,20 @@ export class SqliteSpanProcessor {
     tags?: readonly string[],
   ): void {
     this.tagExchange(exchangeId, contextId, tags);
-    try {
-      this.updateExchangeDeferredStmt.run(
+    this.rows.add({
+      statement: this.updateExchangeDeferredStmt,
+      params: [
         deferralId,
         deferredAt,
         deferredAt,
         ...callerParams(caller),
         exchangeId,
         contextId,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to record telemetry exchange deferral",
-      );
-    }
+      ],
+      failure: "Failed to record telemetry exchange deferral",
+      bindings: { exchangeId },
+      continues: true,
+    });
   }
 
   /** Move the run that parked under `deferralId` to how its deferral settled. */
@@ -430,19 +411,13 @@ export class SqliteSpanProcessor {
     settledAt: string,
     reason?: string,
   ): void {
-    try {
-      this.settleDeferralStmt.run(
-        outcome,
-        reason ?? null,
-        settledAt,
-        deferralId,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, deferralId },
-        "Failed to record telemetry deferral outcome",
-      );
-    }
+    this.rows.add({
+      statement: this.settleDeferralStmt,
+      params: [outcome, reason ?? null, settledAt, deferralId],
+      failure: "Failed to record telemetry deferral outcome",
+      bindings: { deferralId },
+      continues: true,
+    });
   }
 
   writeSnapshot(
@@ -453,21 +428,19 @@ export class SqliteSpanProcessor {
     truncated: boolean,
     capturedAt: string = new Date().toISOString(),
   ): void {
-    try {
-      this.upsertSnapshotStmt.run(
+    this.rows.add({
+      statement: this.upsertSnapshotStmt,
+      params: [
         exchangeId,
         contextId,
         headers,
         body,
         truncated ? 1 : 0,
         capturedAt,
-      );
-    } catch (err) {
-      this.logger?.warn(
-        { err, exchangeId },
-        "Failed to write exchange snapshot",
-      );
-    }
+      ],
+      failure: "Failed to write exchange snapshot",
+      bindings: { exchangeId },
+    });
   }
 
   // -- OTel SpanProcessor interface (duck-typed) --
@@ -540,7 +513,7 @@ export class SqliteSpanProcessor {
   }
 
   async forceFlush(): Promise<void> {
-    // Writes are synchronous, nothing to flush
+    // The owner of the row writer flushes it
   }
 
   async shutdown(): Promise<void> {

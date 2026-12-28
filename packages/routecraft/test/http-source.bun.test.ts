@@ -1409,6 +1409,54 @@ describe("HTTP Source Adapter", () => {
   });
 
   /**
+   * @case A body that declares its length is read whole, and the cap still holds for what arrived
+   * @preconditions Two requests with a content-length of 4: one with a body of 4 bytes, one whose body is 17 bytes against a cap of 16
+   * @expectedResult The first body and its raw bytes arrive unchanged; the second is refused with 413
+   */
+  test("a declared length does not buy a larger body a pass", async () => {
+    const post = (body: string) =>
+      parseRequestBody(
+        new Request("http://test.local/", {
+          method: "POST",
+          headers: { "content-type": "text/plain", "content-length": "4" },
+          body,
+        }),
+        { maxBodySize: 16 },
+      );
+    expect(await post("1234")).toEqual({
+      body: "1234",
+      rawBytes: new TextEncoder().encode("1234"),
+    });
+    await expect(post("x".repeat(17))).rejects.toMatchObject({
+      rc: "RC5018",
+      httpStatus: 413,
+    });
+  });
+
+  /**
+   * @case A declared length beside transfer-encoding is not trusted, because the chunks frame the body
+   * @preconditions A request with content-length 4 and transfer-encoding chunked, whose stream never ends, and a cap of 16
+   * @expectedResult 413 once the cap is passed. Reading it whole would never return
+   */
+  test("a chunked body is counted even when it declares a length", async () => {
+    await expect(
+      parseRequestBody(
+        new Request("http://test.local/", {
+          method: "POST",
+          headers: { "content-length": "4", "transfer-encoding": "chunked" },
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new TextEncoder().encode("12345678"));
+            },
+          }),
+          duplex: "half",
+        } as RequestInit),
+        { maxBodySize: 16 },
+      ),
+    ).rejects.toMatchObject({ rc: "RC5018", httpStatus: 413 });
+  });
+
+  /**
    * @case A body sent in tiny chunks costs its size in memory, not its chunk count
    * @preconditions 4,000,000 chunks of one byte, under the cap; longer than the first buffer, so it grows on the way
    * @expectedResult The bytes come back in order and the process grew by less than 200 MB, measured after a collection; holding every chunk took over 400 MB
