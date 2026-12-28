@@ -128,8 +128,8 @@ export default defineProject({
   telemetry: {
     sqlite: {
       dbPath: './logs/telemetry.db', // custom path (default .routecraft/telemetry.db)
-      eventBatchSize: 100,           // events buffered before flush (default 50)
-      eventFlushInterval: 2000,      // max time between flushes (default 1000)
+      eventBatchSize: 1000,          // rows written in one transaction (default 500)
+      eventFlushInterval: 2000,      // longest time a row is held before it is written (default 1000)
       retention: { exchanges: '90d', events: '30d', snapshots: '7d', logs: '14d', rollups: '400d' }, // rows kept by age
       logs: { level: 'info', redact: ['customer.email'] }, // log lines stored, whatever the logger prints
       exclude: { tags: ['health-probe'] }, // routes whose exchanges are not stored
@@ -137,6 +137,8 @@ export default defineProject({
   },
 })
 ```
+
+Exchanges, their snapshots and their events are held in memory and written together, once `eventBatchSize` rows or a megabyte of text are waiting and at least every `eventFlushInterval`. A write per row would wait for the disk on the thread that serves requests. A process that crashes loses the rows it still holds, at most the last second by default; one that stops writes them first. A run that parks at a `.defer()`, and how that park settled, is written at once, because the park itself outlives a crash. Code that reads the store inside the application always sees the latest rows; another process sees them once they are written.
 
 `retention` keeps rows by age, per kind: exchanges by when they ended (a run parked at a `.defer()` is kept until it settles, and one left unfinished counts from its start unless it is still running in this process, so a crash's leftovers go too), events by their timestamp (an exchange's events go together once the newest is past the age, so a trace is never cut short, and stay while the run is parked or still running in this process), snapshots by when they were captured. The defaults are 30 days of exchanges and events, 14 days of log lines and 7 days of snapshots. Log lines go by their own timestamp, whether or not their exchange is still stored. `rollups` is how long the [meter](#meter)'s day rollups are kept, 400 days by default, apart from the raw rows. Rows older than their age are removed in small batches when the application starts and every minute after; removing an exchange removes its events and its snapshot with it, so an `events` or `snapshots` age you set may not be longer than `exchanges` (`RC5003`), and one you leave unset shrinks to match. `false` keeps a kind for good; `events` and `snapshots` can be `false` only while `exchanges` is too, since an exchange's age would remove them anyway (`RC5003`). Another process writing to the same file is not seen as running, so its long runs can be pruned while they run, and [journeys](#reading-the-store) read its live runs as `interrupted`: give each process its own `dbPath`. During a rolling deploy, a 0.7 writer on the same file still prunes by row count (`maxExchanges`, `maxEvents`), so age retention holds only once the last 0.7 writer has stopped. Disk use follows traffic: a busy application keeps every row of the window, so size the volume for it, or shorten the ages. What a pass removes is [overwritten in the file](/docs/reference/configuration#sessions) too, not only gone from the lists.
 

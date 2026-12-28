@@ -73,14 +73,15 @@ import {
   SqliteEventWriter,
 } from "./sqlite-event-writer.ts";
 import { SqliteRollupWriter } from "./sqlite-rollup-writer.ts";
+import { SqliteWriteQueue } from "./sqlite-write-queue.ts";
 import { METER, MeterRecorder, type Counter, type Histogram } from "./meter.ts";
 import { QUIET_TAGS } from "../plugins/ops/tag.ts";
 import { version as TRACER_VERSION } from "../../package.json";
 
 /**
- * Default batch size for the event writer.
+ * Default number of rows written in one transaction.
  */
-const DEFAULT_BATCH_SIZE = 50;
+const DEFAULT_BATCH_SIZE = 500;
 
 /**
  * Default flush interval in milliseconds.
@@ -306,6 +307,8 @@ class TelemetryRun {
   private connection: SqliteConnection | undefined;
   private spanProcessor: SqliteSpanProcessor | undefined;
   private eventWriter: SqliteEventWriter | undefined;
+  /** Holds the rows of the two above until they are written together. */
+  private rows: SqliteWriteQueue | undefined;
   private logWriter: SqliteLogWriter | undefined;
   private rollupWriter: SqliteRollupWriter | undefined;
   private meter: MeterRecorder | undefined;
@@ -376,12 +379,14 @@ class TelemetryRun {
       );
       if (conn) {
         this.connection = conn;
-        this.spanProcessor = new SqliteSpanProcessor(conn);
-        this.eventWriter = new SqliteEventWriter(
+        const rows = new SqliteWriteQueue(
           conn,
           this.batchSize,
           this.flushIntervalMs,
         );
+        this.rows = rows;
+        this.spanProcessor = new SqliteSpanProcessor(conn, rows);
+        this.eventWriter = new SqliteEventWriter(conn, rows);
         this.reader = await openReadOnly(conn, sqlite.dbPath, ctx.logger);
         const recorder = new MeterRecorder(ctx.logger);
         this.meter = recorder;
@@ -416,7 +421,9 @@ class TelemetryRun {
       this.tracer = trace.getTracer("routecraft", TRACER_VERSION);
     }
 
-    const queries = this.reader ? queriesOf(this.reader) : undefined;
+    const queries = this.reader
+      ? queriesOf(this.reader, () => this.rows?.flushForRead())
+      : undefined;
     ctx.provide(TELEMETRY, { reader: queries });
     ctx.provide(
       METER,
@@ -461,10 +468,10 @@ class TelemetryRun {
     }
     this.exchangeSpans.clear();
 
-    if (this.eventWriter) {
-      this.eventWriter.close();
-      this.eventWriter = undefined;
-    }
+    this.rows?.close();
+    this.rows = undefined;
+    this.eventWriter = undefined;
+    this.spanProcessor = undefined;
     // Before the rollups, which hold the count of lines this last write drops.
     this.logWriter?.close();
     this.logWriter = undefined;
@@ -902,6 +909,7 @@ class TelemetryRun {
           callerOf(principal),
           tags,
         );
+        this.storeParkedState();
 
         if (this.resumedBeforeDeferred.delete(deferralId)) return;
         this.endParkedSpan(exchangeId, payload.contextId, deferralId);
@@ -938,9 +946,19 @@ class TelemetryRun {
             payload.ts,
             payload.details.reason,
           );
+          this.storeParkedState();
         }) as EventHandler<EventName>),
       );
     }
+  }
+
+  /**
+   * Writes a park, or how it settled, at once. The deferral itself is durable,
+   * so a crash that lost this row would leave a history that contradicts it: a
+   * parked run nobody sees, or a settled one that reads as waiting for good.
+   */
+  private storeParkedState(): void {
+    this.rows?.flush();
   }
 
   /** Ends the span of a run that parked. Answers whether one was still open. */

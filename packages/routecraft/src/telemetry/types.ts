@@ -110,14 +110,14 @@ export interface TelemetrySqliteOptions {
   dbPath?: string;
 
   /**
-   * Maximum number of events to buffer before flushing to the SQLite
-   * `events` table. Defaults to `50`.
+   * How many rows (exchanges, snapshots and events) are held before they are
+   * written to the store in one transaction. Defaults to `500`.
    */
   eventBatchSize?: number;
 
   /**
-   * Maximum time between event flushes.
-   * Defaults to `1000` (1 second).
+   * Longest time a row is held before it is written. A process that crashes
+   * loses the rows it still holds. Defaults to `1000` (1 second).
    */
   eventFlushInterval?: Duration;
 

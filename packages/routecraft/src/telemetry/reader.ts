@@ -419,25 +419,37 @@ export interface TelemetryStore {
  * A view of a reader that offers its queries and not `close`, so a consumer
  * of the shared reader cannot end it for everyone.
  *
+ * @param beforeRead - Runs before each query, so the writer can store what it holds
+ *
  * @internal
  */
-export function queriesOf(reader: TelemetryReader): TelemetryQueries {
+export function queriesOf(
+  reader: TelemetryReader,
+  beforeRead: () => void = () => {},
+): TelemetryQueries {
+  const read = <T>(query: () => T): T => {
+    beforeRead();
+    return query();
+  };
   return {
-    routes: (windowSeconds) => reader.routes(windowSeconds),
-    exchanges: (query) => reader.exchanges(query),
-    exchangeCounts: (filter, by) => reader.exchangeCounts(filter, by),
-    journeys: (query) => reader.journeys(query),
-    journey: (correlationId) => reader.journey(correlationId),
-    exchange: (id, contextId) => reader.exchange(id, contextId),
-    steps: (exchangeId, contextId) => reader.steps(exchangeId, contextId),
-    events: (query) => reader.events(query),
-    records: (query) => reader.records(query),
-    lastEventId: () => reader.lastEventId(),
-    snapshot: (exchangeId, contextId) => reader.snapshot(exchangeId, contextId),
-    eventSnapshots: (query) => reader.eventSnapshots(query),
-    metrics: (windowSeconds) => reader.metrics(windowSeconds),
-    traffic: (query) => reader.traffic(query),
-    rollups: (query) => reader.rollups(query),
+    routes: (windowSeconds) => read(() => reader.routes(windowSeconds)),
+    exchanges: (query) => read(() => reader.exchanges(query)),
+    exchangeCounts: (filter, by) =>
+      read(() => reader.exchangeCounts(filter, by)),
+    journeys: (query) => read(() => reader.journeys(query)),
+    journey: (correlationId) => read(() => reader.journey(correlationId)),
+    exchange: (id, contextId) => read(() => reader.exchange(id, contextId)),
+    steps: (exchangeId, contextId) =>
+      read(() => reader.steps(exchangeId, contextId)),
+    events: (query) => read(() => reader.events(query)),
+    records: (query) => read(() => reader.records(query)),
+    lastEventId: () => read(() => reader.lastEventId()),
+    snapshot: (exchangeId, contextId) =>
+      read(() => reader.snapshot(exchangeId, contextId)),
+    eventSnapshots: (query) => read(() => reader.eventSnapshots(query)),
+    metrics: (windowSeconds) => read(() => reader.metrics(windowSeconds)),
+    traffic: (query) => read(() => reader.traffic(query)),
+    rollups: (query) => read(() => reader.rollups(query)),
   };
 }
 

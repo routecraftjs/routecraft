@@ -134,6 +134,38 @@ async function readCapped(
 }
 
 /**
+ * Read the body: in one go when the caller declared its length, which the
+ * server holds the caller to, and counted while it arrives when not.
+ *
+ * @throws HttpBodyError RC5018 tagged with `httpStatus` 413 past the cap.
+ */
+async function readBody(
+  req: Request,
+  max: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!declaresLength(req.headers)) return readCapped(req, max);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (bytes.byteLength > max) {
+    throw bodyError(
+      413,
+      `request body of ${bytes.byteLength} bytes exceeds maxBodySize ${max}`,
+    );
+  }
+  return bytes;
+}
+
+/**
+ * Whether `content-length` alone frames the body. With `transfer-encoding`
+ * the chunks frame it, and the declared number binds nobody.
+ */
+function declaresLength(headers: Headers): boolean {
+  return (
+    /^\d+$/.test(headers.get("content-length") ?? "") &&
+    !headers.has("transfer-encoding")
+  );
+}
+
+/**
  * Read and parse the request body using a `Content-Type`-driven strategy.
  *
  * The body is counted while it arrives, so a request that does not declare its
@@ -172,7 +204,7 @@ export async function parseRequestBody(
     );
   }
 
-  const bytes = await readCapped(req, opts.maxBodySize);
+  const bytes = await readBody(req, opts.maxBodySize);
 
   // Verify the signature before the zero-length shortcut and before any
   // content-type parsing: a signature-gated route must reject an empty or
