@@ -1,8 +1,8 @@
 /**
  * How the lists of the store are ordered: by the `sort_key` each row was
  * stamped with, which starts with a time and stays right when the clock is
- * set back. A row from before the column sorts by its time, which is a text
- * of the same form.
+ * set back. A row written without one sorts by its time, which is a text of the
+ * same form.
  */
 
 import type { SqliteDatabase } from "../shared/sqlite/types.ts";
@@ -16,13 +16,9 @@ const TIME_COLUMNS = {
 
 export type ListedTable = keyof typeof TIME_COLUMNS;
 
-/** Which listed tables have a `sort_key` column; an older store has none. */
-export type SortKeyShape = Readonly<Record<ListedTable, boolean>>;
-
 /** The expression a list is ordered by; the indexes are on the same one. */
-export function sortKeyOf(table: ListedTable, stored = true): string {
-  const time = TIME_COLUMNS[table];
-  return stored ? `COALESCE(sort_key, ${time})` : time;
+export function sortKeyOf(table: ListedTable): string {
+  return `COALESCE(sort_key, ${TIME_COLUMNS[table]})`;
 }
 
 /** The rows stamped after the clock was set back, whose key is later than their time. */
@@ -45,10 +41,8 @@ CREATE INDEX IF NOT EXISTS idx_${table}_moved_back ON ${table}(sort_key) WHERE $
 export function sortKeyEnd(
   db: SqliteDatabase,
   table: ListedTable,
-  stored: boolean,
   { from, to }: { readonly from: string; readonly to: string },
 ): string {
-  if (!stored) return to;
   const time = TIME_COLUMNS[table];
   const { latest } = db
     .prepare(

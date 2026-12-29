@@ -10,4 +10,3 @@ A run is stored as one row that holds its steps, so recording history costs a fr
 - `source`, `visibility`, `registeredBy` and `remoteParent` of `route:exchange:started` are no longer stored; observe the event for them.
 - A step from `reader.steps()` has `metadata`, what its adapter reported.
 - Steps stay as long as their exchange, also when `retention.events` is shorter.
-- A run that an earlier version stored is still read from its events.

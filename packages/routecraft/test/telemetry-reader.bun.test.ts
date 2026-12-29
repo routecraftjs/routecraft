@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { Database } from "bun:sqlite";
 import { testContext, type TestContext } from "@routecraft/testing";
 import {
   apiKey,
@@ -61,19 +60,6 @@ async function record(
   await t.test();
   await t.stop();
   t = undefined;
-}
-
-/** Everything a database holds besides its rows: tables and indexes. */
-function schemaOf(path: string): string[] {
-  const db = new Database(path, { readonly: true });
-  const names = (
-    db.prepare("SELECT type, name FROM sqlite_master ORDER BY name").all() as {
-      type: string;
-      name: string;
-    }[]
-  ).map((r) => `${r.type}:${r.name}`);
-  db.close();
-  return names;
 }
 
 describe("telemetry reader over a store the sink wrote", () => {
@@ -235,110 +221,20 @@ describe("telemetry reader over a store the sink wrote", () => {
   });
 });
 
-describe("telemetry reader never writes", () => {
-  /**
-   * @case A store an older version created: no snapshot table, no later columns, no indexes
-   * @preconditions Bare events, routes and exchanges tables without exchange_id, correlation_id or causation_id
-   * @expectedResult Every method answers, and the schema is the same afterwards
-   */
-  test("a read creates no table, column or index", async () => {
-    const db = new Database(dbPath);
-    db.exec(
-      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL)",
-    );
-    db.exec(
-      "CREATE TABLE routes (id TEXT NOT NULL, context_id TEXT NOT NULL, registered_at TEXT NOT NULL, status TEXT NOT NULL)",
-    );
-    db.exec(
-      "CREATE TABLE exchanges (id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL, correlation_id TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT)",
-    );
-    db.prepare(
-      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
-    ).run(
-      "2026-01-01T00:00:00.000Z",
-      "c",
-      "route:exchange:started",
-      '{"exchangeId":"e1","_snapshot":{"input":1}}',
-    );
-    const insert = db.prepare(
-      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
-    );
-    insert.run(
-      "2026-01-01T00:00:01.000Z",
-      "c",
-      "route:exchange:started",
-      '{"exchangeId":"e10"}',
-    );
-    insert.run("2026-01-01T00:00:02.000Z", "c", "context:error", "not json");
-    db.close();
-    const before = schemaOf(dbPath);
-
-    reader = await openTelemetryReader({ dbPath });
-    reader.routes();
-    reader.exchanges();
-    reader.exchange("e1");
-    expect(reader.events({ exchangeId: "e1" }).items).toHaveLength(1);
-    expect(reader.events({ correlationId: "e1" }).items).toHaveLength(1);
-    expect(reader.snapshot("e1")).toBeNull();
-    expect(reader.eventSnapshots({ exchangeId: "e1" }).items).toMatchObject([
-      { snapshot: '{"input":1}' },
-    ]);
-    reader.metrics();
-    reader.traffic();
-    reader.close();
-    reader = undefined;
-
-    expect(schemaOf(dbPath)).toEqual(before);
-  });
-
-  /**
-   * @case A store that has a routes table and no exchanges table
-   * @preconditions Only events and routes tables, one registered route
-   * @expectedResult routes() lists the route with zero counts, and metrics() counts it
-   */
-  test("answers routes and metrics without an exchanges table", async () => {
-    const db = new Database(dbPath);
-    db.exec(
-      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL)",
-    );
-    db.exec(
-      "CREATE TABLE routes (id TEXT NOT NULL, context_id TEXT NOT NULL, registered_at TEXT NOT NULL, status TEXT NOT NULL)",
-    );
-    db.prepare(
-      "INSERT INTO routes (id, context_id, registered_at, status) VALUES (?, ?, ?, ?)",
-    ).run("only", "c", "2026-01-01T00:00:00.000Z", "started");
-    db.close();
-
-    reader = await openTelemetryReader({ dbPath });
-    expect(reader.routes()).toEqual([
-      expect.objectContaining({
-        id: "only",
-        status: "started",
-        totalExchanges: 0,
-      }),
-    ]);
-    expect(reader.metrics()).toMatchObject({
-      totalRoutes: 1,
-      totalExchanges: 0,
-    });
-  });
-
+describe("telemetry reader opening a store", () => {
   /**
    * @case One exchange id recorded in two contexts at the same instant, paged one row at a time
-   * @preconditions An exchanges table holding "x" under contexts "a" and "b" with equal started_at
+   * @preconditions A store holding "x" under contexts "a" and "b" with equal started_at
    * @expectedResult Two pages, one row each, covering both contexts: the cursor keys on the context too
    */
   test("pages an exchange id held by two contexts", async () => {
-    const db = new Database(dbPath);
-    db.exec(
-      "CREATE TABLE exchanges (id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL, correlation_id TEXT NOT NULL, causation_id TEXT, status TEXT NOT NULL DEFAULT 'started', started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT, PRIMARY KEY (id, context_id))",
-    );
-    const insert = db.prepare(
+    const conn = (await SqliteConnection.open({ dbPath }))!;
+    const insert = conn.db.prepare(
       "INSERT INTO exchanges (id, route_id, context_id, correlation_id, started_at) VALUES (?, ?, ?, ?, ?)",
     );
     insert.run("x", "r", "a", "x", "2026-01-01T00:00:00.000Z");
     insert.run("x", "r", "b", "x", "2026-01-01T00:00:00.000Z");
-    db.close();
+    conn.close();
 
     reader = await openTelemetryReader({ dbPath });
     const first = reader.exchanges({ limit: 1 });
@@ -361,51 +257,6 @@ describe("telemetry reader never writes", () => {
       /No telemetry store/,
     );
     expect(existsSync(missing)).toBe(false);
-  });
-
-  /**
-   * @case The writer brings an older events table up to date
-   * @preconditions An events table without exchange_id and correlation_id
-   * @expectedResult Opening the writer adds both columns and their indexes, and fills them on the rows already stored so the reader's id filters find old events
-   */
-  test("the writer backfills the events id columns", async () => {
-    const db = new Database(dbPath);
-    db.exec(
-      "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
-    );
-    db.prepare(
-      "INSERT INTO events (timestamp, context_id, event_name, details) VALUES (?, ?, ?, ?)",
-    ).run(
-      "2026-01-01T00:00:00.000Z",
-      "ctx",
-      "route:exchange:started",
-      JSON.stringify({ exchangeId: "old-ex", correlationId: "old-corr" }),
-    );
-    db.close();
-
-    const conn = await SqliteConnection.open({ dbPath });
-    conn!.close();
-
-    const schema = schemaOf(dbPath);
-    expect(schema).toContain("index:idx_events_trace");
-    expect(schema).toContain("index:idx_events_journey_order");
-    const check = new Database(dbPath, { readonly: true });
-    const columns = (
-      check.prepare("PRAGMA table_info(events)").all() as { name: string }[]
-    ).map((c) => c.name);
-    check.close();
-    expect(columns).toEqual(
-      expect.arrayContaining([
-        "exchange_id",
-        "correlation_id",
-        "causation_id",
-        "sort_key",
-      ]),
-    );
-
-    reader = await openTelemetryReader({ dbPath });
-    expect(reader.events({ exchangeId: "old-ex" }).items).toHaveLength(1);
-    expect(reader.events({ correlationId: "old-corr" }).items).toHaveLength(1);
   });
 });
 
@@ -710,36 +561,6 @@ function plans(db: SqliteConnection["db"]) {
   };
 }
 
-/** The names of the indexes on exchanges. */
-function exchangeIndexes(db: SqliteConnection["db"]): string[] {
-  return (
-    db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'exchanges' AND sql IS NOT NULL ORDER BY name",
-      )
-      .all() as Array<{ name: string }>
-  ).map(({ name }) => name);
-}
-
-/** Puts the exchanges back as an older version left them: no sort key, and its own indexes. */
-function useOlderIndexes(db: SqliteConnection["db"]): void {
-  for (const name of exchangeIndexes(db)) {
-    if (/_(order|moved_back)$/.test(name)) db.exec(`DROP INDEX ${name}`);
-  }
-  db.exec("ALTER TABLE exchanges DROP COLUMN sort_key");
-  for (const [name, columns] of Object.entries({
-    status: "status",
-    route_id: "route_id",
-    route_started: "route_id, started_at",
-    principal: "principal_subject, principal_issuer",
-    actor: "actor_subject",
-    client: "client_id",
-    error_code: "error_code",
-  })) {
-    db.exec(`CREATE INDEX idx_exchanges_${name} ON exchanges(${columns})`);
-  }
-}
-
 describe("telemetry reads on a large store", () => {
   /** Exchanges by route: status and how many, all started just now, a few events each. */
   async function seed(
@@ -833,9 +654,6 @@ describe("telemetry reads on a large store", () => {
         if (analyzed) conn.db.exec("ANALYZE");
         const planOf = plans(conn.db);
         const names = ["route:step:started"];
-        expect(await planOf((r) => r.steps("ex-1"), "FROM events")).toContain(
-          "idx_events_trace",
-        );
         expect(
           await planOf(
             (r) => r.events({ exchangeId: "ex-1", names }),
@@ -948,7 +766,7 @@ describe("telemetry reads on a large store", () => {
     });
 
     /**
-     * @case A count over a range on a store with the older indexes, where only the route's index holds the time
+     * @case A count over a range
      * @preconditions 1,000 exchanges on three routes, with and without statistics; one slice's own SQL
      * @expectedResult Each slice is searched by its time bounds, within the route when the filter names one, never by the filter alone
      */
@@ -959,7 +777,6 @@ describe("telemetry reads on a large store", () => {
         c: { completed: 160 },
       });
       try {
-        useOlderIndexes(conn.db);
         if (analyzed) conn.db.exec("ANALYZE");
         const planOf = plans(conn.db);
         const slice = (filter: TelemetryExchangeFilter): Promise<string> =>
@@ -971,12 +788,10 @@ describe("telemetry reads on a large store", () => {
           { actor: "a" },
           { clientId: "k" },
         ] as const) {
-          expect(await slice(filter)).toContain(
-            "started_at>? AND started_at<?",
-          );
+          expect(await slice(filter)).toContain("<expr>>? AND <expr><?");
         }
         expect(await slice({ routeId: "b", status: "failed" })).toContain(
-          "(route_id=? AND started_at>? AND started_at<?)",
+          "(route_id=? AND <expr>>? AND <expr><?)",
         );
       } finally {
         conn.close();
@@ -1115,37 +930,6 @@ describe("telemetry reads on a large store", () => {
   });
 
   /**
-   * @case A store with the indexes of an older version
-   * @preconditions Every replaced index in place of the new ones; read once before a writer opens it and once after
-   * @expectedResult The pages and counts are the same, and the writer leaves only the new indexes
-   */
-  test("replaces the indexes of an older store", async () => {
-    const conn = await seed({
-      a: { completed: 30, failed: 4 },
-      b: { completed: 20, dropped: 2 },
-    });
-    const read = async (db: SqliteConnection["db"]) => {
-      const reader = new SqliteTelemetryReader(db);
-      return [
-        reader.exchanges({ status: ["failed", "dropped"], limit: 3 }),
-        reader.exchanges({ routeId: "a", status: "completed" }),
-        await reader.exchangeCounts({ status: "failed" }, "route"),
-      ];
-    };
-    const current = exchangeIndexes(conn.db);
-    useOlderIndexes(conn.db);
-    const before = await read(conn.db);
-    conn.close();
-    const upgraded = (await SqliteConnection.open({ dbPath }))!;
-    try {
-      expect(exchangeIndexes(upgraded.db)).toEqual(current);
-      expect(await read(upgraded.db)).toEqual(before);
-    } finally {
-      upgraded.close();
-    }
-  });
-
-  /**
    * @case The traffic of one route
    * @preconditions A store with the writer's own indexes
    * @expectedResult The time window bounds the search, so the route's older runs are not read
@@ -1160,28 +944,6 @@ describe("telemetry reads on a large store", () => {
       expect(plan).toContain("route_id=? AND started_at>?");
     } finally {
       conn.close();
-    }
-  });
-
-  /**
-   * @case An exchange's events by name in a store from before events carried their exchange's id
-   * @preconditions An events table with the name index and no exchange_id column
-   * @expectedResult The name index is used, since there is no exchange index to prefer
-   */
-  test("uses the name index on a store without exchange ids", async () => {
-    const db = new Database(dbPath);
-    try {
-      db.exec(`CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
-        context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL);
-        CREATE INDEX idx_events_event_name ON events(event_name)`);
-      const names = ["route:step:started"];
-      const plan = await plans(db as unknown as SqliteConnection["db"])(
-        (r) => r.events({ exchangeId: "ex-1", names }),
-        "FROM events",
-      );
-      expect(plan).toContain("idx_events_event_name");
-    } finally {
-      db.close();
     }
   });
 });

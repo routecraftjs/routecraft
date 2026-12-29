@@ -259,49 +259,4 @@ describe("a run stored as one row", () => {
     ]);
     expect(await stepsOfRun()).toEqual(["defer completed", "to completed"]);
   });
-
-  /**
-   * @case A run that an earlier version stored
-   * @preconditions A row without steps, and its step events with a retry of the route between them
-   * @expectedResult The steps are read from the events, with their attempt and metadata
-   */
-  test("reads the steps of an older run from its events", async () => {
-    conn = (await SqliteConnection.open({ dbPath }))!;
-    conn.db
-      .prepare(
-        "INSERT INTO exchanges (id, route_id, context_id, correlation_id, status, started_at) VALUES ('e', 'r', 'c', 'e', 'completed', ?)",
-      )
-      .run(START);
-    const event = conn.db.prepare(
-      "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id) VALUES (?, 'c', ?, ?, 'e')",
-    );
-    const add = (ms: number, name: string, details: object) =>
-      event.run(iso(ms), name, JSON.stringify(details));
-    add(1, "route:step:started", { operation: "to", adapter: "http" });
-    add(3, "route:step:error", {});
-    add(3, "route:retry:attempt", { scope: "route", attemptNumber: 1 });
-    add(4, "route:step:started", { operation: "to", adapter: "http" });
-    add(9, "route:step:completed", { duration: 5, metadata: { status: 200 } });
-
-    reader = await openTelemetryReader({ dbPath });
-    const step = { index: 0, operation: "to", adapter: "http" };
-    expect(reader.steps("e")).toEqual([
-      {
-        ...step,
-        offsetMs: 1,
-        durationMs: 2,
-        attempt: 1,
-        outcome: "failed",
-        metadata: null,
-      },
-      {
-        ...step,
-        offsetMs: 4,
-        durationMs: 5,
-        attempt: 2,
-        outcome: "completed",
-        metadata: { status: 200 },
-      },
-    ]);
-  });
 });

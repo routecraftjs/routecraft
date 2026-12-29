@@ -66,14 +66,6 @@ function eventOf(
   };
 }
 
-/** The events of a run that its row tells, and an older version stored. */
-const ORDINARY: ReadonlySet<string> = new Set([
-  "route:exchange:started",
-  "route:exchange:completed",
-  "route:step:started",
-  "route:step:completed",
-]);
-
 /** The start of an exchange and its steps; a failed step has events of its own. */
 function ordinaryEvents(
   reader: TelemetryReader,
@@ -178,15 +170,8 @@ function correlateToolCalls(rows: TelemetryEventRecord[]): ToolCallRow[] {
       call.durationMs = asNumber(d["duration"]) ?? call.durationMs;
       call.errorName = asString(d["errorName"]) ?? call.errorName;
       // The full error rides in `_snapshot` (it can echo tool input) and
-      // is only persisted when snapshot capture was on. Fall back to the
-      // legacy top-level `error` field for events written before the
-      // envelope move.
-      const snap = snapshotField(d, "error");
-      if (snap.present) {
-        call.error = snap.json;
-      } else if ("error" in d) {
-        call.error = JSON.stringify(d["error"] ?? null);
-      }
+      // is only persisted when snapshot capture was on.
+      call.error = snapshotField(d, "error").json;
     }
   }
   return order.map((id) => byCall.get(id)!);
@@ -288,17 +273,7 @@ export class TelemetryDb {
   ): TelemetryEventRecord[] {
     const journey = { correlationId: correlationId || exchangeId };
     const events = this.eventList({ ...journey, order: "asc" }, -1);
-    // An older version stored the ordinary events too. Any of them tells one:
-    // a run that joined this journey later started under another.
-    const told = new Set(
-      events
-        .filter((event) => ORDINARY.has(event.eventName))
-        .map((event) => `${event.contextId} ${event.exchangeId}`),
-    );
-    const runs = this.exchangeList(journey, -1)
-      .reverse()
-      .filter((run) => !told.has(`${run.contextId} ${run.id}`));
-    if (runs.length === 0) return events;
+    const runs = this.exchangeList(journey, -1).reverse();
     const before = runs.flatMap((run) => ordinaryEvents(this.reader, run));
     const after = runs.flatMap(completion);
     // The sort is stable, so within one millisecond a run's start stands

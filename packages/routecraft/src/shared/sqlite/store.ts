@@ -6,6 +6,7 @@ import {
   isSqliteBusy,
   migrateSqlite,
   needsRewrite,
+  refuseForeignFile,
   type SqliteSchema,
 } from "./database.ts";
 import type { SqliteDatabase } from "./types.ts";
@@ -26,11 +27,9 @@ export interface SqliteStoreOptions {
   readonly driver: ResolvedSqliteDriver;
   /** A path from `resolveDatabasePath`. */
   readonly path: string;
-  /**
-   * The store's versioned schema, or, for a store that only ever adds to
-   * its tables, the function that creates and extends them.
-   */
-  readonly schema: SqliteSchema | ((db: SqliteDatabase) => void);
+  readonly schema: SqliteSchema;
+  /** Looks at the file before anything in it changes, and may throw to refuse it. */
+  readonly beforeSchema?: (db: SqliteDatabase) => void;
   /** WAL by default, which lets a reader proceed under a writer. */
   readonly journal?: "wal" | "delete";
   /** Runs before the driver opens the file, instead of creating its folder. */
@@ -184,7 +183,7 @@ export async function openSqliteStore<
  */
 async function prepareDatabase(
   db: SqliteDatabase,
-  { path, schema, journal = "wal", logger }: SqliteStoreOptions,
+  { path, schema, beforeSchema, journal = "wal", logger }: SqliteStoreOptions,
 ): Promise<void> {
   const started = performance.now();
   let limit = BUSY_TIMEOUT_MS;
@@ -194,12 +193,11 @@ async function prepareDatabase(
   for (let pause = FIRST_PAUSE_MS; ; pause *= 2) {
     try {
       withoutWaiting(db, () => {
+        // Before the journal mode, which the file keeps: a refused one is not ours to change.
+        refuseForeignFile(db, schema);
+        beforeSchema?.(db);
         db.exec(`PRAGMA journal_mode = ${journal}`);
         db.exec("PRAGMA secure_delete = ON");
-        if (typeof schema === "function") {
-          schema(db);
-          return;
-        }
         rewriting =
           !rewritten && path !== ":memory:" && needsRewrite(db, schema);
         if (rewriting) {
@@ -213,7 +211,7 @@ async function prepareDatabase(
       return;
     } catch (cause) {
       if (!isSqliteBusy(cause) || performance.now() - started >= limit) {
-        if (!rewriting || typeof schema === "function") throw cause;
+        if (!rewriting) throw cause;
         throw schema.onFailure({
           kind: "rewrite",
           cause,

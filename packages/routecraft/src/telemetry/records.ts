@@ -16,7 +16,7 @@ import {
   parseSearch,
   type SearchTerm,
 } from "./record-search.ts";
-import { sortKeyEnd, sortKeyOf, type SortKeyShape } from "./sort-key.ts";
+import { sortKeyEnd, sortKeyOf } from "./sort-key.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 import {
   betweenSlices,
@@ -35,6 +35,8 @@ const FAILED_EVENT_SQL =
 
 type RecordKind = TelemetryRecord["kind"];
 
+const KINDS: readonly RecordKind[] = ["log", "event"];
+
 /** Where the read of one table stands: every row sorting below it is unread. */
 type Position = readonly [sortKey: string, id: number];
 
@@ -47,11 +49,6 @@ const tableOf = (kind: RecordKind): "logs" | "events" =>
 /** The store as a read of its records needs it. */
 export interface RecordStore {
   readonly db: SqliteDatabase;
-  /** The tables the store has; an older one has no log lines. */
-  readonly kinds: readonly RecordKind[];
-  /** The event's id column, or the expression that reads it from an old store. */
-  readonly eventIdColumn: (id: "exchange" | "correlation") => string;
-  readonly sortKeys: SortKeyShape;
   /** Whether the connection was closed while the read let other work run. */
   readonly closed: () => boolean;
 }
@@ -89,18 +86,14 @@ interface Condition {
  * an index of its own. A journey is two of them, because no single index
  * orders `exchange = ? OR correlation = ?` in list order.
  */
-function scanBranches(
-  { query }: Filter,
-  exchange: string,
-  correlation: string,
-): Condition[] {
+function scanBranches({ query }: Filter): Condition[] {
   const { exchangeId, correlationId } = query;
   const ofExchange: Condition = {
-    sql: exchangeId === undefined ? "" : ` AND ${exchange} = ?`,
+    sql: exchangeId === undefined ? "" : " AND exchange_id = ?",
     params: exchangeId === undefined ? [] : [exchangeId],
   };
   if (correlationId === undefined) return [ofExchange];
-  return [exchange, correlation].map((column) => ({
+  return ["exchange_id", "correlation_id"].map((column) => ({
     sql: ` AND ${column} = ?${ofExchange.sql}`,
     params: [correlationId, ...ofExchange.params],
   }));
@@ -179,14 +172,10 @@ class RecordSource {
     this.#filter = filter;
     this.#position = position;
     const isLog = kind === "log";
-    const exchange = isLog ? "exchange_id" : store.eventIdColumn("exchange");
-    const correlation = isLog
-      ? "correlation_id"
-      : store.eventIdColumn("correlation");
-    const branches = scanBranches(filter, exchange, correlation);
+    const branches = scanBranches(filter);
     const matched = rowConditions(kind, filter);
     const table = tableOf(kind);
-    const sortKey = sortKeyOf(table, store.sortKeys[table]);
+    const sortKey = sortKeyOf(table);
     const range = `${sortKey} >= ? AND ${sortKey} <= ? AND (${sortKey}, id) < (?, ?)`;
     const newestFirst = "ORDER BY sortKey DESC, id DESC";
     const columns = isLog
@@ -217,8 +206,8 @@ class RecordSource {
       return row ? [row.sortKey, row.id] : END;
     };
     const scan = store.db.prepare(
-      `SELECT ${sortKey} AS sortKey, id, timestamp, context_id AS contextId, ${exchange} AS exchangeId,
-         ${correlation} AS correlationId, ${columns}
+      `SELECT ${sortKey} AS sortKey, id, timestamp, context_id AS contextId, exchange_id AS exchangeId,
+         correlation_id AS correlationId, ${columns}
        FROM ${table}
        WHERE id IN (${branches
          .map(
@@ -365,9 +354,9 @@ export async function readRecords(
   const scope = recordScope(query);
   const start = startOf(store, query, scope);
   const filter: Filter = { query, terms, from: start.from, to: start.to };
-  const sources = store.kinds
-    .filter((kind) => query.kind === undefined || query.kind === kind)
-    .map((kind) => new RecordSource(store, kind, filter, start[kind]));
+  const sources = KINDS.filter(
+    (kind) => query.kind === undefined || query.kind === kind,
+  ).map((kind) => new RecordSource(store, kind, filter, start[kind]));
 
   const deadline = performance.now() + budgetMs;
   const items: TelemetryRecord[] = [];
@@ -419,7 +408,7 @@ type Start = Readonly<Record<RecordKind, Position>> &
  * @throws RC5059 when the cursor is malformed or from another query
  */
 function startOf(
-  { db, kinds, sortKeys }: RecordStore,
+  { db }: RecordStore,
   query: TelemetryRecordQuery,
   scope: CursorScope,
 ): Start {
@@ -428,11 +417,10 @@ function startOf(
       query,
       query.exchangeId !== undefined || query.correlationId !== undefined,
     );
-    const end = (kind: RecordKind): Position => {
-      if (!kinds.includes(kind)) return END;
-      const table = tableOf(kind);
-      return [sortKeyEnd(db, table, sortKeys[table], range), 0];
-    };
+    const end = (kind: RecordKind): Position => [
+      sortKeyEnd(db, tableOf(kind), range),
+      0,
+    ];
     return { ...range, log: end("log"), event: end("event") };
   }
   let key: unknown;

@@ -193,7 +193,7 @@ describe("lists of a store whose clock was set back", () => {
   /**
    * Three steps of one context: at minute 0, at minute 60, and, after the
    * clock went back an hour, at minute 1. Each is an exchange, its event and
-   * a log line. One row of an older version sits at minute 30.
+   * a log line. One row without a sort key sits at minute 30.
    */
   async function store(): Promise<void> {
     const connection = (await SqliteConnection.open({ dbPath }))!;
@@ -346,36 +346,6 @@ describe("lists of a store whose clock was set back", () => {
     expect(() => reader!.exchanges({ from: "" })).toThrow(
       expect.objectContaining({ rc: "RC5003" }),
     );
-  });
-
-  /**
-   * @case A file an older version wrote, opened by a reader that may not change it
-   * @preconditions The same store without the sort key columns and their indexes
-   * @expectedResult Every list reads by time, as that version did
-   */
-  test("reads a store without sort keys by time", async () => {
-    await store();
-    reader!.close();
-    const db = new Database(dbPath);
-    const names = db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%sort_key%'",
-      )
-      .all() as Array<{ name: string }>;
-    for (const { name } of names) db.exec(`DROP INDEX ${name}`);
-    for (const table of ["events", "logs", "exchanges"]) {
-      db.exec(`ALTER TABLE ${table} DROP COLUMN sort_key`);
-    }
-    db.close();
-    reader = await openTelemetryReader({ dbPath });
-    const ids = ["x2", "old", "x3", "x1"];
-    const all = { from: iso(-1), to: iso(120) };
-    expect(await lists.exchanges(all)).toEqual(ids);
-    expect(await lists.journeys(all)).toEqual(ids);
-    expect((await lists.records(all)).slice(0, 2)).toEqual([
-      "line x2",
-      "event x2",
-    ]);
   });
 
   /**

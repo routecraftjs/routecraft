@@ -1,9 +1,23 @@
 import { Database } from "bun:sqlite";
+import { telemetryPlugin } from "@routecraft/routecraft";
+import { testContext } from "@routecraft/testing";
 import type {
   RouteSummary,
   ExchangeRecord,
   EventRecord,
 } from "../../src/tui/types.js";
+
+/** An empty telemetry store, made by the framework itself. */
+export async function createTelemetryDb(dbPath: string): Promise<void> {
+  const t = await testContext()
+    .with({ plugins: [telemetryPlugin({ sqlite: { dbPath } })] })
+    .build();
+  await t.startAndWaitReady();
+  await t.stop();
+  const db = new Database(dbPath);
+  db.exec("DELETE FROM events; DELETE FROM routes; DELETE FROM logs");
+  db.close();
+}
 
 /**
  * Seed a telemetry database with the routes/exchanges/events the TUI
@@ -11,37 +25,9 @@ import type {
  * derive from. Mirrors what the core and AI packages emit (with snapshot
  * capture on, so tool input/output are present).
  */
-export function seedTelemetryDb(dbPath: string): void {
+export async function seedTelemetryDb(dbPath: string): Promise<void> {
+  await createTelemetryDb(dbPath);
   const db = new Database(dbPath);
-  db.exec(`CREATE TABLE events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    timestamp TEXT NOT NULL,
-    context_id TEXT NOT NULL,
-    event_name TEXT NOT NULL,
-    details TEXT NOT NULL,
-    exchange_id TEXT,
-    correlation_id TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  )`);
-  db.exec(`CREATE TABLE exchanges (
-    id TEXT NOT NULL,
-    route_id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
-    correlation_id TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'started',
-    started_at TEXT NOT NULL,
-    completed_at TEXT,
-    duration_ms INTEGER,
-    error TEXT,
-    PRIMARY KEY (id, context_id)
-  )`);
-  db.exec(`CREATE TABLE routes (
-    id TEXT NOT NULL,
-    context_id TEXT NOT NULL,
-    status TEXT NOT NULL,
-    registered_at TEXT NOT NULL,
-    PRIMARY KEY (id, context_id)
-  )`);
 
   const ev = db.prepare(
     "INSERT INTO events (timestamp, context_id, event_name, details, exchange_id, correlation_id) VALUES (?, ?, ?, ?, ?, ?)",
@@ -148,9 +134,8 @@ export function seedTelemetryDb(dbPath: string): void {
     "ex2",
   );
 
-  // A second inline run with tool errors: one persisted with snapshot
-  // capture OFF (errorName only, no _snapshot), and one in the legacy
-  // pre-envelope shape (top-level error).
+  // A second inline run with two tool errors: one stored with snapshot
+  // capture off (errorName only), one with it on.
   emit(
     "2026-06-05T10:03:00.000Z",
     "route:agent:started",
@@ -189,8 +174,8 @@ export function seedTelemetryDb(dbPath: string): void {
       routeId: "r3",
       exchangeId: "ex3",
       toolCallId: "c3",
-      toolName: "legacy",
-      error: { name: "Error", message: "boom" },
+      toolName: "archive",
+      _snapshot: { error: { name: "Error", message: "boom" } },
       duration: 1,
     },
     "ex3",

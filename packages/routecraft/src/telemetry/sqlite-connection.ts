@@ -7,10 +7,9 @@ import { openSqliteStore, type SqliteStore } from "../shared/sqlite/store.ts";
 import type { SqliteDatabase } from "../shared/sqlite/types.ts";
 import { resolveDatabasePath } from "../shared/sqlite/database.ts";
 import {
-  ADDED_COLUMNS,
-  ALL_DDL,
-  POST_MIGRATION_DDL,
-  SETTLE_PARKED,
+  holdsUnversionedHistory,
+  refuseSharedFile,
+  TELEMETRY_SCHEMA,
 } from "./schema.ts";
 import type { Logger } from "../logger.ts";
 import { parseWithoutSnapshots } from "./query-values.ts";
@@ -176,16 +175,23 @@ export class SqliteConnection {
     }
 
     try {
+      let startsAgain = false;
       const store = await openSqliteStore<TelemetryDatabase>({
         driver,
         path: dbPath,
-        schema: (db) => {
-          for (const ddl of ALL_DDL) db.exec(ddl);
-          addMissingColumns(db);
-          for (const ddl of POST_MIGRATION_DDL) db.exec(ddl);
+        schema: TELEMETRY_SCHEMA,
+        beforeSchema: (db) => {
+          refuseSharedFile(db);
+          startsAgain = holdsUnversionedHistory(db);
         },
         logger,
       });
+      if (startsAgain) {
+        logger?.warn(
+          { path: dbPath },
+          "The telemetry store was written by an earlier version of Routecraft and starts again: its runs, events, snapshots and log lines are removed, the meter's totals stay.",
+        );
+      }
       const conn = new SqliteConnection(store, dbPath, logger);
       conn.startPruning(options?.retention ?? {});
       return conn;
@@ -276,13 +282,9 @@ export class SqliteConnection {
    * leaves such rows behind, and nothing else would ever remove them.
    *
    * An exchange's events go together, once its newest is past the age, and
-   * stay while it is parked or still running here: a run an older version
-   * stored has its steps there, and with the first ones cut the rest would be
-   * renumbered and break the row's step reference. An exchange takes its
-   * events and snapshot with it, matched on the context too because exchange
-   * ids repeat across contexts. Capture times are compared with `julianday`
-   * since the column holds either the ISO form or SQLite's own `datetime()`
-   * form.
+   * stay while it is parked or still running here, so none is ever read with
+   * its first part cut off. An exchange takes its events and snapshot with it, matched on the context too because exchange
+   * ids repeat across contexts.
    *
    * @param retention - Ages in milliseconds; absent or `0` keeps that kind
    * @param nowMs - The moment ages are measured from
@@ -332,7 +334,7 @@ export class SqliteConnection {
         yield* this.deleteBatches(
           `DELETE FROM exchange_snapshots WHERE rowid IN (
              SELECT rowid FROM exchange_snapshots
-             WHERE julianday(captured_at) < julianday(?) LIMIT ${PRUNE_BATCH})`,
+             WHERE captured_at < ? LIMIT ${PRUNE_BATCH})`,
           [snapshots],
         );
       }
@@ -596,37 +598,3 @@ interface TelemetryDatabase extends SqliteDatabase {
 }
 
 export type { TelemetryDatabase };
-
-/**
- * Add every column in {@link ADDED_COLUMNS} a table is missing, so a
- * telemetry database an earlier version created keeps working. The table
- * and column names come from that constant, never from input.
- */
-function addMissingColumns(db: SqliteDatabase): void {
-  // One write transaction around the check and the add: two processes
-  // opening the same file would otherwise both see a column missing, and the
-  // second ALTER would fail with a duplicate column and lose its sink.
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const backfills: string[] = [];
-    for (const { table, column, definition, backfill } of ADDED_COLUMNS) {
-      const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
-        name?: unknown;
-      }>;
-      if (columns.some((c) => c.name === column)) continue;
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-      if (backfill) backfills.push(backfill);
-    }
-    for (const backfill of backfills) db.exec(backfill);
-    db.exec(SETTLE_PARKED);
-    db.exec("COMMIT");
-  } catch (err) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // The failed statement may have rolled the transaction back already;
-      // the error worth reporting is the one that failed it.
-    }
-    throw err;
-  }
-}

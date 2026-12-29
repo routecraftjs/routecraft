@@ -62,9 +62,3 @@ export type {
   TelemetrySnapshotOptions,
   TelemetryEvent,
 } from "./types.ts";
-export {
-  ALL_DDL,
-  CREATE_EVENTS_TABLE,
-  CREATE_ROUTES_TABLE,
-  CREATE_EXCHANGES_TABLE,
-} from "./schema.ts";

@@ -19,14 +19,13 @@ import {
  */
 
 const scratch = mkdtempSync(join(tmpdir(), "rc-telemetry-cross-"));
-const dbPath = join(scratch, "telemetry.db");
 
 afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
 /** One run of an application that logs inside its only step. */
-async function run(line: string): Promise<void> {
+async function run(dbPath: string, line: string): Promise<void> {
   const context = new CraftContext({
     plugins: [telemetryPlugin({ sqlite: { dbPath } })],
   });
@@ -47,25 +46,14 @@ async function run(line: string): Promise<void> {
 
 describe("the order of the stored lists", () => {
   /**
-   * @case A store without the order is opened again by a writer
-   * @preconditions One run, its sort keys and their indexes removed as an older version left them, then a second run
+   * @case Two runs of an application on one store
+   * @preconditions Each run logs one line inside its step
    * @expectedResult Both runs are listed, the second first, with its line between the start and the stop of its route
    */
-  test("upgrades a store and lists it in order", async () => {
-    await run("first");
-    const { Database } = await resolveSqliteDriver("test");
-    const db = new Database(dbPath);
-    const indexes = db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql LIKE '%sort_key%'",
-      )
-      .all() as Array<{ name: string }>;
-    for (const { name } of indexes) db.exec(`DROP INDEX ${name}`);
-    for (const table of ["events", "logs", "exchanges"]) {
-      db.exec(`ALTER TABLE ${table} DROP COLUMN sort_key`);
-    }
-    db.close();
-    await run("second");
+  test("lists two runs in order", async () => {
+    const dbPath = join(scratch, "order.db");
+    await run(dbPath, "first");
+    await run(dbPath, "second");
 
     const reader = await openTelemetryReader({ dbPath });
     try {
@@ -76,6 +64,35 @@ describe("the order of the stored lists", () => {
       expect(line).toBeLessThan(bodies.indexOf("first"));
       expect(bodies[line + 1]).toBe("route:started");
       expect(bodies.slice(0, line)).toContain("route:stopped");
+    } finally {
+      reader.close();
+    }
+  });
+
+  /**
+   * @case An application opens the store of a version from before stores had one
+   * @preconditions One run, then the version and identity taken off the file and the steps column with it, then a second run
+   * @expectedResult Only the second run is listed, and its events are numbered after the ones that are gone
+   */
+  test("starts an unversioned store again", async () => {
+    const dbPath = join(scratch, "unversioned.db");
+    await run(dbPath, "first");
+    let reader = await openTelemetryReader({ dbPath });
+    const last = reader.lastEventId();
+    reader.close();
+    const { Database } = await resolveSqliteDriver("test");
+    const db = new Database(dbPath);
+    db.exec(
+      "ALTER TABLE exchanges DROP COLUMN steps; PRAGMA user_version = 0; PRAGMA application_id = 0",
+    );
+    db.close();
+    await run(dbPath, "second");
+
+    reader = await openTelemetryReader({ dbPath });
+    try {
+      expect(reader.exchanges().items).toHaveLength(1);
+      const events = reader.events({ order: "asc" }).items;
+      expect(events[0]!.id).toBe(last + 1);
     } finally {
       reader.close();
     }

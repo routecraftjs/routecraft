@@ -1,3 +1,4 @@
+import type { SqliteDatabase } from "../shared/sqlite/types.ts";
 import {
   cursorScope,
   decodeCursor,
@@ -6,11 +7,10 @@ import {
   type CursorScope,
 } from "../plugins/ops/pagination.ts";
 import {
-  exchangeColumns,
+  EXCHANGE_COLUMNS,
   oneOf,
   toExchangeRecord,
   type ExchangeRow,
-  type ExchangeStore,
 } from "./exchange-rows.ts";
 import type { TelemetryExchangeRecord } from "./exchange-types.ts";
 import {
@@ -39,7 +39,8 @@ import {
 const SCAN_ROWS = 1_000;
 
 /** The store as a read of its journeys needs it. */
-export interface JourneyStore extends ExchangeStore {
+export interface JourneyStore {
+  readonly db: SqliteDatabase;
   /**
    * Whether a context is running; undefined when this process cannot tell,
    * so an unfinished run is taken to be alive.
@@ -86,9 +87,9 @@ async function loadJourney(
   correlationId: string,
   turn: Turn,
 ): Promise<LoadedJourney | "closed" | null> {
-  const sortKey = sortKeyOf("exchanges", store.shape.sortKeys.exchanges);
+  const sortKey = sortKeyOf("exchanges");
   const rows = store.db.prepare(
-    `SELECT rowid AS row, ${sortKey} AS at, ${exchangeColumns(store.shape)} FROM exchanges
+    `SELECT rowid AS row, ${sortKey} AS at, ${EXCHANGE_COLUMNS} FROM exchanges
      WHERE correlation_id = ? AND ${sortKey} >= ? AND (${sortKey}, rowid) > (?, ?)
      ORDER BY ${sortKey}, rowid LIMIT ?`,
   );
@@ -265,7 +266,7 @@ export async function readJourneys(
   const scope = journeyScope(query);
   const start = startOf(store, query, scope);
   const next = candidates(store, query.correlationIds, start);
-  const sortKey = sortKeyOf("exchanges", store.shape.sortKeys.exchanges);
+  const sortKey = sortKeyOf("exchanges");
   const newer = store.db.prepare(
     `SELECT 1 FROM exchanges
      WHERE correlation_id = ? AND ${sortKey} >= ?
@@ -320,11 +321,11 @@ export async function readJourneys(
 
 /** Reads the exchanges below a position, newest first; empty at the end of the range. */
 function candidates(
-  { db, shape }: JourneyStore,
+  { db }: JourneyStore,
   correlationIds: readonly string[] | undefined,
   { from, to, lastRow }: Start,
 ): (below: Position) => readonly Candidate[] {
-  const sortKey = sortKeyOf("exchanges", shape.sortKeys.exchanges);
+  const sortKey = sortKeyOf("exchanges");
   if (correlationIds !== undefined) {
     const newest = db.prepare(
       `SELECT ${sortKey} AS at, rowid AS row, correlation_id AS correlationId
@@ -384,13 +385,13 @@ interface Start {
  * @throws RC5059 when the cursor is malformed or from another query
  */
 function startOf(
-  { db, shape }: JourneyStore,
+  { db }: JourneyStore,
   query: TelemetryJourneyQuery,
   scope: CursorScope,
 ): Start {
   if (query.cursor === undefined) {
     const range = readRange(query, query.correlationIds !== undefined);
-    const at = sortKeyEnd(db, "exchanges", shape.sortKeys.exchanges, range);
+    const at = sortKeyEnd(db, "exchanges", range);
     const { lastRow } = db
       .prepare("SELECT COALESCE(MAX(rowid), 0) AS lastRow FROM exchanges")
       .get() as { lastRow: number };

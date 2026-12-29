@@ -4,10 +4,8 @@ import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { Database } from "bun:sqlite";
-import { telemetryPlugin } from "@routecraft/routecraft";
-import { testContext } from "@routecraft/testing";
 import { TelemetryDb } from "../../src/tui/db.js";
-import { seedTelemetryDb } from "./fixtures.js";
+import { createTelemetryDb, seedTelemetryDb } from "./fixtures.js";
 
 describe("TelemetryDb agents/tools derivation", () => {
   let dir: string;
@@ -18,7 +16,7 @@ describe("TelemetryDb agents/tools derivation", () => {
     dir = resolve(tmpdir(), `routecraft-tui-db-${randomUUID()}`);
     mkdirSync(dir, { recursive: true });
     dbPath = resolve(dir, "telemetry.db");
-    seedTelemetryDb(dbPath);
+    await seedTelemetryDb(dbPath);
     db = await TelemetryDb.open(dbPath);
   });
 
@@ -209,12 +207,12 @@ describe("TelemetryDb agents/tools derivation", () => {
   });
 
   /**
-   * @case Legacy pre-envelope tool error events still surface their payload
-   * @preconditions legacy errored in ex3 with a top-level error field
-   * @expectedResult Call has error status and the serialized legacy error payload
+   * @case Tool error stored with snapshot capture on
+   * @preconditions archive errored in ex3 with the error in _snapshot
+   * @expectedResult Call has error status and the serialized error
    */
-  test("legacy top-level tool error payload is preserved", () => {
-    const calls = db.getToolCalls("legacy");
+  test("tool error with snapshots shows the stored error", () => {
+    const calls = db.getToolCalls("archive");
     expect(calls).toHaveLength(1);
     const call = calls[0]!;
     expect(call.status).toBe("error");
@@ -300,11 +298,7 @@ describe("TelemetryDb agents/tools derivation", () => {
    */
   test("getEventsByExchange tells a run from its row", async () => {
     const path = resolve(dir, "current.db");
-    const t = await testContext()
-      .with({ plugins: [telemetryPlugin({ sqlite: { dbPath: path } })] })
-      .build();
-    await t.startAndWaitReady();
-    await t.stop();
+    await createTelemetryDb(path);
     const writer = new Database(path);
     const start = Date.parse("2026-06-05T10:00:00.000Z");
     writer
@@ -347,11 +341,7 @@ describe("TelemetryDb agents/tools derivation", () => {
    */
   test("getEventsByExchange lists a caller before what it called", async () => {
     const path = resolve(dir, "chain.db");
-    const t = await testContext()
-      .with({ plugins: [telemetryPlugin({ sqlite: { dbPath: path } })] })
-      .build();
-    await t.startAndWaitReady();
-    await t.stop();
+    await createTelemetryDb(path);
     const writer = new Database(path);
     const start = Date.parse("2026-06-05T10:00:00.000Z");
     const insert = writer.prepare(
@@ -378,5 +368,21 @@ describe("TelemetryDb agents/tools derivation", () => {
       "a route:step:completed",
       "a route:exchange:completed",
     ]);
+  });
+
+  /**
+   * @case A store that another version of Routecraft wrote
+   * @preconditions The framework's own store with the version number of its file set to 0
+   * @expectedResult Opening it fails and says to start the application on this version, instead of showing lists that lack its runs
+   */
+  test("refuses a store of another version", async () => {
+    const path = resolve(dir, "older.db");
+    await createTelemetryDb(path);
+    const writer = new Database(path);
+    writer.exec("PRAGMA user_version = 0");
+    writer.close();
+    await expect(TelemetryDb.open(path)).rejects.toThrow(
+      /start the application once/,
+    );
   });
 });
