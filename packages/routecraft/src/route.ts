@@ -1,5 +1,5 @@
 import { failureOf } from "./kernel/run-refusal.ts";
-import { hasCompleted, type RunResult } from "./pipeline/run-result.ts";
+import { hasCompleted } from "./pipeline/run-result.ts";
 import { resultOfCall } from "./pipeline/settlement.ts";
 import { DIRECT } from "./kernel/direct.ts";
 import { runId } from "./shared/run-id.ts";
@@ -51,12 +51,10 @@ import {
   buildThrottleCheckStep,
 } from "./pipeline/synthetic-steps.ts";
 import {
-  applyOutputStage,
   validateInputOrThrow,
   type ValidationDeps,
 } from "./pipeline/validation.ts";
 import {
-  applyExitSlot,
   detachedSlots,
   runDetachedPipeline,
   runPipeline,
@@ -64,6 +62,7 @@ import {
   type ExecutorDeps,
   type RouteSlots,
 } from "./pipeline/executor.ts";
+import { endChecksOf, runEndChecks } from "./pipeline/end-checks.ts";
 import { buildSlotStep, routeTags } from "./kernel/hooks.ts";
 import {
   compilePositions,
@@ -908,6 +907,7 @@ export class DefaultRoute implements Route {
         definition: this.definition,
         buildForward: (caller: Exchange) => this.buildForward(caller),
         positions: this.positions(),
+        endChecks: endChecksOf(this.definition, this.context),
         ...(slots ? { slots } : {}),
       };
     }
@@ -1445,10 +1445,15 @@ export class DefaultRoute implements Route {
     exchange: Exchange,
     elapsed: () => number,
   ): Promise<Exchange> {
-    const piped = await runPipeline(this.executorDeps(), exchange, elapsed);
-    const finalResult = this.endsPlainly()
-      ? piped
-      : await this.throughExit(exchange, piped, elapsed);
+    const deps = this.executorDeps();
+    const piped = await runPipeline(deps, exchange, elapsed);
+    const finalResult =
+      deps.endChecks.length === 0
+        ? piped
+        : await runEndChecks(
+            { deps, run: exchange, kind: "normal", elapsed },
+            piped,
+          );
     if (hasCompleted(finalResult)) {
       emitExchangeCompleted(
         this.context,
@@ -1471,56 +1476,6 @@ export class DefaultRoute implements Route {
     }
 
     return finalResult.exchange;
-  }
-
-  private plainEnd?: boolean;
-
-  /**
-   * Whether nothing stands between the last step and the answer: no exit hook
-   * and no declared output. Decided once, as hooks are fixed by the time an
-   * exchange arrives.
-   */
-  private endsPlainly(): boolean {
-    if (this.plainEnd === undefined) {
-      const { id, discovery } = this.definition;
-      const output = discovery?.output;
-      this.plainEnd =
-        output?.body === undefined &&
-        output?.headers === undefined &&
-        (this.context.hooks?.forRoute("exit", id, routeTags(this.definition))
-          .length ?? 0) === 0;
-    }
-    return this.plainEnd;
-  }
-
-  /** The `exit` slot around the output check. */
-  private async throughExit(
-    exchange: Exchange,
-    piped: RunResult,
-    elapsed: () => number,
-  ): Promise<RunResult> {
-    const shaped = await applyExitSlot(
-      this.executorDeps(),
-      exchange,
-      piped,
-      "normal",
-      "beforeOutput",
-      elapsed,
-    );
-    return applyExitSlot(
-      this.executorDeps(),
-      exchange,
-      await applyOutputStage(
-        this.executorDeps(),
-        exchange,
-        this.definition.discovery?.output,
-        shaped,
-        elapsed,
-      ),
-      "normal",
-      "afterOutput",
-      elapsed,
-    );
   }
 
   /**

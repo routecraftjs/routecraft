@@ -31,11 +31,7 @@ import {
 } from "../kernel/continuation/handles.ts";
 import { outcomeOfThrow, refused } from "../kernel/continuation/signal.ts";
 import { withoutStrayOutcome } from "../kernel/misplaced-outcome.ts";
-import {
-  failureOf,
-  isOwnDecision,
-  ownRefusalOf,
-} from "../kernel/run-refusal.ts";
+import { failureOf, isOwnDecision } from "../kernel/run-refusal.ts";
 import {
   declaresResume,
   deferDeclarationOf,
@@ -53,7 +49,7 @@ import {
   getAdapterLabel,
 } from "../types.ts";
 import { buildInputValidationStep, buildParseStep } from "./synthetic-steps.ts";
-import { applyOutputStage } from "./validation.ts";
+import { runEndChecks, type EndCheck } from "./end-checks.ts";
 import {
   CHAIN_SURVIVAL,
   type ExecutedDefinition,
@@ -67,7 +63,6 @@ import {
   routeTags,
   runExchangeHooks,
   runsOn,
-  type ExchangeHook,
   type InstalledHook,
   type RunKind,
   type WrapperHook,
@@ -108,6 +103,8 @@ export interface ExecutorDeps {
   definition: ExecutedDefinition;
   /** Build a forward callable whose target inherits `caller`'s headers. */
   buildForward: (caller: Exchange) => ForwardFn;
+  /** The checks between the route's last step and its answer. */
+  endChecks: readonly EndCheck[];
   /**
    * When set and no `errorHandler` is defined, an unhandled failure of
    * the parent exchange THROWS out of `runPipeline` instead of firing
@@ -1165,6 +1162,7 @@ function nestedDeps(
     context: deps.context,
     route: deps.route,
     buildForward: deps.buildForward,
+    endChecks: deps.endChecks,
     ...(opts.rethrowUnhandled ? { rethrowUnhandled: true } : {}),
     ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
     ...(deps.runKind ? { runKind: deps.runKind } : {}),
@@ -1266,6 +1264,7 @@ export function runDetachedPipeline(
       context: deps.context,
       route: deps.route,
       buildForward: deps.buildForward,
+      endChecks: deps.endChecks,
       definition: detachedDefinition(routeDefinition, downstream, kind),
       ...(deps.positions ? { positions: deps.positions } : {}),
       ...(CHAIN_SURVIVAL.concurrency[kind].mustNotRefuse
@@ -1276,29 +1275,9 @@ export function runDetachedPipeline(
       runKind,
     };
     let result = await runPipeline(nested, releaseExchange, elapsed);
-    result = await applyExitSlot(
-      nested,
-      releaseExchange,
+    result = await runEndChecks(
+      { deps: nested, run: releaseExchange, kind: runKind, elapsed },
       result,
-      runKind,
-      "beforeOutput",
-      elapsed,
-    );
-
-    result = await applyOutputStage(
-      nested,
-      releaseExchange,
-      routeDefinition.discovery?.output,
-      result,
-      elapsed,
-    );
-    result = await applyExitSlot(
-      nested,
-      releaseExchange,
-      result,
-      runKind,
-      "afterOutput",
-      elapsed,
     );
 
     // A deferred run already had its terminal event, `route:exchange:deferred`.
@@ -1357,73 +1336,6 @@ export interface DetachedResult {
 }
 
 const PER_ATTEMPT_ADAPTER: Adapter = { adapterId: "routecraft.hooks" };
-
-/**
- * The `exit` slot: plugin hooks over an exchange that completed, in two
- * passes around the output stage. `observe` and `mutate` run before it, so
- * what they add is what the caller receives and what the route's `.output()`
- * schema checks. `validate` runs after it, over the reply the caller would
- * receive, so neither a transforming schema nor an `.error()` recovery of an
- * output failure can hand back a reply the check never saw.
- *
- * Only a completed run reaches it: a run that dropped, parked or failed has
- * nothing to hand the caller. A hook that throws fails the exchange with its
- * error; the work is done, so there is nothing for an `.error()` handler to
- * recover.
- *
- * @internal
- */
-export async function applyExitSlot(
-  deps: ExecutorDeps,
-  run: Exchange,
-  result: RunResult,
-  kind: RunKind,
-  pass: "beforeOutput" | "afterOutput",
-  elapsed: () => number,
-): Promise<RunResult> {
-  if (!hasCompleted(result)) return result;
-  const table = deps.context.hooks;
-  if (!table) return result;
-  const tags = routeTags(deps.route.definition);
-  const hooks = table
-    .forRoute("exit", deps.routeId, tags)
-    .filter(
-      (entry) =>
-        ((entry.hook as ExchangeHook).phase === "validate") ===
-        (pass === "afterOutput"),
-    );
-  if (hooks.length === 0) return result;
-  try {
-    const exchange = await runExchangeHooks(table, hooks, result.exchange, {
-      routeId: deps.routeId,
-      tags,
-      slot: "exit",
-      kind,
-    });
-    return { ...result, exchange };
-  } catch (thrown) {
-    const err = processError(thrown);
-    const exchange = result.exchange;
-    const duration = elapsed();
-    if (ownRefusalOf(err, exchange.id) === "decision") {
-      await observeError(deps, exchange, err);
-      emitExchangeRefused(
-        deps.context,
-        deps.routeId,
-        run,
-        duration,
-        err,
-        exchange,
-      );
-      return { ...result, refused: true, error: err };
-    }
-    // The one place this failure is logged: the hook threw after the work
-    // completed, so no handler ring sees it.
-    exchange.logger.error({ err, slot: "exit" }, err.meta.message);
-    announceFailure(deps, run, err, duration, undefined, exchange);
-    return { ...result, failed: true, error: err };
-  }
-}
 
 /**
  * The `perAttempt` slot: every wrapper a plugin placed there surrounds one
