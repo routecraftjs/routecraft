@@ -20,6 +20,10 @@ INSERT INTO exchange_snapshots VALUES ('x', 'c', '{}', '"private words"');
 INSERT INTO events (id, timestamp, context_id, event_name, details) VALUES (41, '2026-01-01T00:00:00.000Z', 'c', 'route:exchange:started', '{"exchangeId":"x"}');
 INSERT INTO rollups VALUES ('runs', 'counter', '{}', 'day', 1767225600, 7, 7, 1, 1, NULL, NULL)`;
 
+/** The log table the first 0.8 canaries kept beside it. */
+const UNVERSIONED_LOGS =
+  "CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, severity_number INTEGER NOT NULL, severity_text TEXT NOT NULL, body TEXT NOT NULL, attributes TEXT NOT NULL, context_id TEXT, route_id TEXT, exchange_id TEXT, correlation_id TEXT, trace_id TEXT, span_id TEXT)";
+
 describe("the version of a telemetry store", () => {
   let dir: string;
   let dbPath: string;
@@ -44,11 +48,11 @@ describe("the version of a telemetry store", () => {
 
   /**
    * @case An application opens a store from before stores had a version, twice
-   * @preconditions A store of 0.7 with one run, its snapshot, event 41 and a day rollup
+   * @preconditions A store of 0.7 with one run, its snapshot, event 41 and a day rollup, beside the log table of a 0.8 canary
    * @expectedResult Its runs, routes, snapshots and events are gone from the lists and from the file, the rollup stays, new events are numbered from 42, and only the first open warns
    */
   test("starts an unversioned store again and keeps its rollups", async () => {
-    write(UNVERSIONED);
+    write(`${UNVERSIONED}; ${UNVERSIONED_LOGS}`);
     const conn = (await SqliteConnection.open({ dbPath }, logger))!;
     conn.db
       .prepare(
@@ -124,13 +128,21 @@ describe("the version of a telemetry store", () => {
 
   /**
    * @case A store of 0.7 in a database the application also uses itself
-   * @preconditions The tables of 0.7 beside a table of customers, beside a logs table of the application, and under a version the application set
+   * @preconditions The tables of 0.7 beside a table of customers, beside a logs table of the application (one with a severity too), with a trigger of the application, and under a version the application set
    * @expectedResult Telemetry opens none of them, says to use a file of its own, and deletes nothing
    */
   test("leaves a database it shares with the application alone", async () => {
     for (const [name, own] of [
       ["table", "CREATE TABLE customers (name TEXT)"],
       ["logs", "CREATE TABLE logs (line TEXT)"],
+      [
+        "similar-logs",
+        "CREATE TABLE logs (id INTEGER PRIMARY KEY, timestamp TEXT, severity_number INTEGER, message TEXT)",
+      ],
+      [
+        "trigger",
+        "CREATE TRIGGER app AFTER INSERT ON events BEGIN SELECT 1; END",
+      ],
       ["version", "PRAGMA user_version = 1"],
     ] as const) {
       dbPath = join(dir, `${name}.db`);

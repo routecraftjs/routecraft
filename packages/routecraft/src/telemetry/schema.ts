@@ -382,11 +382,22 @@ const OWN_TABLES = new Set([
   "logs",
 ]);
 
+/** The columns telemetry's own `logs` table has had since its first version. */
+const LOG_COLUMNS = [
+  "timestamp",
+  "severity_number",
+  "severity_text",
+  "body",
+  "attributes",
+  "context_id",
+  "exchange_id",
+];
+
 /**
  * Refuse a file from before stores had a version that an application also
  * keeps its own data in: starting again would delete a `logs` table that is
- * not telemetry's, and a version the application set itself says nothing
- * about telemetry's tables.
+ * not telemetry's, or a trigger on one of the tables, and a version the
+ * application set itself says nothing about telemetry's tables.
  *
  * @throws RC5003 when the file is shared
  */
@@ -395,15 +406,11 @@ export function refuseSharedFile(db: SqliteDatabase): void {
   const tables = tablesIn(db);
   if (!tables.includes(IDENTITY_TABLE)) return;
   const ownLogs =
-    !tables.includes("logs") ||
-    db
-      .prepare(
-        "SELECT 1 FROM pragma_table_info('logs') WHERE name = 'severity_number'",
-      )
-      .get() != null;
+    !tables.includes("logs") || hasColumns(db, "logs", LOG_COLUMNS);
   if (
     pragma(db, "user_version") === 0 &&
     ownLogs &&
+    !hasTriggers(db) &&
     tables.every((name) => OWN_TABLES.has(name))
   ) {
     return;
@@ -412,6 +419,27 @@ export function refuseSharedFile(db: SqliteDatabase): void {
     message:
       "This database holds an application's own data beside the telemetry of an earlier version. Point telemetry.sqlite.dbPath at a file of its own.",
   });
+}
+
+function hasColumns(
+  db: SqliteDatabase,
+  table: string,
+  columns: readonly string[],
+): boolean {
+  const rows = db
+    .prepare("SELECT name FROM pragma_table_info(?)")
+    .all(table) as Array<{ name: string }>;
+  const present = new Set(rows.map((row) => row.name));
+  return columns.every((column) => present.has(column));
+}
+
+/** Telemetry never made a trigger, so one is always somebody else's. */
+function hasTriggers(db: SqliteDatabase): boolean {
+  return (
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' LIMIT 1")
+      .get() != null
+  );
 }
 
 /** Whether the file is a telemetry store of the version this build reads. */
