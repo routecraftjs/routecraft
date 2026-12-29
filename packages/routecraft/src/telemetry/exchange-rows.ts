@@ -8,24 +8,8 @@ import {
   type TelemetryExchangeRecord,
 } from "./exchange-types.ts";
 import { isoTime } from "./query-values.ts";
-import { sortKeyEnd, sortKeyOf, type SortKeyShape } from "./sort-key.ts";
+import { sortKeyEnd, sortKeyOf } from "./sort-key.ts";
 import { betweenSlices, readerClosed, readRange, SliceSize } from "./slices.ts";
-
-/** Which later columns and tables the store's exchanges have; an older store lacks some. */
-export interface ExchangeShape {
-  readonly exchangeCausation: boolean;
-  /** The caller, deferral and failure columns. */
-  readonly exchangeCaller: boolean;
-  readonly exchangeClient: boolean;
-  readonly exchangeTags: boolean;
-  readonly sortKeys: SortKeyShape;
-}
-
-/** The store as a read of its exchanges needs it. */
-export interface ExchangeStore {
-  readonly db: SqliteDatabase;
-  readonly shape: ExchangeShape;
-}
 
 /** An exchange row as SQL returns it, before the caller is nested. */
 export interface ExchangeRow extends Omit<
@@ -41,31 +25,17 @@ export interface ExchangeRow extends Omit<
 }
 
 /** The select list that reads an {@link ExchangeRow}. */
-export function exchangeColumns(shape: ExchangeShape): string {
-  return `id, route_id AS routeId, context_id AS contextId,
-    correlation_id AS correlationId,
-    ${shape.exchangeCausation ? "causation_id" : "NULL"} AS causationId,
+export const EXCHANGE_COLUMNS = `id, route_id AS routeId, context_id AS contextId,
+    correlation_id AS correlationId, causation_id AS causationId,
     status, started_at AS startedAt, completed_at AS completedAt,
     duration_ms AS durationMs, error,
-    ${
-      shape.exchangeCaller
-        ? `principal_subject AS principalSubject, principal_issuer AS principalIssuer,
-           actor_subject AS actorSubject, deferral_id AS deferralId,
-           error_code AS errorCode, error_step AS errorStep,
-           error_attempt AS errorAttempt`
-        : `NULL AS principalSubject, NULL AS principalIssuer, NULL AS actorSubject,
-           NULL AS deferralId, NULL AS errorCode, NULL AS errorStep,
-           NULL AS errorAttempt`
-    },
-    ${shape.exchangeClient ? "client_id" : "NULL"} AS clientId,
-    ${
-      shape.exchangeTags
-        ? `(SELECT json_group_array(tag) FROM (SELECT tag FROM exchange_tags
-             WHERE exchange_id = exchanges.id AND context_id = exchanges.context_id
-             ORDER BY position))`
-        : "'[]'"
-    } AS tags`;
-}
+    principal_subject AS principalSubject, principal_issuer AS principalIssuer,
+    actor_subject AS actorSubject, client_id AS clientId,
+    deferral_id AS deferralId, error_code AS errorCode, error_step AS errorStep,
+    error_attempt AS errorAttempt,
+    (SELECT json_group_array(tag) FROM (SELECT tag FROM exchange_tags
+       WHERE exchange_id = exchanges.id AND context_id = exchanges.context_id
+       ORDER BY position)) AS tags`;
 
 export function toExchangeRecord(row: ExchangeRow): TelemetryExchangeRecord {
   const {
@@ -133,7 +103,7 @@ export interface ExchangeWhere {
 
 /**
  * A filter as SQL conditions; undefined when nothing can match, because the
- * list of ids or states is empty or the store predates the column.
+ * list of ids or states is empty.
  *
  * A `tag` is looked up as the set of exchanges that carry it, which suits one
  * statement over the whole table. With `sliced` it is looked up for each row,
@@ -145,7 +115,6 @@ export interface ExchangeWhere {
  */
 export function exchangeWhere(
   filter: Omit<TelemetryExchangeFilter, "from" | "to">,
-  shape: ExchangeShape,
   sliced = false,
 ): ExchangeWhere | undefined {
   const lead = LEADS.find(
@@ -161,10 +130,6 @@ export function exchangeWhere(
   const add = (sql: string, ...values: unknown[]): void => {
     where.push(sql);
     params.push(...values);
-  };
-  const addIf = (stored: boolean, sql: string, value: unknown): void => {
-    if (stored) add(sql, value);
-    else possible = false;
   };
   if (filter.routeId !== undefined) {
     add(`${column("routeId", "route_id")} = ?`, filter.routeId);
@@ -188,40 +153,23 @@ export function exchangeWhere(
     );
   }
   if (filter.errorCode !== undefined) {
-    addIf(
-      shape.exchangeCaller,
-      `${column("errorCode", "error_code")} = ?`,
-      filter.errorCode,
-    );
+    add(`${column("errorCode", "error_code")} = ?`, filter.errorCode);
   }
   if (filter.principal !== undefined) {
     const { subject, issuer } = filter.principal;
-    addIf(
-      shape.exchangeCaller,
-      `${column("principal", "principal_subject")} = ?`,
-      subject,
-    );
+    add(`${column("principal", "principal_subject")} = ?`, subject);
     if (issuer !== undefined) {
-      addIf(shape.exchangeCaller, "principal_issuer = ?", issuer);
+      add("principal_issuer = ?", issuer);
     }
   }
   if (filter.actor !== undefined) {
-    addIf(
-      shape.exchangeCaller,
-      `${column("actor", "actor_subject")} = ?`,
-      filter.actor,
-    );
+    add(`${column("actor", "actor_subject")} = ?`, filter.actor);
   }
   if (filter.clientId !== undefined) {
-    addIf(
-      shape.exchangeClient,
-      `${column("clientId", "client_id")} = ?`,
-      filter.clientId,
-    );
+    add(`${column("clientId", "client_id")} = ?`, filter.clientId);
   }
   if (filter.tag !== undefined) {
-    addIf(
-      shape.exchangeTags,
+    add(
       sliced
         ? "EXISTS (SELECT 1 FROM exchange_tags WHERE tag = ? AND exchange_id = exchanges.id AND context_id = exchanges.context_id)"
         : `(${column("tag", "id")}, context_id) IN (SELECT exchange_id, context_id FROM exchange_tags WHERE tag = ?)`,
@@ -244,11 +192,10 @@ export function exchangeWhere(
  * @throws RC5003 when a time is not valid
  */
 export function startedWithin(
-  { db, shape }: ExchangeStore,
+  db: SqliteDatabase,
   filter: Pick<TelemetryExchangeFilter, "from" | "to">,
 ): Pick<ExchangeWhere, "where" | "params"> {
-  const stored = shape.sortKeys.exchanges;
-  const sortKey = sortKeyOf("exchanges", stored);
+  const sortKey = sortKeyOf("exchanges");
   const where: string[] = [];
   const params: string[] = [];
   const from =
@@ -260,10 +207,7 @@ export function startedWithin(
   if (filter.to !== undefined) {
     const to = isoTime(filter.to, "to");
     where.push("+started_at < ?", `${sortKey} < ?`);
-    params.push(
-      to,
-      sortKeyEnd(db, "exchanges", stored, { from: from ?? "", to }),
-    );
+    params.push(to, sortKeyEnd(db, "exchanges", { from: from ?? "", to }));
   }
   return { where, params };
 }
@@ -290,29 +234,27 @@ export function oneOf<T extends string>(
 
 const NO_RANGE = { where: [], params: [] } as const;
 
-/** What each group reads, given the columns the store has. */
-function groupColumns(
-  by: TelemetryExchangeGroup,
-  shape: ExchangeShape,
-): { readonly value: string; readonly issuer?: string } {
-  const caller = (column: string): string =>
-    shape.exchangeCaller ? column : "NULL";
+/** What each group reads. */
+function groupColumns(by: TelemetryExchangeGroup): {
+  readonly value: string;
+  readonly issuer?: string;
+} {
   switch (by) {
     case "route":
       return { value: "route_id" };
     case "status":
       return { value: "status" };
     case "errorCode":
-      return { value: caller("error_code") };
+      return { value: "error_code" };
     case "principal":
       return {
-        value: caller("principal_subject"),
-        issuer: caller("principal_issuer"),
+        value: "principal_subject",
+        issuer: "principal_issuer",
       };
     case "actor":
-      return { value: caller("actor_subject") };
+      return { value: "actor_subject" };
     case "client":
-      return { value: shape.exchangeClient ? "client_id" : "NULL" };
+      return { value: "client_id" };
     default:
       throw rcError("RC5003", undefined, {
         message: `Telemetry exchanges cannot be counted by "${String(by)}".`,
@@ -336,18 +278,18 @@ function byText(a: string | null, b: string | null): number {
  * @throws RC5010 when the reader is closed before the count is complete
  */
 export async function countExchanges(
-  store: ExchangeStore & { readonly closed: () => boolean },
+  db: SqliteDatabase,
+  closed: () => boolean,
   filter: TelemetryExchangeFilter,
   by: TelemetryExchangeGroup,
 ): Promise<TelemetryExchangeCount[]> {
-  const { db, shape } = store;
-  const { value, issuer } = groupColumns(by, shape);
+  const { value, issuer } = groupColumns(by);
   const named = filter.correlationId !== undefined || filter.ids !== undefined;
   const range = readRange(filter, named);
-  const matched = exchangeWhere(filter, shape, true);
+  const matched = exchangeWhere(filter, true);
   if (matched === undefined) return [];
   // Read in slices, the slices bound the range.
-  const within = named ? startedWithin(store, filter) : NO_RANGE;
+  const within = named ? startedWithin(db, filter) : NO_RANGE;
   const where = [...matched.where, ...within.where];
   const params = [...matched.params, ...within.params];
   const select = `SELECT ${value} AS value, ${issuer ?? "NULL"} AS issuer, COUNT(*) AS n`;
@@ -370,7 +312,7 @@ export async function countExchanges(
         .all(...params) as Group[],
     );
   } else {
-    const sortKey = sortKeyOf("exchanges", shape.sortKeys.exchanges);
+    const sortKey = sortKeyOf("exchanges");
     const slice = `${sortKey} >= ? AND ${sortKey} <= ? AND (${sortKey}, rowid) < (?, ?)`;
     const edgeOf = db.prepare(
       `SELECT ${sortKey} AS at, rowid AS row FROM exchanges WHERE ${slice}
@@ -382,7 +324,7 @@ export async function countExchanges(
          AND +started_at >= ? AND +started_at < ?${and} GROUP BY 1, 2`,
     );
     const size = new SliceSize();
-    let at = sortKeyEnd(db, "exchanges", shape.sortKeys.exchanges, range);
+    let at = sortKeyEnd(db, "exchanges", range);
     let row = 0;
     for (;;) {
       const edge = size.run((rows) => {
@@ -401,7 +343,7 @@ export async function countExchanges(
       if (edge === undefined) break;
       ({ at, row } = edge);
       await betweenSlices();
-      if (store.closed()) throw readerClosed();
+      if (closed()) throw readerClosed();
     }
   }
   return [...totals.values()]

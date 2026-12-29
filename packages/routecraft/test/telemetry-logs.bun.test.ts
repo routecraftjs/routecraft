@@ -1091,18 +1091,4 @@ describe("reading log lines and events", () => {
       expect([query, (error as { rc?: string })?.rc]).toEqual([query, rc]);
     }
   });
-
-  /**
-   * @case A store written before log lines existed still answers with its events
-   * @preconditions The logs table removed from a store with one event
-   * @expectedResult The event, and an empty list for log lines
-   */
-  test("reads a store without log lines", async () => {
-    await store([], [{ at: 1, body: "route:started" }]);
-    const db = new Database(dbPath);
-    db.exec("DROP TABLE logs");
-    db.close();
-    expect(await bodies({})).toEqual(["route:started"]);
-    expect(await bodies({ kind: "log" })).toEqual([]);
-  });
 });

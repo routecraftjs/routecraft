@@ -12,12 +12,11 @@ import type {
 } from "../shared/sqlite/types.ts";
 import {
   countExchanges,
-  exchangeColumns,
+  EXCHANGE_COLUMNS,
   exchangeWhere,
   startedWithin,
   toExchangeRecord,
   type ExchangeRow,
-  type ExchangeShape,
 } from "./exchange-rows.ts";
 import type {
   TelemetryExchangeCount,
@@ -42,7 +41,8 @@ import type { TelemetryPage } from "./page.ts";
 import { isoTime, pageLimit, positiveInt, zonedMs } from "./query-values.ts";
 import type { TelemetryRecord, TelemetryRecordQuery } from "./record-types.ts";
 import { readRecords } from "./records.ts";
-import { sortKeyOf, type SortKeyShape } from "./sort-key.ts";
+import { isReadable } from "./schema.ts";
+import { sortKeyOf } from "./sort-key.ts";
 import { DEFAULT_TELEMETRY_DB_PATH } from "./sqlite-connection.ts";
 import {
   mergeInto,
@@ -51,12 +51,7 @@ import {
   type RollupResolution,
   type RollupStats,
 } from "./meter.ts";
-import {
-  foldSteps,
-  STEP_EVENTS,
-  stepEntry,
-  type RunStepEntry,
-} from "./run-steps.ts";
+import { foldSteps, type RunStepEntry } from "./run-steps.ts";
 import {
   type CursorScope,
   cursorScope,
@@ -287,8 +282,7 @@ export interface TelemetryRollups {
  * Every method answers from what is stored and nothing more: an exchange
  * snapshot exists only when the sink captured it, and an exchange the sink
  * excluded is not there. The reader never writes; it opens the file
- * read-only and works on a store an older version created, answering
- * empty where that store lacks a table or a column.
+ * read-only.
  */
 export interface TelemetryReader {
   /**
@@ -488,7 +482,8 @@ const DETAIL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *
  * @param options - Where the store is
  * @returns A reader over it
- * @throws RC5014 when the file does not exist; a reader never creates one
+ * @throws RC5014 when the file does not exist, since a reader never creates
+ *   one, and when another version of Routecraft wrote it
  */
 export async function openTelemetryReader(
   options: TelemetryReaderOptions = {},
@@ -505,10 +500,19 @@ export async function openTelemetryReader(
     "telemetry reader (sqlite)",
     options.loaders,
   );
-  return new SqliteTelemetryReader(
-    new Database(dbPath, { readonly: true }),
-    options.isLive,
-  );
+  const db = new Database(dbPath, { readonly: true });
+  let readable = false;
+  try {
+    readable = isReadable(db);
+  } finally {
+    if (!readable) db.close();
+  }
+  if (!readable) {
+    throw rcError("RC5014", undefined, {
+      message: `${dbPath} holds no telemetry store this version of Routecraft can read. Runs that another version stored are not read: start the application once on the version of this reader, which begins a new history in the file.`,
+    });
+  }
+  return new SqliteTelemetryReader(db, options.isLive);
 }
 
 /**
@@ -518,15 +522,12 @@ export async function openTelemetryReader(
  */
 export class SqliteTelemetryReader implements TelemetryReader {
   private readonly statements = new Map<string, SqliteStatement>();
-  private readonly shape: StoreShape;
   private closed = false;
 
   constructor(
     private readonly db: SqliteDatabase,
     private readonly isLive?: (contextId: string) => boolean,
-  ) {
-    this.shape = readShape(db);
-  }
+  ) {}
 
   /**
    * Most exchanges complete, so the completed ones are counted as the total
@@ -535,18 +536,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
    * grouping by a route index instead of the one that filters.
    */
   routes(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryRouteSummary[] {
-    if (!this.shape.routes) return [];
-    if (!this.shape.exchanges) {
-      return this.statement(
-        "routesOnly",
-        `SELECT id,
-           (SELECT r2.status FROM routes r2 WHERE r2.id = r.id
-            ORDER BY r2.registered_at DESC LIMIT 1) AS status,
-           0 AS totalExchanges, 0 AS completedExchanges, 0 AS failedExchanges,
-           0 AS droppedExchanges, NULL AS avgDurationMs
-         FROM routes r GROUP BY id ORDER BY MAX(registered_at) DESC`,
-      ).all() as TelemetryRouteSummary[];
-    }
     return this.statement(
       "routes",
       `WITH unique_routes AS (
@@ -585,10 +574,9 @@ export class SqliteTelemetryReader implements TelemetryReader {
   exchanges(query: TelemetryExchangeQuery = {}): TelemetryExchangePage {
     const none =
       query.total === false ? { items: [] } : { items: [], total: 0 };
-    if (!this.shape.exchanges) return none;
     const limit = pageLimit(query.limit);
-    const within = startedWithin(this.journeyStore(), query);
-    const matched = exchangeWhere(query, this.shape);
+    const within = startedWithin(this.db, query);
+    const matched = exchangeWhere(query);
     if (matched === undefined) return none;
     const conditions = [...matched.where, ...within.where];
     const filter =
@@ -605,15 +593,15 @@ export class SqliteTelemetryReader implements TelemetryReader {
     const branches =
       matched.lead === "status"
         ? [...new Set([query.status!].flat())].map((status) =>
-            exchangeWhere({ ...query, status }, this.shape)!,
+            exchangeWhere({ ...query, status })!,
           )
         : [matched];
     // The page is picked before its columns are read: SQLite computes every
     // selected column of every match when it has to sort them.
-    const sortKey = sortKeyOf("exchanges", this.shape.sortKeys.exchanges);
+    const sortKey = sortKeyOf("exchanges");
     const newestFirst = `ORDER BY ${sortKey} DESC, id DESC, context_id DESC`;
     const page = this.db.prepare(
-      `SELECT ${sortKey} AS sortKey, ${exchangeColumns(this.shape)} FROM exchanges
+      `SELECT ${sortKey} AS sortKey, ${EXCHANGE_COLUMNS} FROM exchanges
        WHERE rowid IN (${branches
          .map(({ where }) => {
            const terms = [
@@ -691,44 +679,39 @@ export class SqliteTelemetryReader implements TelemetryReader {
     filter: TelemetryExchangeFilter,
     by: TelemetryExchangeGroup,
   ): Promise<TelemetryExchangeCount[]> {
-    if (!this.shape.exchanges) return [];
-    return countExchanges(this.journeyStore(), filter, by);
+    return countExchanges(this.db, () => this.closed, filter, by);
   }
 
   async journeys(
     query: TelemetryJourneyQuery = {},
   ): Promise<TelemetryPage<TelemetryJourney>> {
-    if (!this.shape.exchanges) return { items: [] };
     return readJourneys(this.journeyStore(), query);
   }
 
   async journey(correlationId: string): Promise<TelemetryJourneyDetail | null> {
-    if (!this.shape.exchanges) return null;
     return readJourney(this.journeyStore(), correlationId);
   }
 
   private journeyStore(): JourneyStore {
     return {
       db: this.db,
-      shape: this.shape,
       isLive: this.isLive,
       closed: () => this.closed,
     };
   }
 
   exchange(id: string, contextId?: string): TelemetryExchangeRecord | null {
-    if (!this.shape.exchanges) return null;
     if (contextId !== undefined) {
       const row = this.statement(
         "exchangeInContext",
-        `SELECT ${exchangeColumns(this.shape)} FROM exchanges
+        `SELECT ${EXCHANGE_COLUMNS} FROM exchanges
          WHERE id = ? AND context_id = ?`,
       ).get(id, contextId) as ExchangeRow | undefined;
       return row ? toExchangeRecord(row) : null;
     }
     const rows = this.statement(
       "exchange",
-      `SELECT ${exchangeColumns(this.shape)} FROM exchanges WHERE id = ?`,
+      `SELECT ${EXCHANGE_COLUMNS} FROM exchanges WHERE id = ?`,
     ).all(id) as ExchangeRow[];
     return rows
       .map(toExchangeRecord)
@@ -742,33 +725,16 @@ export class SqliteTelemetryReader implements TelemetryReader {
   steps(exchangeId: string, contextId?: string): TelemetryStep[] {
     const run = this.exchange(exchangeId, contextId);
     if (run === null) return [];
-    const startedAt = Date.parse(run.startedAt);
-    if (this.shape.exchangeSteps) {
-      const { steps } = this.statement(
-        "runSteps",
-        "SELECT steps FROM exchanges WHERE id = ? AND context_id = ?",
-      ).get(exchangeId, run.contextId) as { steps: string | null };
-      if (steps !== null) {
-        return foldSteps(JSON.parse(steps) as RunStepEntry[], startedAt);
-      }
-    }
-    // A run an older version stored keeps its steps as events.
-    if (!this.shape.events) return [];
-    const rows = this.statement(
-      "steps",
-      `SELECT timestamp, event_name AS name, details FROM events
-       WHERE ${this.idColumn("exchange")} = ? AND ${this.besideExchange("context_id")} = ?
-         AND ${this.besideExchange("event_name")} IN (${STEP_EVENTS.map((n) => `'${n}'`).join(", ")})
-       ORDER BY id ASC`,
-    ).all(exchangeId, run.contextId) as StepEventRow[];
-    return foldSteps(
-      rows.flatMap((row) => {
-        const details = parseDetails(row.details);
-        const entry = stepEntry(row.name, row.timestamp, details);
-        return entry === undefined ? [] : [entry];
-      }),
-      startedAt,
-    );
+    const { steps } = this.statement(
+      "runSteps",
+      "SELECT steps FROM exchanges WHERE id = ? AND context_id = ?",
+    ).get(exchangeId, run.contextId) as { steps: string | null };
+    return steps === null
+      ? []
+      : foldSteps(
+          JSON.parse(steps) as RunStepEntry[],
+          Date.parse(run.startedAt),
+        );
   }
 
   records(
@@ -777,12 +743,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
     return readRecords(
       {
         db: this.db,
-        kinds: [
-          ...(this.shape.logs ? (["log"] as const) : []),
-          ...(this.shape.events ? (["event"] as const) : []),
-        ],
-        sortKeys: this.shape.sortKeys,
-        eventIdColumn: (kind) => this.idColumn(kind),
         closed: () => this.closed,
       },
       query,
@@ -790,7 +750,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
   }
 
   events(query: TelemetryEventQuery = {}): TelemetryPage<TelemetryEventRecord> {
-    if (!this.shape.events) return { items: [] };
     const limit = pageLimit(query.limit);
     const order = query.order ?? "desc";
     const from =
@@ -836,22 +795,20 @@ export class SqliteTelemetryReader implements TelemetryReader {
           ? [query.exchangeId]
           : [...query.exchangeId];
       if (ids.length === 0) return { items: [] };
-      where.push(
-        `${this.idColumn("exchange")} IN (SELECT value FROM json_each(?))`,
-      );
+      where.push(`exchange_id IN (SELECT value FROM json_each(?))`);
       params.push(JSON.stringify(ids));
     }
     if (query.correlationId !== undefined) {
-      where.push(
-        `(${this.idColumn("exchange")} = ? OR ${this.idColumn("correlation")} = ?)`,
-      );
+      where.push("(exchange_id = ? OR correlation_id = ?)");
       params.push(query.correlationId, query.correlationId);
     }
     if (query.names?.length === 0) return { items: [] };
     const names = walked ? this.eventNames(query) : undefined;
     if (names === undefined && query.names !== undefined) {
+      // An exchange has few events, but without statistics SQLite can pick
+      // the name's index and walk every event of it; `+` keeps it off.
       where.push(
-        `${narrowed ? this.besideExchange("event_name") : "event_name"} IN (SELECT value FROM json_each(?))`,
+        `${narrowed ? "+event_name" : "event_name"} IN (SELECT value FROM json_each(?))`,
       );
       params.push(JSON.stringify(query.names));
     }
@@ -905,7 +862,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
           ];
     const rows = this.db
       .prepare(
-        `SELECT ${this.eventColumns()} FROM events
+        `SELECT ${EVENT_COLUMNS} FROM events
          ${picked.length > 0 ? `WHERE ${picked.join(" AND ")}` : ""} ${byId}`,
       )
       .all(
@@ -965,7 +922,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
   }
 
   lastEventId(): number {
-    if (!this.shape.events) return 0;
     const row = this.statement(
       "lastEventId",
       "SELECT COALESCE(MAX(id), 0) AS id FROM events",
@@ -977,7 +933,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
     exchangeId: string,
     contextId?: string,
   ): TelemetrySnapshotRecord | null {
-    if (!this.shape.snapshots) return null;
     const row = (
       contextId === undefined
         ? this.statement(
@@ -1003,7 +958,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
   eventSnapshots(
     query: TelemetryEventSnapshotQuery,
   ): TelemetryPage<TelemetryEventSnapshot> {
-    if (!this.shape.events) return { items: [] };
     const { exchangeId, contextId, cursor } = query;
     const limit = Math.min(pageLimit(query.limit ?? 20), 100);
     const scope = cursorScope(
@@ -1017,7 +971,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
       `SELECT id, event_name AS eventName, timestamp, context_id AS contextId,
          json_extract(details, '$._snapshot') AS snapshot
        FROM events
-       WHERE ${this.idColumn("exchange")} = ? AND id > ?
+       WHERE exchange_id = ? AND id > ?
          AND (? IS NULL OR context_id = ?)
          AND CASE WHEN json_valid(details)
            THEN COALESCE(json_extract(details, '$._snapshot'), '{}') <> '{}'
@@ -1040,18 +994,15 @@ export class SqliteTelemetryReader implements TelemetryReader {
   /** Completed exchanges are counted as the total less the rest, as in {@link routes}. */
   metrics(windowSeconds = RECENT_WINDOW_SECONDS): TelemetryMetrics {
     const since = isoSecondsAgo(windowSeconds);
-    const totalRoutes = this.shape.routes
-      ? (
-          this.statement(
-            "routeCount",
-            "SELECT COUNT(DISTINCT id) AS n FROM routes",
-          ).get() as { n: number }
-        ).n
-      : 0;
-    const exchangeCounts = this.shape.exchanges
-      ? (this.statement(
-          "metrics",
-          `SELECT
+    const totalRoutes = (
+      this.statement(
+        "routeCount",
+        "SELECT COUNT(DISTINCT id) AS n FROM routes",
+      ).get() as { n: number }
+    ).n;
+    const exchangeCounts = this.statement(
+      "metrics",
+      `SELECT
               (SELECT COUNT(*) FROM exchanges) AS totalExchanges,
               (SELECT COUNT(*) FROM exchanges)
                 - (SELECT COUNT(*) FROM exchanges WHERE status < 'completed')
@@ -1059,31 +1010,22 @@ export class SqliteTelemetryReader implements TelemetryReader {
               (SELECT COUNT(*) FROM exchanges WHERE status = 'failed') AS failedExchanges,
               (SELECT COUNT(*) FROM exchanges WHERE status = 'dropped') AS droppedExchanges,
               (SELECT AVG(duration_ms) FROM exchanges WHERE started_at >= ?) AS avgDurationMs`,
-        ).get(since) as Omit<
-          TelemetryMetrics,
-          | "totalRoutes"
-          | "errorRate"
-          | "p90DurationMs"
-          | "p95DurationMs"
-          | "p99DurationMs"
-        >)
-      : {
-          totalExchanges: 0,
-          completedExchanges: 0,
-          failedExchanges: 0,
-          droppedExchanges: 0,
-          avgDurationMs: null,
-        };
-    const durations = this.shape.exchanges
-      ? (
-          this.statement(
-            "durations",
-            `SELECT duration_ms AS d FROM exchanges
+    ).get(since) as Omit<
+      TelemetryMetrics,
+      | "totalRoutes"
+      | "errorRate"
+      | "p90DurationMs"
+      | "p95DurationMs"
+      | "p99DurationMs"
+    >;
+    const durations = (
+      this.statement(
+        "durations",
+        `SELECT duration_ms AS d FROM exchanges
              WHERE duration_ms IS NOT NULL AND started_at >= ?
              ORDER BY duration_ms ASC`,
-          ).all(since) as Array<{ d: number }>
-        ).map((r) => r.d)
-      : [];
+      ).all(since) as Array<{ d: number }>
+    ).map((r) => r.d);
     const counts = { totalRoutes, ...exchangeCounts };
     return {
       ...counts,
@@ -1107,7 +1049,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
       MAX_TRAFFIC_BUCKET_SECONDS,
     );
     const counts = new Array<number>(buckets).fill(0);
-    if (!this.shape.exchanges) return { counts, failed: 0 };
     const nowSec = Math.floor(Date.now() / 1000);
     const windowStart =
       Math.floor(nowSec / width) * width - (buckets - 1) * width;
@@ -1145,7 +1086,6 @@ export class SqliteTelemetryReader implements TelemetryReader {
       resolution: window.resolution,
       series: [],
     };
-    if (!this.shape.rollups) return empty;
     const where = Object.entries(query.where ?? {});
     const groupBy = [...new Set(query.groupBy ?? [])];
     for (const key of [...where.map(([key]) => key), ...groupBy]) {
@@ -1262,102 +1202,13 @@ export class SqliteTelemetryReader implements TelemetryReader {
     }
     return s;
   }
-
-  private eventColumns(): string {
-    return this.shape.eventIds
-      ? `id, timestamp, context_id AS contextId, event_name AS eventName,
-         details, exchange_id AS exchangeId, correlation_id AS correlationId`
-      : `id, timestamp, context_id AS contextId, event_name AS eventName,
-         details, NULL AS exchangeId, NULL AS correlationId`;
-  }
-
-  /**
-   * A column filtered beside an exchange id, kept off its own index. An
-   * exchange has few events, but without statistics SQLite can pick the
-   * index of the other column and walk every event it matches; a unary `+`
-   * leaves only the exchange's. A store that predates the id column has no
-   * index on the exchange to prefer, so there the column stays as it is.
-   */
-  private besideExchange(column: "context_id" | "event_name"): string {
-    return this.shape.eventIds ? `+${column}` : column;
-  }
-
-  /** The event's exchange or correlation id: its column, or read from `details` on a store that predates the columns. */
-  private idColumn(kind: "exchange" | "correlation"): string {
-    if (this.shape.eventIds) return `${kind}_id`;
-    return `(CASE WHEN json_valid(details) THEN json_extract(details, '$.${kind}Id') END)`;
-  }
 }
 
-/** Which tables and later columns the store has; an older store lacks some. */
-interface StoreShape extends ExchangeShape {
-  readonly events: boolean;
-  readonly routes: boolean;
-  readonly exchanges: boolean;
-  readonly snapshots: boolean;
-  /** events.exchange_id and events.correlation_id. */
-  readonly eventIds: boolean;
-  readonly rollups: boolean;
-  readonly logs: boolean;
-  /** exchanges.steps. */
-  readonly exchangeSteps: boolean;
-}
+const EVENT_COLUMNS = `id, timestamp, context_id AS contextId, event_name AS eventName,
+  details, exchange_id AS exchangeId, correlation_id AS correlationId`;
 
 /** An exchange row with its place in the list. */
 type ListedExchange = ExchangeRow & { readonly sortKey: string };
-
-const CALLER_COLUMNS = [
-  "principal_subject",
-  "principal_issuer",
-  "actor_subject",
-  "deferral_id",
-  "error_code",
-  "error_step",
-  "error_attempt",
-] as const;
-
-function readShape(db: SqliteDatabase): StoreShape {
-  const tables = new Set(
-    (
-      db
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .all() as Array<{ name: string }>
-    ).map((t) => t.name),
-  );
-  const columns = (table: string): Set<string> =>
-    tables.has(table)
-      ? new Set(
-          (
-            db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
-              name: string;
-            }>
-          ).map((c) => c.name),
-        )
-      : new Set();
-  const eventColumns = columns("events");
-  const exchange = columns("exchanges");
-  const sortKeys: SortKeyShape = {
-    events: eventColumns.has("sort_key"),
-    logs: columns("logs").has("sort_key"),
-    exchanges: exchange.has("sort_key"),
-  };
-  return {
-    events: tables.has("events"),
-    routes: tables.has("routes"),
-    exchanges: tables.has("exchanges"),
-    snapshots: tables.has("exchange_snapshots"),
-    eventIds:
-      eventColumns.has("exchange_id") && eventColumns.has("correlation_id"),
-    exchangeCausation: exchange.has("causation_id"),
-    exchangeCaller: CALLER_COLUMNS.every((c) => exchange.has(c)),
-    exchangeClient: exchange.has("client_id"),
-    exchangeTags: tables.has("exchange_tags"),
-    rollups: tables.has("rollups"),
-    logs: tables.has("logs"),
-    exchangeSteps: exchange.has("steps"),
-    sortKeys,
-  };
-}
 
 /** Names read one by one; SQLite allows 500 selects in one statement. */
 const MAX_NAME_BRANCHES = 100;
@@ -1464,23 +1315,6 @@ function percentile(sorted: number[], p: number): number | null {
   const hi = Math.ceil(idx);
   const low = sorted[lo]!;
   return lo === hi ? low : low + (sorted[hi]! - low) * (idx - lo);
-}
-
-interface StepEventRow {
-  readonly timestamp: string;
-  readonly name: (typeof STEP_EVENTS)[number];
-  readonly details: string;
-}
-
-function parseDetails(text: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(text);
-    return typeof value === "object" && value !== null
-      ? (value as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
 }
 
 interface RollupRow {

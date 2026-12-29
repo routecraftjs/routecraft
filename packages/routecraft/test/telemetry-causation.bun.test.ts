@@ -203,53 +203,6 @@ describe("Telemetry: causation", () => {
   });
 
   /**
-   * @case A telemetry database an earlier version created gains the causation columns
-   * @preconditions A database whose events and exchanges tables predate causation_id
-   * @expectedResult Opening it adds causation_id to both tables, keeps the existing row, and creates the causation index
-   */
-  test("migrates an existing database in place", async () => {
-    const dbPath = resolve(testDir, "old.db");
-    const old = new Database(dbPath);
-    old.exec(`CREATE TABLE events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
-      context_id TEXT NOT NULL, event_name TEXT NOT NULL, details TEXT NOT NULL,
-      exchange_id TEXT, correlation_id TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')))`);
-    old.exec(`CREATE TABLE exchanges (
-      id TEXT NOT NULL, route_id TEXT NOT NULL, context_id TEXT NOT NULL,
-      correlation_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'started',
-      started_at TEXT NOT NULL, completed_at TEXT, duration_ms INTEGER, error TEXT,
-      PRIMARY KEY (id, context_id))`);
-    old.exec(
-      "INSERT INTO exchanges (id, route_id, context_id, correlation_id, started_at) VALUES ('e1', 'r', 'c', 'k', 'now')",
-    );
-    old.close();
-
-    const conn = await SqliteConnection.open({ dbPath });
-    expect(conn).not.toBeNull();
-    conn!.close();
-
-    const db = new Database(dbPath, { readonly: true });
-    const columns = (table: string) =>
-      (
-        db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
-      ).map((c) => c.name);
-    expect(columns("events")).toContain("causation_id");
-    expect(columns("exchanges")).toContain("causation_id");
-    expect(
-      db.prepare("SELECT causation_id FROM exchanges WHERE id = 'e1'").get(),
-    ).toEqual({ causation_id: null });
-    expect(
-      db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_exchanges_causation_id'",
-        )
-        .get(),
-    ).toEqual({ name: "idx_exchanges_causation_id" });
-    db.close();
-  });
-
-  /**
    * @case The span processor registered directly with an OpenTelemetry provider records an exchange's cause
    * @preconditions A SqliteSpanProcessor on a fresh database, handed an exchange span whose attributes carry routecraft.causation.id
    * @expectedResult The exchange row carries that id as causation_id

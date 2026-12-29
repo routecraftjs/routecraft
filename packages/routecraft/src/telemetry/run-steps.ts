@@ -23,7 +23,7 @@ export type RunStepEntry =
       success: boolean,
     ];
 
-/** The events a run's steps are read from. */
+/** The events a run's steps are made of. */
 export const STEP_EVENTS = [
   "route:step:started",
   "route:step:completed",

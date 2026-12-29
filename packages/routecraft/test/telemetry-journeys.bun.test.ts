@@ -3,7 +3,6 @@ import { mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { Database } from "bun:sqlite";
 import { z } from "zod";
 import { asDeferred, testContext, type TestContext } from "@routecraft/testing";
 import {
@@ -37,13 +36,6 @@ import {
 import { readJourney, readJourneys } from "../src/telemetry/journeys.ts";
 
 const NOW = Date.now();
-const FULL_SHAPE = {
-  exchangeCausation: true,
-  exchangeCaller: true,
-  exchangeClient: true,
-  exchangeTags: true,
-  sortKeys: { events: true, logs: true, exchanges: true },
-};
 
 let testDir: string;
 let dbPath: string;
@@ -130,7 +122,7 @@ async function store(rows: readonly Row[]): Promise<void> {
 
 /** The writer's connection as the reads take it. */
 function openStore(closed: () => boolean = () => false) {
-  return { db: conn!.db, shape: FULL_SHAPE, isLive: undefined, closed };
+  return { db: conn!.db, isLive: undefined, closed };
 }
 
 /** Every page of a journey list, as correlation ids. */
@@ -344,35 +336,6 @@ describe("exchange filters and counts", () => {
     expect(
       await reader!.exchangeCounts({ from: at(10), to: at(20) }, "status"),
     ).toEqual([{ value: "completed", count: 500 }]);
-  });
-
-  /**
-   * @case A store written before the client column and the tag table existed
-   * @preconditions A store with both removed, opened read only
-   * @expectedResult Rows read with no client and no tags, the filters find nothing, and counting by client finds only null
-   */
-  test("reads a store without clients and tags", async () => {
-    await store(ROWS);
-    reader!.close();
-    conn!.close();
-    conn = undefined;
-    const db = new Database(dbPath);
-    db.exec(
-      "DROP TABLE exchange_tags; DROP INDEX idx_exchanges_client_order; ALTER TABLE exchanges DROP COLUMN client_id",
-    );
-    db.close();
-    reader = await openTelemetryReader({ dbPath });
-    expect(reader.exchange("a")).toMatchObject({
-      tags: [],
-      principal: { subject: "ana", clientId: null },
-    });
-    expect(reader.exchanges({ tag: "mail" }).items).toEqual([]);
-    expect(reader.exchanges({ clientId: "portal" }).items).toEqual([]);
-    expect(await reader.exchangeCounts({ tag: "mail" }, "route")).toEqual([]);
-    expect(await reader.exchangeCounts({}, "client")).toEqual([
-      { value: null, count: 5 },
-    ]);
-    expect((await reader.journeys()).items).toHaveLength(2);
   });
 
   /**
@@ -803,9 +766,11 @@ describe("journeys", () => {
     const rest = await reader!.journeys({ cursor: page.next! });
     expect(rest.items.map((j) => j.exchangeCount)).toEqual([30_000]);
     expect(await codeOf(() => readJourney(closing, "j"))).toBe("RC5010");
-    expect(await codeOf(() => countExchanges(closing, {}, "route"))).toBe(
-      "RC5010",
-    );
+    expect(
+      await codeOf(() =>
+        countExchanges(closing.db, closing.closed, {}, "route"),
+      ),
+    ).toBe("RC5010");
   });
 
   /**
@@ -843,7 +808,7 @@ describe("journeys", () => {
       { actor: "agent" },
       { correlationId: "j" },
     ]) {
-      const { where, params } = exchangeWhere(filter, FULL_SHAPE)!;
+      const { where, params } = exchangeWhere(filter)!;
       const plan = conn!.db
         .prepare(
           `EXPLAIN QUERY PLAN SELECT id FROM exchanges WHERE ${where.join(" AND ")}`,

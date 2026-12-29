@@ -27,7 +27,7 @@ describe("TUI App navigation", () => {
     dir = resolve(tmpdir(), `routecraft-tui-app-${randomUUID()}`);
     mkdirSync(dir, { recursive: true });
     dbPath = resolve(dir, "telemetry.db");
-    seedTelemetryDb(dbPath);
+    await seedTelemetryDb(dbPath);
     db = await TelemetryDb.open(dbPath);
     instance = render(<App db={db} />);
     await flush();
@@ -350,7 +350,7 @@ describe("TUI App navigation", () => {
   test("x opens the exchange behind a tool call", async () => {
     instance.stdin.write("3"); // Tools tab
     await flush();
-    instance.stdin.write(ENTER); // calls of the most recent tool (legacy)
+    instance.stdin.write(ENTER); // calls of the most recent tool (archive)
     await flush();
     expect(instance.lastFrame()!).toContain("TOOL CALLS:");
     instance.stdin.write("x");

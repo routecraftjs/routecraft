@@ -96,6 +96,8 @@ export const SQLITE_APPLICATION_IDS = {
   session: 0x5243_5345,
   /** "RCCR", the credential store. */
   credentials: 0x5243_4352,
+  /** "RCTM", the telemetry store. */
+  telemetry: 0x5243_544d,
 } as const;
 
 /** A stamped identity, or 0 for a file no build has claimed. */
