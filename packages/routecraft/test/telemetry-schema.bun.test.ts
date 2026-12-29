@@ -123,6 +123,33 @@ describe("the version of a telemetry store", () => {
   });
 
   /**
+   * @case A store of 0.7 in a database the application also uses itself
+   * @preconditions The tables of 0.7 beside a table of customers, beside a logs table of the application, and under a version the application set
+   * @expectedResult Telemetry opens none of them, says to use a file of its own, and deletes nothing
+   */
+  test("leaves a database it shares with the application alone", async () => {
+    for (const [name, own] of [
+      ["table", "CREATE TABLE customers (name TEXT)"],
+      ["logs", "CREATE TABLE logs (line TEXT)"],
+      ["version", "PRAGMA user_version = 1"],
+    ] as const) {
+      dbPath = join(dir, `${name}.db`);
+      warned = [];
+      write(`${UNVERSIONED}; ${own}`);
+      expect(await SqliteConnection.open({ dbPath }, logger)).toBeNull();
+      expect(warned).toHaveLength(1);
+      expect(String((warned[0]![0] as { err: Error }).err.message)).toContain(
+        "a file of its own",
+      );
+      const db = new Database(dbPath, { readonly: true });
+      expect(db.prepare("SELECT id FROM exchanges").all()).toEqual([
+        { id: "x" },
+      ]);
+      db.close();
+    }
+  });
+
+  /**
    * @case An application pointed at a file that is not its to change
    * @preconditions A store of a later version, and a database of something else that also has an events table
    * @expectedResult Neither opens, the reason is logged, and what they hold is untouched
@@ -147,6 +174,9 @@ describe("the version of a telemetry store", () => {
     expect(db.prepare("SELECT title FROM events").all()).toEqual([
       { title: "lunch" },
     ]);
+    expect(db.prepare("PRAGMA journal_mode").get()).toEqual({
+      journal_mode: "delete",
+    });
     db.close();
   });
 });

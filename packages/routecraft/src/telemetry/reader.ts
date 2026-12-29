@@ -509,7 +509,7 @@ export async function openTelemetryReader(
   }
   if (!readable) {
     throw rcError("RC5014", undefined, {
-      message: `${dbPath} holds no telemetry store this version of Routecraft can read. Runs that another version stored are not read: start the application once on the version of this reader, which begins a new history in the file.`,
+      message: `${dbPath} holds no telemetry store this version of Routecraft can read. If an earlier version wrote it, start the application once on this version, which begins a new history in the file. If a later version wrote it, read it with that version.`,
     });
   }
   return new SqliteTelemetryReader(db, options.isLive);
@@ -938,7 +938,7 @@ export class SqliteTelemetryReader implements TelemetryReader {
         ? this.statement(
             "snapshot",
             `SELECT headers, body, truncated FROM exchange_snapshots
-             WHERE exchange_id = ? ORDER BY julianday(captured_at) DESC LIMIT 1`,
+             WHERE exchange_id = ? ORDER BY captured_at DESC LIMIT 1`,
           ).get(exchangeId)
         : this.statement(
             "snapshotInContext",

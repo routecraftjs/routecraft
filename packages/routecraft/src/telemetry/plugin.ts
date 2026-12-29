@@ -402,13 +402,6 @@ class TelemetryRun {
           count: recorder.counter("routecraft.exchanges"),
           duration: recorder.histogram("routecraft.exchange.duration"),
         };
-      } else {
-        ctx.logger.warn(
-          {},
-          "Telemetry SQLite backend requires Bun. Disabled under this runtime. " +
-            "Pass `telemetryPlugin({ tracerProvider })` to export traces via OTLP, or " +
-            "`telemetryPlugin({ disableSqlite: true })` to silence this warning.",
-        );
       }
     }
 

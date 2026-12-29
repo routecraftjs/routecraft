@@ -450,7 +450,7 @@ Two more places stop holding a credential:
 - **An API key the HTTP mount verified is not on the exchange.** With `auth: apiKey(...)`, the key is left out of `routecraft.http.rawHeaders`, or out of `routecraft.http.query` and `routecraft.http.url` for `in: 'query'`. A route that read the key to work out who called returns that from `apiKey({ verify })` as the principal instead.
 - **A parked exchange is stored without its credential headers.** The same names the snapshot leaves out are left out of the record a `.defer()` writes, at every depth, so a bearer token or a session cookie does not sit in the deferral store for as long as the approval takes. Steps after a resume run as the principal the route verified and do not see those headers.
 
-A telemetry store written by 0.7 with `captureSnapshots` on holds the headers as they were then, credentials included, in `exchange_snapshots` and in the `details` of its error events. Delete the store, or those rows, if it should not keep them. From 0.8 the exchange is stored once, in `exchange_snapshots`, and no event row repeats it.
+A telemetry store written by 0.7 with `captureSnapshots` on holds the headers as they were then, credentials included, in `exchange_snapshots` and in the `details` of its error events. The first start of 0.8 deletes them ([section 29](#29-telemetry-retention)); a copy of the file still holds them. From 0.8 the exchange is stored once, in `exchange_snapshots`, and no event row repeats it.
 
 ## 21. `agent()` and `mcp()` need their plugin \{#21-required-plugins}
 
@@ -896,7 +896,7 @@ A row deleted from a SQLite file stays readable in it, in the freed pages and in
 - **A rewrite that fails leaves the file as it was.** The start fails with `RC5044`, or with `AI1012` for a session file you configured. For the default session file the application starts, logs the error, and every conversation fails with `AI1012` until there is room.
 - **An older build refuses the file afterwards**, as after any schema change. Take a copy first if you may have to go back.
 
-**Telemetry is not rewritten**, because its file is often large and most of what 0.7 left in it is overwritten as the store is used. To be rid of it at once, stop the application and run `sqlite3 .routecraft/telemetry.db "PRAGMA secure_delete = ON; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"`.
+**Telemetry is not rewritten.** Its history is deleted and overwritten at the first start ([section 29](#29-telemetry-retention)), but rows that 0.7 itself deleted earlier can still be readable in the free space of the file. To be rid of those too, stop the application and run `sqlite3 .routecraft/telemetry.db "PRAGMA secure_delete = ON; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"`.
 
 **A default deferral file that cannot be used fails the start.** Without `deferral.store`, an application fell back to memory for any failure, and started without the approvals people were still waiting for. It now does so only when the SQLite driver is missing or cannot load. On a read-only disk, set `deferral: { store: 'memory' }`.
 

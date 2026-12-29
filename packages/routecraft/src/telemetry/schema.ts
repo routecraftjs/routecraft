@@ -2,6 +2,7 @@ import { rcError } from "../error.ts";
 import {
   describeSqliteFile,
   SQLITE_APPLICATION_IDS,
+  tablesIn,
   type SqliteMigrationFailure,
   type SqliteSchema,
 } from "../shared/sqlite/database.ts";
@@ -157,7 +158,7 @@ CREATE TABLE IF NOT EXISTS exchange_snapshots (
   headers TEXT NOT NULL,
   body TEXT,
   truncated INTEGER NOT NULL DEFAULT 0,
-  captured_at TEXT NOT NULL DEFAULT (datetime('now')),
+  captured_at TEXT NOT NULL,
   PRIMARY KEY (exchange_id, context_id)
 )`;
 
@@ -271,9 +272,9 @@ const CREATE_EXCHANGES_ERROR_CODE_INDEX = sparseIndex(
 const CREATE_EXCHANGES_DEFERRAL_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_exchanges_deferral_id ON exchanges(deferral_id)`;
 
-/** Index on the snapshots' capture time, read as a date so either stored form orders. */
+/** Index on the snapshots' capture time, for age retention. */
 const CREATE_SNAPSHOTS_CAPTURED_INDEX = `
-CREATE INDEX IF NOT EXISTS idx_snapshots_captured ON exchange_snapshots(julianday(captured_at))`;
+CREATE INDEX IF NOT EXISTS idx_snapshots_captured ON exchange_snapshots(captured_at)`;
 
 /** What a new store is made of. A later version adds a migration, and leaves this as it is. */
 const FIRST_VERSION = [
@@ -369,6 +370,48 @@ export function holdsUnversionedHistory(db: SqliteDatabase): boolean {
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
       .get(IDENTITY_TABLE) != null
   );
+}
+
+const OWN_TABLES = new Set([
+  "events",
+  "routes",
+  "exchanges",
+  IDENTITY_TABLE,
+  "exchange_tags",
+  "rollups",
+  "logs",
+]);
+
+/**
+ * Refuse a file from before stores had a version that an application also
+ * keeps its own data in: starting again would delete a `logs` table that is
+ * not telemetry's, and a version the application set itself says nothing
+ * about telemetry's tables.
+ *
+ * @throws RC5003 when the file is shared
+ */
+export function refuseSharedFile(db: SqliteDatabase): void {
+  if (pragma(db, "application_id") !== 0) return;
+  const tables = tablesIn(db);
+  if (!tables.includes(IDENTITY_TABLE)) return;
+  const ownLogs =
+    !tables.includes("logs") ||
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('logs') WHERE name = 'severity_number'",
+      )
+      .get() != null;
+  if (
+    pragma(db, "user_version") === 0 &&
+    ownLogs &&
+    tables.every((name) => OWN_TABLES.has(name))
+  ) {
+    return;
+  }
+  throw rcError("RC5003", undefined, {
+    message:
+      "This database holds an application's own data beside the telemetry of an earlier version. Point telemetry.sqlite.dbPath at a file of its own.",
+  });
 }
 
 /** Whether the file is a telemetry store of the version this build reads. */

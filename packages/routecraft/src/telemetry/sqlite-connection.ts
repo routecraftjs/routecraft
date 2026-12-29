@@ -5,11 +5,12 @@ import {
 } from "../shared/sqlite/driver.ts";
 import { openSqliteStore, type SqliteStore } from "../shared/sqlite/store.ts";
 import type { SqliteDatabase } from "../shared/sqlite/types.ts";
+import { resolveDatabasePath } from "../shared/sqlite/database.ts";
 import {
-  migrateSqlite,
-  resolveDatabasePath,
-} from "../shared/sqlite/database.ts";
-import { holdsUnversionedHistory, TELEMETRY_SCHEMA } from "./schema.ts";
+  holdsUnversionedHistory,
+  refuseSharedFile,
+  TELEMETRY_SCHEMA,
+} from "./schema.ts";
 import type { Logger } from "../logger.ts";
 import { parseWithoutSnapshots } from "./query-values.ts";
 import { ROLLUP_RESOLUTIONS, type RollupResolution } from "./meter.ts";
@@ -174,21 +175,23 @@ export class SqliteConnection {
     }
 
     try {
+      let startsAgain = false;
       const store = await openSqliteStore<TelemetryDatabase>({
         driver,
         path: dbPath,
-        schema: (db) => {
-          const startsAgain = holdsUnversionedHistory(db);
-          migrateSqlite(db, TELEMETRY_SCHEMA);
-          if (startsAgain) {
-            logger?.warn(
-              { path: dbPath },
-              "The telemetry store was written by an earlier version of Routecraft and starts again: its runs, events, snapshots and log lines are removed, the meter's totals stay.",
-            );
-          }
+        schema: TELEMETRY_SCHEMA,
+        beforeSchema: (db) => {
+          refuseSharedFile(db);
+          startsAgain = holdsUnversionedHistory(db);
         },
         logger,
       });
+      if (startsAgain) {
+        logger?.warn(
+          { path: dbPath },
+          "The telemetry store was written by an earlier version of Routecraft and starts again: its runs, events, snapshots and log lines are removed, the meter's totals stay.",
+        );
+      }
       const conn = new SqliteConnection(store, dbPath, logger);
       conn.startPruning(options?.retention ?? {});
       return conn;
@@ -281,9 +284,7 @@ export class SqliteConnection {
    * An exchange's events go together, once its newest is past the age, and
    * stay while it is parked or still running here, so none is ever read with
    * its first part cut off. An exchange takes its events and snapshot with it, matched on the context too because exchange
-   * ids repeat across contexts. Capture times are compared with `julianday`
-   * since the column holds either the ISO form or SQLite's own `datetime()`
-   * form.
+   * ids repeat across contexts.
    *
    * @param retention - Ages in milliseconds; absent or `0` keeps that kind
    * @param nowMs - The moment ages are measured from
@@ -333,7 +334,7 @@ export class SqliteConnection {
         yield* this.deleteBatches(
           `DELETE FROM exchange_snapshots WHERE rowid IN (
              SELECT rowid FROM exchange_snapshots
-             WHERE julianday(captured_at) < julianday(?) LIMIT ${PRUNE_BATCH})`,
+             WHERE captured_at < ? LIMIT ${PRUNE_BATCH})`,
           [snapshots],
         );
       }

@@ -187,9 +187,9 @@ Lines are written in the background, up to a second after they are logged. A lin
 
 ### The version of the store \{#store-version}
 
-The file carries the version of its tables, and an application reads and writes that version only. A store from before 0.8.0 has none, so the first start on it logs one warning and begins a new history: the runs, events, snapshots and log lines in it are deleted, and the meter's rollups stay. Event ids go on from the last one. What is deleted is overwritten too, so that start takes about 15 seconds per GB and needs the size of the file in free space beside it. Copy the file first if you need the old runs, and stop an application of the earlier version before you start this one on the same file.
+The file carries the version of its tables, and an application reads and writes that version only. A store from before 0.8.0 has none, so the first start on it logs one warning and begins a new history: the runs, events, snapshots and log lines in it are deleted, and the meter's rollups stay. Event ids go on from the last one. What is deleted is overwritten too, so that start takes about 15 seconds per GB and needs the size of the file in free space beside it. Copy the file first if you need the old runs, and stop an application of the earlier version before you start this one on the same file. When several processes share it, start one and wait for the warning: another that waits longer than five seconds stores nothing until it is restarted.
 
-A store of a later version, or a file that belongs to something else, is left as it is: telemetry logs why and stores nothing. A reader and `craft tui` refuse a store of another version with `RC5014` instead of showing lists that miss its runs.
+A store of a later version, a file that belongs to something else, or a store from before 0.8.0 that an application also keeps tables of its own in, is left as it is: telemetry logs why and stores nothing. A reader and `craft tui` refuse a store of another version with `RC5014` instead of showing lists that miss its runs.
 
 ### Reading the store
 

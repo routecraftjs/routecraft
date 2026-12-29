@@ -245,6 +245,15 @@ export function needsRewrite(
   );
 }
 
+/** Throw the store's own error when the file is another store's, or a later version's. */
+export function refuseForeignFile(
+  db: SqliteDatabase,
+  schema: SqliteSchema,
+): void {
+  const { refused } = inspectFile(db, schema);
+  if (refused !== undefined) throw schema.onFailure(refused);
+}
+
 /**
  * Bring a database's schema up to date from `PRAGMA user_version`, inside
  * one transaction so an interrupted upgrade leaves the file on its previous
@@ -325,7 +334,7 @@ function schemaIsEmpty(db: SqliteDatabase): boolean {
  * The file's own table names, the evidence for ownership and for naming
  * what a foreign file actually holds.
  */
-function tablesIn(db: SqliteDatabase): string[] {
+export function tablesIn(db: SqliteDatabase): string[] {
   const rows = db
     .prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",

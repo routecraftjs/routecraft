@@ -416,7 +416,7 @@ Reduce request frequency or configure retry with backoff.
 Resource not found
 
 **Why it happens**  
-The resource does not exist (e.g. 404, model ID not found, endpoint or queue name wrong). The filesystem adapters (`file()`, `jsonl()`, `csv()`, `directory()`) throw it for a path that does not exist, and for a write below a directory that does not exist, with the errno error (`ENOENT` or `ENOTDIR`) as `cause`.
+The resource does not exist (e.g. 404, model ID not found, endpoint or queue name wrong). The filesystem adapters (`file()`, `jsonl()`, `csv()`, `directory()`) throw it for a path that does not exist, and for a write below a directory that does not exist, with the errno error (`ENOENT` or `ENOTDIR`) as `cause`. `openTelemetryReader()` and `craft tui` throw it for a missing telemetry store and for one of [another version](/docs/introduction/monitoring#store-version).
 
 **Suggestion**  
 Check that the resource exists (model ID, endpoint, queue name).
