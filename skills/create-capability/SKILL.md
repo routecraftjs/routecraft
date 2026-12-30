@@ -26,7 +26,7 @@ If the user only needs a small utility function with no I/O and no orchestration
 
 Look at the capabilities the project has before you design anything.
 
-Work that an agent does by judgement, when somebody asks it and with tools it already has, is a skill of that agent and not a route: use `create-agent`. For everything else, answer two questions.
+Work that an agent does by judgement, when somebody asks it and with tools it already has, is a skill of that agent and not a route: use `create-agent`. Letting something new call an agent that exists, such as an MCP tool or a webhook, does need a route. For that and everything else, answer two questions.
 
 1. **Is this a new kind of work?** Only when both its purpose and its result are new; when one of them exists, extend that kind. Another agent, channel, customer or size is an option too. Name a kind after what it grows into, never after today's smallest case. Test: say what comes out of it in one sentence without "and" and without the name of an agent. If you can't, it is two kinds, or an option of one.
 2. **Does it need a route of its own?** Only for one of these reasons: a source of its own, a different right, text that can't be trusted, a separate start, or a limit of the framework. Name the reason in the route's JSDoc. A thin route per source that hands over to one shared route is fine.
