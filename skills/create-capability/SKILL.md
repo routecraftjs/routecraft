@@ -22,17 +22,28 @@ Use this skill when the user asks to:
 
 If the user only needs a small utility function with no I/O and no orchestration, that does not need to be a capability. If it crosses systems, has retry semantics, or should be discoverable, it does.
 
-## Step 1: clarify
+## Step 1: does it deserve a capability?
+
+Look at the capabilities the project has before you design anything.
+
+Work that an agent does by judgement, when somebody asks it and with tools it already has, is a skill of that agent and not a route: use `create-agent`. Letting something new call an agent that exists, such as an MCP tool or a webhook, does need a route. For that and everything else, answer two questions.
+
+1. **Is this a new kind of work?** Only when both its purpose and its result are new; when one of them exists, extend that kind. Another agent, channel, customer or size is an option too. Name a kind after what it grows into, never after today's smallest case. Test: say what comes out of it in one sentence without "and" and without the name of an agent. If you can't, it is two kinds, or an option of one.
+2. **Does it need a route of its own?** Only for one of these reasons: a source of its own, a different right, text that can't be trusted, a separate start, or a limit of the framework. Name the reason in the route's JSDoc. A thin route per source that hands over to one shared route is fine.
+
+Tell the user which of the three it is (a new kind, an option of one that exists, or a skill) and why, in one or two sentences. Go on here for a new kind, and for an option that needs a route of its own. For any other option, change the capability that exists.
+
+## Step 2: clarify
 
 Confirm answers to these questions before writing. Ask the user only the ones that are not already obvious from context.
 
 1. **What triggers the capability?** A direct call from another capability? An MCP tool invocation? A webhook (HTTP source)? A timer or cron? A mail inbox? A simple in-memory payload (typical for tests)?
 2. **What is the body shape on input and output?** Bodies are typed end to end; commit to a Zod or other Standard Schema for `input` and `output` if the user knows what they want
-3. **What does the pipeline do?** Linear (one transform, one destination)? Fan-out then fan-in (`split` then `aggregate`)? Branch (`choice`)? Conditional drop (`filter`)? Schema check (`validate`)? Name each behavior as an operation now; whatever you name here must appear in the chain, not inside a `.process()` body (see the rule in Step 3)
+3. **What does the pipeline do?** Linear (one transform, one destination)? Fan-out then fan-in (`split` then `aggregate`)? Branch (`choice`)? Conditional drop (`filter`)? Schema check (`validate`)? Name each behavior as an operation now; whatever you name here must appear in the chain, not inside a `.process()` body (see the rule in Step 4)
 4. **Does it need batching?** If the source emits many small messages and the work batches naturally, set `.batch({...})` before `.from(...)`
-5. **Does it need resilience?** If failures should retry, time out, or fall back, plan to use the route- or step-scope wrappers (`.error(...)` is built in; others are coming)
+5. **Does it need resilience?** If failures should retry, time out, or fall back, plan to use the built-in wrappers, never code of your own: `.retry()`, `.timeout()`, `.throttle()`, `.concurrency()`, `.circuitBreaker()` and `.cache()`, with `.error()` for what happens when it still fails. Each works on the whole route or on one step; the operations catalogue in Step 3 says how
 
-## Step 2: pick the closest example
+## Step 3: pick the closest example
 
 **First, learn what already exists.** Read the adapter and operation catalogues before choosing anything:
 
@@ -52,7 +63,7 @@ Then, in this order:
 
 Do not write from memory. Capabilities look small but the operator order, schema placement, and direct-call id linking are easy to get wrong without a reference.
 
-## Step 3: write the capability
+## Step 4: write the capability
 
 The DSL is fluent and mostly self-documenting once you have an example open. Common shape:
 
@@ -204,21 +215,21 @@ capabilities/
   <domain>/
     <id>/
       route.ts        # public surface AND the readable main flow (default export + input/output types)
-      route.bun.test.ts # colocated test (see Step 4)
+      route.bun.test.ts # colocated test (see Step 5)
       README.md       # short description; mermaid + integrations table for complex ones
       <internal>.ts   # mappers, transforms, helpers; never imported from outside this folder
 ```
 
 Rules:
 
-- **`route.ts` is the readable main flow.** It is both the public surface and the file a human reads to understand what the capability does. Keep it to the DSL chain plus its schemas: a reader should follow the flow top to bottom without paging through transform internals. Genuinely heavy logic lives in the sibling internal files and is pulled in by name (see the extraction rule in Step 3). If `route.ts` is becoming hard to scan, that is the signal to extract, not to add a comment. But an empty `route.ts` is a failure too: if every step is a name and nothing in the file says what the capability actually does, the flow moved out with the logic and the reader has gained nothing.
+- **`route.ts` is the readable main flow.** It is both the public surface and the file a human reads to understand what the capability does. Keep it to the DSL chain plus its schemas: a reader should follow the flow top to bottom without paging through transform internals. Genuinely heavy logic lives in the sibling internal files and is pulled in by name (see the extraction rule in Step 4). If `route.ts` is becoming hard to scan, that is the signal to extract, not to add a comment. But an empty `route.ts` is a failure too: if every step is a name and nothing in the file says what the capability actually does, the flow moved out with the logic and the reader has gained nothing.
 - `route.ts` is the only file other capabilities may import. Re-export the capability's input/output types from it so callers depend on the contract, not the internals.
 - Internal files (`summarise.ts`, `map-order.ts`, `__fixtures__`, ...) hold the implementation detail of each step. They are private to the folder; never import them from another capability.
 - Reuse capability *behavior* through `direct('<id>')` plus the types re-exported from the callee's `route.ts`. Never reach into another capability's internal files.
 - Reuse *pure helpers* (validate an amount, parse a date, a shared domain type) through a top-level `shared/` folder next to `capabilities/`. Any capability may import from `shared/`; keep it pure (validators, parsers, formatters, types), with no side effects and no imports back into a capability's internals. This is the single-project answer, so a one-app repo never needs workspace tooling just to share a date parser. Once the repo grows into multiple apps under `apps/`, shared helpers graduate from `shared/` to a workspace package each app depends on.
 - A single-file capability (`capabilities/<id>.ts`) is acceptable shorthand for a trivial, internal-free capability, but the folder shape is the default the scaffolder produces.
 
-## Step 4: write tests
+## Step 5: write tests
 
 In a project that follows the folder-per-capability layout, colocate the test as `route.bun.test.ts` next to `route.ts`. When contributing inside this monorepo's packages, tests instead live in the package's `test/` directory (`packages/<pkg>/test/<name>.bun.test.ts`). Every test must have JSDoc with `@case`, `@preconditions`, `@expectedResult`. Use `@routecraft/testing` and follow the canonical lifecycle:
 
@@ -250,7 +261,7 @@ describe("my-capability", () => {
 
 Errors thrown inside handlers are caught at the boundary and surfaced on `t.errors`; do not expect `t.test()` to reject. A run the route refused is in `t.refusals` instead. Full test pattern: https://routecraft.dev/raw/docs/introduction/testing.md
 
-## Step 5: verify
+## Step 6: verify
 
 Run, in this order, until each is clean:
 
